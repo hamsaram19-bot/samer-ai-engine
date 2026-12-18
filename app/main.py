@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import asyncio
 import logging
 import math
@@ -688,6 +689,21 @@ def clean_feed_text(value: str | None) -> str:
     return re.sub(r"\s+", " ", html.unescape(value)).strip()
 
 
+def parse_news_timestamp(value: str | None):
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        try:
+            parsed = parsedate_to_datetime(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
 def classify_headline(text: str) -> list[str]:
     value = text.lower()
     tags = []
@@ -702,6 +718,56 @@ def classify_headline(text: str) -> list[str]:
         if any(word in value for word in words):
             tags.append(tag)
     return tags or ["general"]
+
+
+
+def news_risk_for_symbol(symbol: str, now=None):
+    """Treat fresh, relevant high-impact headlines as a volatility veto, never as a directional prediction."""
+    cache = INTELLIGENCE_CACHE.get("news") or {}
+    now = now or datetime.now(timezone.utc)
+    symbol_class = market_category(symbol)
+    relevant = []
+    high_impact_terms = (
+        "inflation", "consumer price", "cpi", "rate decision", "interest rate",
+        "federal funds", "monetary policy", "payroll", "unemployment",
+        "employment report", "nonfarm", "gdp", "sanction", "tariff",
+        "emergency", "default", "bank failure", "financial stability",
+        "war", "military", "crisis", "market halt"
+    )
+    for item in cache.get("items", []):
+        published = parse_news_timestamp(item.get("published_ts") or item.get("published"))
+        if not published:
+            continue
+        age_minutes = (now - published).total_seconds() / 60
+        if age_minutes < -5 or age_minutes > 90:
+            continue
+        tags = set(item.get("tags") or [])
+        matched_class = (
+            ("crypto" in tags and symbol_class == "رمزارز") or
+            ("gold_metals" in tags and symbol_class == "فلزات") or
+            ("oil_energy" in tags and symbol_class == "انرژی") or
+            ("rates" in tags) or ("jobs_economy" in tags)
+        )
+        text_value = (item.get("title", "") + " " + item.get("summary", "")).lower()
+        high_impact = any(term in text_value for term in high_impact_terms)
+        if matched_class and high_impact:
+            relevant.append({
+                "title": item.get("title", "")[:240],
+                "source": item.get("source"),
+                "url": item.get("url"),
+                "age_minutes": round(max(0, age_minutes), 1),
+                "tags": sorted(tags),
+            })
+    relevant.sort(key=lambda x: x["age_minutes"])
+    return {
+        "blocked": bool(relevant),
+        "risk_score": min(100, 50 + len(relevant) * 15) if relevant else 0,
+        "matched_count": len(relevant),
+        "matched_headlines": relevant[:3],
+        "window_minutes": 90,
+        "source_status": cache.get("status", "INITIALIZING"),
+        "reason": "FRESH_HIGH_IMPACT_NEWS" if relevant else "NO_MATCHING_FRESH_HIGH_IMPACT_NEWS",
+    }
 
 
 async def fetch_rss_feed(feed: dict) -> dict:
@@ -733,6 +799,7 @@ async def fetch_rss_feed(feed: dict) -> dict:
             if title and link:
                 items.append({
                     "title": title, "url": link, "published": published,
+                    "published_ts": parse_news_timestamp(published).isoformat() if parse_news_timestamp(published) else None,
                     "summary": summary, "source": feed["name"],
                     "tags": classify_headline(title + " " + summary),
                 })
@@ -1046,7 +1113,7 @@ def paper_open(symbol,side,entry,atr,market_context=None):
     PAPER["positions"][symbol]=p
     paper_event("opened",f"ورود آزمایشی {side} روی {symbol}",symbol=symbol,entry=entry,stop=stop,target=target)
 
-def market_confirmation_decision(side, orderbook_imbalance, funding_rate=None, long_account=None, oi_change_pct=None, price_change_pct=None):
+def market_confirmation_decision(side, orderbook_imbalance, funding_rate=None, long_account=None, oi_change_pct=None, price_change_pct=None, trade_flow_imbalance=None, news_risk=None):
     """Conservative confirmation gate. Open interest is context only without a time series."""
     if side not in ("LONG", "SHORT") or orderbook_imbalance is None:
         return {"eligible": False, "score": 0, "reason": "ORDERBOOK_UNAVAILABLE"}
@@ -1080,6 +1147,22 @@ def market_confirmation_decision(side, orderbook_imbalance, funding_rate=None, l
                     score += 1
         except (TypeError, ValueError):
             pass
+    trade_flow_signal = "NO_DATA"
+    if trade_flow_imbalance is not None:
+        try:
+            flow = float(trade_flow_imbalance)
+            if math.isfinite(flow):
+                if flow * direction >= 0.15:
+                    score += 1
+                    trade_flow_signal = "CONFIRMS"
+                elif flow * direction <= -0.15:
+                    score -= 1
+                    trade_flow_signal = "OPPOSES"
+                else:
+                    trade_flow_signal = "NEUTRAL"
+        except (TypeError, ValueError):
+            trade_flow_signal = "INVALID"
+    news_blocked = bool((news_risk or {}).get("blocked"))
     oi_signal = "NO_HISTORY"
     if oi_change_pct is not None and price_change_pct is not None:
         try:
@@ -1100,9 +1183,11 @@ def market_confirmation_decision(side, orderbook_imbalance, funding_rate=None, l
                     oi_signal = "NEUTRAL"
         except (TypeError, ValueError):
             oi_signal = "INVALID"
-    return {"eligible": book_confirmed and score >= 1, "score": score,
+    eligible = book_confirmed and score >= 1 and not news_blocked
+    return {"eligible": eligible, "score": score,
             "orderbook_confirmed": book_confirmed, "oi_signal": oi_signal,
-            "reason": "CONFIRMED" if book_confirmed and score >= 1 else "INSUFFICIENT_CONFIRMATION"}
+            "trade_flow_signal": trade_flow_signal, "news_blocked": news_blocked,
+            "reason": "FRESH_HIGH_IMPACT_NEWS" if news_blocked else ("CONFIRMED" if eligible else "INSUFFICIENT_CONFIRMATION")}
 
 
 def update_oi_history(symbol, open_interest, price, now_ms=None):
@@ -1137,11 +1222,12 @@ def update_oi_history(symbol, open_interest, price, now_ms=None):
 
 async def fetch_paper_market_confirmation(symbol):
     """Fetch public Toobit derivatives context; no API key is required."""
-    depth_data, funding_data, oi_data, ratio_data = await asyncio.gather(
+    depth_data, funding_data, oi_data, ratio_data, trades_data = await asyncio.gather(
         optional_toobit_get(f"/quote/v1/depth?symbol={symbol}&limit=20"),
         optional_toobit_get(f"/api/v1/futures/fundingRate?symbol={symbol}"),
         optional_toobit_get(f"/quote/v1/openInterest?symbol={symbol}"),
         optional_toobit_get(f"/quote/v1/globalLongShortAccountRatio?symbol={symbol}&period=15m&limit=2"),
+        optional_toobit_get(f"/quote/v1/trades?symbol={symbol}&limit=60"),
     )
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     imbalance = None
@@ -1181,9 +1267,37 @@ async def fetch_paper_market_confirmation(symbol):
                 long_account = float(latest_ratio["longAccount"]) if latest_ratio.get("longAccount") is not None else None
         except (TypeError, ValueError):
             long_account = None
+    trade_flow_imbalance = None
+    trade_flow_age_ms = None
+    if isinstance(trades_data, list) and trades_data:
+        try:
+            buy_value = sell_value = 0.0
+            valid_trade_times = []
+            for trade in trades_data:
+                if not isinstance(trade, dict):
+                    continue
+                price = float(trade.get("p"))
+                quantity = float(trade.get("q"))
+                stamp = int(trade.get("t") or 0)
+                if price <= 0 or quantity <= 0 or stamp <= 0:
+                    continue
+                valid_trade_times.append(stamp)
+                # Toobit ibm=true means buyer is maker, therefore taker aggressor sold.
+                if trade.get("ibm") is True:
+                    sell_value += price * quantity
+                else:
+                    buy_value += price * quantity
+            total_flow = buy_value + sell_value
+            trade_flow_age_ms = now_ms - max(valid_trade_times) if valid_trade_times else None
+            if total_flow > 0 and trade_flow_age_ms is not None and -5000 <= trade_flow_age_ms <= 120000:
+                trade_flow_imbalance = (buy_value - sell_value) / total_flow
+        except (TypeError, ValueError, OverflowError):
+            trade_flow_imbalance = None
+    news_risk = news_risk_for_symbol(symbol)
     return {
         "orderbook_imbalance": round(imbalance, 5) if imbalance is not None else None,
-        "orderbook_age_ms": depth_age_ms, "funding_rate": funding_rate,
+        "orderbook_age_ms": depth_age_ms, "trade_flow_imbalance": round(trade_flow_imbalance, 5) if trade_flow_imbalance is not None else None,
+        "trade_flow_age_ms": trade_flow_age_ms, "news_risk": news_risk, "funding_rate": funding_rate,
         "funding_period": funding.get("period") if funding else None,
         "open_interest": open_interest, "long_account": long_account,
         "short_account": (1 - long_account) if long_account is not None else None,
@@ -1318,7 +1432,8 @@ async def paper_scan_once():
         gate = market_confirmation_decision(
             side, market_context.get("orderbook_imbalance"),
             market_context.get("funding_rate"), market_context.get("long_account"),
-            oi_trend.get("oi_change_pct"), oi_trend.get("price_change_pct")
+            oi_trend.get("oi_change_pct"), oi_trend.get("price_change_pct"),
+            market_context.get("trade_flow_imbalance"), market_context.get("news_risk")
         )
         market_context["decision"] = gate
         if not gate["eligible"]:

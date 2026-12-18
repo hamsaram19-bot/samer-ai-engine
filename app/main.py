@@ -1007,6 +1007,15 @@ async def intelligence():
     }
 
 
+@app.get("/service-worker.js")
+async def service_worker():
+    return FileResponse(
+        ROOT / "static" / "service-worker.js",
+        media_type="application/javascript",
+        headers={"Service-Worker-Allowed": "/"},
+    )
+
+
 @app.get("/")
 async def dashboard():
     return FileResponse(ROOT / "static" / "index.html")

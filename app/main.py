@@ -269,6 +269,17 @@ async def long_short_ratio(symbol: str, period: str = Query("15m", pattern="^(5m
             "updated_at": datetime.now(timezone.utc).isoformat()}
 
 
+def funding_pnl_pct(side: str, funding_rates: list[float]) -> float:
+    """Approximate funding cash flow as a percent of entry notional."""
+    if side not in ("LONG", "SHORT"):
+        raise ValueError("invalid_side")
+    direction = 1 if side == "LONG" else -1
+    total_rate = sum(float(rate) for rate in funding_rates)
+    if not math.isfinite(total_rate):
+        raise ValueError("invalid_funding_rate")
+    return -direction * total_rate * 100.0
+
+
 def ema(values: list[float], period: int) -> float:
     alpha = 2.0 / (period + 1)
     result = values[0]
@@ -553,6 +564,8 @@ async def backtest(
     interval: str = Query("15m", pattern="^(1m|3m|5m|15m|30m|1h|2h|4h|6h|8h|12h|1d)$"),
     limit: int = Query(500, ge=100, le=20000),
     fee_bps: float = Query(5.0, ge=0, le=50),
+    slippage_bps: float = Query(2.0, ge=0, le=50),
+    include_funding: bool = Query(True),
 ):
     """Educational historical simulation. Uses closed candles only; no live orders."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{3,40}", symbol):
@@ -561,10 +574,30 @@ async def backtest(
     if len(candles) < 80:
         raise HTTPException(status_code=502, detail=f"Not enough closed candles: {len(candles)}")
 
+    funding_events = []
+    funding_status = "disabled" if not include_funding else "unavailable"
+    if include_funding:
+        funding_payload = await optional_toobit_get(
+            f"/api/v1/futures/historyFundingRate?symbol={symbol}&limit=1000"
+        )
+        raw_funding = funding_payload if isinstance(funding_payload, list) else []
+        for row in raw_funding:
+            try:
+                if row.get("symbol") == symbol:
+                    stamp = int(row.get("settleTime"))
+                    rate = float(row.get("settleRate"))
+                    if stamp > 0 and math.isfinite(rate):
+                        funding_events.append({"time": stamp, "rate": rate})
+            except (AttributeError, TypeError, ValueError, OverflowError):
+                continue
+        funding_events.sort(key=lambda x: x["time"])
+        if funding_events:
+            funding_status = "connected"
     closes = [c["close"] for c in candles]
     trades = []
     i = 60
     fee_rate = fee_bps / 10000.0
+    slippage_rate = slippage_bps / 10000.0
     # Require a full forward holding window; never open a trade without enough future candles.
     while i < len(candles) - 21:
         hist = candles[max(0, i - 59):i + 1]
@@ -607,17 +640,31 @@ async def backtest(
             if hit_target:
                 exit_price, exit_index, exit_reason = target, j, "TAKE_PROFIT"
                 break
-        gross = (exit_price - entry) / entry if side == "LONG" else (entry - exit_price) / entry
-        net = gross - (2 * fee_rate)
+        entry_fill = entry * (1 + slippage_rate if side == "LONG" else 1 - slippage_rate)
+        exit_fill = exit_price * (1 - slippage_rate if side == "LONG" else 1 + slippage_rate)
+        direction = 1 if side == "LONG" else -1
+        gross = (exit_fill - entry_fill) / entry_fill * direction
+        fees_pct = fee_rate * (entry_fill + exit_fill) / entry_fill * 100.0
+        applicable_funding = [
+            event["rate"] for event in funding_events
+            if candles[entry_index]["time"] < event["time"] <= candles[exit_index]["time"]
+        ]
+        funding_pct = funding_pnl_pct(side, applicable_funding) if include_funding and funding_events else 0.0
+        net_pct = gross * 100.0 - fees_pct + funding_pct
         trades.append({
             "side": side,
             "entry_time": candles[entry_index]["time"],
             "exit_time": candles[exit_index]["time"],
-            "entry_price": round(entry, 8),
-            "exit_price": round(exit_price, 8),
+            "entry_price": round(entry_fill, 8),
+            "reference_entry_price": round(entry, 8),
+            "exit_price": round(exit_fill, 8),
+            "reference_exit_price": round(exit_price, 8),
             "exit_reason": exit_reason,
+            "funding_events": len(applicable_funding),
+            "funding_pnl_pct": round(funding_pct, 5),
+            "fees_pct": round(fees_pct, 5),
             "gross_return_pct": round(gross * 100, 4),
-            "net_return_pct": round(net * 100, 4),
+            "net_return_pct": round(net_pct, 4),
         })
         i = exit_index + 1
 
@@ -648,10 +695,20 @@ async def backtest(
         "coverage_start_utc": datetime.fromtimestamp(candles[0]["time"] / 1000, tz=timezone.utc).isoformat(),
         "coverage_end_utc": datetime.fromtimestamp(candles[-1]["time"] / 1000, tz=timezone.utc).isoformat(),
         "strategy": "EMA 9/21 trend + RSI 55/45; next-open entry; ATR 1.5R stop; 2R target; max 20 candles",
+        "funding": {
+            "requested": include_funding,
+            "status": funding_status,
+            "events_available": len(funding_events),
+            "coverage_start_ms": funding_events[0]["time"] if funding_events else None,
+            "coverage_end_ms": funding_events[-1]["time"] if funding_events else None,
+            "included_events": sum(t["funding_events"] for t in trades),
+            "method": "settleRate applied to entry notional; positive rate means longs pay and shorts receive",
+        },
         "assumptions": {
             "fee_per_side_bps": fee_bps,
-            "slippage": "not modeled",
-            "funding": "not modeled",
+            "slippage_per_side_bps": slippage_bps,
+            "slippage": "adverse entry and exit fill applied",
+            "funding": "historical settlement events applied where available; coverage may be partial",
             "intrabar_ambiguity": "stop loss assumed first",
             "position_sizing": "equal notional, unleveraged returns",
             "historical_orderbook_and_higher_timeframe_filters": "not included",
@@ -666,10 +723,10 @@ async def backtest(
             "max_drawdown_pct": round(max_drawdown, 3),
         },
         "trades_detail": trades[-100:],
-        "warning": ("Backtest ساده و محدود است؛ کارمزد، لغزش و فاندینگ واقعی کامل مدل نشده‌اند. نتیجه تضمین‌کننده عملکرد آینده نیست و هیچ سفارش واقعی ثبت نمی‌کند."
+        "warning": ("بک‌تست محدود است: لغزش نامطلوب و کارمزد اعمال شده و Funding تاریخی فقط برای بازه‌هایی که داده تسویه موجود است لحاظ شده؛ پوشش Funding را بررسی کنید. دفتر سفارش تاریخی، نقدشوندگی و اثر بازار کامل مدل نشده‌اند. نتیجه تضمین‌کننده آینده نیست و سفارش واقعی ثبت نمی‌شود."
                     if len(candles) >= limit else
-                    f"فقط {len(candles)} کندل از {limit} کندل درخواستی از منبع عمومی دریافت شد؛ درصد پوشش داده در data_completeness_pct آمده است. " 
-                    "کارمزد، لغزش و فاندینگ واقعی کامل مدل نشده‌اند و هیچ سفارش واقعی ثبت نمی‌شود."),
+                    f"فقط {len(candles)} کندل از {limit} کندل درخواست‌شده دریافت شد. " 
+                    "لغزش و کارمزد اعمال شده‌اند؛ پوشش Funding ممکن است ناقص باشد و هیچ سفارش واقعی ثبت نمی‌شود."),
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
 

@@ -889,11 +889,11 @@ async def dashboard():
 
 
 # Automated paper engine. State is restored from the free GitHub snapshot on startup; no live order API is called.
-PAPER={"enabled":True,"initial_balance":10000.0,"balance":10000.0,"equity":10000.0,"positions":{},"trades":[],"events":[],"day":datetime.now(timezone.utc).date().isoformat(),"day_start":10000.0,"locked":False,"last_scan":None,"last_error":None,"scanned":0}
+PAPER={"enabled":True,"initial_balance":10000.0,"balance":10000.0,"equity":10000.0,"positions":{},"trades":[],"events":[],"day":datetime.now(timezone.utc).date().isoformat(),"day_start":10000.0,"locked":False,"last_scan":None,"last_error":None,"scanned":0,"scan_errors":[],"scan_quality":"unknown"}
 PAPER_TASK=None
 PAPER_STATE_PATH=os.getenv("SAMER_STATE_PATH","").strip()
 PAPER_SNAPSHOT_URL="https://raw.githubusercontent.com/hamsaram19-bot/samer-ai-engine/paper-state/runtime/paper_state.json"
-PAPER_STATE_KEYS=("enabled","initial_balance","balance","equity","positions","trades","events","day","day_start","locked","last_scan","last_error","scanned")
+PAPER_STATE_KEYS=("enabled","initial_balance","balance","equity","positions","trades","events","day","day_start","locked","last_scan","last_error","scanned","scan_errors","scan_quality")
 
 def paper_state_payload():
     return {k:PAPER[k] for k in PAPER_STATE_KEYS}
@@ -927,6 +927,10 @@ def validate_paper_snapshot(saved):
         raise ValueError("snapshot_invalid_collections")
     if not isinstance(saved["day"], str):
         raise ValueError("snapshot_invalid_day")
+    if "scan_errors" in saved and not isinstance(saved["scan_errors"], list):
+        raise ValueError("snapshot_invalid_scan_errors")
+    if "scan_quality" in saved and saved["scan_quality"] not in ("unknown", "ok", "degraded"):
+        raise ValueError("snapshot_invalid_scan_quality")
     return {key: saved[key] for key in PAPER_STATE_KEYS if key in saved}
 
 
@@ -964,6 +968,14 @@ PAPER_RISK_PCT=0.5
 PAPER_DAILY_LOSS_PCT=2.0
 PAPER_MAX_LEVERAGE=3.0
 PAPER_SCAN_LIMIT=8
+PAPER_SLIPPAGE_BPS=2.0
+
+def paper_execution_price(reference_price, side, is_entry):
+    # Conservative adverse fill assumption for both long and short positions.
+    adverse = PAPER_SLIPPAGE_BPS / 10000.0
+    if (side == "LONG" and is_entry) or (side == "SHORT" and not is_entry):
+        return reference_price * (1 + adverse)
+    return reference_price * (1 - adverse)
 
 def paper_event(kind,message,**details):
     PAPER["events"].insert(0,{"time":datetime.now(timezone.utc).isoformat(),"kind":kind,"message":message,**details})
@@ -981,17 +993,19 @@ def paper_close(symbol,price,reason):
     p=PAPER["positions"].pop(symbol,None)
     if not p:return
     direction=1 if p["side"]=="LONG" else -1
-    gross=(price-p["entry_price"])*p["quantity"]*direction
-    fee=abs(price*p["quantity"])*p["fee_bps"]/10000
+    fill_price=paper_execution_price(price,p["side"],False)
+    gross=(fill_price-p["entry_price"])*p["quantity"]*direction
+    fee=abs(fill_price*p["quantity"])*p["fee_bps"]/10000
     net=gross-fee
     PAPER["balance"]=round(PAPER["balance"]+net,8)
-    trade={**p,"exit_price":round(price,10),"exit_time":datetime.now(timezone.utc).isoformat(),"exit_reason":reason,"gross_pnl":round(gross,6),"exit_fee":round(fee,6),"fees":round(float(p.get("entry_fee",0))+fee,6),"net_pnl":round(gross-float(p.get("entry_fee",0))-fee,6)}
+    trade={**p,"exit_price":round(fill_price,10),"reference_exit_price":round(price,10),"slippage_bps":PAPER_SLIPPAGE_BPS,"exit_time":datetime.now(timezone.utc).isoformat(),"exit_reason":reason,"gross_pnl":round(gross,6),"exit_fee":round(fee,6),"fees":round(float(p.get("entry_fee",0))+fee,6),"net_pnl":round(gross-float(p.get("entry_fee",0))-fee,6)}
     PAPER["trades"].insert(0,trade); PAPER["trades"]=PAPER["trades"][:500]
     paper_event("closed",f"{symbol} {p['side']} بسته شد: {reason}",symbol=symbol,net_pnl=round(net,4))
     paper_equity()
 
 def paper_open(symbol,side,entry,atr):
     if symbol in PAPER["positions"] or PAPER["locked"] or not PAPER["enabled"] or entry<=0 or atr<=0:return
+    entry=paper_execution_price(entry,side,True)
     distance=max(atr*1.5,entry*.001)
     risk_cash=PAPER["equity"]*PAPER_RISK_PCT/100
     used_notional=sum(float(p.get("notional",0)) for p in PAPER["positions"].values())
@@ -1002,7 +1016,7 @@ def paper_open(symbol,side,entry,atr):
     target=entry+2*distance if side=="LONG" else entry-2*distance
     entry_fee=qty*entry*0.0005
     PAPER["balance"]=round(PAPER["balance"]-entry_fee,8)
-    p={"symbol":symbol,"side":side,"entry_price":round(entry,10),"quantity":round(qty,10),"notional":round(qty*entry,4),"risk_amount":round(qty*distance,4),"stop_loss":round(stop,10),"take_profit":round(target,10),"opened_at":datetime.now(timezone.utc).isoformat(),"unrealized_pnl":0.0,"fee_bps":5.0,"entry_fee":round(entry_fee,6),"leverage_cap":PAPER_MAX_LEVERAGE}
+    p={"symbol":symbol,"side":side,"entry_price":round(entry,10),"reference_entry_price":round(entry/(1+(PAPER_SLIPPAGE_BPS/10000 if side=="LONG" else -PAPER_SLIPPAGE_BPS/10000)),10),"quantity":round(qty,10),"notional":round(qty*entry,4),"risk_amount":round(qty*distance,4),"stop_loss":round(stop,10),"take_profit":round(target,10),"opened_at":datetime.now(timezone.utc).isoformat(),"unrealized_pnl":0.0,"fee_bps":5.0,"entry_fee":round(entry_fee,6),"slippage_bps":PAPER_SLIPPAGE_BPS,"leverage_cap":PAPER_MAX_LEVERAGE}
     PAPER["positions"][symbol]=p
     paper_event("opened",f"ورود آزمایشی {side} روی {symbol}",symbol=symbol,entry=entry,stop=stop,target=target)
 
@@ -1029,6 +1043,8 @@ async def paper_scan_once():
         except (TypeError, ValueError):
             pass
     ranked = sorted(ranked_by_symbol.values(), reverse=True)
+    if not ranked:
+        raise RuntimeError("NO_VALID_TICKERS")
     prices = {symbol: price for _, symbol, price in ranked}
     closed_this_scan = set()
     # Close any legacy duplicate alias position once at the canonical market
@@ -1057,8 +1073,29 @@ async def paper_scan_once():
     free_candidates=[x for x in ranked if x[1] not in PAPER["positions"] and x[1] not in closed_this_scan]
     candidates=active_candidates+free_candidates[:PAPER_SCAN_LIMIT]
     results=await asyncio.gather(*(fetch_closed_candles(s,"15m",limit=80) for _,s,_ in candidates),return_exceptions=True)
+    scan_errors=[]
+    successful_symbols=0
+    now_ms=int(datetime.now(timezone.utc).timestamp()*1000)
     for (_,symbol,price),candles in zip(candidates,results):
-        if isinstance(candles,Exception) or len(candles)<60:continue
+        if isinstance(candles,Exception):
+            scan_errors.append({"symbol":symbol,"error":type(candles).__name__})
+            continue
+        if len(candles)<60:
+            scan_errors.append({"symbol":symbol,"error":"INSUFFICIENT_CLOSED_CANDLES","received":len(candles)})
+            continue
+        last=candles[-1]
+        values=[last.get(k) for k in ("open","high","low","close","volume")]
+        if any(not isinstance(v,(int,float)) or not math.isfinite(v) for v in values):
+            scan_errors.append({"symbol":symbol,"error":"INVALID_CANDLE_VALUES"})
+            continue
+        if last["close"]<=0 or last["low"]<=0 or last["volume"]<0 or last["high"]<max(last["open"],last["close"],last["low"]) or last["low"]>min(last["open"],last["close"],last["high"]):
+            scan_errors.append({"symbol":symbol,"error":"INVALID_OHLC"})
+            continue
+        candle_age_ms=now_ms-(int(last["time"])+900_000)
+        if candle_age_ms < -60_000 or candle_age_ms > 20*60_000:
+            scan_errors.append({"symbol":symbol,"error":"STALE_CLOSED_CANDLE","age_ms":candle_age_ms})
+            continue
+        successful_symbols+=1
         closes=[c["close"] for c in candles]; fast=ema(closes[-60:],9); slow=ema(closes[-60:],21); momentum=rsi(closes,14)
         side="LONG" if fast>slow and closes[-1]>fast and momentum>=55 else ("SHORT" if fast<slow and closes[-1]<fast and momentum<=45 else None)
         current=PAPER["positions"].get(symbol)
@@ -1070,7 +1107,11 @@ async def paper_scan_once():
             prev=candles[j-1]["close"]; c=candles[j]
             ranges.append(max(c["high"]-c["low"],abs(c["high"]-prev),abs(c["low"]-prev)))
         paper_open(symbol,side,price,sum(ranges)/len(ranges) if ranges else 0)
-    PAPER["scanned"]=len(candidates); PAPER["last_scan"]=datetime.now(timezone.utc).isoformat(); PAPER["last_error"]=None
+    PAPER["scanned"]=successful_symbols
+    PAPER["scan_errors"]=scan_errors[:30]
+    PAPER["scan_quality"]="degraded" if scan_errors else "ok"
+    PAPER["last_scan"]=datetime.now(timezone.utc).isoformat()
+    PAPER["last_error"]=f"MARKET_DATA_DEGRADED:{len(scan_errors)}" if scan_errors else None
     paper_equity()
     paper_persist()
 
@@ -1112,13 +1153,14 @@ async def paper_status():
             "open_positions":len(PAPER["positions"]),"closed_trades":len(PAPER["trades"]),
             "scanned_last_cycle":PAPER["scanned"],"last_scan":last_scan,"last_scan_age_seconds":scan_age,
             "worker_running":worker_running,"worker_stale":scan_age is None or scan_age > 180,
-            "last_error":PAPER["last_error"],"risk_per_trade_pct":PAPER_RISK_PCT,
+            "scan_quality":PAPER.get("scan_quality","unknown"),"scan_errors":PAPER.get("scan_errors",[]),
+            "simulated_slippage_bps":PAPER_SLIPPAGE_BPS,"last_error":PAPER["last_error"],"risk_per_trade_pct":PAPER_RISK_PCT,
             "daily_loss_limit_pct":PAPER_DAILY_LOSS_PCT,"daily_locked":PAPER["locked"],
             "max_leverage":PAPER_MAX_LEVERAGE,
             "state_storage":"GITHUB_ACTIONS_FREE_SNAPSHOT" if PAPER.get("state_restored") else ("LOCAL_VOLUME_FILE" if PAPER_STATE_PATH else "GITHUB_ACTIONS_FREE_SNAPSHOT_PENDING"),
             "snapshot_restored":PAPER.get("state_restored",False),
             "state_restore_required":not PAPER.get("state_restored",False),
-            "warning":"Paper only; free GitHub Actions snapshots run on a 5-minute schedule. Latest snapshot may lag; no live orders."}
+            "warning":"Paper only; estimated 2 bps adverse slippage and 5 bps fees per side are modeled; funding and order-book impact are not modeled. GitHub Actions snapshots run on a 5-minute schedule; no live orders."}
 
 @app.get("/api/paper/state")
 async def paper_state_export():

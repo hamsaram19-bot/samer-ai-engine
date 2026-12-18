@@ -426,6 +426,122 @@ async def analysis_signal(
         "warning": "سیگنال آزمایشی چندعاملی است؛ پیش‌بینی قطعی نیست و سفارش واقعی ثبت نمی‌کند."
     }
 
+
+
+@app.get("/api/backtest/{symbol}")
+async def backtest(
+    symbol: str,
+    interval: str = Query("15m", pattern="^(1m|3m|5m|15m|30m|1h|2h|4h|6h|8h|12h|1d)$"),
+    limit: int = Query(500, ge=100, le=1000),
+    fee_bps: float = Query(5.0, ge=0, le=50),
+):
+    """Educational historical simulation. Uses closed candles only; no live orders."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{3,40}", symbol):
+        raise HTTPException(status_code=400, detail="Invalid futures symbol")
+    candles = await fetch_closed_candles(symbol, interval, limit=limit)
+    if len(candles) < 80:
+        raise HTTPException(status_code=502, detail=f"Not enough closed candles: {len(candles)}")
+
+    closes = [c["close"] for c in candles]
+    trades = []
+    i = 60
+    fee_rate = fee_bps / 10000.0
+    while i < len(candles) - 1:
+        hist = candles[max(0, i - 59):i + 1]
+        hist_closes = [c["close"] for c in hist]
+        fast = ema(hist_closes, 9)
+        slow = ema(hist_closes, 21)
+        momentum = rsi(closes[:i + 1], 14)
+        side = "LONG" if fast > slow and momentum >= 55 else (
+            "SHORT" if fast < slow and momentum <= 45 else None
+        )
+        if side is None:
+            i += 1
+            continue
+
+        # ATR-based initial risk; entry is the next candle open to avoid look-ahead.
+        true_ranges = []
+        for j in range(max(1, i - 13), i + 1):
+            prev_close = candles[j - 1]["close"]
+            c = candles[j]
+            true_ranges.append(max(c["high"] - c["low"], abs(c["high"] - prev_close), abs(c["low"] - prev_close)))
+        atr = sum(true_ranges) / max(1, len(true_ranges))
+        entry_index = i + 1
+        entry = candles[entry_index]["open"]
+        risk = max(atr * 1.5, entry * 0.001)
+        stop = entry - risk if side == "LONG" else entry + risk
+        target = entry + risk * 2 if side == "LONG" else entry - risk * 2
+        exit_price = candles[min(entry_index + 20, len(candles) - 1)]["close"]
+        exit_index = min(entry_index + 20, len(candles) - 1)
+        exit_reason = "MAX_HOLD"
+        for j in range(entry_index, min(entry_index + 20, len(candles) - 1) + 1):
+            c = candles[j]
+            if side == "LONG":
+                hit_stop, hit_target = c["low"] <= stop, c["high"] >= target
+            else:
+                hit_stop, hit_target = c["high"] >= stop, c["low"] <= target
+            # Conservative handling when both levels fall inside one candle.
+            if hit_stop:
+                exit_price, exit_index, exit_reason = stop, j, "STOP_LOSS"
+                break
+            if hit_target:
+                exit_price, exit_index, exit_reason = target, j, "TAKE_PROFIT"
+                break
+        gross = (exit_price - entry) / entry if side == "LONG" else (entry - exit_price) / entry
+        net = gross - (2 * fee_rate)
+        trades.append({
+            "side": side,
+            "entry_time": candles[entry_index]["time"],
+            "exit_time": candles[exit_index]["time"],
+            "entry_price": round(entry, 8),
+            "exit_price": round(exit_price, 8),
+            "exit_reason": exit_reason,
+            "gross_return_pct": round(gross * 100, 4),
+            "net_return_pct": round(net * 100, 4),
+        })
+        i = exit_index + 1
+
+    wins = [t for t in trades if t["net_return_pct"] > 0]
+    losses = [t for t in trades if t["net_return_pct"] <= 0]
+    gross_profit = sum(t["net_return_pct"] for t in wins)
+    gross_loss = abs(sum(t["net_return_pct"] for t in losses))
+    equity = peak = 100.0
+    max_drawdown = 0.0
+    for trade in trades:
+        equity *= (1 + trade["net_return_pct"] / 100)
+        peak = max(peak, equity)
+        if peak:
+            max_drawdown = max(max_drawdown, (peak - equity) / peak * 100)
+
+    return {
+        "status": "ok",
+        "mode": "HISTORICAL_BACKTEST_ONLY",
+        "symbol": symbol,
+        "interval": interval,
+        "candles_used": len(candles),
+        "strategy": "EMA 9/21 trend + RSI 55/45; next-open entry; ATR 1.5R stop; 2R target; max 20 candles",
+        "assumptions": {
+            "fee_per_side_bps": fee_bps,
+            "slippage": "not modeled",
+            "funding": "not modeled",
+            "intrabar_ambiguity": "stop loss assumed first",
+            "position_sizing": "equal notional, unleveraged returns",
+            "historical_orderbook_and_higher_timeframe_filters": "not included",
+        },
+        "metrics": {
+            "trades": len(trades),
+            "wins": len(wins),
+            "losses": len(losses),
+            "win_rate_pct": round(len(wins) / len(trades) * 100, 2) if trades else 0,
+            "net_total_return_pct": round((equity / 100 - 1) * 100, 3),
+            "profit_factor": round(gross_profit / gross_loss, 3) if gross_loss else None,
+            "max_drawdown_pct": round(max_drawdown, 3),
+        },
+        "trades_detail": trades[-100:],
+        "warning": "Backtest ساده و محدود است؛ کارمزد، لغزش و فاندینگ واقعی کامل مدل نشده‌اند. نتیجه تضمین‌کننده عملکرد آینده نیست و هیچ سفارش واقعی ثبت نمی‌کند.",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
 @app.get("/api/intelligence/overview")
 async def intelligence():
     return {

@@ -231,7 +231,7 @@ class MarketConfirmationTests(unittest.TestCase):
             main.PAPER["equity"] = 10000.0
             main.PAPER["balance"] = 10000.0
             main.PAPER["day_start"] = 10000.0
-            status = main.paper_status()
+            status = main.asyncio.run(main.paper_status())
             self.assertTrue(status["portfolio_risk_over_cap"])
             self.assertTrue(status["new_entries_blocked_by_portfolio_risk"])
             self.assertEqual(status["portfolio_open_risk_cap_amount"], 150.0)

@@ -5,6 +5,8 @@ from pathlib import Path
 from typing import Any
 import re
 import html
+import json
+import os
 import xml.etree.ElementTree as ET
 
 import httpx
@@ -887,6 +889,33 @@ async def dashboard():
 # Automated paper engine. Volatile state is reset on process restart; no live order API is called.
 PAPER={"enabled":True,"initial_balance":10000.0,"balance":10000.0,"equity":10000.0,"positions":{},"trades":[],"events":[],"day":datetime.now(timezone.utc).date().isoformat(),"day_start":10000.0,"locked":False,"last_scan":None,"last_error":None,"scanned":0}
 PAPER_TASK=None
+PAPER_STATE_PATH=os.getenv("SAMER_STATE_PATH","").strip()
+def paper_persist():
+    if not PAPER_STATE_PATH:return
+    try:
+        path=Path(PAPER_STATE_PATH)
+        path.parent.mkdir(parents=True,exist_ok=True)
+        payload={k:PAPER[k] for k in ("enabled","initial_balance","balance","equity","positions","trades","events","day","day_start","locked","last_scan","last_error","scanned")}
+        temp=path.with_suffix(path.suffix+".tmp")
+        temp.write_text(json.dumps(payload,ensure_ascii=False),encoding="utf-8")
+        os.replace(temp,path)
+    except Exception as exc:
+        PAPER["last_error"]="PERSISTENCE_"+type(exc).__name__
+        logger.error("Paper state persistence failed: %s",type(exc).__name__)
+
+def paper_restore():
+    if not PAPER_STATE_PATH:return
+    try:
+        path=Path(PAPER_STATE_PATH)
+        if path.exists():
+            saved=json.loads(path.read_text(encoding="utf-8"))
+            for key in ("enabled","initial_balance","balance","equity","positions","trades","events","day","day_start","locked","last_scan","last_error","scanned"):
+                if key in saved:PAPER[key]=saved[key]
+            paper_event("restored","وضعیت معاملات آزمایشی از ذخیره دائمی بازیابی شد")
+    except Exception as exc:
+        PAPER["last_error"]="RESTORE_"+type(exc).__name__
+        logger.error("Paper state restore failed: %s",type(exc).__name__)
+
 PAPER_RISK_PCT=0.5
 PAPER_DAILY_LOSS_PCT=2.0
 PAPER_MAX_LEVERAGE=3.0
@@ -895,6 +924,7 @@ PAPER_SCAN_LIMIT=8
 def paper_event(kind,message,**details):
     PAPER["events"].insert(0,{"time":datetime.now(timezone.utc).isoformat(),"kind":kind,"message":message,**details})
     PAPER["events"]=PAPER["events"][:200]
+    paper_persist()
 
 def paper_equity():
     PAPER["equity"]=round(PAPER["balance"]+sum(p.get("unrealized_pnl",0) for p in PAPER["positions"].values()),8)
@@ -995,6 +1025,7 @@ async def paper_worker():
 @app.on_event("startup")
 async def start_paper_worker():
     global PAPER_TASK
+    paper_restore()
     if PAPER_TASK is None or PAPER_TASK.done():PAPER_TASK=asyncio.create_task(paper_worker())
 
 @app.on_event("shutdown")
@@ -1005,11 +1036,12 @@ async def stop_paper_worker():
         try:await PAPER_TASK
         except asyncio.CancelledError:pass
         PAPER_TASK=None
+    paper_persist()
 
 @app.get("/api/paper/status")
 async def paper_status():
     paper_equity()
-    return {"mode":"AUTOMATED_PAPER_ONLY","enabled":PAPER["enabled"],"live_trading_enabled":False,"balance":PAPER["balance"],"equity":PAPER["equity"],"initial_balance":PAPER["initial_balance"],"open_positions":len(PAPER["positions"]),"closed_trades":len(PAPER["trades"]),"scanned_last_cycle":PAPER["scanned"],"last_scan":PAPER["last_scan"],"last_error":PAPER["last_error"],"risk_per_trade_pct":PAPER_RISK_PCT,"daily_loss_limit_pct":PAPER_DAILY_LOSS_PCT,"daily_locked":PAPER["locked"],"max_leverage":PAPER_MAX_LEVERAGE,"state_storage":"IN_MEMORY_RESETS_ON_RESTART","warning":"Paper only; state resets on restart; no live orders."}
+    return {"mode":"AUTOMATED_PAPER_ONLY","enabled":PAPER["enabled"],"live_trading_enabled":False,"balance":PAPER["balance"],"equity":PAPER["equity"],"initial_balance":PAPER["initial_balance"],"open_positions":len(PAPER["positions"]),"closed_trades":len(PAPER["trades"]),"scanned_last_cycle":PAPER["scanned"],"last_scan":PAPER["last_scan"],"last_error":PAPER["last_error"],"risk_per_trade_pct":PAPER_RISK_PCT,"daily_loss_limit_pct":PAPER_DAILY_LOSS_PCT,"daily_locked":PAPER["locked"],"max_leverage":PAPER_MAX_LEVERAGE,"state_storage":"VOLUME_FILE" if PAPER_STATE_PATH else "IN_MEMORY_RESETS_ON_RESTART","warning":"Paper only; persistent state requires SAMER_STATE_PATH on a mounted persistent volume; no live orders."}
 
 @app.get("/api/paper/positions")
 async def paper_positions():

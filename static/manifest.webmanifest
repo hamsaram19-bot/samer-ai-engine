@@ -1,0 +1,21 @@
+{
+  "name": "SAMER OODA PRO",
+  "short_name": "SAMER AI",
+  "description": "داشبورد هوشمندی بازار و معاملات آزمایشی",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#090e1b",
+  "theme_color": "#0b1020",
+  "lang": "fa",
+  "dir": "rtl",
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -290,25 +290,31 @@ async def fetch_closed_candles(symbol: str, interval: str, limit: int = 100):
     if interval not in interval_ms:
         raise HTTPException(status_code=400, detail="Unsupported interval for historical pagination")
 
-    # Fetch one extra row because the newest candle may still be forming and is
-    # excluded below. Toobit caps each kline response at 1000 rows.
-    target_rows = limit + 1
-    if limit < 999:
-        raw = await toobit_get(f"/quote/v1/klines?symbol={symbol}&interval={interval}&limit={target_rows}")
+    interval_length = interval_ms[interval]
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    # Fetch a small safety margin so alignment to candle boundaries and the
+    # currently-forming candle cannot leave the requested closed sample short.
+    target_rows = limit + 2
+    pages = []
+    received_rows = 0
+
+    if target_rows <= 1000:
+        raw = await toobit_get(
+            f"/quote/v1/klines?symbol={symbol}&interval={interval}&limit={target_rows}"
+        )
+        if not isinstance(raw, list):
+            raise HTTPException(status_code=502, detail=f"Unexpected Toobit kline response for {interval}")
         pages = [raw]
-        received_rows = len(raw) if isinstance(raw, list) else 0
+        received_rows = len(raw)
     else:
-        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-        start_ms = now_ms - (target_rows * interval_ms[interval])
-        pages = []
+        # Align the beginning to an interval boundary and look back extra candles.
+        # This avoids ending the pagination window before enough closed bars exist.
+        start_ms = ((now_ms // interval_length) - target_rows - 20) * interval_length
         cursor = start_ms
-        received_rows = 0
-        # Some exchange windows return partial pages (e.g. 500 rows).
-        # Continue until we have one extra row for the forming-candle exclusion.
-        max_pages = min(100, max(20, (target_rows + 499) // 500 + 10))
         page_number = 0
+        max_pages = min(100, max(20, (target_rows + 499) // 500 + 12))
         while cursor < now_ms and received_rows < target_rows and page_number < max_pages:
-            end_ms = min(now_ms, cursor + (1000 * interval_ms[interval]))
+            end_ms = min(now_ms, cursor + (1000 * interval_length))
             raw = await toobit_get(
                 f"/quote/v1/klines?symbol={symbol}&interval={interval}"
                 f"&startTime={cursor}&endTime={end_ms}&limit=1000"
@@ -317,9 +323,6 @@ async def fetch_closed_candles(symbol: str, interval: str, limit: int = 100):
             if not isinstance(raw, list):
                 raise HTTPException(status_code=502, detail=f"Unexpected Toobit kline response for {interval}")
             if not raw:
-                # The exchange may have no retained candles for an older time window.
-                # Skip that window and continue toward the present instead of aborting
-                # the entire backtest; the final response reports the actual candle count.
                 logger.warning(
                     "Toobit returned an empty historical window symbol=%s interval=%s page=%s start_ms=%s end_ms=%s",
                     symbol, interval, page_number, cursor, end_ms
@@ -331,38 +334,44 @@ async def fetch_closed_candles(symbol: str, interval: str, limit: int = 100):
             if not valid_times:
                 raise HTTPException(status_code=502, detail="Toobit returned a page without candle timestamps")
             received_rows += len(raw)
-            last_time = max(valid_times)
-            next_cursor = last_time + interval_ms[interval]
+            next_cursor = max(valid_times) + interval_length
             if next_cursor <= cursor:
                 raise HTTPException(status_code=502, detail="Toobit historical kline pagination did not advance")
             cursor = next_cursor
-            # A short page is not necessarily the end of history; continue
-            # from the last returned candle until limit is reached or time is exhausted.
+
         if received_rows < target_rows:
             logger.warning(
                 "Toobit pagination returned fewer rows than requested symbol=%s interval=%s requested=%s received=%s pages=%s",
                 symbol, interval, target_rows, received_rows, page_number
             )
 
-    if not pages or any(not isinstance(page, list) for page in pages):
-        raise HTTPException(status_code=502, detail=f"Unexpected Toobit kline response for {interval}")
+    if not pages:
+        raise HTTPException(status_code=502, detail=f"No Toobit candles returned for {interval}")
+
     candles = []
     for page in pages:
         for row in page:
             if isinstance(row, list) and len(row) >= 6:
                 try:
+                    candle_time = int(row[0])
+                    # Keep only fully closed candles; do not blindly discard the
+                    # newest row because it may already be a completed interval.
+                    if candle_time + interval_length > now_ms:
+                        continue
                     candles.append({
-                        "time": int(row[0]), "open": float(row[1]), "high": float(row[2]),
+                        "time": candle_time, "open": float(row[1]), "high": float(row[2]),
                         "low": float(row[3]), "close": float(row[4]), "volume": float(row[5])
                     })
                 except (TypeError, ValueError):
                     continue
+
     unique = {item["time"]: item for item in candles}
     candles = sorted(unique.values(), key=lambda x: x["time"])
-    # The newest candle may still be forming; remove it before taking the
-    # requested number of closed candles, otherwise every sample is one short.
-    if len(candles) >= 2:
-        candles = candles[:-1]
+    if len(candles) < limit:
+        logger.warning(
+            "Toobit closed-candle coverage below request symbol=%s interval=%s requested=%s closed_received=%s raw_received=%s",
+            symbol, interval, limit, len(candles), received_rows
+        )
     return candles[-limit:]
 
 

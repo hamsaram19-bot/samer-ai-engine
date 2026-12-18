@@ -737,6 +737,8 @@ INTELLIGENCE_TASK = None
 NEWS_FEEDS = [
     {"name": "Federal Reserve", "url": "https://www.federalreserve.gov/feeds/press_all.xml", "category": "central_bank"},
     {"name": "European Central Bank", "url": "https://www.ecb.europa.eu/rss/press.html", "category": "central_bank"},
+    {"name": "Bank of England", "url": "https://www.bankofengland.co.uk/rss/news", "category": "central_bank"},
+    {"name": "Bank of Japan", "url": "https://www.boj.or.jp/en/rss/whatsnew.xml", "category": "central_bank"},
     {"name": "Bureau of Labor Statistics", "url": "https://www.bls.gov/feed/bls_latest.rss", "category": "economic_data"},
 ]
 
@@ -767,6 +769,7 @@ def classify_headline(text: str) -> list[str]:
     groups = {
         "crypto": ("bitcoin", "ethereum", "crypto", "digital asset", "blockchain"),
         "rates": ("interest rate", "federal funds", "monetary policy", "rate decision", "inflation", "cpi"),
+        "central_banks": ("central bank", "bank of england", "bank of japan", "bank of canada", "monetary policy committee", "fomc", "boj", "boe"),
         "oil_energy": ("oil", "crude", "petroleum", "natural gas", "energy"),
         "gold_metals": ("gold", "silver", "precious metal"),
         "jobs_economy": ("employment", "unemployment", "payroll", "jobs", "gdp", "economic growth"),
@@ -786,7 +789,10 @@ def news_risk_for_symbol(symbol: str, now=None):
     relevant = []
     high_impact_terms = (
         "inflation", "consumer price", "cpi", "rate decision", "interest rate",
-        "federal funds", "monetary policy", "payroll", "unemployment",
+        "federal funds", "monetary policy decision", "monetary policy statement",
+        "bank rate", "policy rate", "rate hike", "rate cut", "rate increased",
+        "rate reduced", "rate maintained", "rate unchanged", "money market operations",
+        "complementary deposit facility", "policy board", "payroll", "unemployment",
         "employment report", "nonfarm", "gdp", "sanction", "tariff",
         "emergency", "default", "bank failure", "financial stability",
         "war", "military", "crisis", "market halt"
@@ -803,7 +809,7 @@ def news_risk_for_symbol(symbol: str, now=None):
             ("crypto" in tags and symbol_class == "رمزارز") or
             ("gold_metals" in tags and symbol_class == "فلزات") or
             ("oil_energy" in tags and symbol_class == "انرژی") or
-            ("rates" in tags) or ("jobs_economy" in tags)
+            ("rates" in tags) or ("jobs_economy" in tags) or ("central_banks" in tags)
         )
         text_value = (item.get("title", "") + " " + item.get("summary", "")).lower()
         high_impact = any(term in text_value for term in high_impact_terms)
@@ -858,7 +864,7 @@ async def fetch_rss_feed(feed: dict) -> dict:
                     "title": title, "url": link, "published": published,
                     "published_ts": parse_news_timestamp(published).isoformat() if parse_news_timestamp(published) else None,
                     "summary": summary, "source": feed["name"],
-                    "tags": classify_headline(title + " " + summary),
+                    "tags": list(set(classify_headline(title + " " + summary) + (["central_banks"] if feed.get("category") == "central_bank" else []))),
                 })
         return {"source": feed["name"], "status": "connected", "count": len(items), "items": items}
     except Exception as exc:
@@ -870,7 +876,7 @@ async def fetch_rss_feed(feed: dict) -> dict:
 async def collect_intelligence_news():
     results = await asyncio.gather(*(fetch_rss_feed(feed) for feed in NEWS_FEEDS))
     items = [item for result in results for item in result["items"]]
-    items.sort(key=lambda x: x["published"], reverse=True)
+    items.sort(key=lambda x: parse_news_timestamp(x.get("published_ts") or x.get("published")) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
     connected = sum(1 for result in results if result["status"] == "connected")
     return {
         "status": "connected" if connected else "unavailable",
@@ -1022,11 +1028,11 @@ async def dashboard():
 
 
 # Automated paper engine. State is restored from the free GitHub snapshot on startup; no live order API is called.
-PAPER={"enabled":True,"initial_balance":10000.0,"balance":10000.0,"equity":10000.0,"positions":{},"trades":[],"events":[],"day":datetime.now(timezone.utc).date().isoformat(),"day_start":10000.0,"locked":False,"last_scan":None,"last_error":None,"scanned":0,"scan_errors":[],"scan_quality":"unknown","scan_cursor":0,"universe_count":0,"signals_considered":0,"signals_rejected":0,"confirmation_errors":0,"news_blocked":0,"flow_confirmed":0,"funding_settlements":0,"funding_pnl":0.0,"oi_history":{}}
+PAPER={"enabled":True,"initial_balance":10000.0,"balance":10000.0,"equity":10000.0,"positions":{},"trades":[],"events":[],"day":datetime.now(timezone.utc).date().isoformat(),"day_start":10000.0,"locked":False,"last_scan":None,"last_error":None,"scanned":0,"scan_skipped":0,"scan_errors":[],"scan_quality":"unknown","scan_cursor":0,"universe_count":0,"signals_considered":0,"signals_rejected":0,"confirmation_errors":0,"news_blocked":0,"flow_confirmed":0,"funding_settlements":0,"funding_pnl":0.0,"oi_history":{}}
 PAPER_TASK=None
 PAPER_STATE_PATH=os.getenv("SAMER_STATE_PATH","").strip()
 PAPER_SNAPSHOT_URL="https://raw.githubusercontent.com/hamsaram19-bot/samer-ai-engine/paper-state/runtime/paper_state.json"
-PAPER_STATE_KEYS=("enabled","initial_balance","balance","equity","positions","trades","events","day","day_start","locked","last_scan","last_error","scanned","scan_errors","scan_quality","scan_cursor","universe_count","signals_considered","signals_rejected","confirmation_errors","news_blocked","flow_confirmed","funding_settlements","funding_pnl","oi_history")
+PAPER_STATE_KEYS=("enabled","initial_balance","balance","equity","positions","trades","events","day","day_start","locked","last_scan","last_error","scanned","scan_skipped","scan_errors","scan_quality","scan_cursor","universe_count","signals_considered","signals_rejected","confirmation_errors","news_blocked","flow_confirmed","funding_settlements","funding_pnl","oi_history")
 
 def paper_state_payload():
     return {k:PAPER[k] for k in PAPER_STATE_KEYS}
@@ -1064,7 +1070,7 @@ def validate_paper_snapshot(saved):
         raise ValueError("snapshot_invalid_scan_errors")
     if "scan_quality" in saved and saved["scan_quality"] not in ("unknown", "ok", "degraded"):
         raise ValueError("snapshot_invalid_scan_quality")
-    for key in ("scan_cursor", "universe_count", "signals_considered", "signals_rejected", "confirmation_errors", "news_blocked", "flow_confirmed", "funding_settlements"):
+    for key in ("scan_cursor", "universe_count", "signals_considered", "signals_rejected", "confirmation_errors", "news_blocked", "flow_confirmed", "funding_settlements", "scan_skipped"):
         if key in saved and (isinstance(saved[key], bool) or not isinstance(saved[key], int) or saved[key] < 0):
             raise ValueError("snapshot_invalid_" + key)
     if "funding_pnl" in saved:
@@ -1156,6 +1162,11 @@ def paper_close(symbol,price,reason):
     PAPER["trades"].insert(0,trade); PAPER["trades"]=PAPER["trades"][:500]
     paper_event("closed",f"{symbol} {p['side']} بسته شد: {reason}",symbol=symbol,net_pnl=round(net,4))
     paper_equity()
+
+def paper_rank_candidates(candidates):
+    """Rank by quote liquidity first, with a stable symbol tie-breaker."""
+    return sorted(candidates, key=lambda item: (-float(item[0]), str(item[1])))
+
 
 def paper_select_batch(candidates, cursor, limit):
     if not candidates:
@@ -1444,7 +1455,7 @@ async def paper_scan_once():
                     ranked_by_symbol[canonical] = candidate
         except (TypeError, ValueError):
             pass
-    ranked = sorted(ranked_by_symbol.values(), reverse=True)
+    ranked = paper_rank_candidates(ranked_by_symbol.values())
     if not ranked:
         raise RuntimeError("NO_VALID_TICKERS")
     PAPER["universe_count"] = len(ranked)
@@ -1486,13 +1497,12 @@ async def paper_scan_once():
     # Include open positions in candle analysis so confirmed reversals can close them.
     active_candidates=[(next((q for q,sym,px in ranked if sym==symbol),0.0),symbol,prices[symbol])
                        for symbol in list(PAPER["positions"]) if symbol in prices and symbol not in closed_this_scan]
-    # Stable alphabetical rotation ensures the scanner eventually evaluates
-    # every active Toobit contract instead of repeatedly selecting only the
-    # same highest-volume symbols. Open positions are always checked first.
-    free_candidates=sorted(
-        (x for x in ranked if x[1] not in PAPER["positions"] and x[1] not in closed_this_scan),
-        key=lambda item: item[1]
-    )
+    # Liquidity-ranked rotation prioritizes contracts with more executable
+    # volume while still moving through the full universe over successive cycles.
+    # Open positions are always checked first.
+    free_candidates=[
+        x for x in ranked if x[1] not in PAPER["positions"] and x[1] not in closed_this_scan
+    ]
     scan_batch, next_cursor = paper_select_batch(
         free_candidates, PAPER.get("scan_cursor", 0), PAPER_SCAN_LIMIT
     )
@@ -1500,6 +1510,7 @@ async def paper_scan_once():
     candidates=active_candidates+scan_batch
     results=await asyncio.gather(*(fetch_closed_candles(s,"15m",limit=80) for _,s,_ in candidates),return_exceptions=True)
     scan_errors=[]
+    scan_skipped=0
     successful_symbols=0
     pending_entries=[]
     market_candidates=[]
@@ -1509,7 +1520,8 @@ async def paper_scan_once():
             scan_errors.append({"symbol":symbol,"error":type(candles).__name__})
             continue
         if len(candles)<60:
-            scan_errors.append({"symbol":symbol,"error":"INSUFFICIENT_CLOSED_CANDLES","received":len(candles)})
+            scan_skipped+=1
+            logger.info("Skipping contract with insufficient closed candle history symbol=%s received=%s required=60", symbol, len(candles))
             continue
         last=candles[-1]
         values=[last.get(k) for k in ("open","high","low","close","volume")]
@@ -1575,6 +1587,7 @@ async def paper_scan_once():
     PAPER["news_blocked"] = sum(1 for symbol,side,price,atr in pending_entries if contexts.get(symbol,{}).get("news_risk",{}).get("blocked"))
     PAPER["flow_confirmed"] = sum(1 for symbol,side,price,atr in pending_entries if contexts.get(symbol,{}).get("trade_flow_imbalance") is not None and contexts[symbol].get("decision",{}).get("trade_flow_signal") == "CONFIRMS")
     PAPER["scanned"]=successful_symbols
+    PAPER["scan_skipped"]=scan_skipped
     PAPER["scan_errors"]=scan_errors[:30]
     PAPER["scan_quality"]="degraded" if scan_errors else "ok"
     PAPER["last_scan"]=datetime.now(timezone.utc).isoformat()
@@ -1621,7 +1634,7 @@ async def paper_status():
     return {"mode":"AUTOMATED_PAPER_ONLY","enabled":PAPER["enabled"],"live_trading_enabled":False,
             "balance":PAPER["balance"],"equity":PAPER["equity"],"initial_balance":PAPER["initial_balance"],
             "open_positions":len(PAPER["positions"]),"closed_trades":len(PAPER["trades"]),
-            "scanned_last_cycle":PAPER["scanned"],"last_scan":last_scan,"last_scan_age_seconds":scan_age,
+            "scanned_last_cycle":PAPER["scanned"],"scan_skipped_insufficient_history":PAPER.get("scan_skipped",0),"last_scan":last_scan,"last_scan_age_seconds":scan_age,
             "worker_running":worker_running,"worker_stale":scan_age is None or scan_age > 180,
             "scan_quality":PAPER.get("scan_quality","unknown"),"scan_errors":PAPER.get("scan_errors",[]),
             "universe_count":PAPER.get("universe_count",0),"scan_cursor":PAPER.get("scan_cursor",0),

@@ -774,14 +774,23 @@ async def intelligence_whales(min_btc: float = Query(100.0, ge=10, le=10000)):
                                      headers={"User-Agent": "SAMER-OODA-PRO/0.3"}) as client:
             response = await client.get("https://mempool.space/api/mempool/recent")
             response.raise_for_status()
-            txids = response.json()
-            if not isinstance(txids, list):
-                raise ValueError("Unexpected mempool response")
+            payload = response.json()
+            if isinstance(payload, dict):
+                txids = payload.get("txids", payload.get("transactions", []))
+            elif isinstance(payload, list):
+                txids = payload
+            else:
+                txids = []
+            normalized_ids = []
+            for entry in txids:
+                txid = entry.get("txid") or entry.get("id") if isinstance(entry, dict) else entry
+                if isinstance(txid, str) and re.fullmatch(r"[a-fA-F0-9]{64}", txid):
+                    normalized_ids.append(txid)
             semaphore = asyncio.Semaphore(4)
             async def limited(txid):
                 async with semaphore:
                     return await fetch_mempool_tx(client, txid)
-            transactions = await asyncio.gather(*(limited(txid) for txid in txids[:12]))
+            transactions = await asyncio.gather(*(limited(txid) for txid in normalized_ids[:12]))
         large = [tx for tx in transactions if tx and tx["output_value_btc"] >= min_btc]
         large.sort(key=lambda x: x["output_value_btc"], reverse=True)
         return {
@@ -789,7 +798,7 @@ async def intelligence_whales(min_btc: float = Query(100.0, ge=10, le=10000)):
             "coverage": "BTC unconfirmed mempool transactions only; no wallet identity, exchange-flow attribution or other chains",
             "source": "mempool.space public API",
             "threshold_btc": min_btc,
-            "transactions_checked": len(txids[:12]),
+            "transactions_checked": len(normalized_ids[:12]),
             "count": len(large), "events": large[:20],
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }

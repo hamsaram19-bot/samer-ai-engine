@@ -72,6 +72,29 @@ class PaperSnapshotValidationTests(unittest.TestCase):
         self.assertEqual([x[1] for x in batch], ["ASSET-8", "ASSET-9"])
         self.assertEqual(next_cursor, 0)
 
+class MarketConfirmationTests(unittest.TestCase):
+    def test_long_requires_buy_side_orderbook_confirmation(self):
+        result = main.market_confirmation_decision("LONG", 0.20, 0.0001, 0.55)
+        self.assertTrue(result["eligible"])
+
+    def test_short_requires_sell_side_orderbook_confirmation(self):
+        result = main.market_confirmation_decision("SHORT", -0.20, -0.0001, 0.45)
+        self.assertTrue(result["eligible"])
+
+    def test_missing_or_stale_orderbook_fails_closed(self):
+        result = main.market_confirmation_decision("LONG", None, 0.0, 0.5)
+        self.assertFalse(result["eligible"])
+        self.assertEqual(result["reason"], "ORDERBOOK_UNAVAILABLE")
+
+    def test_crowded_long_funding_and_positioning_blocks_long(self):
+        result = main.market_confirmation_decision("LONG", 0.20, 0.001, 0.80)
+        self.assertFalse(result["eligible"])
+
+    def test_opposing_orderbook_blocks_entry(self):
+        result = main.market_confirmation_decision("LONG", -0.25, 0.0, 0.5)
+        self.assertFalse(result["eligible"])
+
+
 class PaperResumeSafetyTests(unittest.IsolatedAsyncioTestCase):
     async def test_resume_fails_closed_without_restored_snapshot(self):
         old = main.PAPER.get("state_restored")

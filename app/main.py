@@ -1014,15 +1014,30 @@ async def paper_scan_once():
     if not PAPER["enabled"]:return
     data=await toobit_get("/quote/v1/contract/ticker/24hr")
     rows=data if isinstance(data,list) else data.get("data",[]) if isinstance(data,dict) else []
-    ranked=[]
+    # Deduplicate exchange aliases such as TBV_ETH... and ETH... to avoid
+    # opening two paper positions on the same underlying contract.
+    ranked_by_symbol = {}
     for r in rows:
         try:
-            if isinstance(r,dict) and r.get("s") and float(r.get("qv") or 0)>0 and float(r.get("c") or 0)>0:
-                ranked.append((float(r["qv"]),str(r["s"]),float(r["c"])))
-        except (TypeError,ValueError):pass
-    ranked.sort(reverse=True)
-    prices={s:p for _,s,p in ranked}
-    closed_this_scan=set()
+            if isinstance(r, dict) and r.get("s") and float(r.get("qv") or 0) > 0 and float(r.get("c") or 0) > 0:
+                symbol = str(r["s"])
+                canonical = symbol.replace("TBV_", "")
+                candidate = (float(r["qv"]), symbol, float(r["c"]))
+                previous = ranked_by_symbol.get(canonical)
+                if previous is None or (not symbol.startswith("TBV_") and previous[1].startswith("TBV_")):
+                    ranked_by_symbol[canonical] = candidate
+        except (TypeError, ValueError):
+            pass
+    ranked = sorted(ranked_by_symbol.values(), reverse=True)
+    prices = {symbol: price for _, symbol, price in ranked}
+    closed_this_scan = set()
+    # Close any legacy duplicate alias position once at the canonical market
+    # price so it cannot remain unmanaged after alias deduplication.
+    for symbol in list(PAPER["positions"]):
+        canonical = symbol.replace("TBV_", "")
+        if canonical != symbol and canonical in PAPER["positions"] and canonical in prices:
+            paper_close(symbol, prices[canonical], "DUPLICATE_ALIAS_CLEANUP")
+            closed_this_scan.add(symbol)
     for s,p in list(PAPER["positions"].items()):
         if s not in prices:continue
         price=prices[s]; direction=1 if p["side"]=="LONG" else -1
@@ -1107,6 +1122,8 @@ async def paper_status():
 
 @app.get("/api/paper/state")
 async def paper_state_export():
+    if not PAPER.get("state_restored", False):
+        raise HTTPException(status_code=503, detail="Refusing to overwrite the last good snapshot because state restoration failed.")
     paper_equity()
     return paper_state_payload()
 

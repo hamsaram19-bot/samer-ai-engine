@@ -84,7 +84,7 @@ async def status():
         "news": (INTELLIGENCE_CACHE["news"] or {}).get("status", "INITIALIZING"),
         "whale_monitor": (INTELLIGENCE_CACHE["whales"] or {}).get("status", "INITIALIZING"),
         "intelligence_updated_at": INTELLIGENCE_CACHE["updated_at"],
-        "risk": {"per_trade_pct": 0.5, "daily_loss_limit_pct": 2.0, "max_leverage": 3},
+        "risk": {"per_trade_pct": 0.5, "portfolio_open_risk_cap_pct": 1.5, "daily_loss_limit_pct": 2.0, "max_leverage": 3},
         "message": "داده عمومی بازار از Toobit دریافت می‌شود؛ سفارش واقعی غیرفعال است."
     }
 
@@ -1107,6 +1107,7 @@ async def paper_restore():
 PAPER_RISK_PCT=0.5
 PAPER_DAILY_LOSS_PCT=2.0
 PAPER_MAX_LEVERAGE=3.0
+PAPER_MAX_PORTFOLIO_RISK_PCT=1.5
 PAPER_SCAN_LIMIT=8
 PAPER_SLIPPAGE_BPS=2.0
 
@@ -1157,16 +1158,20 @@ def paper_open(symbol,side,entry,atr,market_context=None):
     if symbol in PAPER["positions"] or PAPER["locked"] or not PAPER["enabled"] or entry<=0 or atr<=0:return
     entry=paper_execution_price(entry,side,True)
     distance=max(atr*1.5,entry*.001)
-    risk_cash=PAPER["equity"]*PAPER_RISK_PCT/100
+    used_risk=sum(float(p.get("risk_amount",0)) for p in PAPER["positions"].values())
+    remaining_portfolio_risk=max(0.0,PAPER["equity"]*PAPER_MAX_PORTFOLIO_RISK_PCT/100-used_risk)
+    risk_cash=min(PAPER["equity"]*PAPER_RISK_PCT/100,remaining_portfolio_risk)
     used_notional=sum(float(p.get("notional",0)) for p in PAPER["positions"].values())
     remaining_notional=max(0.0,PAPER["equity"]*PAPER_MAX_LEVERAGE-used_notional)
-    qty=min(risk_cash/distance,remaining_notional/entry)
+    estimated_execution_cost=entry*(2*PAPER_SLIPPAGE_BPS+2*5.0)/10000
+    effective_risk_per_unit=distance+estimated_execution_cost
+    qty=min(risk_cash/effective_risk_per_unit,remaining_notional/entry)
     if qty<=0:return
     stop=entry-distance if side=="LONG" else entry+distance
     target=entry+2*distance if side=="LONG" else entry-2*distance
     entry_fee=qty*entry*0.0005
     PAPER["balance"]=round(PAPER["balance"]-entry_fee,8)
-    p={"symbol":symbol,"side":side,"entry_price":round(entry,10),"reference_entry_price":round(entry/(1+(PAPER_SLIPPAGE_BPS/10000 if side=="LONG" else -PAPER_SLIPPAGE_BPS/10000)),10),"quantity":round(qty,10),"notional":round(qty*entry,4),"risk_amount":round(qty*distance,4),"stop_loss":round(stop,10),"take_profit":round(target,10),"opened_at":datetime.now(timezone.utc).isoformat(),"unrealized_pnl":0.0,"fee_bps":5.0,"entry_fee":round(entry_fee,6),"slippage_bps":PAPER_SLIPPAGE_BPS,"leverage_cap":PAPER_MAX_LEVERAGE,"market_confirmation":market_context or {}}
+    p={"symbol":symbol,"side":side,"entry_price":round(entry,10),"reference_entry_price":round(entry/(1+(PAPER_SLIPPAGE_BPS/10000 if side=="LONG" else -PAPER_SLIPPAGE_BPS/10000)),10),"quantity":round(qty,10),"notional":round(qty*entry,4),"risk_amount":round(qty*effective_risk_per_unit,4),"stop_loss":round(stop,10),"take_profit":round(target,10),"opened_at":datetime.now(timezone.utc).isoformat(),"unrealized_pnl":0.0,"fee_bps":5.0,"entry_fee":round(entry_fee,6),"slippage_bps":PAPER_SLIPPAGE_BPS,"leverage_cap":PAPER_MAX_LEVERAGE,"funding_pnl":0.0,"funding_applied_ids":[],"market_confirmation":market_context or {}}
     PAPER["positions"][symbol]=p
     paper_event("opened",f"ورود آزمایشی {side} روی {symbol}",symbol=symbol,entry=entry,stop=stop,target=target)
 
@@ -1363,7 +1368,47 @@ async def fetch_paper_market_confirmation(symbol):
     }
 
 
-async def paper_scan_once():
+async 
+def apply_paper_funding(position, funding_rows, now_ms=None):
+    """Apply each published settlement once; positive funding is paid by longs."""
+    if not isinstance(position, dict) or not isinstance(funding_rows, list):
+        return 0.0
+    now_ms = int(now_ms if now_ms is not None else datetime.now(timezone.utc).timestamp() * 1000)
+    opened = parse_news_timestamp(position.get("opened_at"))
+    opened_ms = int(opened.timestamp() * 1000) if opened else 0
+    applied = set(str(x) for x in position.get("funding_applied_ids", []))
+    direction = 1 if position.get("side") == "LONG" else -1 if position.get("side") == "SHORT" else 0
+    notional = float(position.get("notional") or 0)
+    if direction == 0 or notional <= 0:
+        return 0.0
+    total_cashflow = 0.0
+    new_ids = []
+    for row in funding_rows:
+        if not isinstance(row, dict):
+            continue
+        try:
+            event_id = str(row.get("id") or row.get("settleTime"))
+            stamp = int(row.get("settleTime"))
+            rate = float(row.get("settleRate"))
+            if not event_id or event_id in applied or stamp <= opened_ms or stamp > now_ms:
+                continue
+            if not math.isfinite(rate) or abs(rate) > 0.05:
+                continue
+            cashflow = -direction * rate * notional
+            total_cashflow += cashflow
+            new_ids.append(event_id)
+        except (TypeError, ValueError, OverflowError):
+            continue
+    if new_ids:
+        position["funding_applied_ids"] = (position.get("funding_applied_ids", []) + new_ids)[-1000:]
+        position["funding_pnl"] = round(float(position.get("funding_pnl", 0.0)) + total_cashflow, 8)
+        PAPER["balance"] = round(PAPER["balance"] + total_cashflow, 8)
+        paper_event("funding_settlement", "تسویه Funding در حساب آزمایشی اعمال شد",
+                    symbol=position.get("symbol"), events=len(new_ids), cashflow=round(total_cashflow, 8))
+    return total_cashflow
+
+
+def paper_scan_once():
     today=datetime.now(timezone.utc).date().isoformat()
     if PAPER["day"]!=today:
         PAPER["day"]=today; PAPER["day_start"]=PAPER["equity"]; PAPER["locked"]=False
@@ -1391,6 +1436,17 @@ async def paper_scan_once():
     PAPER["universe_count"] = len(ranked)
     prices = {symbol: price for _, symbol, price in ranked}
     closed_this_scan = set()
+    # Apply public historical funding settlements to open paper positions before
+    # stop/target checks, so positions closed in this scan still receive due payments.
+    open_symbols = list(PAPER["positions"])
+    funding_results = await asyncio.gather(
+        *(optional_toobit_get(f"/api/v1/futures/historyFundingRate?symbol={symbol}&limit=1000") for symbol in open_symbols),
+        return_exceptions=True
+    )
+    now_funding_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    for symbol, rows in zip(open_symbols, funding_results):
+        if isinstance(rows, list) and symbol in PAPER["positions"]:
+            apply_paper_funding(PAPER["positions"][symbol], rows, now_funding_ms)
     # Close any legacy duplicate alias position once at the canonical market
     # price so it cannot remain unmanaged after alias deduplication.
     for symbol in list(PAPER["positions"]):
@@ -1401,7 +1457,9 @@ async def paper_scan_once():
     for s,p in list(PAPER["positions"].items()):
         if s not in prices:continue
         price=prices[s]; direction=1 if p["side"]=="LONG" else -1
-        p["unrealized_pnl"]=round((price-p["entry_price"])*p["quantity"]*direction,8)
+        estimated_exit=paper_execution_price(price,p["side"],False)
+        estimated_exit_fee=abs(estimated_exit*p["quantity"])*float(p.get("fee_bps",5.0))/10000
+        p["unrealized_pnl"]=round((estimated_exit-p["entry_price"])*p["quantity"]*direction-estimated_exit_fee,8)
         stop=price<=p["stop_loss"] if p["side"]=="LONG" else price>=p["stop_loss"]
         target=price>=p["take_profit"] if p["side"]=="LONG" else price<=p["take_profit"]
         if stop:
@@ -1550,7 +1608,7 @@ async def paper_status():
             "universe_count":PAPER.get("universe_count",0),"scan_cursor":PAPER.get("scan_cursor",0),
             "rotation_batch_size":PAPER_SCAN_LIMIT,"signals_considered":PAPER.get("signals_considered",0),"signals_rejected":PAPER.get("signals_rejected",0),"confirmation_errors":PAPER.get("confirmation_errors",0),"oi_history_symbols":len(PAPER.get("oi_history",{})),"oi_history_samples":sum(len(v) for v in PAPER.get("oi_history",{}).values()),
             "simulated_slippage_bps":PAPER_SLIPPAGE_BPS,"last_error":PAPER["last_error"],"risk_per_trade_pct":PAPER_RISK_PCT,
-            "daily_loss_limit_pct":PAPER_DAILY_LOSS_PCT,"daily_locked":PAPER["locked"],
+            "daily_loss_limit_pct":PAPER_DAILY_LOSS_PCT,"portfolio_open_risk_cap_pct":PAPER_MAX_PORTFOLIO_RISK_PCT,"open_risk_amount":round(sum(float(p.get("risk_amount",0)) for p in PAPER["positions"].values()),4),"daily_locked":PAPER["locked"],
             "max_leverage":PAPER_MAX_LEVERAGE,
             "state_storage":"GITHUB_ACTIONS_FREE_SNAPSHOT" if PAPER.get("state_restored") else ("LOCAL_VOLUME_FILE" if PAPER_STATE_PATH else "GITHUB_ACTIONS_FREE_SNAPSHOT_PENDING"),
             "snapshot_restored":PAPER.get("state_restored",False),

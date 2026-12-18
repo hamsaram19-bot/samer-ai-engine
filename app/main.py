@@ -681,7 +681,7 @@ NEWS_FEEDS = [
 
 def clean_feed_text(value: str | None) -> str:
     value = re.sub(r"<[^>]+>", " ", value or "")
-    return re.sub(r"\\s+", " ", html.unescape(value)).strip()
+    return re.sub(r"\s+", " ", html.unescape(value)).strip()
 
 
 def classify_headline(text: str) -> list[str]:

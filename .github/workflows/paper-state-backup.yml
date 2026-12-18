@@ -2,8 +2,6 @@ name: Free paper-trading state backup
 on:
   push:
     branches: [main]
-    paths:
-      - ".github/workflows/paper-state-backup.yml"
   schedule:
     - cron: "*/5 * * * *"
   workflow_dispatch:
@@ -26,8 +24,19 @@ jobs:
           PAPER_STATE_URL: https://samer-ai-engine-production.up.railway.app/api/paper/state
         run: |
           mkdir -p runtime
-          curl --fail --silent --show-error --max-time 25 "$PAPER_STATE_URL" -o runtime/paper_state.json
-          python -m json.tool runtime/paper_state.json > /dev/null
+          curl --fail --silent --show-error --retry 3 --retry-all-errors --retry-delay 2 --max-time 25 "$PAPER_STATE_URL" -o runtime/paper_state.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          state = json.loads(Path("runtime/paper_state.json").read_text())
+          required = {"enabled", "initial_balance", "balance", "equity", "positions", "trades", "events", "day", "day_start", "locked"}
+          missing = sorted(required - state.keys()) if isinstance(state, dict) else sorted(required)
+          if missing:
+              raise SystemExit(f"Invalid paper snapshot; missing keys: {missing}")
+          if not isinstance(state["positions"], dict) or not isinstance(state["trades"], list):
+              raise SystemExit("Invalid paper snapshot collections")
+          print("Snapshot schema validated; last_scan=", state.get("last_scan"))
+          PY
       - name: Commit snapshot when changed
         run: |
           git config user.name "github-actions[bot]"

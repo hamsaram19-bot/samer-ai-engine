@@ -28,6 +28,7 @@ jobs:
                   health = get("/health")
                   status = get("/api/paper/status")
                   positions = get("/api/paper/positions").get("positions", [])
+                  metrics = get("/api/paper/metrics")
                   assert health.get("status") == "ok", health
                   assert status.get("mode") == "AUTOMATED_PAPER_ONLY", status
                   assert status.get("live_trading_enabled") is False, status
@@ -35,14 +36,29 @@ jobs:
                   assert status.get("state_restore_required") is False, status
                   assert status.get("worker_running") is True, status
                   assert status.get("worker_stale") is False, status
+                  assert isinstance(positions, list), positions
                   names = [p.get("symbol") for p in positions if isinstance(p.get("symbol"), str)]
                   canonical = [name.replace("TBV_", "") for name in names]
                   assert len(canonical) == len(set(canonical)), names
                   snapshot = get("/api/paper/state")
                   assert isinstance(snapshot.get("positions"), dict), snapshot
+                  # Reconcile the portfolio lock using USDT amounts, never percentages.
+                  open_risk = status.get("open_risk_amount")
+                  risk_cap = status.get("portfolio_open_risk_cap_amount")
+                  assert isinstance(open_risk, (int, float)), status
+                  assert isinstance(risk_cap, (int, float)) and risk_cap > 0, status
+                  expected_lock = open_risk > risk_cap
+                  assert status.get("portfolio_risk_over_cap") is expected_lock, status
+                  assert status.get("new_entries_blocked_by_portfolio_risk") is expected_lock, status
+                  # Performance endpoint must remain readable and explicitly paper-only.
+                  assert metrics.get("mode") == "PAPER_ONLY", metrics
+                  assert isinstance(metrics.get("closed_trades"), int), metrics
+                  assert isinstance(metrics.get("realized_net_pnl"), (int, float)), metrics
                   if status.get("scan_quality") == "degraded":
                       print("WARNING: market data quality degraded:", status.get("scan_errors", [])[:5])
-                  print("PASS: service health, restored snapshot, active worker, paper-only mode, unique positions")
+                  if expected_lock:
+                      print("WARNING: new paper entries correctly locked: open risk exceeds portfolio cap")
+                  print("PASS: health, restored state, active worker, paper-only mode, unique positions, risk lock and metrics")
                   break
               except Exception as exc:
                   last = exc

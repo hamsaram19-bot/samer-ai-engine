@@ -1,4 +1,6 @@
 from datetime import datetime, timezone
+import asyncio
+import logging
 from pathlib import Path
 from typing import Any
 import re
@@ -11,19 +13,54 @@ from fastapi.staticfiles import StaticFiles
 ROOT = Path(__file__).resolve().parent.parent
 TOOBIT_BASE = "https://api.toobit.com"
 TIMEOUT = httpx.Timeout(12.0, connect=5.0)
+logger = logging.getLogger("samer.toobit")
 
 app = FastAPI(title="SAMER OODA PRO", version="0.2.0", description="Mobile-first market intelligence and paper trading platform")
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
 
 async def toobit_get(path: str) -> Any:
-    try:
-        async with httpx.AsyncClient(base_url=TOOBIT_BASE, timeout=TIMEOUT) as client:
-            response = await client.get(path)
-            response.raise_for_status()
-            return response.json()
-    except (httpx.HTTPError, ValueError) as exc:
-        raise HTTPException(status_code=502, detail=f"Toobit public market API unavailable: {type(exc).__name__}") from exc
+    # Retry transient exchange throttling and upstream failures. Log only a short,
+    # non-secret response excerpt for diagnosis; never expose it in the API response.
+    last_error = None
+    async with httpx.AsyncClient(base_url=TOOBIT_BASE, timeout=TIMEOUT) as client:
+        for attempt in range(4):
+            try:
+                response = await client.get(path)
+                response.raise_for_status()
+                return response.json()
+            except httpx.HTTPStatusError as exc:
+                last_error = exc
+                status = exc.response.status_code
+                retryable = status == 429 or status in (500, 502, 503, 504)
+                excerpt = (exc.response.text or "")[:300].replace("\\n", " ")
+                logger.warning(
+                    "Toobit HTTP failure status=%s attempt=%s path=%s body_excerpt=%r",
+                    status, attempt + 1, path.split("?", 1)[0], excerpt
+                )
+                if not retryable or attempt == 3:
+                    break
+            except httpx.RequestError as exc:
+                last_error = exc
+                logger.warning(
+                    "Toobit transport failure attempt=%s path=%s error=%s",
+                    attempt + 1, path.split("?", 1)[0], type(exc).__name__
+                )
+                if attempt == 3:
+                    break
+            except ValueError as exc:
+                logger.exception("Toobit returned invalid JSON path=%s", path.split("?", 1)[0])
+                raise HTTPException(status_code=502, detail="Toobit returned invalid JSON") from exc
+            await asyncio.sleep(0.5 * (2 ** attempt))
+
+    logger.error(
+        "Toobit request exhausted retries path=%s error=%s",
+        path.split("?", 1)[0], type(last_error).__name__ if last_error else "UnknownError"
+    )
+    raise HTTPException(
+        status_code=502,
+        detail=f"Toobit public market API unavailable: {type(last_error).__name__ if last_error else 'UnknownError'}"
+    ) from last_error
 
 
 @app.get("/health")
@@ -255,7 +292,6 @@ async def fetch_closed_candles(symbol: str, interval: str, limit: int = 100):
 
     # Toobit caps each kline response at 1000 rows. Use explicit time windows
     # for larger backtests so the sample spans weeks/months, not just recent days.
-    rows = []
     if limit <= 1000:
         raw = await toobit_get(f"/quote/v1/klines?symbol={symbol}&interval={interval}&limit={limit}")
         pages = [raw]
@@ -264,24 +300,37 @@ async def fetch_closed_candles(symbol: str, interval: str, limit: int = 100):
         start_ms = now_ms - (limit * interval_ms[interval])
         pages = []
         cursor = start_ms
-        while cursor < now_ms and len(rows) < limit:
+        received_rows = 0
+        max_pages = (limit + 999) // 1000 + 2
+        page_number = 0
+        while cursor < now_ms and received_rows < limit and page_number < max_pages:
             end_ms = min(now_ms, cursor + (1000 * interval_ms[interval]))
             raw = await toobit_get(
                 f"/quote/v1/klines?symbol={symbol}&interval={interval}"
                 f"&startTime={cursor}&endTime={end_ms}&limit=1000"
             )
+            page_number += 1
             if not isinstance(raw, list):
                 raise HTTPException(status_code=502, detail=f"Unexpected Toobit kline response for {interval}")
             if not raw:
                 break
             pages.append(raw)
-            last_time = max(int(item[0]) for item in raw if isinstance(item, list) and item)
+            valid_times = [int(item[0]) for item in raw if isinstance(item, list) and item]
+            if not valid_times:
+                raise HTTPException(status_code=502, detail="Toobit returned a page without candle timestamps")
+            received_rows += len(raw)
+            last_time = max(valid_times)
             next_cursor = last_time + interval_ms[interval]
             if next_cursor <= cursor:
                 raise HTTPException(status_code=502, detail="Toobit historical kline pagination did not advance")
             cursor = next_cursor
             if len(raw) < 1000:
                 break
+        if received_rows < limit:
+            logger.warning(
+                "Toobit pagination returned fewer rows than requested symbol=%s interval=%s requested=%s received=%s pages=%s",
+                symbol, interval, limit, received_rows, page_number
+            )
 
     if not pages or any(not isinstance(page, list) for page in pages):
         raise HTTPException(status_code=502, detail=f"Unexpected Toobit kline response for {interval}")

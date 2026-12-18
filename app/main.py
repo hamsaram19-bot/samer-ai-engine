@@ -893,7 +893,7 @@ PAPER={"enabled":True,"initial_balance":10000.0,"balance":10000.0,"equity":10000
 PAPER_TASK=None
 PAPER_STATE_PATH=os.getenv("SAMER_STATE_PATH","").strip()
 PAPER_SNAPSHOT_URL="https://raw.githubusercontent.com/hamsaram19-bot/samer-ai-engine/paper-state/runtime/paper_state.json"
-PAPER_STATE_KEYS=("enabled","initial_balance","balance","equity","positions","trades","events","day","day_start","locked","last_scan","last_error","scanned","scan_errors","scan_quality","scan_cursor","universe_count")
+PAPER_STATE_KEYS=("enabled","initial_balance","balance","equity","positions","trades","events","day","day_start","locked","last_scan","last_error","scanned","scan_errors","scan_quality","scan_cursor","universe_count","signals_considered","signals_rejected","confirmation_errors")
 
 def paper_state_payload():
     return {k:PAPER[k] for k in PAPER_STATE_KEYS}
@@ -931,7 +931,7 @@ def validate_paper_snapshot(saved):
         raise ValueError("snapshot_invalid_scan_errors")
     if "scan_quality" in saved and saved["scan_quality"] not in ("unknown", "ok", "degraded"):
         raise ValueError("snapshot_invalid_scan_quality")
-    for key in ("scan_cursor", "universe_count"):
+    for key in ("scan_cursor", "universe_count", "signals_considered", "signals_rejected", "confirmation_errors"):
         if key in saved and (isinstance(saved[key], bool) or not isinstance(saved[key], int) or saved[key] < 0):
             raise ValueError("snapshot_invalid_" + key)
     return {key: saved[key] for key in PAPER_STATE_KEYS if key in saved}

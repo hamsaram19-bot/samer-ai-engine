@@ -66,11 +66,11 @@ class PaperSnapshotValidationTests(unittest.TestCase):
         self.assertEqual(len(seen), 19)
         self.assertEqual(len(set(seen)), 19)
 
-    def test_scan_rotation_wraps_at_end(self):
+    def test_scan_rotation_stops_at_end_then_restarts(self):
         universe = [(1.0, f"ASSET-{i}", 1.0) for i in range(10)]
         batch, next_cursor = main.paper_select_batch(universe, 8, 8)
-        self.assertEqual([x[1] for x in batch], ["ASSET-8", "ASSET-9", "ASSET-0", "ASSET-1", "ASSET-2", "ASSET-3", "ASSET-4", "ASSET-5"])
-        self.assertEqual(next_cursor, 6)
+        self.assertEqual([x[1] for x in batch], ["ASSET-8", "ASSET-9"])
+        self.assertEqual(next_cursor, 0)
 
 class PaperResumeSafetyTests(unittest.IsolatedAsyncioTestCase):
     async def test_resume_fails_closed_without_restored_snapshot(self):

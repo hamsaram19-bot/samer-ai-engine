@@ -301,7 +301,9 @@ async def fetch_closed_candles(symbol: str, interval: str, limit: int = 100):
         pages = []
         cursor = start_ms
         received_rows = 0
-        max_pages = (limit + 999) // 1000 + 2
+        # Some exchange windows return partial pages (e.g. 500 rows).
+        # Allow enough requests to continue until the requested count is reached.
+        max_pages = min(100, max(20, (limit + 499) // 500 + 10))
         page_number = 0
         while cursor < now_ms and received_rows < limit and page_number < max_pages:
             end_ms = min(now_ms, cursor + (1000 * interval_ms[interval]))
@@ -332,8 +334,8 @@ async def fetch_closed_candles(symbol: str, interval: str, limit: int = 100):
             if next_cursor <= cursor:
                 raise HTTPException(status_code=502, detail="Toobit historical kline pagination did not advance")
             cursor = next_cursor
-            if len(raw) < 1000:
-                break
+            # A short page is not necessarily the end of history; continue
+            # from the last returned candle until limit is reached or time is exhausted.
         if received_rows < limit:
             logger.warning(
                 "Toobit pagination returned fewer rows than requested symbol=%s interval=%s requested=%s received=%s pages=%s",

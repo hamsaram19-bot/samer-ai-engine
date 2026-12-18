@@ -1013,6 +1013,7 @@ async def paper_scan_once():
         paper_open(symbol,side,price,sum(ranges)/len(ranges) if ranges else 0)
     PAPER["scanned"]=len(candidates); PAPER["last_scan"]=datetime.now(timezone.utc).isoformat(); PAPER["last_error"]=None
     paper_equity()
+    paper_persist()
 
 async def paper_worker():
     while True:

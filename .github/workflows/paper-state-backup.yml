@@ -19,6 +19,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: paper-state
       - name: Snapshot paper state
         env:
           PAPER_STATE_URL: https://samer-ai-engine-production.up.railway.app/api/paper/state
@@ -36,4 +38,4 @@ jobs:
             exit 0
           fi
           git commit -m "chore: update paper trading state snapshot"
-          git push
+          git push origin HEAD:paper-state

@@ -1009,10 +1009,11 @@ def paper_close(symbol,price,reason):
 def paper_select_batch(candidates, cursor, limit):
     if not candidates:
         return [], 0
-    count = min(max(1, int(limit)), len(candidates))
     start = max(0, int(cursor)) % len(candidates)
-    selected = [candidates[(start + offset) % len(candidates)] for offset in range(count)]
-    return selected, (start + count) % len(candidates)
+    count = min(max(1, int(limit)), len(candidates) - start)
+    selected = candidates[start:start + count]
+    next_cursor = 0 if start + count >= len(candidates) else start + count
+    return selected, next_cursor
 
 
 def paper_open(symbol,side,entry,atr):

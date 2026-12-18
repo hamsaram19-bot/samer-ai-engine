@@ -1381,7 +1381,6 @@ async def fetch_paper_market_confirmation(symbol):
     }
 
 
-async 
 def apply_paper_funding(position, funding_rows, now_ms=None):
     """Apply each published settlement once; positive funding is paid by longs."""
     if not isinstance(position, dict) or not isinstance(funding_rows, list):
@@ -1423,7 +1422,7 @@ def apply_paper_funding(position, funding_rows, now_ms=None):
     return total_cashflow
 
 
-def paper_scan_once():
+async def paper_scan_once():
     today=datetime.now(timezone.utc).date().isoformat()
     if PAPER["day"]!=today:
         PAPER["day"]=today; PAPER["day_start"]=PAPER["equity"]; PAPER["locked"]=False

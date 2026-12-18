@@ -1615,6 +1615,9 @@ async def paper_status():
     except (TypeError, ValueError):
         scan_age = None
     worker_running = PAPER_TASK is not None and not PAPER_TASK.done()
+    open_risk_amount = round(sum(float(p.get("risk_amount",0)) for p in PAPER["positions"].values()), 4)
+    portfolio_risk_cap_amount = round(PAPER["equity"] * PAPER_MAX_PORTFOLIO_RISK_PCT / 100, 4)
+    portfolio_risk_over_cap = open_risk_amount > portfolio_risk_cap_amount
     return {"mode":"AUTOMATED_PAPER_ONLY","enabled":PAPER["enabled"],"live_trading_enabled":False,
             "balance":PAPER["balance"],"equity":PAPER["equity"],"initial_balance":PAPER["initial_balance"],
             "open_positions":len(PAPER["positions"]),"closed_trades":len(PAPER["trades"]),
@@ -1624,7 +1627,7 @@ async def paper_status():
             "universe_count":PAPER.get("universe_count",0),"scan_cursor":PAPER.get("scan_cursor",0),
             "rotation_batch_size":PAPER_SCAN_LIMIT,"signals_considered":PAPER.get("signals_considered",0),"signals_rejected":PAPER.get("signals_rejected",0),"confirmation_errors":PAPER.get("confirmation_errors",0),"news_blocked":PAPER.get("news_blocked",0),"flow_confirmed":PAPER.get("flow_confirmed",0),"funding_settlements":PAPER.get("funding_settlements",0),"funding_pnl":PAPER.get("funding_pnl",0.0),"oi_history_symbols":len(PAPER.get("oi_history",{})),"oi_history_samples":sum(len(v) for v in PAPER.get("oi_history",{}).values()),
             "simulated_slippage_bps":PAPER_SLIPPAGE_BPS,"last_error":PAPER["last_error"],"risk_per_trade_pct":PAPER_RISK_PCT,
-            "daily_loss_limit_pct":PAPER_DAILY_LOSS_PCT,"portfolio_open_risk_cap_pct":PAPER_MAX_PORTFOLIO_RISK_PCT,"open_risk_amount":round(sum(float(p.get("risk_amount",0)) for p in PAPER["positions"].values()),4),"daily_locked":PAPER["locked"],
+            "daily_loss_limit_pct":PAPER_DAILY_LOSS_PCT,"portfolio_open_risk_cap_pct":PAPER_MAX_PORTFOLIO_RISK_PCT,"open_risk_amount":open_risk_amount,"portfolio_open_risk_cap_amount":portfolio_risk_cap_amount,"portfolio_risk_over_cap":portfolio_risk_over_cap,"new_entries_blocked_by_portfolio_risk":portfolio_risk_over_cap,"daily_locked":PAPER["locked"],
             "max_leverage":PAPER_MAX_LEVERAGE,
             "state_storage":"GITHUB_ACTIONS_FREE_SNAPSHOT" if PAPER.get("state_restored") else ("LOCAL_VOLUME_FILE" if PAPER_STATE_PATH else "GITHUB_ACTIONS_FREE_SNAPSHOT_PENDING"),
             "snapshot_restored":PAPER.get("state_restored",False),

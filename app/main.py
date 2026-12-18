@@ -1376,7 +1376,7 @@ async def paper_status():
             "worker_running":worker_running,"worker_stale":scan_age is None or scan_age > 180,
             "scan_quality":PAPER.get("scan_quality","unknown"),"scan_errors":PAPER.get("scan_errors",[]),
             "universe_count":PAPER.get("universe_count",0),"scan_cursor":PAPER.get("scan_cursor",0),
-            "rotation_batch_size":PAPER_SCAN_LIMIT,"signals_considered":PAPER.get("signals_considered",0),"signals_rejected":PAPER.get("signals_rejected",0),"confirmation_errors":PAPER.get("confirmation_errors",0),
+            "rotation_batch_size":PAPER_SCAN_LIMIT,"signals_considered":PAPER.get("signals_considered",0),"signals_rejected":PAPER.get("signals_rejected",0),"confirmation_errors":PAPER.get("confirmation_errors",0),"oi_history_symbols":len(PAPER.get("oi_history",{})),"oi_history_samples":sum(len(v) for v in PAPER.get("oi_history",{}).values()),
             "simulated_slippage_bps":PAPER_SLIPPAGE_BPS,"last_error":PAPER["last_error"],"risk_per_trade_pct":PAPER_RISK_PCT,
             "daily_loss_limit_pct":PAPER_DAILY_LOSS_PCT,"daily_locked":PAPER["locked"],
             "max_leverage":PAPER_MAX_LEVERAGE,

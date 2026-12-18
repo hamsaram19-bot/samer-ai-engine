@@ -19,6 +19,7 @@ def valid_snapshot():
         "last_scan": None,
         "last_error": None,
         "scanned": 0,
+        "scan_skipped": 0,
     }
 
 
@@ -55,12 +56,22 @@ class PaperSnapshotValidationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             main.validate_paper_snapshot(data)
 
+    def test_negative_scan_skipped_counter_is_rejected(self):
+        data = valid_snapshot()
+        data["scan_skipped"] = -1
+        with self.assertRaises(ValueError):
+            main.validate_paper_snapshot(data)
+
     def test_slippage_is_adverse_for_long_and_short(self):
         reference = 100.0
         self.assertGreater(main.paper_execution_price(reference, "LONG", True), reference)
         self.assertLess(main.paper_execution_price(reference, "LONG", False), reference)
         self.assertLess(main.paper_execution_price(reference, "SHORT", True), reference)
         self.assertGreater(main.paper_execution_price(reference, "SHORT", False), reference)
+
+    def test_paper_rank_candidates_prioritizes_quote_liquidity(self):
+        ranked = main.paper_rank_candidates([(10.0, "Z-ASSET", 1.0), (30.0, "B-ASSET", 1.0), (30.0, "A-ASSET", 1.0)])
+        self.assertEqual([x[1] for x in ranked], ["A-ASSET", "B-ASSET", "Z-ASSET"])
 
     def test_scan_rotation_covers_entire_universe_without_duplicates(self):
         universe = [(float(100 - i), f"ASSET-{i}", 1.0) for i in range(19)]
@@ -172,6 +183,21 @@ class MarketConfirmationTests(unittest.TestCase):
             main.PAPER["balance"] = old_balance
             main.PAPER["funding_settlements"] = old_count
             main.PAPER["funding_pnl"] = old_pnl
+
+    def test_central_bank_news_is_classified_and_blocks_new_entries(self):
+        old_cache = main.INTELLIGENCE_CACHE.get("news")
+        try:
+            now = main.datetime(2026, 12, 19, 12, 0, tzinfo=main.timezone.utc)
+            title = "Bank of Japan announces monetary policy decision"
+            tags = main.classify_headline(title)
+            self.assertIn("central_banks", tags)
+            main.INTELLIGENCE_CACHE["news"] = {"status": "connected", "items": [{
+                "title": title, "published_ts": "2026-12-19T11:30:00+00:00",
+                "tags": tags, "source": "Bank of Japan", "url": "https://www.boj.or.jp/"
+            }]}
+            self.assertTrue(main.news_risk_for_symbol("BTC-SWAP-USDT", now)["blocked"])
+        finally:
+            main.INTELLIGENCE_CACHE["news"] = old_cache
 
     def test_fresh_relevant_news_is_detected_but_old_news_is_not(self):
         old_cache = main.INTELLIGENCE_CACHE.get("news")

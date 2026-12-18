@@ -4,6 +4,8 @@ import logging
 from pathlib import Path
 from typing import Any
 import re
+import html
+import xml.etree.ElementTree as ET
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query
@@ -659,12 +661,147 @@ async def backtest(
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
 
+NEWS_FEEDS = [
+    {"name": "Federal Reserve", "url": "https://www.federalreserve.gov/feeds/press_all.xml", "category": "central_bank"},
+    {"name": "European Central Bank", "url": "https://www.ecb.europa.eu/rss/press.html", "category": "central_bank"},
+    {"name": "Bureau of Labor Statistics", "url": "https://www.bls.gov/feed/bls_latest.rss", "category": "economic_data"},
+]
+
+
+def clean_feed_text(value: str | None) -> str:
+    value = re.sub(r"<[^>]+>", " ", value or "")
+    return re.sub(r"\\s+", " ", html.unescape(value)).strip()
+
+
+def classify_headline(text: str) -> list[str]:
+    value = text.lower()
+    tags = []
+    groups = {
+        "crypto": ("bitcoin", "ethereum", "crypto", "digital asset", "blockchain"),
+        "rates": ("interest rate", "federal funds", "monetary policy", "rate decision", "inflation", "cpi"),
+        "oil_energy": ("oil", "crude", "petroleum", "natural gas", "energy"),
+        "gold_metals": ("gold", "silver", "precious metal"),
+        "jobs_economy": ("employment", "unemployment", "payroll", "jobs", "gdp", "economic growth"),
+    }
+    for tag, words in groups.items():
+        if any(word in value for word in words):
+            tags.append(tag)
+    return tags or ["general"]
+
+
+async def fetch_rss_feed(feed: dict) -> dict:
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=4.0),
+                                     headers={"User-Agent": "SAMER-OODA-PRO/0.3"}) as client:
+            response = await client.get(feed["url"])
+            response.raise_for_status()
+        root = ET.fromstring(response.content)
+        nodes = root.findall(".//item")
+        if not nodes:
+            nodes = root.findall(".//{*}entry")
+        items = []
+        for node in nodes[:15]:
+            def field(*names):
+                for name in names:
+                    found = node.find(name)
+                    if found is not None and found.text:
+                        return found.text
+                return ""
+            title = clean_feed_text(field("title", "{*}title"))
+            link = field("link", "{*}link")
+            if not link:
+                link_node = node.find("{*}link")
+                if link_node is not None:
+                    link = link_node.attrib.get("href", "")
+            published = field("pubDate", "published", "updated", "{*}published", "{*}updated")
+            summary = clean_feed_text(field("description", "summary", "{*}summary", "{*}content"))[:500]
+            if title and link:
+                items.append({
+                    "title": title, "url": link, "published": published,
+                    "summary": summary, "source": feed["name"],
+                    "tags": classify_headline(title + " " + summary),
+                })
+        return {"source": feed["name"], "status": "connected", "count": len(items), "items": items}
+    except Exception as exc:
+        logger.warning("RSS feed unavailable source=%s error=%s", feed["name"], type(exc).__name__)
+        return {"source": feed["name"], "status": "unavailable", "count": 0, "items": [],
+                "error": type(exc).__name__}
+
+
+@app.get("/api/intelligence/news")
+async def intelligence_news():
+    results = await asyncio.gather(*(fetch_rss_feed(feed) for feed in NEWS_FEEDS))
+    items = [item for result in results for item in result["items"]]
+    items.sort(key=lambda x: x["published"], reverse=True)
+    connected = sum(1 for result in results if result["status"] == "connected")
+    return {
+        "status": "connected" if connected else "unavailable",
+        "coverage": "Federal Reserve, ECB and US labor/economic releases; not a complete global newswire",
+        "feeds_connected": connected, "feeds_total": len(results),
+        "sources": results, "items": items[:30],
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+async def fetch_mempool_tx(client: httpx.AsyncClient, txid: str):
+    try:
+        response = await client.get(f"https://mempool.space/api/tx/{txid}")
+        response.raise_for_status()
+        tx = response.json()
+        outputs = tx.get("vout", [])
+        value_sats = sum(int(output.get("value", 0)) for output in outputs)
+        btc = value_sats / 100_000_000
+        return {
+            "txid": txid, "output_value_btc": round(btc, 8),
+            "fee_sats": tx.get("fee"), "status": tx.get("status", {}),
+            "url": f"https://mempool.space/tx/{txid}",
+        }
+    except Exception as exc:
+        logger.warning("Mempool transaction lookup failed txid=%s error=%s", txid[:12], type(exc).__name__)
+        return None
+
+
+@app.get("/api/intelligence/whales")
+async def intelligence_whales(min_btc: float = Query(100.0, ge=10, le=10000)):
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=4.0),
+                                     headers={"User-Agent": "SAMER-OODA-PRO/0.3"}) as client:
+            response = await client.get("https://mempool.space/api/mempool/recent")
+            response.raise_for_status()
+            txids = response.json()
+            if not isinstance(txids, list):
+                raise ValueError("Unexpected mempool response")
+            semaphore = asyncio.Semaphore(4)
+            async def limited(txid):
+                async with semaphore:
+                    return await fetch_mempool_tx(client, txid)
+            transactions = await asyncio.gather(*(limited(txid) for txid in txids[:12]))
+        large = [tx for tx in transactions if tx and tx["output_value_btc"] >= min_btc]
+        large.sort(key=lambda x: x["output_value_btc"], reverse=True)
+        return {
+            "status": "connected",
+            "coverage": "BTC unconfirmed mempool transactions only; no wallet identity, exchange-flow attribution or other chains",
+            "source": "mempool.space public API",
+            "threshold_btc": min_btc,
+            "transactions_checked": len(txids[:12]),
+            "count": len(large), "events": large[:20],
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+    except Exception as exc:
+        logger.warning("Mempool public feed unavailable error=%s", type(exc).__name__)
+        return {"status": "unavailable", "coverage": "BTC mempool only",
+                "source": "mempool.space public API", "count": 0, "events": [],
+                "error": type(exc).__name__, "updated_at": datetime.now(timezone.utc).isoformat()}
+
+
 @app.get("/api/intelligence/overview")
 async def intelligence():
+    news, whales = await asyncio.gather(intelligence_news(), intelligence_whales())
     return {
-        "news": [], "whale_events": [], "large_trades": [],
-        "status": "pending_integration",
-        "note": "Only verified public feeds and supported exchange endpoints will be displayed."
+        "status": "partial" if news["status"] == "connected" or whales["status"] == "connected" else "unavailable",
+        "news": news, "whale_events": whales,
+        "large_trades": [],
+        "note": "News RSS and BTC mempool observations are public signals, not proof of wallet ownership or directional intent."
     }
 
 

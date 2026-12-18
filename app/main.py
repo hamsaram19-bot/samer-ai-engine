@@ -667,6 +667,10 @@ async def backtest(
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
 
+INTELLIGENCE_CACHE = {"news": None, "whales": None, "updated_at": None}
+INTELLIGENCE_TASK = None
+
+
 NEWS_FEEDS = [
     {"name": "Federal Reserve", "url": "https://www.federalreserve.gov/feeds/press_all.xml", "category": "central_bank"},
     {"name": "European Central Bank", "url": "https://www.ecb.europa.eu/rss/press.html", "category": "central_bank"},
@@ -734,8 +738,7 @@ async def fetch_rss_feed(feed: dict) -> dict:
                 "error": type(exc).__name__}
 
 
-@app.get("/api/intelligence/news")
-async def intelligence_news():
+async def collect_intelligence_news():
     results = await asyncio.gather(*(fetch_rss_feed(feed) for feed in NEWS_FEEDS))
     items = [item for result in results for item in result["items"]]
     items.sort(key=lambda x: x["published"], reverse=True)
@@ -747,6 +750,15 @@ async def intelligence_news():
         "sources": results, "items": items[:30],
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
+
+
+@app.get("/api/intelligence/news")
+async def intelligence_news():
+    if INTELLIGENCE_CACHE["news"] is not None:
+        return INTELLIGENCE_CACHE["news"]
+    result = await collect_intelligence_news()
+    INTELLIGENCE_CACHE["news"] = result
+    return result
 
 
 async def fetch_mempool_tx(client: httpx.AsyncClient, txid: str):
@@ -767,8 +779,7 @@ async def fetch_mempool_tx(client: httpx.AsyncClient, txid: str):
         return None
 
 
-@app.get("/api/intelligence/whales")
-async def intelligence_whales(min_btc: float = Query(100.0, ge=10, le=10000)):
+async def collect_intelligence_whales(min_btc: float = 100.0):
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=4.0),
                                      headers={"User-Agent": "SAMER-OODA-PRO/0.3"}) as client:
@@ -807,6 +818,53 @@ async def intelligence_whales(min_btc: float = Query(100.0, ge=10, le=10000)):
         return {"status": "unavailable", "coverage": "BTC mempool only",
                 "source": "mempool.space public API", "count": 0, "events": [],
                 "error": type(exc).__name__, "updated_at": datetime.now(timezone.utc).isoformat()}
+
+
+@app.get("/api/intelligence/whales")
+async def intelligence_whales(min_btc: float = Query(100.0, ge=10, le=10000)):
+    cached = INTELLIGENCE_CACHE["whales"]
+    if cached is not None and cached.get("threshold_btc") == min_btc:
+        return cached
+    result = await collect_intelligence_whales(min_btc)
+    if min_btc == 100.0:
+        INTELLIGENCE_CACHE["whales"] = result
+    return result
+
+
+async def intelligence_background_worker():
+    while True:
+        try:
+            news, whales = await asyncio.gather(
+                collect_intelligence_news(),
+                collect_intelligence_whales(100.0),
+            )
+            INTELLIGENCE_CACHE["news"] = news
+            INTELLIGENCE_CACHE["whales"] = whales
+            INTELLIGENCE_CACHE["updated_at"] = datetime.now(timezone.utc).isoformat()
+            logger.info("Background intelligence refresh complete news_feeds=%s/%s btc_mempool=%s",
+                        news.get("feeds_connected", 0), news.get("feeds_total", 0), whales.get("status"))
+        except Exception as exc:
+            logger.warning("Background intelligence refresh failed error=%s", type(exc).__name__)
+        await asyncio.sleep(120)
+
+
+@app.on_event("startup")
+async def start_intelligence_worker():
+    global INTELLIGENCE_TASK
+    if INTELLIGENCE_TASK is None or INTELLIGENCE_TASK.done():
+        INTELLIGENCE_TASK = asyncio.create_task(intelligence_background_worker())
+
+
+@app.on_event("shutdown")
+async def stop_intelligence_worker():
+    global INTELLIGENCE_TASK
+    if INTELLIGENCE_TASK is not None:
+        INTELLIGENCE_TASK.cancel()
+        try:
+            await INTELLIGENCE_TASK
+        except asyncio.CancelledError:
+            pass
+        INTELLIGENCE_TASK = None
 
 
 @app.get("/api/intelligence/overview")

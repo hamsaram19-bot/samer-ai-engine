@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 import asyncio
 import logging
+import math
 from pathlib import Path
 from typing import Any
 import re
@@ -69,6 +70,7 @@ async def toobit_get(path: str) -> Any:
 
 @app.get("/health")
 async def health():
+    # Liveness only: upstream exchange outages must not trigger restart loops.
     return {"status": "ok", "service": "samer-ooda-pro", "time": datetime.now(timezone.utc).isoformat()}
 
 
@@ -886,7 +888,7 @@ async def dashboard():
     return FileResponse(ROOT / "static" / "index.html")
 
 
-# Automated paper engine. Volatile state is reset on process restart; no live order API is called.
+# Automated paper engine. State is restored from the free GitHub snapshot on startup; no live order API is called.
 PAPER={"enabled":True,"initial_balance":10000.0,"balance":10000.0,"equity":10000.0,"positions":{},"trades":[],"events":[],"day":datetime.now(timezone.utc).date().isoformat(),"day_start":10000.0,"locked":False,"last_scan":None,"last_error":None,"scanned":0}
 PAPER_TASK=None
 PAPER_STATE_PATH=os.getenv("SAMER_STATE_PATH","").strip()
@@ -908,31 +910,55 @@ def paper_persist():
         PAPER["last_error"]="PERSISTENCE_"+type(exc).__name__
         logger.error("Paper state persistence failed: %s",type(exc).__name__)
 
+def validate_paper_snapshot(saved):
+    if not isinstance(saved, dict):
+        raise ValueError("snapshot_not_object")
+    required = {"enabled", "initial_balance", "balance", "equity", "positions", "trades", "events", "day", "day_start", "locked"}
+    if not required.issubset(saved):
+        raise ValueError("snapshot_missing_required_fields")
+    for key in ("enabled", "locked"):
+        if not isinstance(saved[key], bool):
+            raise ValueError("snapshot_invalid_" + key)
+    for key in ("initial_balance", "balance", "equity", "day_start"):
+        value = saved[key]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+            raise ValueError("snapshot_invalid_" + key)
+    if not isinstance(saved["positions"], dict) or not isinstance(saved["trades"], list) or not isinstance(saved["events"], list):
+        raise ValueError("snapshot_invalid_collections")
+    if not isinstance(saved["day"], str):
+        raise ValueError("snapshot_invalid_day")
+    return {key: saved[key] for key in PAPER_STATE_KEYS if key in saved}
+
+
 async def paper_restore():
-    restored=False
+    restored = False
+    saved = None
     try:
         async with httpx.AsyncClient(timeout=8.0) as client:
-            response=await client.get(PAPER_SNAPSHOT_URL,headers={"Cache-Control":"no-cache"})
-            if response.status_code==200:
-                saved=response.json()
-                for key in PAPER_STATE_KEYS:
-                    if key in saved:PAPER[key]=saved[key]
-                restored=True
+            response = await client.get(PAPER_SNAPSHOT_URL, headers={"Cache-Control": "no-cache"})
+            response.raise_for_status()
+            saved = validate_paper_snapshot(response.json())
+            PAPER.update(saved)
+            restored = True
     except Exception as exc:
-        logger.warning("GitHub paper snapshot restore unavailable: %s",type(exc).__name__)
+        logger.warning("GitHub paper snapshot restore unavailable or invalid: %s", type(exc).__name__)
     if not restored and PAPER_STATE_PATH:
         try:
-            path=Path(PAPER_STATE_PATH)
+            path = Path(PAPER_STATE_PATH)
             if path.exists():
-                saved=json.loads(path.read_text(encoding="utf-8"))
-                for key in PAPER_STATE_KEYS:
-                    if key in saved:PAPER[key]=saved[key]
-                restored=True
+                saved = validate_paper_snapshot(json.loads(path.read_text(encoding="utf-8")))
+                PAPER.update(saved)
+                restored = True
         except Exception as exc:
-            PAPER["last_error"]="RESTORE_"+type(exc).__name__
-            logger.error("Local paper state restore failed: %s",type(exc).__name__)
-    PAPER["state_restored"]=restored
-    if restored:paper_event("restored","وضعیت معاملات آزمایشی از نسخه پشتیبان رایگان GitHub بازیابی شد")
+            logger.error("Local paper state restore unavailable or invalid: %s", type(exc).__name__)
+    PAPER["state_restored"] = restored
+    if restored:
+        paper_event("restored", "وضعیت معاملات آزمایشی از نسخه پشتیبان رایگان GitHub بازیابی شد")
+    else:
+        # Fail closed: never start a fresh virtual account after a failed restore.
+        PAPER["enabled"] = False
+        PAPER["last_error"] = "STATE_RESTORE_REQUIRED"
+        logger.error("Paper engine remains paused because no valid persistent snapshot was restored")
 
 PAPER_RISK_PCT=0.5
 PAPER_DAILY_LOSS_PCT=2.0
@@ -1060,7 +1086,24 @@ async def stop_paper_worker():
 @app.get("/api/paper/status")
 async def paper_status():
     paper_equity()
-    return {"mode":"AUTOMATED_PAPER_ONLY","enabled":PAPER["enabled"],"live_trading_enabled":False,"balance":PAPER["balance"],"equity":PAPER["equity"],"initial_balance":PAPER["initial_balance"],"open_positions":len(PAPER["positions"]),"closed_trades":len(PAPER["trades"]),"scanned_last_cycle":PAPER["scanned"],"last_scan":PAPER["last_scan"],"last_error":PAPER["last_error"],"risk_per_trade_pct":PAPER_RISK_PCT,"daily_loss_limit_pct":PAPER_DAILY_LOSS_PCT,"daily_locked":PAPER["locked"],"max_leverage":PAPER_MAX_LEVERAGE,"state_storage":"GITHUB_ACTIONS_FREE_SNAPSHOT" if PAPER.get("state_restored") else ("LOCAL_VOLUME_FILE" if PAPER_STATE_PATH else "GITHUB_ACTIONS_FREE_SNAPSHOT_PENDING"),"snapshot_restored":PAPER.get("state_restored",False),"warning":"Paper only; free GitHub Actions snapshots run on a 5-minute schedule. Latest snapshot may lag by up to one cycle; no live orders."}
+    last_scan = PAPER.get("last_scan")
+    try:
+        scan_age = max(0, int((datetime.now(timezone.utc) - datetime.fromisoformat(last_scan)).total_seconds())) if last_scan else None
+    except (TypeError, ValueError):
+        scan_age = None
+    worker_running = PAPER_TASK is not None and not PAPER_TASK.done()
+    return {"mode":"AUTOMATED_PAPER_ONLY","enabled":PAPER["enabled"],"live_trading_enabled":False,
+            "balance":PAPER["balance"],"equity":PAPER["equity"],"initial_balance":PAPER["initial_balance"],
+            "open_positions":len(PAPER["positions"]),"closed_trades":len(PAPER["trades"]),
+            "scanned_last_cycle":PAPER["scanned"],"last_scan":last_scan,"last_scan_age_seconds":scan_age,
+            "worker_running":worker_running,"worker_stale":scan_age is None or scan_age > 180,
+            "last_error":PAPER["last_error"],"risk_per_trade_pct":PAPER_RISK_PCT,
+            "daily_loss_limit_pct":PAPER_DAILY_LOSS_PCT,"daily_locked":PAPER["locked"],
+            "max_leverage":PAPER_MAX_LEVERAGE,
+            "state_storage":"GITHUB_ACTIONS_FREE_SNAPSHOT" if PAPER.get("state_restored") else ("LOCAL_VOLUME_FILE" if PAPER_STATE_PATH else "GITHUB_ACTIONS_FREE_SNAPSHOT_PENDING"),
+            "snapshot_restored":PAPER.get("state_restored",False),
+            "state_restore_required":not PAPER.get("state_restored",False),
+            "warning":"Paper only; free GitHub Actions snapshots run on a 5-minute schedule. Latest snapshot may lag; no live orders."}
 
 @app.get("/api/paper/state")
 async def paper_state_export():
@@ -1087,5 +1130,8 @@ async def paper_pause():
 
 @app.post("/api/paper/resume")
 async def paper_resume():
-    PAPER["enabled"]=True; paper_event("resumed","موتور معاملات آزمایشی فعال شد")
+    if not PAPER.get("state_restored", False):
+        raise HTTPException(status_code=503, detail="A valid paper-state snapshot must be restored before resuming.")
+    PAPER["enabled"]=True
+    paper_event("resumed","موتور معاملات آزمایشی فعال شد")
     return {"enabled":True,"live_trading_enabled":False}

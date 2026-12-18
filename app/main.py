@@ -882,3 +882,143 @@ async def intelligence():
 @app.get("/")
 async def dashboard():
     return FileResponse(ROOT / "static" / "index.html")
+
+
+# Automated paper engine. Volatile state is reset on process restart; no live order API is called.
+PAPER={"enabled":True,"initial_balance":10000.0,"balance":10000.0,"equity":10000.0,"positions":{},"trades":[],"events":[],"day":datetime.now(timezone.utc).date().isoformat(),"day_start":10000.0,"locked":False,"last_scan":None,"last_error":None,"scanned":0}
+PAPER_TASK=None
+PAPER_RISK_PCT=0.5
+PAPER_DAILY_LOSS_PCT=2.0
+PAPER_MAX_LEVERAGE=3.0
+PAPER_SCAN_LIMIT=8
+
+def paper_event(kind,message,**details):
+    PAPER["events"].insert(0,{"time":datetime.now(timezone.utc).isoformat(),"kind":kind,"message":message,**details})
+    PAPER["events"]=PAPER["events"][:200]
+
+def paper_equity():
+    PAPER["equity"]=round(PAPER["balance"]+sum(p.get("unrealized_pnl",0) for p in PAPER["positions"].values()),8)
+    loss=max(0,(PAPER["day_start"]-PAPER["equity"])/PAPER["day_start"]*100) if PAPER["day_start"] else 0
+    if loss>=PAPER_DAILY_LOSS_PCT and not PAPER["locked"]:
+        PAPER["locked"]=True
+        paper_event("risk_lock","حد ضرر روزانه فعال شد؛ ورود جدید متوقف است",loss_pct=round(loss,3))
+
+def paper_close(symbol,price,reason):
+    p=PAPER["positions"].pop(symbol,None)
+    if not p:return
+    direction=1 if p["side"]=="LONG" else -1
+    gross=(price-p["entry_price"])*p["quantity"]*direction
+    fee=abs(price*p["quantity"])*p["fee_bps"]/10000
+    net=gross-fee
+    PAPER["balance"]=round(PAPER["balance"]+net,8)
+    trade={**p,"exit_price":round(price,10),"exit_time":datetime.now(timezone.utc).isoformat(),"exit_reason":reason,"gross_pnl":round(gross,6),"fees":round(fee,6),"net_pnl":round(net,6)}
+    PAPER["trades"].insert(0,trade); PAPER["trades"]=PAPER["trades"][:500]
+    paper_event("closed",f"{symbol} {p['side']} بسته شد: {reason}",symbol=symbol,net_pnl=round(net,4))
+    paper_equity()
+
+def paper_open(symbol,side,entry,atr):
+    if symbol in PAPER["positions"] or PAPER["locked"] or not PAPER["enabled"] or entry<=0 or atr<=0:return
+    distance=max(atr*1.5,entry*.001)
+    risk_cash=PAPER["equity"]*PAPER_RISK_PCT/100
+    qty=min(risk_cash/distance,PAPER["equity"]*PAPER_MAX_LEVERAGE/entry)
+    if qty<=0:return
+    stop=entry-distance if side=="LONG" else entry+distance
+    target=entry+2*distance if side=="LONG" else entry-2*distance
+    p={"symbol":symbol,"side":side,"entry_price":round(entry,10),"quantity":round(qty,10),"notional":round(qty*entry,4),"risk_amount":round(qty*distance,4),"stop_loss":round(stop,10),"take_profit":round(target,10),"opened_at":datetime.now(timezone.utc).isoformat(),"unrealized_pnl":0.0,"fee_bps":5.0,"leverage_cap":PAPER_MAX_LEVERAGE}
+    PAPER["positions"][symbol]=p
+    paper_event("opened",f"ورود آزمایشی {side} روی {symbol}",symbol=symbol,entry=entry,stop=stop,target=target)
+
+async def paper_scan_once():
+    today=datetime.now(timezone.utc).date().isoformat()
+    if PAPER["day"]!=today:
+        PAPER["day"]=today; PAPER["day_start"]=PAPER["equity"]; PAPER["locked"]=False
+        paper_event("daily_reset","سقف ضرر روزانه بازنشانی شد")
+    if not PAPER["enabled"]:return
+    data=await toobit_get("/quote/v1/contract/ticker/24hr")
+    rows=data if isinstance(data,list) else data.get("data",[]) if isinstance(data,dict) else []
+    ranked=[]
+    for r in rows:
+        try:
+            if isinstance(r,dict) and r.get("s") and float(r.get("qv") or 0)>0 and float(r.get("c") or 0)>0:
+                ranked.append((float(r["qv"]),str(r["s"]),float(r["c"])))
+        except (TypeError,ValueError):pass
+    ranked.sort(reverse=True)
+    prices={s:p for _,s,p in ranked}
+    for s,p in list(PAPER["positions"].items()):
+        if s not in prices:continue
+        price=prices[s]; direction=1 if p["side"]=="LONG" else -1
+        p["unrealized_pnl"]=round((price-p["entry_price"])*p["quantity"]*direction,8)
+        stop=price<=p["stop_loss"] if p["side"]=="LONG" else price>=p["stop_loss"]
+        target=price>=p["take_profit"] if p["side"]=="LONG" else price<=p["take_profit"]
+        if stop:paper_close(s,p["stop_loss"],"STOP_LOSS")
+        elif target:paper_close(s,p["take_profit"],"TAKE_PROFIT")
+    paper_equity()
+    if PAPER["locked"]:
+        PAPER["last_scan"]=datetime.now(timezone.utc).isoformat();return
+    candidates=[x for x in ranked if x[1] not in PAPER["positions"]][:PAPER_SCAN_LIMIT]
+    results=await asyncio.gather(*(fetch_closed_candles(s,"15m",limit=80) for _,s,_ in candidates),return_exceptions=True)
+    for (_,symbol,price),candles in zip(candidates,results):
+        if isinstance(candles,Exception) or len(candles)<60:continue
+        closes=[c["close"] for c in candles]; fast=ema(closes[-60:],9); slow=ema(closes[-60:],21); momentum=rsi(closes,14)
+        side="LONG" if fast>slow and closes[-1]>fast and momentum>=55 else ("SHORT" if fast<slow and closes[-1]<fast and momentum<=45 else None)
+        current=PAPER["positions"].get(symbol)
+        if current and side and side!=current["side"]:
+            paper_close(symbol,price,"TREND_REVERSAL");continue
+        if current or not side:continue
+        ranges=[]
+        for j in range(max(1,len(candles)-14),len(candles)):
+            prev=candles[j-1]["close"]; c=candles[j]
+            ranges.append(max(c["high"]-c["low"],abs(c["high"]-prev),abs(c["low"]-prev)))
+        paper_open(symbol,side,price,sum(ranges)/len(ranges) if ranges else 0)
+    PAPER["scanned"]=len(candidates); PAPER["last_scan"]=datetime.now(timezone.utc).isoformat(); PAPER["last_error"]=None
+    paper_equity()
+
+async def paper_worker():
+    while True:
+        try:await paper_scan_once()
+        except Exception as exc:
+            PAPER["last_error"]=type(exc).__name__
+            logger.warning("Paper scan failed: %s",type(exc).__name__)
+        await asyncio.sleep(60)
+
+@app.on_event("startup")
+async def start_paper_worker():
+    global PAPER_TASK
+    if PAPER_TASK is None or PAPER_TASK.done():PAPER_TASK=asyncio.create_task(paper_worker())
+
+@app.on_event("shutdown")
+async def stop_paper_worker():
+    global PAPER_TASK
+    if PAPER_TASK:
+        PAPER_TASK.cancel()
+        try:await PAPER_TASK
+        except asyncio.CancelledError:pass
+        PAPER_TASK=None
+
+@app.get("/api/paper/status")
+async def paper_status():
+    paper_equity()
+    return {"mode":"AUTOMATED_PAPER_ONLY","enabled":PAPER["enabled"],"live_trading_enabled":False,"balance":PAPER["balance"],"equity":PAPER["equity"],"initial_balance":PAPER["initial_balance"],"open_positions":len(PAPER["positions"]),"closed_trades":len(PAPER["trades"]),"scanned_last_cycle":PAPER["scanned"],"last_scan":PAPER["last_scan"],"last_error":PAPER["last_error"],"risk_per_trade_pct":PAPER_RISK_PCT,"daily_loss_limit_pct":PAPER_DAILY_LOSS_PCT,"daily_locked":PAPER["locked"],"max_leverage":PAPER_MAX_LEVERAGE,"state_storage":"IN_MEMORY_RESETS_ON_RESTART","warning":"Paper only; state resets on restart; no live orders."}
+
+@app.get("/api/paper/positions")
+async def paper_positions():
+    paper_equity()
+    return {"mode":"PAPER_ONLY","positions":list(PAPER["positions"].values())}
+
+@app.get("/api/paper/trades")
+async def paper_trades(limit:int=Query(50,ge=1,le=500)):
+    return {"mode":"PAPER_ONLY","trades":PAPER["trades"][:limit]}
+
+@app.get("/api/paper/events")
+async def paper_events(limit:int=Query(50,ge=1,le=200)):
+    return {"events":PAPER["events"][:limit]}
+
+@app.post("/api/paper/pause")
+async def paper_pause():
+    PAPER["enabled"]=False; paper_event("paused","موتور معاملات آزمایشی متوقف شد")
+    return {"enabled":False,"live_trading_enabled":False}
+
+@app.post("/api/paper/resume")
+async def paper_resume():
+    PAPER["enabled"]=True; paper_event("resumed","موتور معاملات آزمایشی فعال شد")
+    return {"enabled":True,"live_trading_enabled":False}

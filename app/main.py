@@ -1016,7 +1016,7 @@ def paper_select_batch(candidates, cursor, limit):
     return selected, next_cursor
 
 
-def paper_open(symbol,side,entry,atr):
+def paper_open(symbol,side,entry,atr,market_context=None):
     if symbol in PAPER["positions"] or PAPER["locked"] or not PAPER["enabled"] or entry<=0 or atr<=0:return
     entry=paper_execution_price(entry,side,True)
     distance=max(atr*1.5,entry*.001)
@@ -1029,9 +1029,105 @@ def paper_open(symbol,side,entry,atr):
     target=entry+2*distance if side=="LONG" else entry-2*distance
     entry_fee=qty*entry*0.0005
     PAPER["balance"]=round(PAPER["balance"]-entry_fee,8)
-    p={"symbol":symbol,"side":side,"entry_price":round(entry,10),"reference_entry_price":round(entry/(1+(PAPER_SLIPPAGE_BPS/10000 if side=="LONG" else -PAPER_SLIPPAGE_BPS/10000)),10),"quantity":round(qty,10),"notional":round(qty*entry,4),"risk_amount":round(qty*distance,4),"stop_loss":round(stop,10),"take_profit":round(target,10),"opened_at":datetime.now(timezone.utc).isoformat(),"unrealized_pnl":0.0,"fee_bps":5.0,"entry_fee":round(entry_fee,6),"slippage_bps":PAPER_SLIPPAGE_BPS,"leverage_cap":PAPER_MAX_LEVERAGE}
+    p={"symbol":symbol,"side":side,"entry_price":round(entry,10),"reference_entry_price":round(entry/(1+(PAPER_SLIPPAGE_BPS/10000 if side=="LONG" else -PAPER_SLIPPAGE_BPS/10000)),10),"quantity":round(qty,10),"notional":round(qty*entry,4),"risk_amount":round(qty*distance,4),"stop_loss":round(stop,10),"take_profit":round(target,10),"opened_at":datetime.now(timezone.utc).isoformat(),"unrealized_pnl":0.0,"fee_bps":5.0,"entry_fee":round(entry_fee,6),"slippage_bps":PAPER_SLIPPAGE_BPS,"leverage_cap":PAPER_MAX_LEVERAGE,"market_confirmation":market_context or {}}
     PAPER["positions"][symbol]=p
     paper_event("opened",f"ورود آزمایشی {side} روی {symbol}",symbol=symbol,entry=entry,stop=stop,target=target)
+
+def market_confirmation_decision(side, orderbook_imbalance, funding_rate=None, long_account=None):
+    """Conservative confirmation gate. Open interest is context only without a time series."""
+    if side not in ("LONG", "SHORT") or orderbook_imbalance is None:
+        return {"eligible": False, "score": 0, "reason": "ORDERBOOK_UNAVAILABLE"}
+    direction = 1 if side == "LONG" else -1
+    try:
+        imbalance = float(orderbook_imbalance)
+    except (TypeError, ValueError):
+        return {"eligible": False, "score": 0, "reason": "INVALID_ORDERBOOK"}
+    if not math.isfinite(imbalance):
+        return {"eligible": False, "score": 0, "reason": "INVALID_ORDERBOOK"}
+    score = 0
+    book_confirmed = imbalance * direction >= 0.12
+    if book_confirmed:
+        score += 1
+    elif imbalance * direction <= -0.12:
+        score -= 1
+    if funding_rate is not None:
+        try:
+            rate = float(funding_rate)
+            if math.isfinite(rate) and abs(rate) >= 0.0005:
+                score += -1 if rate * direction > 0 else 1
+        except (TypeError, ValueError):
+            pass
+    if long_account is not None:
+        try:
+            ratio = float(long_account)
+            if math.isfinite(ratio) and 0 <= ratio <= 1:
+                if (side == "LONG" and ratio >= 0.72) or (side == "SHORT" and ratio <= 0.28):
+                    score -= 1
+                elif (side == "LONG" and ratio <= 0.28) or (side == "SHORT" and ratio >= 0.72):
+                    score += 1
+        except (TypeError, ValueError):
+            pass
+    return {"eligible": book_confirmed and score >= 1, "score": score,
+            "orderbook_confirmed": book_confirmed,
+            "reason": "CONFIRMED" if book_confirmed and score >= 1 else "INSUFFICIENT_CONFIRMATION"}
+
+
+async def fetch_paper_market_confirmation(symbol):
+    """Fetch public Toobit derivatives context; no API key is required."""
+    depth_data, funding_data, oi_data, ratio_data = await asyncio.gather(
+        optional_toobit_get(f"/quote/v1/depth?symbol={symbol}&limit=20"),
+        optional_toobit_get(f"/api/v1/futures/fundingRate?symbol={symbol}"),
+        optional_toobit_get(f"/quote/v1/openInterest?symbol={symbol}"),
+        optional_toobit_get(f"/quote/v1/globalLongShortAccountRatio?symbol={symbol}&period=15m&limit=2"),
+    )
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    imbalance = None
+    depth_age_ms = None
+    if isinstance(depth_data, dict) and isinstance(depth_data.get("b"), list) and isinstance(depth_data.get("a"), list):
+        try:
+            bid_qty = sum(float(level[1]) for level in depth_data["b"][:10] if isinstance(level, list) and len(level) >= 2)
+            ask_qty = sum(float(level[1]) for level in depth_data["a"][:10] if isinstance(level, list) and len(level) >= 2)
+            total = bid_qty + ask_qty
+            timestamp = int(depth_data.get("t") or 0)
+            depth_age_ms = now_ms - timestamp if timestamp else None
+            if total > 0 and (depth_age_ms is None or -5000 <= depth_age_ms <= 30000):
+                imbalance = (bid_qty - ask_qty) / total
+        except (TypeError, ValueError, IndexError, OverflowError):
+            imbalance = None
+    funding_rows = funding_data if isinstance(funding_data, list) else [funding_data] if isinstance(funding_data, dict) else []
+    funding = next((x for x in funding_rows if isinstance(x, dict) and x.get("symbol") == symbol), None)
+    try:
+        funding_rate = float(funding["rate"]) if funding and funding.get("rate") is not None else None
+    except (TypeError, ValueError):
+        funding_rate = None
+    oi_rows = oi_data.get("openInterestList", []) if isinstance(oi_data, dict) else []
+    oi_item = next((x for x in oi_rows if isinstance(x, dict) and x.get("symbol") == symbol), None)
+    try:
+        open_interest = float(oi_item["size"]) if oi_item and oi_item.get("size") is not None else None
+    except (TypeError, ValueError):
+        open_interest = None
+    ratio_rows = ratio_data if isinstance(ratio_data, list) else ratio_data.get("data", []) if isinstance(ratio_data, dict) else []
+    latest_ratio = ratio_rows[-1] if ratio_rows and isinstance(ratio_rows[-1], dict) else None
+    long_account = None
+    ratio_age_ms = None
+    if latest_ratio:
+        try:
+            stamp = int(latest_ratio.get("timeStamp") or 0)
+            ratio_age_ms = now_ms - stamp if stamp else None
+            if ratio_age_ms is None or -60000 <= ratio_age_ms <= 45 * 60 * 1000:
+                long_account = float(latest_ratio["longAccount"]) if latest_ratio.get("longAccount") is not None else None
+        except (TypeError, ValueError):
+            long_account = None
+    return {
+        "orderbook_imbalance": round(imbalance, 5) if imbalance is not None else None,
+        "orderbook_age_ms": depth_age_ms, "funding_rate": funding_rate,
+        "funding_period": funding.get("period") if funding else None,
+        "open_interest": open_interest, "long_account": long_account,
+        "short_account": (1 - long_account) if long_account is not None else None,
+        "long_short_ratio": latest_ratio.get("longShortRatio") if latest_ratio else None,
+        "ratio_age_ms": ratio_age_ms, "source": "Toobit public market data",
+    }
+
 
 async def paper_scan_once():
     today=datetime.now(timezone.utc).date().isoformat()
@@ -1126,11 +1222,19 @@ async def paper_scan_once():
         if current and side and side!=current["side"]:
             paper_close(symbol,price,"TREND_REVERSAL");continue
         if current or not side:continue
+        market_context = await fetch_paper_market_confirmation(symbol)
+        gate = market_confirmation_decision(
+            side, market_context.get("orderbook_imbalance"),
+            market_context.get("funding_rate"), market_context.get("long_account")
+        )
+        market_context["decision"] = gate
+        if not gate["eligible"]:
+            continue
         ranges=[]
         for j in range(max(1,len(candles)-14),len(candles)):
             prev=candles[j-1]["close"]; c=candles[j]
             ranges.append(max(c["high"]-c["low"],abs(c["high"]-prev),abs(c["low"]-prev)))
-        paper_open(symbol,side,price,sum(ranges)/len(ranges) if ranges else 0)
+        paper_open(symbol,side,price,sum(ranges)/len(ranges) if ranges else 0,market_context)
     PAPER["scanned"]=successful_symbols
     PAPER["scan_errors"]=scan_errors[:30]
     PAPER["scan_quality"]="degraded" if scan_errors else "ok"

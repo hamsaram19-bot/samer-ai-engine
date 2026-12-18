@@ -290,22 +290,24 @@ async def fetch_closed_candles(symbol: str, interval: str, limit: int = 100):
     if interval not in interval_ms:
         raise HTTPException(status_code=400, detail="Unsupported interval for historical pagination")
 
-    # Toobit caps each kline response at 1000 rows. Use explicit time windows
-    # for larger backtests so the sample spans weeks/months, not just recent days.
-    if limit <= 1000:
-        raw = await toobit_get(f"/quote/v1/klines?symbol={symbol}&interval={interval}&limit={limit}")
+    # Fetch one extra row because the newest candle may still be forming and is
+    # excluded below. Toobit caps each kline response at 1000 rows.
+    target_rows = limit + 1
+    if limit < 999:
+        raw = await toobit_get(f"/quote/v1/klines?symbol={symbol}&interval={interval}&limit={target_rows}")
         pages = [raw]
+        received_rows = len(raw) if isinstance(raw, list) else 0
     else:
         now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-        start_ms = now_ms - (limit * interval_ms[interval])
+        start_ms = now_ms - (target_rows * interval_ms[interval])
         pages = []
         cursor = start_ms
         received_rows = 0
         # Some exchange windows return partial pages (e.g. 500 rows).
-        # Allow enough requests to continue until the requested count is reached.
-        max_pages = min(100, max(20, (limit + 499) // 500 + 10))
+        # Continue until we have one extra row for the forming-candle exclusion.
+        max_pages = min(100, max(20, (target_rows + 499) // 500 + 10))
         page_number = 0
-        while cursor < now_ms and received_rows < limit and page_number < max_pages:
+        while cursor < now_ms and received_rows < target_rows and page_number < max_pages:
             end_ms = min(now_ms, cursor + (1000 * interval_ms[interval]))
             raw = await toobit_get(
                 f"/quote/v1/klines?symbol={symbol}&interval={interval}"
@@ -336,10 +338,10 @@ async def fetch_closed_candles(symbol: str, interval: str, limit: int = 100):
             cursor = next_cursor
             # A short page is not necessarily the end of history; continue
             # from the last returned candle until limit is reached or time is exhausted.
-        if received_rows < limit:
+        if received_rows < target_rows:
             logger.warning(
                 "Toobit pagination returned fewer rows than requested symbol=%s interval=%s requested=%s received=%s pages=%s",
-                symbol, interval, limit, received_rows, page_number
+                symbol, interval, target_rows, received_rows, page_number
             )
 
     if not pages or any(not isinstance(page, list) for page in pages):
@@ -356,11 +358,12 @@ async def fetch_closed_candles(symbol: str, interval: str, limit: int = 100):
                 except (TypeError, ValueError):
                     continue
     unique = {item["time"]: item for item in candles}
-    candles = sorted(unique.values(), key=lambda x: x["time"])[-limit:]
-    # The newest candle may still be forming; never use it in a signal.
+    candles = sorted(unique.values(), key=lambda x: x["time"])
+    # The newest candle may still be forming; remove it before taking the
+    # requested number of closed candles, otherwise every sample is one short.
     if len(candles) >= 2:
         candles = candles[:-1]
-    return candles
+    return candles[-limit:]
 
 
 def trend_direction(candles: list[dict]) -> str:

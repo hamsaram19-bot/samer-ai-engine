@@ -889,11 +889,11 @@ async def dashboard():
 
 
 # Automated paper engine. State is restored from the free GitHub snapshot on startup; no live order API is called.
-PAPER={"enabled":True,"initial_balance":10000.0,"balance":10000.0,"equity":10000.0,"positions":{},"trades":[],"events":[],"day":datetime.now(timezone.utc).date().isoformat(),"day_start":10000.0,"locked":False,"last_scan":None,"last_error":None,"scanned":0,"scan_errors":[],"scan_quality":"unknown"}
+PAPER={"enabled":True,"initial_balance":10000.0,"balance":10000.0,"equity":10000.0,"positions":{},"trades":[],"events":[],"day":datetime.now(timezone.utc).date().isoformat(),"day_start":10000.0,"locked":False,"last_scan":None,"last_error":None,"scanned":0,"scan_errors":[],"scan_quality":"unknown","scan_cursor":0,"universe_count":0}
 PAPER_TASK=None
 PAPER_STATE_PATH=os.getenv("SAMER_STATE_PATH","").strip()
 PAPER_SNAPSHOT_URL="https://raw.githubusercontent.com/hamsaram19-bot/samer-ai-engine/paper-state/runtime/paper_state.json"
-PAPER_STATE_KEYS=("enabled","initial_balance","balance","equity","positions","trades","events","day","day_start","locked","last_scan","last_error","scanned","scan_errors","scan_quality")
+PAPER_STATE_KEYS=("enabled","initial_balance","balance","equity","positions","trades","events","day","day_start","locked","last_scan","last_error","scanned","scan_errors","scan_quality","scan_cursor","universe_count")
 
 def paper_state_payload():
     return {k:PAPER[k] for k in PAPER_STATE_KEYS}
@@ -931,6 +931,9 @@ def validate_paper_snapshot(saved):
         raise ValueError("snapshot_invalid_scan_errors")
     if "scan_quality" in saved and saved["scan_quality"] not in ("unknown", "ok", "degraded"):
         raise ValueError("snapshot_invalid_scan_quality")
+    for key in ("scan_cursor", "universe_count"):
+        if key in saved and (isinstance(saved[key], bool) or not isinstance(saved[key], int) or saved[key] < 0):
+            raise ValueError("snapshot_invalid_" + key)
     return {key: saved[key] for key in PAPER_STATE_KEYS if key in saved}
 
 
@@ -1003,6 +1006,15 @@ def paper_close(symbol,price,reason):
     paper_event("closed",f"{symbol} {p['side']} بسته شد: {reason}",symbol=symbol,net_pnl=round(net,4))
     paper_equity()
 
+def paper_select_batch(candidates, cursor, limit):
+    if not candidates:
+        return [], 0
+    count = min(max(1, int(limit)), len(candidates))
+    start = max(0, int(cursor)) % len(candidates)
+    selected = [candidates[(start + offset) % len(candidates)] for offset in range(count)]
+    return selected, (start + count) % len(candidates)
+
+
 def paper_open(symbol,side,entry,atr):
     if symbol in PAPER["positions"] or PAPER["locked"] or not PAPER["enabled"] or entry<=0 or atr<=0:return
     entry=paper_execution_price(entry,side,True)
@@ -1045,6 +1057,7 @@ async def paper_scan_once():
     ranked = sorted(ranked_by_symbol.values(), reverse=True)
     if not ranked:
         raise RuntimeError("NO_VALID_TICKERS")
+    PAPER["universe_count"] = len(ranked)
     prices = {symbol: price for _, symbol, price in ranked}
     closed_this_scan = set()
     # Close any legacy duplicate alias position once at the canonical market
@@ -1070,8 +1083,18 @@ async def paper_scan_once():
     # Include open positions in candle analysis so confirmed reversals can close them.
     active_candidates=[(next((q for q,sym,px in ranked if sym==symbol),0.0),symbol,prices[symbol])
                        for symbol in list(PAPER["positions"]) if symbol in prices and symbol not in closed_this_scan]
-    free_candidates=[x for x in ranked if x[1] not in PAPER["positions"] and x[1] not in closed_this_scan]
-    candidates=active_candidates+free_candidates[:PAPER_SCAN_LIMIT]
+    # Stable alphabetical rotation ensures the scanner eventually evaluates
+    # every active Toobit contract instead of repeatedly selecting only the
+    # same highest-volume symbols. Open positions are always checked first.
+    free_candidates=sorted(
+        (x for x in ranked if x[1] not in PAPER["positions"] and x[1] not in closed_this_scan),
+        key=lambda item: item[1]
+    )
+    scan_batch, next_cursor = paper_select_batch(
+        free_candidates, PAPER.get("scan_cursor", 0), PAPER_SCAN_LIMIT
+    )
+    PAPER["scan_cursor"] = next_cursor
+    candidates=active_candidates+scan_batch
     results=await asyncio.gather(*(fetch_closed_candles(s,"15m",limit=80) for _,s,_ in candidates),return_exceptions=True)
     scan_errors=[]
     successful_symbols=0
@@ -1154,6 +1177,8 @@ async def paper_status():
             "scanned_last_cycle":PAPER["scanned"],"last_scan":last_scan,"last_scan_age_seconds":scan_age,
             "worker_running":worker_running,"worker_stale":scan_age is None or scan_age > 180,
             "scan_quality":PAPER.get("scan_quality","unknown"),"scan_errors":PAPER.get("scan_errors",[]),
+            "universe_count":PAPER.get("universe_count",0),"scan_cursor":PAPER.get("scan_cursor",0),
+            "rotation_batch_size":PAPER_SCAN_LIMIT,
             "simulated_slippage_bps":PAPER_SLIPPAGE_BPS,"last_error":PAPER["last_error"],"risk_per_trade_pct":PAPER_RISK_PCT,
             "daily_loss_limit_pct":PAPER_DAILY_LOSS_PCT,"daily_locked":PAPER["locked"],
             "max_leverage":PAPER_MAX_LEVERAGE,

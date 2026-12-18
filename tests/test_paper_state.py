@@ -49,6 +49,13 @@ class PaperSnapshotValidationTests(unittest.TestCase):
             main.validate_paper_snapshot(data)
 
 
+    def test_slippage_is_adverse_for_long_and_short(self):
+        reference = 100.0
+        self.assertGreater(main.paper_execution_price(reference, "LONG", True), reference)
+        self.assertLess(main.paper_execution_price(reference, "LONG", False), reference)
+        self.assertLess(main.paper_execution_price(reference, "SHORT", True), reference)
+        self.assertGreater(main.paper_execution_price(reference, "SHORT", False), reference)
+
 class PaperResumeSafetyTests(unittest.IsolatedAsyncioTestCase):
     async def test_resume_fails_closed_without_restored_snapshot(self):
         old = main.PAPER.get("state_restored")

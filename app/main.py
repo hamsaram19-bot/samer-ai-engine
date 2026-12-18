@@ -182,6 +182,48 @@ async def market_orderbook(symbol: str, limit: int = 20):
     }
 
 
+async def optional_toobit_get(path: str):
+    try:
+        return await toobit_get(path)
+    except HTTPException:
+        return None
+
+
+@app.get("/api/market/funding-rate/{symbol}")
+async def funding_rate(symbol: str):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{3,40}", symbol):
+        raise HTTPException(status_code=400, detail="Invalid futures symbol")
+    data = await toobit_get(f"/api/v1/futures/fundingRate?symbol={symbol}")
+    rows = data if isinstance(data, list) else [data] if isinstance(data, dict) else []
+    match = next((x for x in rows if x.get("symbol") == symbol), None)
+    return {"status": "connected" if match else "no_data", "symbol": symbol, "funding": match,
+            "source": "Toobit GET /api/v1/futures/fundingRate",
+            "updated_at": datetime.now(timezone.utc).isoformat()}
+
+
+@app.get("/api/market/open-interest/{symbol}")
+async def open_interest(symbol: str):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{3,40}", symbol):
+        raise HTTPException(status_code=400, detail="Invalid futures symbol")
+    data = await toobit_get(f"/quote/v1/openInterest?symbol={symbol}")
+    rows = data.get("openInterestList", []) if isinstance(data, dict) else []
+    match = next((x for x in rows if x.get("symbol") == symbol), None)
+    return {"status": "connected" if match else "no_data", "symbol": symbol, "open_interest": match,
+            "source": "Toobit GET /quote/v1/openInterest",
+            "updated_at": datetime.now(timezone.utc).isoformat()}
+
+
+@app.get("/api/market/long-short-ratio/{symbol}")
+async def long_short_ratio(symbol: str, period: str = Query("15m", pattern="^(5m|15m|30m|1h|2h|4h|6h|12h|1d)$")):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{3,40}", symbol):
+        raise HTTPException(status_code=400, detail="Invalid futures symbol")
+    data = await toobit_get(f"/quote/v1/globalLongShortAccountRatio?symbol={symbol}&period={period}&limit=10")
+    rows = data if isinstance(data, list) else data.get("data", []) if isinstance(data, dict) else []
+    return {"status": "connected" if rows else "no_data", "symbol": symbol, "period": period,
+            "ratios": rows, "source": "Toobit GET /quote/v1/globalLongShortAccountRatio",
+            "updated_at": datetime.now(timezone.utc).isoformat()}
+
+
 def ema(values: list[float], period: int) -> float:
     alpha = 2.0 / (period + 1)
     result = values[0]
@@ -264,6 +306,17 @@ async def analysis_signal(
         raise HTTPException(status_code=502, detail="Invalid quantities in Toobit order book")
     total_depth = bid_qty + ask_qty
     imbalance = (bid_qty - ask_qty) / total_depth if total_depth > 0 else 0.0
+    funding_data, oi_data, ratio_data = await __import__("asyncio").gather(
+        optional_toobit_get(f"/api/v1/futures/fundingRate?symbol={symbol}"),
+        optional_toobit_get(f"/quote/v1/openInterest?symbol={symbol}"),
+        optional_toobit_get(f"/quote/v1/globalLongShortAccountRatio?symbol={symbol}&period=15m&limit=10"),
+    )
+    funding_rows = funding_data if isinstance(funding_data, list) else [funding_data] if isinstance(funding_data, dict) else []
+    funding = next((x for x in funding_rows if x.get("symbol") == symbol), None)
+    oi_rows = oi_data.get("openInterestList", []) if isinstance(oi_data, dict) else []
+    open_interest_item = next((x for x in oi_rows if x.get("symbol") == symbol), None)
+    ratio_rows = ratio_data if isinstance(ratio_data, list) else ratio_data.get("data", []) if isinstance(ratio_data, dict) else []
+    latest_ratio = ratio_rows[-1] if ratio_rows else None
 
     closes = [x["close"] for x in candles]
     volumes = [x["volume"] for x in candles]
@@ -351,6 +404,12 @@ async def analysis_signal(
             "trend_1h": h1_trend,
             "trend_4h": h4_trend,
             "higher_timeframe_confirmed": aligned_up or aligned_down,
+            "funding_rate": funding.get("rate") if funding else None,
+            "funding_period": funding.get("period") if funding else None,
+            "open_interest": open_interest_item.get("size") if open_interest_item else None,
+            "long_short_ratio": latest_ratio.get("longShortRatio") if latest_ratio else None,
+            "long_account_ratio": latest_ratio.get("longAccount") if latest_ratio else None,
+            "short_account_ratio": latest_ratio.get("shortAccount") if latest_ratio else None,
         },
         "reasons": reasons,
         "candles_used": len(candles),

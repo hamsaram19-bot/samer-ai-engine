@@ -627,14 +627,20 @@ async def backtest(
         if peak:
             max_drawdown = max(max_drawdown, (peak - equity) / peak * 100)
 
+    coverage_pct = round(len(candles) / limit * 100, 2)
     return {
-        "status": "ok",
+        "status": "ok" if len(candles) == limit else "partial",
         "mode": "HISTORICAL_BACKTEST_ONLY",
         "symbol": symbol,
         "interval": interval,
         "candles_used": len(candles),
         "candles_requested": limit,
-        "data_completeness_pct": round(len(candles) / limit * 100, 2),
+        "missing_candles": max(0, limit - len(candles)),
+        "data_completeness_pct": coverage_pct,
+        "first_candle_time": candles[0]["time"],
+        "last_candle_time": candles[-1]["time"],
+        "coverage_start_utc": datetime.fromtimestamp(candles[0]["time"] / 1000, tz=timezone.utc).isoformat(),
+        "coverage_end_utc": datetime.fromtimestamp(candles[-1]["time"] / 1000, tz=timezone.utc).isoformat(),
         "strategy": "EMA 9/21 trend + RSI 55/45; next-open entry; ATR 1.5R stop; 2R target; max 20 candles",
         "assumptions": {
             "fee_per_side_bps": fee_bps,

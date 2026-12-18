@@ -76,8 +76,9 @@ async def status():
         "mode": "PAPER",
         "live_trading_enabled": False,
         "market_data": "CONNECTED_ON_REQUEST",
-        "news": "NOT_CONNECTED",
-        "whale_monitor": "NOT_CONNECTED",
+        "news": (INTELLIGENCE_CACHE["news"] or {}).get("status", "INITIALIZING"),
+        "whale_monitor": (INTELLIGENCE_CACHE["whales"] or {}).get("status", "INITIALIZING"),
+        "intelligence_updated_at": INTELLIGENCE_CACHE["updated_at"],
         "risk": {"per_trade_pct": 0.5, "daily_loss_limit_pct": 2.0, "max_leverage": 3},
         "message": "داده عمومی بازار از Toobit دریافت می‌شود؛ سفارش واقعی غیرفعال است."
     }

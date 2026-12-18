@@ -201,16 +201,10 @@ def rsi(values: list[float], period: int = 14) -> float:
     return 100 - (100 / (1 + rs))
 
 
-@app.get("/api/analysis/signal/{symbol}")
-async def analysis_signal(
-    symbol: str,
-    interval: str = Query("15m", pattern="^(1m|3m|5m|15m|30m|1h|2h|4h|6h|8h|12h|1d)$"),
-):
-    if not re.fullmatch(r"[A-Za-z0-9_-]{3,40}", symbol):
-        raise HTTPException(status_code=400, detail="Invalid futures symbol")
-    raw = await toobit_get(f"/quote/v1/klines?symbol={symbol}&interval={interval}&limit=100")
+async def fetch_closed_candles(symbol: str, interval: str, limit: int = 100):
+    raw = await toobit_get(f"/quote/v1/klines?symbol={symbol}&interval={interval}&limit={limit}")
     if not isinstance(raw, list):
-        raise HTTPException(status_code=502, detail="Unexpected Toobit kline response")
+        raise HTTPException(status_code=502, detail=f"Unexpected Toobit kline response for {interval}")
     candles = []
     for row in raw:
         if isinstance(row, list) and len(row) >= 6:
@@ -221,12 +215,56 @@ async def analysis_signal(
                 })
             except (TypeError, ValueError):
                 continue
-    # Ignore the newest candle because it may still be forming.
     candles.sort(key=lambda x: x["time"])
+    # The newest candle may still be forming; never use it in a signal.
     if len(candles) >= 2:
         candles = candles[:-1]
+    return candles
+
+
+def trend_direction(candles: list[dict]) -> str:
+    if len(candles) < 30:
+        return "UNKNOWN"
+    closes = [x["close"] for x in candles]
+    fast, slow = ema(closes[-60:], 9), ema(closes[-60:], 21)
+    if fast > slow and closes[-1] > fast:
+        return "UP"
+    if fast < slow and closes[-1] < fast:
+        return "DOWN"
+    return "SIDEWAYS"
+
+
+@app.get("/api/analysis/signal/{symbol}")
+async def analysis_signal(
+    symbol: str,
+    interval: str = Query("15m", pattern="^(1m|3m|5m|15m|30m|1h|2h|4h|6h|8h|12h|1d)$"),
+):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{3,40}", symbol):
+        raise HTTPException(status_code=400, detail="Invalid futures symbol")
+
+    candles = await fetch_closed_candles(symbol, interval)
     if len(candles) < 30:
         raise HTTPException(status_code=502, detail=f"Not enough closed candles for analysis: {len(candles)}")
+
+    # Higher-timeframe confirmation is fetched independently from public Toobit candles.
+    higher = await fetch_closed_candles(symbol, "1h")
+    higher2 = await fetch_closed_candles(symbol, "4h")
+    if len(higher) < 30 or len(higher2) < 30:
+        raise HTTPException(status_code=502, detail="Not enough higher-timeframe candles for confirmation")
+
+    # Read the public order book; an unavailable book must not silently produce a strong signal.
+    depth = await toobit_get(f"/quote/v1/depth?symbol={symbol}&limit=20")
+    if not isinstance(depth, dict) or not isinstance(depth.get("b"), list) or not isinstance(depth.get("a"), list):
+        raise HTTPException(status_code=502, detail="Unexpected Toobit order book response")
+    bids, asks = depth["b"][:10], depth["a"][:10]
+    try:
+        bid_qty = sum(float(level[1]) for level in bids if len(level) >= 2)
+        ask_qty = sum(float(level[1]) for level in asks if len(level) >= 2)
+    except (TypeError, ValueError, IndexError):
+        raise HTTPException(status_code=502, detail="Invalid quantities in Toobit order book")
+    total_depth = bid_qty + ask_qty
+    imbalance = (bid_qty - ask_qty) / total_depth if total_depth > 0 else 0.0
+
     closes = [x["close"] for x in candles]
     volumes = [x["volume"] for x in candles]
     ema_fast = ema(closes[-60:], 9)
@@ -234,6 +272,16 @@ async def analysis_signal(
     rsi_value = rsi(closes, 14)
     avg_volume = sum(volumes[-21:-1]) / 20
     volume_ratio = volumes[-1] / avg_volume if avg_volume > 0 else 0.0
+
+    # Simple rolling levels, excluding the signal candle.
+    prior = candles[-21:-1]
+    support = min(x["low"] for x in prior)
+    resistance = max(x["high"] for x in prior)
+    last_price = closes[-1]
+    support_distance_pct = ((last_price - support) / last_price * 100) if last_price else 0.0
+    resistance_distance_pct = ((resistance - last_price) / last_price * 100) if last_price else 0.0
+
+    h1_trend, h4_trend = trend_direction(higher), trend_direction(higher2)
     score = 0
     reasons = []
     if ema_fast > ema_slow:
@@ -252,12 +300,34 @@ async def analysis_signal(
         reasons.append("RSI در محدوده خنثی")
     if volume_ratio >= 1.2:
         reasons.append("حجم کندل اخیر بالاتر از میانگین است")
-    if score >= 2:
+    if imbalance >= 0.15:
+        score += 1
+        reasons.append("برتری حجم سفارش‌های خرید در ۱۰ سطح اول")
+    elif imbalance <= -0.15:
+        score -= 1
+        reasons.append("برتری حجم سفارش‌های فروش در ۱۰ سطح اول")
+    else:
+        reasons.append("دفتر سفارش برتری واضحی ندارد")
+
+    aligned_up = h1_trend == "UP" and h4_trend == "UP"
+    aligned_down = h1_trend == "DOWN" and h4_trend == "DOWN"
+    if aligned_up:
+        score += 1
+        reasons.append("روند ۱ساعته و ۴ساعته صعودی و هم‌جهت")
+    elif aligned_down:
+        score -= 1
+        reasons.append("روند ۱ساعته و ۴ساعته نزولی و هم‌جهت")
+    else:
+        reasons.append("تایم‌فریم‌های بالاتر هم‌جهت نیستند")
+
+    # Require multiple confirmations; otherwise stay neutral.
+    if score >= 3 and aligned_up and imbalance > 0:
         signal = "LONG"
-    elif score <= -2:
+    elif score <= -3 and aligned_down and imbalance < 0:
         signal = "SHORT"
     else:
         signal = "NEUTRAL"
+
     return {
         "status": "ok",
         "mode": "PAPER_ANALYSIS_ONLY",
@@ -266,19 +336,28 @@ async def analysis_signal(
         "signal": signal,
         "score": score,
         "indicators": {
-            "last_closed_price": closes[-1],
+            "last_closed_price": last_price,
             "ema9": round(ema_fast, 8),
             "ema21": round(ema_slow, 8),
             "rsi14": round(rsi_value, 2),
             "volume_ratio": round(volume_ratio, 3),
+            "orderbook_imbalance": round(imbalance, 4),
+            "bid_depth_top10": round(bid_qty, 8),
+            "ask_depth_top10": round(ask_qty, 8),
+            "support": round(support, 8),
+            "resistance": round(resistance, 8),
+            "support_distance_pct": round(support_distance_pct, 3),
+            "resistance_distance_pct": round(resistance_distance_pct, 3),
+            "trend_1h": h1_trend,
+            "trend_4h": h4_trend,
+            "higher_timeframe_confirmed": aligned_up or aligned_down,
         },
         "reasons": reasons,
         "candles_used": len(candles),
         "last_closed_candle_time": candles[-1]["time"],
         "generated_at": datetime.now(timezone.utc).isoformat(),
-        "warning": "سیگنال آزمایشی مبتنی بر تحلیل تکنیکال است؛ پیش‌بینی قطعی نیست و سفارش واقعی ثبت نمی‌کند."
+        "warning": "سیگنال آزمایشی چندعاملی است؛ پیش‌بینی قطعی نیست و سفارش واقعی ثبت نمی‌کند."
     }
-
 
 @app.get("/api/intelligence/overview")
 async def intelligence():

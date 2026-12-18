@@ -1,0 +1,21 @@
+{
+  "enabled": true,
+  "initial_balance": 10000,
+  "balance": 10000,
+  "equity": 10000,
+  "positions": {},
+  "trades": [],
+  "events": [
+    {
+      "time": "2026-12-18T23:14:20.514Z",
+      "kind": "initialized",
+      "message": "Initial free GitHub Actions backup snapshot"
+    }
+  ],
+  "day": "2026-12-19",
+  "day_start": 10000,
+  "locked": false,
+  "last_scan": null,
+  "last_error": null,
+  "scanned": 0
+}

@@ -203,6 +203,44 @@ class MarketConfirmationTests(unittest.TestCase):
         finally:
             main.PAPER["trades"] = old_trades
 
+    def test_new_entries_block_when_legacy_portfolio_risk_exceeds_cap(self):
+        old_positions = main.PAPER["positions"]
+        old_equity = main.PAPER["equity"]
+        old_enabled = main.PAPER["enabled"]
+        old_locked = main.PAPER["locked"]
+        try:
+            main.PAPER["positions"] = {"LEGACY": {"risk_amount": 151.0, "notional": 0.0}}
+            main.PAPER["equity"] = 10000.0
+            main.PAPER["enabled"] = True
+            main.PAPER["locked"] = False
+            main.paper_open("NEW-SWAP-USDT", "LONG", 100.0, 1.0)
+            self.assertNotIn("NEW-SWAP-USDT", main.PAPER["positions"])
+        finally:
+            main.PAPER["positions"] = old_positions
+            main.PAPER["equity"] = old_equity
+            main.PAPER["enabled"] = old_enabled
+            main.PAPER["locked"] = old_locked
+
+    def test_status_reports_portfolio_risk_cap_breach(self):
+        old_positions = main.PAPER["positions"]
+        old_equity = main.PAPER["equity"]
+        old_balance = main.PAPER["balance"]
+        old_day_start = main.PAPER["day_start"]
+        try:
+            main.PAPER["positions"] = {"LEGACY": {"risk_amount": 200.0, "unrealized_pnl": 0.0}}
+            main.PAPER["equity"] = 10000.0
+            main.PAPER["balance"] = 10000.0
+            main.PAPER["day_start"] = 10000.0
+            status = main.paper_status()
+            self.assertTrue(status["portfolio_risk_over_cap"])
+            self.assertTrue(status["new_entries_blocked_by_portfolio_risk"])
+            self.assertEqual(status["portfolio_open_risk_cap_amount"], 150.0)
+        finally:
+            main.PAPER["positions"] = old_positions
+            main.PAPER["equity"] = old_equity
+            main.PAPER["balance"] = old_balance
+            main.PAPER["day_start"] = old_day_start
+
     def test_funding_pnl_snapshot_must_be_finite(self):
         data = valid_snapshot()
         data["funding_pnl"] = float("nan")

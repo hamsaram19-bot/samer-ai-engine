@@ -99,6 +99,35 @@ class MarketConfirmationTests(unittest.TestCase):
     def test_opposing_orderbook_blocks_entry(self):
         result = main.market_confirmation_decision("LONG", -0.25, 0.0, 0.5)
         self.assertFalse(result["eligible"])
+    def test_open_interest_and_price_buildup_confirms_long(self):
+        result = main.market_confirmation_decision("LONG", 0.20, 0.0, 0.5, 1.2, 0.6)
+        self.assertTrue(result["eligible"])
+        self.assertEqual(result["oi_signal"], "POSITION_BUILDUP_CONFIRMS")
+
+    def test_open_interest_buildup_against_direction_reduces_score(self):
+        result = main.market_confirmation_decision("LONG", 0.20, 0.0, 0.5, 1.2, -0.6)
+        self.assertFalse(result["eligible"])
+        self.assertEqual(result["oi_signal"], "POSITION_BUILDUP_OPPOSES")
+
+    def test_open_interest_history_requires_two_samples_and_minimum_gap(self):
+        old = main.PAPER.get("oi_history", {})
+        try:
+            main.PAPER["oi_history"] = {}
+            self.assertIsNone(main.update_oi_history("TEST-SWAP-USDT", 100, 100, 1_000_000))
+            self.assertIsNone(main.update_oi_history("TEST-SWAP-USDT", 101, 101, 1_100_000))
+            trend = main.update_oi_history("TEST-SWAP-USDT", 102, 102, 1_400_000)
+            self.assertIsNotNone(trend)
+            self.assertGreater(trend["oi_change_pct"], 0)
+            self.assertEqual(len(main.PAPER["oi_history"]["TEST-SWAP-USDT"]), 2)
+        finally:
+            main.PAPER["oi_history"] = old
+
+    def test_invalid_open_interest_history_snapshot_is_rejected(self):
+        data = valid_snapshot()
+        data["oi_history"] = {"BTC-SWAP-USDT": [{"time_ms": 1, "open_interest": -1, "price": 100}]}
+        with self.assertRaises(ValueError):
+            main.validate_paper_snapshot(data)
+
 
 
 class PaperResumeSafetyTests(unittest.IsolatedAsyncioTestCase):

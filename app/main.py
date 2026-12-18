@@ -1013,11 +1013,11 @@ async def dashboard():
 
 
 # Automated paper engine. State is restored from the free GitHub snapshot on startup; no live order API is called.
-PAPER={"enabled":True,"initial_balance":10000.0,"balance":10000.0,"equity":10000.0,"positions":{},"trades":[],"events":[],"day":datetime.now(timezone.utc).date().isoformat(),"day_start":10000.0,"locked":False,"last_scan":None,"last_error":None,"scanned":0,"scan_errors":[],"scan_quality":"unknown","scan_cursor":0,"universe_count":0,"signals_considered":0,"signals_rejected":0,"confirmation_errors":0,"oi_history":{}}
+PAPER={"enabled":True,"initial_balance":10000.0,"balance":10000.0,"equity":10000.0,"positions":{},"trades":[],"events":[],"day":datetime.now(timezone.utc).date().isoformat(),"day_start":10000.0,"locked":False,"last_scan":None,"last_error":None,"scanned":0,"scan_errors":[],"scan_quality":"unknown","scan_cursor":0,"universe_count":0,"signals_considered":0,"signals_rejected":0,"confirmation_errors":0,"news_blocked":0,"flow_confirmed":0,"funding_settlements":0,"funding_pnl":0.0,"oi_history":{}}
 PAPER_TASK=None
 PAPER_STATE_PATH=os.getenv("SAMER_STATE_PATH","").strip()
 PAPER_SNAPSHOT_URL="https://raw.githubusercontent.com/hamsaram19-bot/samer-ai-engine/paper-state/runtime/paper_state.json"
-PAPER_STATE_KEYS=("enabled","initial_balance","balance","equity","positions","trades","events","day","day_start","locked","last_scan","last_error","scanned","scan_errors","scan_quality","scan_cursor","universe_count","signals_considered","signals_rejected","confirmation_errors","oi_history")
+PAPER_STATE_KEYS=("enabled","initial_balance","balance","equity","positions","trades","events","day","day_start","locked","last_scan","last_error","scanned","scan_errors","scan_quality","scan_cursor","universe_count","signals_considered","signals_rejected","confirmation_errors","news_blocked","flow_confirmed","funding_settlements","funding_pnl","oi_history")
 
 def paper_state_payload():
     return {k:PAPER[k] for k in PAPER_STATE_KEYS}
@@ -1402,6 +1402,8 @@ def apply_paper_funding(position, funding_rows, now_ms=None):
     if new_ids:
         position["funding_applied_ids"] = (position.get("funding_applied_ids", []) + new_ids)[-1000:]
         position["funding_pnl"] = round(float(position.get("funding_pnl", 0.0)) + total_cashflow, 8)
+        PAPER["funding_settlements"] = int(PAPER.get("funding_settlements", 0)) + len(new_ids)
+        PAPER["funding_pnl"] = round(float(PAPER.get("funding_pnl", 0.0)) + total_cashflow, 8)
         PAPER["balance"] = round(PAPER["balance"] + total_cashflow, 8)
         paper_event("funding_settlement", "تسویه Funding در حساب آزمایشی اعمال شد",
                     symbol=position.get("symbol"), events=len(new_ids), cashflow=round(total_cashflow, 8))
@@ -1558,6 +1560,8 @@ def paper_scan_once():
     PAPER["signals_considered"] = len(pending_entries)
     PAPER["signals_rejected"] = rejected_signals
     PAPER["confirmation_errors"] = confirmation_errors
+    PAPER["news_blocked"] = sum(1 for symbol,side,price,atr in pending_entries if contexts.get(symbol,{}).get("news_risk",{}).get("blocked"))
+    PAPER["flow_confirmed"] = sum(1 for symbol,side,price,atr in pending_entries if contexts.get(symbol,{}).get("trade_flow_imbalance") is not None and contexts[symbol].get("decision",{}).get("trade_flow_signal") == "CONFIRMS")
     PAPER["scanned"]=successful_symbols
     PAPER["scan_errors"]=scan_errors[:30]
     PAPER["scan_quality"]="degraded" if scan_errors else "ok"
@@ -1606,14 +1610,14 @@ async def paper_status():
             "worker_running":worker_running,"worker_stale":scan_age is None or scan_age > 180,
             "scan_quality":PAPER.get("scan_quality","unknown"),"scan_errors":PAPER.get("scan_errors",[]),
             "universe_count":PAPER.get("universe_count",0),"scan_cursor":PAPER.get("scan_cursor",0),
-            "rotation_batch_size":PAPER_SCAN_LIMIT,"signals_considered":PAPER.get("signals_considered",0),"signals_rejected":PAPER.get("signals_rejected",0),"confirmation_errors":PAPER.get("confirmation_errors",0),"oi_history_symbols":len(PAPER.get("oi_history",{})),"oi_history_samples":sum(len(v) for v in PAPER.get("oi_history",{}).values()),
+            "rotation_batch_size":PAPER_SCAN_LIMIT,"signals_considered":PAPER.get("signals_considered",0),"signals_rejected":PAPER.get("signals_rejected",0),"confirmation_errors":PAPER.get("confirmation_errors",0),"news_blocked":PAPER.get("news_blocked",0),"flow_confirmed":PAPER.get("flow_confirmed",0),"funding_settlements":PAPER.get("funding_settlements",0),"funding_pnl":PAPER.get("funding_pnl",0.0),"oi_history_symbols":len(PAPER.get("oi_history",{})),"oi_history_samples":sum(len(v) for v in PAPER.get("oi_history",{}).values()),
             "simulated_slippage_bps":PAPER_SLIPPAGE_BPS,"last_error":PAPER["last_error"],"risk_per_trade_pct":PAPER_RISK_PCT,
             "daily_loss_limit_pct":PAPER_DAILY_LOSS_PCT,"portfolio_open_risk_cap_pct":PAPER_MAX_PORTFOLIO_RISK_PCT,"open_risk_amount":round(sum(float(p.get("risk_amount",0)) for p in PAPER["positions"].values()),4),"daily_locked":PAPER["locked"],
             "max_leverage":PAPER_MAX_LEVERAGE,
             "state_storage":"GITHUB_ACTIONS_FREE_SNAPSHOT" if PAPER.get("state_restored") else ("LOCAL_VOLUME_FILE" if PAPER_STATE_PATH else "GITHUB_ACTIONS_FREE_SNAPSHOT_PENDING"),
             "snapshot_restored":PAPER.get("state_restored",False),
             "state_restore_required":not PAPER.get("state_restored",False),
-            "warning":"Paper only; estimated 2 bps adverse slippage and 5 bps fees per side are modeled. Funding is used as an entry signal but funding payments and order-book execution impact are not included in PnL. Open-interest trend requires at least two valid snapshots. GitHub Actions snapshots run on a 5-minute schedule; no live orders."}
+            "warning":"Paper only; 2 bps adverse slippage and 5 bps fees per side are modeled. Available historical Funding settlements are applied once to open paper positions; gaps in the public history feed remain possible. Funding is also an entry input; historical order-book execution impact is not modeled. A 1.5% aggregate open-risk cap is active. No live orders."}
 
 @app.get("/api/paper/state")
 async def paper_state_export():

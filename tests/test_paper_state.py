@@ -49,6 +49,12 @@ class PaperSnapshotValidationTests(unittest.TestCase):
             main.validate_paper_snapshot(data)
 
 
+    def test_negative_market_confirmation_counter_is_rejected(self):
+        data = valid_snapshot()
+        data["signals_rejected"] = -1
+        with self.assertRaises(ValueError):
+            main.validate_paper_snapshot(data)
+
     def test_slippage_is_adverse_for_long_and_short(self):
         reference = 100.0
         self.assertGreater(main.paper_execution_price(reference, "LONG", True), reference)

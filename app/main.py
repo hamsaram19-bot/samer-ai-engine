@@ -889,11 +889,11 @@ async def dashboard():
 
 
 # Automated paper engine. State is restored from the free GitHub snapshot on startup; no live order API is called.
-PAPER={"enabled":True,"initial_balance":10000.0,"balance":10000.0,"equity":10000.0,"positions":{},"trades":[],"events":[],"day":datetime.now(timezone.utc).date().isoformat(),"day_start":10000.0,"locked":False,"last_scan":None,"last_error":None,"scanned":0,"scan_errors":[],"scan_quality":"unknown","scan_cursor":0,"universe_count":0,"signals_considered":0,"signals_rejected":0,"confirmation_errors":0}
+PAPER={"enabled":True,"initial_balance":10000.0,"balance":10000.0,"equity":10000.0,"positions":{},"trades":[],"events":[],"day":datetime.now(timezone.utc).date().isoformat(),"day_start":10000.0,"locked":False,"last_scan":None,"last_error":None,"scanned":0,"scan_errors":[],"scan_quality":"unknown","scan_cursor":0,"universe_count":0,"signals_considered":0,"signals_rejected":0,"confirmation_errors":0,"oi_history":{}}
 PAPER_TASK=None
 PAPER_STATE_PATH=os.getenv("SAMER_STATE_PATH","").strip()
 PAPER_SNAPSHOT_URL="https://raw.githubusercontent.com/hamsaram19-bot/samer-ai-engine/paper-state/runtime/paper_state.json"
-PAPER_STATE_KEYS=("enabled","initial_balance","balance","equity","positions","trades","events","day","day_start","locked","last_scan","last_error","scanned","scan_errors","scan_quality","scan_cursor","universe_count","signals_considered","signals_rejected","confirmation_errors")
+PAPER_STATE_KEYS=("enabled","initial_balance","balance","equity","positions","trades","events","day","day_start","locked","last_scan","last_error","scanned","scan_errors","scan_quality","scan_cursor","universe_count","signals_considered","signals_rejected","confirmation_errors","oi_history")
 
 def paper_state_payload():
     return {k:PAPER[k] for k in PAPER_STATE_KEYS}
@@ -934,6 +934,19 @@ def validate_paper_snapshot(saved):
     for key in ("scan_cursor", "universe_count", "signals_considered", "signals_rejected", "confirmation_errors"):
         if key in saved and (isinstance(saved[key], bool) or not isinstance(saved[key], int) or saved[key] < 0):
             raise ValueError("snapshot_invalid_" + key)
+    if "oi_history" in saved:
+        if not isinstance(saved["oi_history"], dict) or len(saved["oi_history"]) > 1200:
+            raise ValueError("snapshot_invalid_oi_history")
+        for symbol, samples in saved["oi_history"].items():
+            if not isinstance(symbol, str) or not isinstance(samples, list) or len(samples) > 2:
+                raise ValueError("snapshot_invalid_oi_history")
+            for sample in samples:
+                if not isinstance(sample, dict):
+                    raise ValueError("snapshot_invalid_oi_sample")
+                for field in ("time_ms", "open_interest", "price"):
+                    value = sample.get(field)
+                    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+                        raise ValueError("snapshot_invalid_oi_sample")
     return {key: saved[key] for key in PAPER_STATE_KEYS if key in saved}
 
 
@@ -1033,7 +1046,7 @@ def paper_open(symbol,side,entry,atr,market_context=None):
     PAPER["positions"][symbol]=p
     paper_event("opened",f"ورود آزمایشی {side} روی {symbol}",symbol=symbol,entry=entry,stop=stop,target=target)
 
-def market_confirmation_decision(side, orderbook_imbalance, funding_rate=None, long_account=None):
+def market_confirmation_decision(side, orderbook_imbalance, funding_rate=None, long_account=None, oi_change_pct=None, price_change_pct=None):
     """Conservative confirmation gate. Open interest is context only without a time series."""
     if side not in ("LONG", "SHORT") or orderbook_imbalance is None:
         return {"eligible": False, "score": 0, "reason": "ORDERBOOK_UNAVAILABLE"}
@@ -1067,9 +1080,59 @@ def market_confirmation_decision(side, orderbook_imbalance, funding_rate=None, l
                     score += 1
         except (TypeError, ValueError):
             pass
+    oi_signal = "NO_HISTORY"
+    if oi_change_pct is not None and price_change_pct is not None:
+        try:
+            oi_delta = float(oi_change_pct)
+            price_delta = float(price_change_pct)
+            if math.isfinite(oi_delta) and math.isfinite(price_delta):
+                if oi_delta <= -0.5:
+                    oi_signal = "DELEVERAGING"
+                    score -= 1
+                elif oi_delta >= 0.5 and abs(price_delta) >= 0.3:
+                    if price_delta * direction > 0:
+                        oi_signal = "POSITION_BUILDUP_CONFIRMS"
+                        score += 1
+                    else:
+                        oi_signal = "POSITION_BUILDUP_OPPOSES"
+                        score -= 1
+                else:
+                    oi_signal = "NEUTRAL"
+        except (TypeError, ValueError):
+            oi_signal = "INVALID"
     return {"eligible": book_confirmed and score >= 1, "score": score,
-            "orderbook_confirmed": book_confirmed,
+            "orderbook_confirmed": book_confirmed, "oi_signal": oi_signal,
             "reason": "CONFIRMED" if book_confirmed and score >= 1 else "INSUFFICIENT_CONFIRMATION"}
+
+
+def update_oi_history(symbol, open_interest, price, now_ms=None):
+    if open_interest is None or price is None:
+        return None
+    try:
+        oi = float(open_interest)
+        px = float(price)
+        stamp = int(now_ms if now_ms is not None else datetime.now(timezone.utc).timestamp() * 1000)
+        if not all(math.isfinite(x) for x in (oi, px)) or oi <= 0 or px <= 0 or stamp <= 0:
+            return None
+    except (TypeError, ValueError, OverflowError):
+        return None
+    history = PAPER.setdefault("oi_history", {})
+    samples = history.setdefault(symbol, [])
+    if samples and stamp - int(samples[-1]["time_ms"]) < 5 * 60 * 1000:
+        return None
+    previous = samples[-1] if samples else None
+    samples.append({"time_ms": stamp, "open_interest": oi, "price": px})
+    del samples[:-2]
+    if len(history) > 1200:
+        oldest = sorted(history, key=lambda key: history[key][-1]["time_ms"] if history[key] else 0)
+        for key in oldest[:len(history) - 1200]:
+            history.pop(key, None)
+    if not previous or stamp - int(previous["time_ms"]) > 6 * 60 * 60 * 1000:
+        return None
+    oi_change = (oi / float(previous["open_interest"]) - 1) * 100
+    price_change = (px / float(previous["price"]) - 1) * 100
+    return {"oi_change_pct": round(oi_change, 4), "price_change_pct": round(price_change, 4),
+            "sample_gap_ms": stamp - int(previous["time_ms"])}
 
 
 async def fetch_paper_market_confirmation(symbol):
@@ -1196,6 +1259,7 @@ async def paper_scan_once():
     scan_errors=[]
     successful_symbols=0
     pending_entries=[]
+    market_candidates=[]
     now_ms=int(datetime.now(timezone.utc).timestamp()*1000)
     for (_,symbol,price),candles in zip(candidates,results):
         if isinstance(candles,Exception):
@@ -1217,6 +1281,7 @@ async def paper_scan_once():
             scan_errors.append({"symbol":symbol,"error":"STALE_CLOSED_CANDLE","age_ms":candle_age_ms})
             continue
         successful_symbols+=1
+        market_candidates.append((symbol, price))
         closes=[c["close"] for c in candles]; fast=ema(closes[-60:],9); slow=ema(closes[-60:],21); momentum=rsi(closes,14)
         side="LONG" if fast>slow and closes[-1]>fast and momentum>=55 else ("SHORT" if fast<slow and closes[-1]<fast and momentum<=45 else None)
         current=PAPER["positions"].get(symbol)
@@ -1230,19 +1295,30 @@ async def paper_scan_once():
         pending_entries.append((symbol,side,price,sum(ranges)/len(ranges) if ranges else 0))
 
     confirmation_results = await asyncio.gather(
-        *(fetch_paper_market_confirmation(symbol) for symbol,_,_,_ in pending_entries),
+        *(fetch_paper_market_confirmation(symbol) for symbol,_ in market_candidates),
         return_exceptions=True
     )
-    rejected_signals = 0
+    contexts = {}
     confirmation_errors = 0
-    for (symbol,side,price,atr),market_context in zip(pending_entries,confirmation_results):
-        if isinstance(market_context,Exception):
+    for (symbol, market_price), market_context in zip(market_candidates, confirmation_results):
+        if isinstance(market_context, Exception):
             confirmation_errors += 1
             scan_errors.append({"symbol":symbol,"error":"MARKET_CONFIRMATION_"+type(market_context).__name__})
             continue
+        oi_trend = update_oi_history(symbol, market_context.get("open_interest"), market_price, now_ms)
+        market_context["oi_trend"] = oi_trend
+        contexts[symbol] = market_context
+    rejected_signals = 0
+    for symbol,side,price,atr in pending_entries:
+        market_context = contexts.get(symbol)
+        if market_context is None:
+            rejected_signals += 1
+            continue
+        oi_trend = market_context.get("oi_trend") or {}
         gate = market_confirmation_decision(
             side, market_context.get("orderbook_imbalance"),
-            market_context.get("funding_rate"), market_context.get("long_account")
+            market_context.get("funding_rate"), market_context.get("long_account"),
+            oi_trend.get("oi_change_pct"), oi_trend.get("price_change_pct")
         )
         market_context["decision"] = gate
         if not gate["eligible"]:
@@ -1307,7 +1383,7 @@ async def paper_status():
             "state_storage":"GITHUB_ACTIONS_FREE_SNAPSHOT" if PAPER.get("state_restored") else ("LOCAL_VOLUME_FILE" if PAPER_STATE_PATH else "GITHUB_ACTIONS_FREE_SNAPSHOT_PENDING"),
             "snapshot_restored":PAPER.get("state_restored",False),
             "state_restore_required":not PAPER.get("state_restored",False),
-            "warning":"Paper only; estimated 2 bps adverse slippage and 5 bps fees per side are modeled; funding and order-book impact are not modeled. GitHub Actions snapshots run on a 5-minute schedule; no live orders."}
+            "warning":"Paper only; estimated 2 bps adverse slippage and 5 bps fees per side are modeled. Funding is used as an entry signal but funding payments and order-book execution impact are not included in PnL. Open-interest trend requires at least two valid snapshots. GitHub Actions snapshots run on a 5-minute schedule; no live orders."}
 
 @app.get("/api/paper/state")
 async def paper_state_export():

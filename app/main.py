@@ -890,31 +890,49 @@ async def dashboard():
 PAPER={"enabled":True,"initial_balance":10000.0,"balance":10000.0,"equity":10000.0,"positions":{},"trades":[],"events":[],"day":datetime.now(timezone.utc).date().isoformat(),"day_start":10000.0,"locked":False,"last_scan":None,"last_error":None,"scanned":0}
 PAPER_TASK=None
 PAPER_STATE_PATH=os.getenv("SAMER_STATE_PATH","").strip()
+PAPER_SNAPSHOT_URL="https://raw.githubusercontent.com/hamsaram19-bot/samer-ai-engine/main/runtime/paper_state.json"
+PAPER_STATE_KEYS=("enabled","initial_balance","balance","equity","positions","trades","events","day","day_start","locked","last_scan","last_error","scanned")
+
+def paper_state_payload():
+    return {k:PAPER[k] for k in PAPER_STATE_KEYS}
+
 def paper_persist():
     if not PAPER_STATE_PATH:return
     try:
         path=Path(PAPER_STATE_PATH)
         path.parent.mkdir(parents=True,exist_ok=True)
-        payload={k:PAPER[k] for k in ("enabled","initial_balance","balance","equity","positions","trades","events","day","day_start","locked","last_scan","last_error","scanned")}
         temp=path.with_suffix(path.suffix+".tmp")
-        temp.write_text(json.dumps(payload,ensure_ascii=False),encoding="utf-8")
+        temp.write_text(json.dumps(paper_state_payload(),ensure_ascii=False),encoding="utf-8")
         os.replace(temp,path)
     except Exception as exc:
         PAPER["last_error"]="PERSISTENCE_"+type(exc).__name__
         logger.error("Paper state persistence failed: %s",type(exc).__name__)
 
-def paper_restore():
-    if not PAPER_STATE_PATH:return
+async def paper_restore():
+    restored=False
     try:
-        path=Path(PAPER_STATE_PATH)
-        if path.exists():
-            saved=json.loads(path.read_text(encoding="utf-8"))
-            for key in ("enabled","initial_balance","balance","equity","positions","trades","events","day","day_start","locked","last_scan","last_error","scanned"):
-                if key in saved:PAPER[key]=saved[key]
-            paper_event("restored","وضعیت معاملات آزمایشی از ذخیره دائمی بازیابی شد")
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            response=await client.get(PAPER_SNAPSHOT_URL,headers={"Cache-Control":"no-cache"})
+            if response.status_code==200:
+                saved=response.json()
+                for key in PAPER_STATE_KEYS:
+                    if key in saved:PAPER[key]=saved[key]
+                restored=True
     except Exception as exc:
-        PAPER["last_error"]="RESTORE_"+type(exc).__name__
-        logger.error("Paper state restore failed: %s",type(exc).__name__)
+        logger.warning("GitHub paper snapshot restore unavailable: %s",type(exc).__name__)
+    if not restored and PAPER_STATE_PATH:
+        try:
+            path=Path(PAPER_STATE_PATH)
+            if path.exists():
+                saved=json.loads(path.read_text(encoding="utf-8"))
+                for key in PAPER_STATE_KEYS:
+                    if key in saved:PAPER[key]=saved[key]
+                restored=True
+        except Exception as exc:
+            PAPER["last_error"]="RESTORE_"+type(exc).__name__
+            logger.error("Local paper state restore failed: %s",type(exc).__name__)
+    PAPER["state_restored"]=restored
+    if restored:paper_event("restored","وضعیت معاملات آزمایشی از نسخه پشتیبان رایگان GitHub بازیابی شد")
 
 PAPER_RISK_PCT=0.5
 PAPER_DAILY_LOSS_PCT=2.0
@@ -1026,7 +1044,7 @@ async def paper_worker():
 @app.on_event("startup")
 async def start_paper_worker():
     global PAPER_TASK
-    paper_restore()
+    await paper_restore()
     if PAPER_TASK is None or PAPER_TASK.done():PAPER_TASK=asyncio.create_task(paper_worker())
 
 @app.on_event("shutdown")
@@ -1042,7 +1060,12 @@ async def stop_paper_worker():
 @app.get("/api/paper/status")
 async def paper_status():
     paper_equity()
-    return {"mode":"AUTOMATED_PAPER_ONLY","enabled":PAPER["enabled"],"live_trading_enabled":False,"balance":PAPER["balance"],"equity":PAPER["equity"],"initial_balance":PAPER["initial_balance"],"open_positions":len(PAPER["positions"]),"closed_trades":len(PAPER["trades"]),"scanned_last_cycle":PAPER["scanned"],"last_scan":PAPER["last_scan"],"last_error":PAPER["last_error"],"risk_per_trade_pct":PAPER_RISK_PCT,"daily_loss_limit_pct":PAPER_DAILY_LOSS_PCT,"daily_locked":PAPER["locked"],"max_leverage":PAPER_MAX_LEVERAGE,"state_storage":"VOLUME_FILE" if PAPER_STATE_PATH else "IN_MEMORY_RESETS_ON_RESTART","warning":"Paper only; persistent state requires SAMER_STATE_PATH on a mounted persistent volume; no live orders."}
+    return {"mode":"AUTOMATED_PAPER_ONLY","enabled":PAPER["enabled"],"live_trading_enabled":False,"balance":PAPER["balance"],"equity":PAPER["equity"],"initial_balance":PAPER["initial_balance"],"open_positions":len(PAPER["positions"]),"closed_trades":len(PAPER["trades"]),"scanned_last_cycle":PAPER["scanned"],"last_scan":PAPER["last_scan"],"last_error":PAPER["last_error"],"risk_per_trade_pct":PAPER_RISK_PCT,"daily_loss_limit_pct":PAPER_DAILY_LOSS_PCT,"daily_locked":PAPER["locked"],"max_leverage":PAPER_MAX_LEVERAGE,"state_storage":"GITHUB_ACTIONS_FREE_SNAPSHOT" if PAPER.get("state_restored") else ("LOCAL_VOLUME_FILE" if PAPER_STATE_PATH else "GITHUB_ACTIONS_FREE_SNAPSHOT_PENDING"),"snapshot_restored":PAPER.get("state_restored",False),"warning":"Paper only; free GitHub Actions snapshots run on a 5-minute schedule. Latest snapshot may lag by up to one cycle; no live orders."}
+
+@app.get("/api/paper/state")
+async def paper_state_export():
+    paper_equity()
+    return paper_state_payload()
 
 @app.get("/api/paper/positions")
 async def paper_positions():

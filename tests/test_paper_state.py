@@ -56,6 +56,22 @@ class PaperSnapshotValidationTests(unittest.TestCase):
         self.assertLess(main.paper_execution_price(reference, "SHORT", True), reference)
         self.assertGreater(main.paper_execution_price(reference, "SHORT", False), reference)
 
+    def test_scan_rotation_covers_entire_universe_without_duplicates(self):
+        universe = [(float(100 - i), f"ASSET-{i}", 1.0) for i in range(19)]
+        cursor = 0
+        seen = []
+        for _ in range(3):
+            batch, cursor = main.paper_select_batch(universe, cursor, 8)
+            seen.extend(item[1] for item in batch)
+        self.assertEqual(len(seen), 19)
+        self.assertEqual(len(set(seen)), 19)
+
+    def test_scan_rotation_wraps_at_end(self):
+        universe = [(1.0, f"ASSET-{i}", 1.0) for i in range(10)]
+        batch, next_cursor = main.paper_select_batch(universe, 8, 8)
+        self.assertEqual([x[1] for x in batch], ["ASSET-8", "ASSET-9", "ASSET-0", "ASSET-1", "ASSET-2", "ASSET-3", "ASSET-4", "ASSET-5"])
+        self.assertEqual(next_cursor, 6)
+
 class PaperResumeSafetyTests(unittest.IsolatedAsyncioTestCase):
     async def test_resume_fails_closed_without_restored_snapshot(self):
         old = main.PAPER.get("state_restored")

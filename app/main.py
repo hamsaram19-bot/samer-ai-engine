@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+import re
 
 import httpx
 from fastapi import FastAPI, HTTPException
@@ -109,6 +110,75 @@ async def mark_prices():
         "count": len(rows),
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "prices": rows,
+    }
+
+
+def market_category(symbol: str) -> str:
+    s = symbol.upper()
+    if any(k in s for k in ("XAU", "XAG", "XNI", "XPB")):
+        return "فلزات"
+    if any(k in s for k in ("OIL", "WTI", "BRENT", "XTI", "XBR", "NGUSDT")):
+        return "انرژی"
+    if any(k in s for k in ("NAS100", "SPX500", "US30", "HK50", "VIX", "EWJ", "HSCHKD")):
+        return "شاخص‌ها"
+    if any(k in s for k in ("NVDA", "SOXL", "TSLA", "AAPL", "MSFT", "AMZN", "META", "GOOGL")):
+        return "سهام"
+    return "رمزارز"
+
+
+@app.get("/api/market/catalog")
+async def market_catalog():
+    data = await toobit_get("/quote/v1/contract/ticker/24hr")
+    rows = data if isinstance(data, list) else data.get("data", []) if isinstance(data, dict) else []
+    by_symbol = {}
+    for item in rows:
+        if not isinstance(item, dict) or not item.get("s"):
+            continue
+        symbol = str(item["s"])
+        # Keep the canonical non-TBV ticker when an exchange alias duplicates it.
+        canonical = symbol.replace("TBV_", "")
+        normalized = {
+            "symbol": symbol,
+            "display_symbol": canonical,
+            "category": market_category(symbol),
+            "last_price": item.get("c"),
+            "quote_volume": item.get("qv"),
+            "price_change_percent": item.get("pcp"),
+            "time": item.get("t"),
+        }
+        old = by_symbol.get(canonical)
+        if old is None or (symbol.startswith("TBV_") is False and old["symbol"].startswith("TBV_")):
+            by_symbol[canonical] = normalized
+    assets = list(by_symbol.values())
+    categories = {}
+    for asset in assets:
+        categories[asset["category"]] = categories.get(asset["category"], 0) + 1
+    return {
+        "status": "connected",
+        "source": "Toobit public contract 24h ticker",
+        "count": len(assets),
+        "categories": categories,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "assets": sorted(assets, key=lambda x: float(x["quote_volume"] or 0), reverse=True),
+    }
+
+
+@app.get("/api/market/orderbook/{symbol}")
+async def market_orderbook(symbol: str, limit: int = 20):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{3,40}", symbol):
+        raise HTTPException(status_code=400, detail="Invalid symbol")
+    if limit not in (5, 10, 20, 50, 100):
+        raise HTTPException(status_code=400, detail="limit must be 5, 10, 20, 50 or 100")
+    data = await toobit_get(f"/quote/v1/depth?symbol={symbol}&limit={limit}")
+    if not isinstance(data, dict) or not isinstance(data.get("b"), list) or not isinstance(data.get("a"), list):
+        raise HTTPException(status_code=502, detail="Unexpected Toobit order book response")
+    return {
+        "status": "connected",
+        "symbol": symbol,
+        "timestamp": data.get("t"),
+        "bids": data["b"],
+        "asks": data["a"],
+        "source": "Toobit GET /quote/v1/depth",
     }
 
 

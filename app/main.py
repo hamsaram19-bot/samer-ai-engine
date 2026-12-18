@@ -889,7 +889,7 @@ async def dashboard():
 
 
 # Automated paper engine. State is restored from the free GitHub snapshot on startup; no live order API is called.
-PAPER={"enabled":True,"initial_balance":10000.0,"balance":10000.0,"equity":10000.0,"positions":{},"trades":[],"events":[],"day":datetime.now(timezone.utc).date().isoformat(),"day_start":10000.0,"locked":False,"last_scan":None,"last_error":None,"scanned":0,"scan_errors":[],"scan_quality":"unknown","scan_cursor":0,"universe_count":0}
+PAPER={"enabled":True,"initial_balance":10000.0,"balance":10000.0,"equity":10000.0,"positions":{},"trades":[],"events":[],"day":datetime.now(timezone.utc).date().isoformat(),"day_start":10000.0,"locked":False,"last_scan":None,"last_error":None,"scanned":0,"scan_errors":[],"scan_quality":"unknown","scan_cursor":0,"universe_count":0,"signals_considered":0,"signals_rejected":0,"confirmation_errors":0}
 PAPER_TASK=None
 PAPER_STATE_PATH=os.getenv("SAMER_STATE_PATH","").strip()
 PAPER_SNAPSHOT_URL="https://raw.githubusercontent.com/hamsaram19-bot/samer-ai-engine/paper-state/runtime/paper_state.json"
@@ -1233,8 +1233,11 @@ async def paper_scan_once():
         *(fetch_paper_market_confirmation(symbol) for symbol,_,_,_ in pending_entries),
         return_exceptions=True
     )
+    rejected_signals = 0
+    confirmation_errors = 0
     for (symbol,side,price,atr),market_context in zip(pending_entries,confirmation_results):
         if isinstance(market_context,Exception):
+            confirmation_errors += 1
             scan_errors.append({"symbol":symbol,"error":"MARKET_CONFIRMATION_"+type(market_context).__name__})
             continue
         gate = market_confirmation_decision(
@@ -1243,8 +1246,12 @@ async def paper_scan_once():
         )
         market_context["decision"] = gate
         if not gate["eligible"]:
+            rejected_signals += 1
             continue
         paper_open(symbol,side,price,atr,market_context)
+    PAPER["signals_considered"] = len(pending_entries)
+    PAPER["signals_rejected"] = rejected_signals
+    PAPER["confirmation_errors"] = confirmation_errors
     PAPER["scanned"]=successful_symbols
     PAPER["scan_errors"]=scan_errors[:30]
     PAPER["scan_quality"]="degraded" if scan_errors else "ok"
@@ -1293,7 +1300,7 @@ async def paper_status():
             "worker_running":worker_running,"worker_stale":scan_age is None or scan_age > 180,
             "scan_quality":PAPER.get("scan_quality","unknown"),"scan_errors":PAPER.get("scan_errors",[]),
             "universe_count":PAPER.get("universe_count",0),"scan_cursor":PAPER.get("scan_cursor",0),
-            "rotation_batch_size":PAPER_SCAN_LIMIT,
+            "rotation_batch_size":PAPER_SCAN_LIMIT,"signals_considered":PAPER.get("signals_considered",0),"signals_rejected":PAPER.get("signals_rejected",0),"confirmation_errors":PAPER.get("confirmation_errors",0),
             "simulated_slippage_bps":PAPER_SLIPPAGE_BPS,"last_error":PAPER["last_error"],"risk_per_trade_pct":PAPER_RISK_PCT,
             "daily_loss_limit_pct":PAPER_DAILY_LOSS_PCT,"daily_locked":PAPER["locked"],
             "max_leverage":PAPER_MAX_LEVERAGE,

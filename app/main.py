@@ -21,7 +21,7 @@ TOOBIT_BASE = "https://api.toobit.com"
 TIMEOUT = httpx.Timeout(12.0, connect=5.0)
 logger = logging.getLogger("samer.toobit")
 
-app = FastAPI(title="SAMER OODA PRO", version="0.2.0", description="Mobile-first market intelligence and paper trading platform")
+app = FastAPI(title="SAMER OODA PRO", version="0.3.0", description="Mobile-first market intelligence and paper trading platform")
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
 
@@ -592,7 +592,7 @@ async def backtest(
                 continue
         funding_events.sort(key=lambda x: x["time"])
         if funding_events:
-            funding_status = "connected"
+            funding_status = "available_partial_possible"
     closes = [c["close"] for c in candles]
     trades = []
     i = 60
@@ -1629,6 +1629,52 @@ async def paper_state_export():
         raise HTTPException(status_code=503, detail="Refusing to overwrite the last good snapshot because state restoration failed.")
     paper_equity()
     return paper_state_payload()
+
+
+def paper_performance_metrics():
+    trades = sorted(
+        [x for x in PAPER.get("trades", []) if isinstance(x, dict) and isinstance(x.get("net_pnl"), (int, float))],
+        key=lambda x: x.get("exit_time") or ""
+    )
+    wins = [float(x["net_pnl"]) for x in trades if float(x["net_pnl"]) > 0]
+    losses = [float(x["net_pnl"]) for x in trades if float(x["net_pnl"]) < 0]
+    net_pnl = sum(float(x["net_pnl"]) for x in trades)
+    gross_wins = sum(wins)
+    gross_losses = abs(sum(losses))
+    equity = peak = float(PAPER.get("initial_balance", 0.0))
+    max_drawdown = 0.0
+    for trade in trades:
+        equity += float(trade["net_pnl"])
+        peak = max(peak, equity)
+        if peak > 0:
+            max_drawdown = max(max_drawdown, (peak - equity) / peak * 100)
+    return {
+        "closed_trades": len(trades),
+        "wins": len(wins),
+        "losses": len(losses),
+        "win_rate_pct": round(len(wins) / len(trades) * 100, 2) if trades else 0.0,
+        "realized_net_pnl": round(net_pnl, 6),
+        "average_net_pnl_per_trade": round(net_pnl / len(trades), 6) if trades else 0.0,
+        "profit_factor": round(gross_wins / gross_losses, 4) if gross_losses else None,
+        "max_drawdown_pct_closed_trade_path": round(max_drawdown, 4),
+        "fees_paid": round(sum(float(x.get("fees", 0.0)) for x in trades), 6),
+        "funding_pnl": round(sum(float(x.get("funding_pnl", 0.0)) for x in trades), 6),
+        "sample_limit": len(PAPER.get("trades", [])),
+        "note": "Metrics use the retained closed-trade history only; max drawdown is closed-trade path, not intratrade drawdown.",
+    }
+
+
+@app.get("/api/paper/metrics")
+async def paper_metrics():
+    return {"mode": "PAPER_ONLY", **paper_performance_metrics()}
+
+
+@app.get("/api/intelligence/news/risk/{symbol}")
+async def news_risk_endpoint(symbol: str):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{3,40}", symbol):
+        raise HTTPException(status_code=400, detail="Invalid futures symbol")
+    return {"symbol": symbol, **news_risk_for_symbol(symbol)}
+
 
 @app.get("/api/paper/positions")
 async def paper_positions():

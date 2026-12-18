@@ -128,6 +128,66 @@ class MarketConfirmationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             main.validate_paper_snapshot(data)
 
+    def test_trade_flow_confirms_and_opposes_direction(self):
+        confirms = main.market_confirmation_decision("LONG", 0.20, 0.0, 0.5, None, None, 0.20)
+        opposes = main.market_confirmation_decision("LONG", 0.20, 0.0, 0.5, None, None, -0.20)
+        self.assertTrue(confirms["eligible"])
+        self.assertEqual(confirms["trade_flow_signal"], "CONFIRMS")
+        self.assertFalse(opposes["eligible"])
+        self.assertEqual(opposes["trade_flow_signal"], "OPPOSES")
+
+    def test_fresh_high_impact_news_blocks_entry(self):
+        result = main.market_confirmation_decision(
+            "LONG", 0.20, 0.0, 0.5, None, None, 0.20, {"blocked": True}
+        )
+        self.assertFalse(result["eligible"])
+        self.assertEqual(result["reason"], "FRESH_HIGH_IMPACT_NEWS")
+
+    def test_funding_pnl_sign_is_correct_for_long_and_short(self):
+        self.assertAlmostEqual(main.funding_pnl_pct("LONG", [0.001]), -0.1)
+        self.assertAlmostEqual(main.funding_pnl_pct("SHORT", [0.001]), 0.1)
+        self.assertAlmostEqual(main.funding_pnl_pct("LONG", [-0.001]), 0.1)
+
+    def test_paper_funding_settlement_is_applied_once(self):
+        old_balance = main.PAPER["balance"]
+        old_count = main.PAPER.get("funding_settlements", 0)
+        old_pnl = main.PAPER.get("funding_pnl", 0.0)
+        try:
+            main.PAPER["balance"] = 10000.0
+            main.PAPER["funding_settlements"] = 0
+            main.PAPER["funding_pnl"] = 0.0
+            position = {
+                "symbol": "BTC-SWAP-USDT", "side": "LONG", "notional": 1000.0,
+                "opened_at": "2026-01-01T00:00:00+00:00",
+                "funding_applied_ids": [], "funding_pnl": 0.0,
+            }
+            rows = [{"id": "fund-1", "settleTime": 1767312000000, "settleRate": "0.001"}]
+            first = main.apply_paper_funding(position, rows, 1767315600000)
+            second = main.apply_paper_funding(position, rows, 1767315600000)
+            self.assertAlmostEqual(first, -1.0)
+            self.assertEqual(second, 0.0)
+            self.assertAlmostEqual(main.PAPER["balance"], 9999.0)
+            self.assertEqual(main.PAPER["funding_settlements"], 1)
+        finally:
+            main.PAPER["balance"] = old_balance
+            main.PAPER["funding_settlements"] = old_count
+            main.PAPER["funding_pnl"] = old_pnl
+
+    def test_fresh_relevant_news_is_detected_but_old_news_is_not(self):
+        old_cache = main.INTELLIGENCE_CACHE.get("news")
+        try:
+            now = main.datetime(2026, 12, 19, 12, 0, tzinfo=main.timezone.utc)
+            main.INTELLIGENCE_CACHE["news"] = {"status": "connected", "items": [{
+                "title": "Federal Reserve interest rate decision",
+                "published_ts": "2026-12-19T11:30:00+00:00",
+                "tags": ["rates"], "source": "Test", "url": "https://example.com"
+            }]}
+            self.assertTrue(main.news_risk_for_symbol("BTC-SWAP-USDT", now)["blocked"])
+            main.INTELLIGENCE_CACHE["news"]["items"][0]["published_ts"] = "2026-12-19T08:00:00+00:00"
+            self.assertFalse(main.news_risk_for_symbol("BTC-SWAP-USDT", now)["blocked"])
+        finally:
+            main.INTELLIGENCE_CACHE["news"] = old_cache
+
 
 
 class PaperResumeSafetyTests(unittest.IsolatedAsyncioTestCase):

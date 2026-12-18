@@ -1,5 +1,9 @@
 name: Free paper-trading state backup
 on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/paper-state-backup.yml"
   schedule:
     - cron: "*/5 * * * *"
   workflow_dispatch:

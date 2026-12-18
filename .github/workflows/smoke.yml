@@ -1,0 +1,48 @@
+name: SAMER production smoke test
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  production-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Wait for production restore and worker
+        env:
+          BASE_URL: https://samer-ai-engine-production.up.railway.app
+        run: |
+          python - <<'PY'
+          import json, os, time, urllib.request
+          base = os.environ["BASE_URL"]
+          def get(path):
+              req = urllib.request.Request(base + path, headers={"Cache-Control": "no-cache"})
+              with urllib.request.urlopen(req, timeout=15) as response:
+                  return json.loads(response.read().decode())
+          deadline = time.time() + 210
+          last = None
+          while time.time() < deadline:
+              try:
+                  health = get("/health")
+                  status = get("/api/paper/status")
+                  positions = get("/api/paper/positions").get("positions", [])
+                  assert health.get("status") == "ok", health
+                  assert status.get("mode") == "AUTOMATED_PAPER_ONLY", status
+                  assert status.get("live_trading_enabled") is False, status
+                  assert status.get("snapshot_restored") is True, status
+                  assert status.get("state_restore_required") is False, status
+                  assert status.get("worker_running") is True, status
+                  assert status.get("worker_stale") is False, status
+                  symbols = [p.get("symbol") for p in positions]
+                  canonical = [s.replace("TBV_", "") for s in symbols if isinstance(s, str)]
+                  assert len(canonical) == len(set(canonical)), symbols
+                  get("/api/paper/state")
+                  print("PASS: health, snapshot restore, paper worker, no live orders, alias dedup, state export")
+                  break
+              except Exception as exc:
+                  last = exc
+                  time.sleep(10)
+          else:
+              raise SystemExit(f"Production smoke test failed: {last!r}")
+          PY

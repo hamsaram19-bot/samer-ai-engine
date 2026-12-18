@@ -244,20 +244,60 @@ def rsi(values: list[float], period: int = 14) -> float:
 
 
 async def fetch_closed_candles(symbol: str, interval: str, limit: int = 100):
-    raw = await toobit_get(f"/quote/v1/klines?symbol={symbol}&interval={interval}&limit={limit}")
-    if not isinstance(raw, list):
+    interval_ms = {
+        "1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000,
+        "30m": 1_800_000, "1h": 3_600_000, "2h": 7_200_000,
+        "4h": 14_400_000, "6h": 21_600_000, "8h": 28_800_000,
+        "12h": 43_200_000, "1d": 86_400_000,
+    }
+    if interval not in interval_ms:
+        raise HTTPException(status_code=400, detail="Unsupported interval for historical pagination")
+
+    # Toobit caps each kline response at 1000 rows. Use explicit time windows
+    # for larger backtests so the sample spans weeks/months, not just recent days.
+    rows = []
+    if limit <= 1000:
+        raw = await toobit_get(f"/quote/v1/klines?symbol={symbol}&interval={interval}&limit={limit}")
+        pages = [raw]
+    else:
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        start_ms = now_ms - (limit * interval_ms[interval])
+        pages = []
+        cursor = start_ms
+        while cursor < now_ms and len(rows) < limit:
+            end_ms = min(now_ms, cursor + (1000 * interval_ms[interval]))
+            raw = await toobit_get(
+                f"/quote/v1/klines?symbol={symbol}&interval={interval}"
+                f"&startTime={cursor}&endTime={end_ms}&limit=1000"
+            )
+            if not isinstance(raw, list):
+                raise HTTPException(status_code=502, detail=f"Unexpected Toobit kline response for {interval}")
+            if not raw:
+                break
+            pages.append(raw)
+            last_time = max(int(item[0]) for item in raw if isinstance(item, list) and item)
+            next_cursor = last_time + interval_ms[interval]
+            if next_cursor <= cursor:
+                raise HTTPException(status_code=502, detail="Toobit historical kline pagination did not advance")
+            cursor = next_cursor
+            if len(raw) < 1000:
+                break
+
+    if not pages or any(not isinstance(page, list) for page in pages):
         raise HTTPException(status_code=502, detail=f"Unexpected Toobit kline response for {interval}")
     candles = []
-    for row in raw:
-        if isinstance(row, list) and len(row) >= 6:
-            try:
-                candles.append({
-                    "time": int(row[0]), "open": float(row[1]), "high": float(row[2]),
-                    "low": float(row[3]), "close": float(row[4]), "volume": float(row[5])
-                })
-            except (TypeError, ValueError):
-                continue
-    candles.sort(key=lambda x: x["time"])
+    for page in pages:
+        for row in page:
+            if isinstance(row, list) and len(row) >= 6:
+                try:
+                    candles.append({
+                        "time": int(row[0]), "open": float(row[1]), "high": float(row[2]),
+                        "low": float(row[3]), "close": float(row[4]), "volume": float(row[5])
+                    })
+                except (TypeError, ValueError):
+                    continue
+    unique = {item["time"]: item for item in candles}
+    candles = sorted(unique.values(), key=lambda x: x["time"])[-limit:]
     # The newest candle may still be forming; never use it in a signal.
     if len(candles) >= 2:
         candles = candles[:-1]
@@ -432,7 +472,7 @@ async def analysis_signal(
 async def backtest(
     symbol: str,
     interval: str = Query("15m", pattern="^(1m|3m|5m|15m|30m|1h|2h|4h|6h|8h|12h|1d)$"),
-    limit: int = Query(500, ge=100, le=1000),
+    limit: int = Query(500, ge=100, le=20000),
     fee_bps: float = Query(5.0, ge=0, le=50),
 ):
     """Educational historical simulation. Uses closed candles only; no live orders."""

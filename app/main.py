@@ -446,7 +446,8 @@ async def backtest(
     trades = []
     i = 60
     fee_rate = fee_bps / 10000.0
-    while i < len(candles) - 1:
+    # Require a full forward holding window; never open a trade without enough future candles.
+    while i < len(candles) - 21:
         hist = candles[max(0, i - 59):i + 1]
         hist_closes = [c["close"] for c in hist]
         fast = ema(hist_closes, 9)

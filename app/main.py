@@ -4,7 +4,7 @@ from typing import Any
 import re
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -179,6 +179,104 @@ async def market_orderbook(symbol: str, limit: int = 20):
         "bids": data["b"],
         "asks": data["a"],
         "source": "Toobit GET /quote/v1/depth",
+    }
+
+
+def ema(values: list[float], period: int) -> float:
+    alpha = 2.0 / (period + 1)
+    result = values[0]
+    for value in values[1:]:
+        result = alpha * value + (1 - alpha) * result
+    return result
+
+
+def rsi(values: list[float], period: int = 14) -> float:
+    changes = [values[i] - values[i - 1] for i in range(1, len(values))]
+    recent = changes[-period:]
+    gains = sum(x for x in recent if x > 0) / period
+    losses = -sum(x for x in recent if x < 0) / period
+    if losses == 0:
+        return 100.0 if gains > 0 else 50.0
+    rs = gains / losses
+    return 100 - (100 / (1 + rs))
+
+
+@app.get("/api/analysis/signal/{symbol}")
+async def analysis_signal(
+    symbol: str,
+    interval: str = Query("15m", pattern="^(1m|3m|5m|15m|30m|1h|2h|4h|6h|8h|12h|1d)$"),
+):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{3,40}", symbol):
+        raise HTTPException(status_code=400, detail="Invalid futures symbol")
+    raw = await toobit_get(f"/quote/v1/klines?symbol={symbol}&interval={interval}&limit=100")
+    if not isinstance(raw, list):
+        raise HTTPException(status_code=502, detail="Unexpected Toobit kline response")
+    candles = []
+    for row in raw:
+        if isinstance(row, list) and len(row) >= 6:
+            try:
+                candles.append({
+                    "time": int(row[0]), "open": float(row[1]), "high": float(row[2]),
+                    "low": float(row[3]), "close": float(row[4]), "volume": float(row[5])
+                })
+            except (TypeError, ValueError):
+                continue
+    # Ignore the newest candle because it may still be forming.
+    candles.sort(key=lambda x: x["time"])
+    if len(candles) >= 2:
+        candles = candles[:-1]
+    if len(candles) < 30:
+        raise HTTPException(status_code=502, detail=f"Not enough closed candles for analysis: {len(candles)}")
+    closes = [x["close"] for x in candles]
+    volumes = [x["volume"] for x in candles]
+    ema_fast = ema(closes[-60:], 9)
+    ema_slow = ema(closes[-60:], 21)
+    rsi_value = rsi(closes, 14)
+    avg_volume = sum(volumes[-21:-1]) / 20
+    volume_ratio = volumes[-1] / avg_volume if avg_volume > 0 else 0.0
+    score = 0
+    reasons = []
+    if ema_fast > ema_slow:
+        score += 1
+        reasons.append("EMA 9 بالاتر از EMA 21")
+    else:
+        score -= 1
+        reasons.append("EMA 9 پایین‌تر از EMA 21")
+    if rsi_value >= 55:
+        score += 1
+        reasons.append("RSI بالاتر از 55")
+    elif rsi_value <= 45:
+        score -= 1
+        reasons.append("RSI پایین‌تر از 45")
+    else:
+        reasons.append("RSI در محدوده خنثی")
+    if volume_ratio >= 1.2:
+        reasons.append("حجم کندل اخیر بالاتر از میانگین است")
+    if score >= 2:
+        signal = "LONG"
+    elif score <= -2:
+        signal = "SHORT"
+    else:
+        signal = "NEUTRAL"
+    return {
+        "status": "ok",
+        "mode": "PAPER_ANALYSIS_ONLY",
+        "symbol": symbol,
+        "interval": interval,
+        "signal": signal,
+        "score": score,
+        "indicators": {
+            "last_closed_price": closes[-1],
+            "ema9": round(ema_fast, 8),
+            "ema21": round(ema_slow, 8),
+            "rsi14": round(rsi_value, 2),
+            "volume_ratio": round(volume_ratio, 3),
+        },
+        "reasons": reasons,
+        "candles_used": len(candles),
+        "last_closed_candle_time": candles[-1]["time"],
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "warning": "سیگنال آزمایشی مبتنی بر تحلیل تکنیکال است؛ پیش‌بینی قطعی نیست و سفارش واقعی ثبت نمی‌کند."
     }
 
 

@@ -1195,6 +1195,7 @@ async def paper_scan_once():
     results=await asyncio.gather(*(fetch_closed_candles(s,"15m",limit=80) for _,s,_ in candidates),return_exceptions=True)
     scan_errors=[]
     successful_symbols=0
+    pending_entries=[]
     now_ms=int(datetime.now(timezone.utc).timestamp()*1000)
     for (_,symbol,price),candles in zip(candidates,results):
         if isinstance(candles,Exception):
@@ -1222,7 +1223,20 @@ async def paper_scan_once():
         if current and side and side!=current["side"]:
             paper_close(symbol,price,"TREND_REVERSAL");continue
         if current or not side:continue
-        market_context = await fetch_paper_market_confirmation(symbol)
+        ranges=[]
+        for j in range(max(1,len(candles)-14),len(candles)):
+            prev=candles[j-1]["close"]; c=candles[j]
+            ranges.append(max(c["high"]-c["low"],abs(c["high"]-prev),abs(c["low"]-prev)))
+        pending_entries.append((symbol,side,price,sum(ranges)/len(ranges) if ranges else 0))
+
+    confirmation_results = await asyncio.gather(
+        *(fetch_paper_market_confirmation(symbol) for symbol,_,_,_ in pending_entries),
+        return_exceptions=True
+    )
+    for (symbol,side,price,atr),market_context in zip(pending_entries,confirmation_results):
+        if isinstance(market_context,Exception):
+            scan_errors.append({"symbol":symbol,"error":"MARKET_CONFIRMATION_"+type(market_context).__name__})
+            continue
         gate = market_confirmation_decision(
             side, market_context.get("orderbook_imbalance"),
             market_context.get("funding_rate"), market_context.get("long_account")
@@ -1230,11 +1244,7 @@ async def paper_scan_once():
         market_context["decision"] = gate
         if not gate["eligible"]:
             continue
-        ranges=[]
-        for j in range(max(1,len(candles)-14),len(candles)):
-            prev=candles[j-1]["close"]; c=candles[j]
-            ranges.append(max(c["high"]-c["low"],abs(c["high"]-prev),abs(c["low"]-prev)))
-        paper_open(symbol,side,price,sum(ranges)/len(ranges) if ranges else 0,market_context)
+        paper_open(symbol,side,price,atr,market_context)
     PAPER["scanned"]=successful_symbols
     PAPER["scan_errors"]=scan_errors[:30]
     PAPER["scan_quality"]="degraded" if scan_errors else "ok"

@@ -188,6 +188,27 @@ class MarketConfirmationTests(unittest.TestCase):
         finally:
             main.INTELLIGENCE_CACHE["news"] = old_cache
 
+    def test_paper_performance_metrics_include_funding_in_trade_net(self):
+        old_trades = main.PAPER["trades"]
+        try:
+            main.PAPER["trades"] = [
+                {"exit_time": "2026-01-02T00:00:00+00:00", "net_pnl": 12.0, "fees": 1.0, "funding_pnl": 2.0},
+                {"exit_time": "2026-01-03T00:00:00+00:00", "net_pnl": -4.0, "fees": 1.0, "funding_pnl": -1.0},
+            ]
+            metrics = main.paper_performance_metrics()
+            self.assertEqual(metrics["closed_trades"], 2)
+            self.assertEqual(metrics["realized_net_pnl"], 8.0)
+            self.assertEqual(metrics["funding_pnl"], 1.0)
+            self.assertEqual(metrics["win_rate_pct"], 50.0)
+        finally:
+            main.PAPER["trades"] = old_trades
+
+    def test_funding_pnl_snapshot_must_be_finite(self):
+        data = valid_snapshot()
+        data["funding_pnl"] = float("nan")
+        with self.assertRaises(ValueError):
+            main.validate_paper_snapshot(data)
+
 
 
 class PaperResumeSafetyTests(unittest.IsolatedAsyncioTestCase):

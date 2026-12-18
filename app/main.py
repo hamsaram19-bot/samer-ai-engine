@@ -313,7 +313,15 @@ async def fetch_closed_candles(symbol: str, interval: str, limit: int = 100):
             if not isinstance(raw, list):
                 raise HTTPException(status_code=502, detail=f"Unexpected Toobit kline response for {interval}")
             if not raw:
-                break
+                # The exchange may have no retained candles for an older time window.
+                # Skip that window and continue toward the present instead of aborting
+                # the entire backtest; the final response reports the actual candle count.
+                logger.warning(
+                    "Toobit returned an empty historical window symbol=%s interval=%s page=%s start_ms=%s end_ms=%s",
+                    symbol, interval, page_number, cursor, end_ms
+                )
+                cursor = end_ms
+                continue
             pages.append(raw)
             valid_times = [int(item[0]) for item in raw if isinstance(item, list) and item]
             if not valid_times:
@@ -609,6 +617,8 @@ async def backtest(
         "symbol": symbol,
         "interval": interval,
         "candles_used": len(candles),
+        "candles_requested": limit,
+        "data_completeness_pct": round(len(candles) / limit * 100, 2),
         "strategy": "EMA 9/21 trend + RSI 55/45; next-open entry; ATR 1.5R stop; 2R target; max 20 candles",
         "assumptions": {
             "fee_per_side_bps": fee_bps,
@@ -628,7 +638,10 @@ async def backtest(
             "max_drawdown_pct": round(max_drawdown, 3),
         },
         "trades_detail": trades[-100:],
-        "warning": "Backtest ساده و محدود است؛ کارمزد، لغزش و فاندینگ واقعی کامل مدل نشده‌اند. نتیجه تضمین‌کننده عملکرد آینده نیست و هیچ سفارش واقعی ثبت نمی‌کند.",
+        "warning": ("Backtest ساده و محدود است؛ کارمزد، لغزش و فاندینگ واقعی کامل مدل نشده‌اند. نتیجه تضمین‌کننده عملکرد آینده نیست و هیچ سفارش واقعی ثبت نمی‌کند."
+                    if len(candles) >= limit else
+                    f"فقط {len(candles)} کندل از {limit} کندل درخواستی از منبع عمومی دریافت شد؛ درصد پوشش داده در data_completeness_pct آمده است. " 
+                    "کارمزد، لغزش و فاندینگ واقعی کامل مدل نشده‌اند و هیچ سفارش واقعی ثبت نمی‌شود."),
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
 

@@ -1055,9 +1055,13 @@ def validate_paper_snapshot(saved):
         raise ValueError("snapshot_invalid_scan_errors")
     if "scan_quality" in saved and saved["scan_quality"] not in ("unknown", "ok", "degraded"):
         raise ValueError("snapshot_invalid_scan_quality")
-    for key in ("scan_cursor", "universe_count", "signals_considered", "signals_rejected", "confirmation_errors"):
+    for key in ("scan_cursor", "universe_count", "signals_considered", "signals_rejected", "confirmation_errors", "news_blocked", "flow_confirmed", "funding_settlements"):
         if key in saved and (isinstance(saved[key], bool) or not isinstance(saved[key], int) or saved[key] < 0):
             raise ValueError("snapshot_invalid_" + key)
+    if "funding_pnl" in saved:
+        value = saved["funding_pnl"]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError("snapshot_invalid_funding_pnl")
     if "oi_history" in saved:
         if not isinstance(saved["oi_history"], dict) or len(saved["oi_history"]) > 1200:
             raise ValueError("snapshot_invalid_oi_history")
@@ -1139,7 +1143,7 @@ def paper_close(symbol,price,reason):
     fee=abs(fill_price*p["quantity"])*p["fee_bps"]/10000
     net=gross-fee
     PAPER["balance"]=round(PAPER["balance"]+net,8)
-    trade={**p,"exit_price":round(fill_price,10),"reference_exit_price":round(price,10),"slippage_bps":PAPER_SLIPPAGE_BPS,"exit_time":datetime.now(timezone.utc).isoformat(),"exit_reason":reason,"gross_pnl":round(gross,6),"exit_fee":round(fee,6),"fees":round(float(p.get("entry_fee",0))+fee,6),"net_pnl":round(gross-float(p.get("entry_fee",0))-fee,6)}
+    trade={**p,"exit_price":round(fill_price,10),"reference_exit_price":round(price,10),"slippage_bps":PAPER_SLIPPAGE_BPS,"exit_time":datetime.now(timezone.utc).isoformat(),"exit_reason":reason,"gross_pnl":round(gross,6),"exit_fee":round(fee,6),"fees":round(float(p.get("entry_fee",0))+fee,6),"net_pnl":round(gross-float(p.get("entry_fee",0))-fee+float(p.get("funding_pnl",0)),6)}
     PAPER["trades"].insert(0,trade); PAPER["trades"]=PAPER["trades"][:500]
     paper_event("closed",f"{symbol} {p['side']} بسته شد: {reason}",symbol=symbol,net_pnl=round(net,4))
     paper_equity()

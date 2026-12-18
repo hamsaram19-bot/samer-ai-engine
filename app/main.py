@@ -911,7 +911,7 @@ def paper_close(symbol,price,reason):
     fee=abs(price*p["quantity"])*p["fee_bps"]/10000
     net=gross-fee
     PAPER["balance"]=round(PAPER["balance"]+net,8)
-    trade={**p,"exit_price":round(price,10),"exit_time":datetime.now(timezone.utc).isoformat(),"exit_reason":reason,"gross_pnl":round(gross,6),"fees":round(fee,6),"net_pnl":round(net,6)}
+    trade={**p,"exit_price":round(price,10),"exit_time":datetime.now(timezone.utc).isoformat(),"exit_reason":reason,"gross_pnl":round(gross,6),"exit_fee":round(fee,6),"fees":round(float(p.get("entry_fee",0))+fee,6),"net_pnl":round(gross-float(p.get("entry_fee",0))-fee,6)}
     PAPER["trades"].insert(0,trade); PAPER["trades"]=PAPER["trades"][:500]
     paper_event("closed",f"{symbol} {p['side']} بسته شد: {reason}",symbol=symbol,net_pnl=round(net,4))
     paper_equity()
@@ -920,11 +920,15 @@ def paper_open(symbol,side,entry,atr):
     if symbol in PAPER["positions"] or PAPER["locked"] or not PAPER["enabled"] or entry<=0 or atr<=0:return
     distance=max(atr*1.5,entry*.001)
     risk_cash=PAPER["equity"]*PAPER_RISK_PCT/100
-    qty=min(risk_cash/distance,PAPER["equity"]*PAPER_MAX_LEVERAGE/entry)
+    used_notional=sum(float(p.get("notional",0)) for p in PAPER["positions"].values())
+    remaining_notional=max(0.0,PAPER["equity"]*PAPER_MAX_LEVERAGE-used_notional)
+    qty=min(risk_cash/distance,remaining_notional/entry)
     if qty<=0:return
     stop=entry-distance if side=="LONG" else entry+distance
     target=entry+2*distance if side=="LONG" else entry-2*distance
-    p={"symbol":symbol,"side":side,"entry_price":round(entry,10),"quantity":round(qty,10),"notional":round(qty*entry,4),"risk_amount":round(qty*distance,4),"stop_loss":round(stop,10),"take_profit":round(target,10),"opened_at":datetime.now(timezone.utc).isoformat(),"unrealized_pnl":0.0,"fee_bps":5.0,"leverage_cap":PAPER_MAX_LEVERAGE}
+    entry_fee=qty*entry*0.0005
+    PAPER["balance"]=round(PAPER["balance"]-entry_fee,8)
+    p={"symbol":symbol,"side":side,"entry_price":round(entry,10),"quantity":round(qty,10),"notional":round(qty*entry,4),"risk_amount":round(qty*distance,4),"stop_loss":round(stop,10),"take_profit":round(target,10),"opened_at":datetime.now(timezone.utc).isoformat(),"unrealized_pnl":0.0,"fee_bps":5.0,"entry_fee":round(entry_fee,6),"leverage_cap":PAPER_MAX_LEVERAGE}
     PAPER["positions"][symbol]=p
     paper_event("opened",f"ورود آزمایشی {side} روی {symbol}",symbol=symbol,entry=entry,stop=stop,target=target)
 
@@ -944,18 +948,25 @@ async def paper_scan_once():
         except (TypeError,ValueError):pass
     ranked.sort(reverse=True)
     prices={s:p for _,s,p in ranked}
+    closed_this_scan=set()
     for s,p in list(PAPER["positions"].items()):
         if s not in prices:continue
         price=prices[s]; direction=1 if p["side"]=="LONG" else -1
         p["unrealized_pnl"]=round((price-p["entry_price"])*p["quantity"]*direction,8)
         stop=price<=p["stop_loss"] if p["side"]=="LONG" else price>=p["stop_loss"]
         target=price>=p["take_profit"] if p["side"]=="LONG" else price<=p["take_profit"]
-        if stop:paper_close(s,p["stop_loss"],"STOP_LOSS")
-        elif target:paper_close(s,p["take_profit"],"TAKE_PROFIT")
+        if stop:
+            paper_close(s,p["stop_loss"],"STOP_LOSS"); closed_this_scan.add(s)
+        elif target:
+            paper_close(s,p["take_profit"],"TAKE_PROFIT"); closed_this_scan.add(s)
     paper_equity()
     if PAPER["locked"]:
         PAPER["last_scan"]=datetime.now(timezone.utc).isoformat();return
-    candidates=[x for x in ranked if x[1] not in PAPER["positions"]][:PAPER_SCAN_LIMIT]
+    # Include open positions in candle analysis so confirmed reversals can close them.
+    active_candidates=[(next((q for q,sym,px in ranked if sym==symbol),0.0),symbol,prices[symbol])
+                       for symbol in list(PAPER["positions"]) if symbol in prices and symbol not in closed_this_scan]
+    free_candidates=[x for x in ranked if x[1] not in PAPER["positions"] and x[1] not in closed_this_scan]
+    candidates=active_candidates+free_candidates[:PAPER_SCAN_LIMIT]
     results=await asyncio.gather(*(fetch_closed_candles(s,"15m",limit=80) for _,s,_ in candidates),return_exceptions=True)
     for (_,symbol,price),candles in zip(candidates,results):
         if isinstance(candles,Exception) or len(candles)<60:continue

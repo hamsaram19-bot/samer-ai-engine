@@ -1,0 +1,52 @@
+name: SAMER production watchdog
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  production-watchdog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify live service, restored state and paper worker
+        env:
+          BASE_URL: https://samer-ai-engine-production.up.railway.app
+        run: |
+          python - <<'PY'
+          import json, os, time, urllib.request
+          base = os.environ["BASE_URL"]
+          def get(path):
+              req = urllib.request.Request(base + path, headers={"Cache-Control": "no-cache"})
+              with urllib.request.urlopen(req, timeout=15) as response:
+                  return json.loads(response.read().decode())
+          deadline = time.time() + 180
+          last = None
+          while time.time() < deadline:
+              try:
+                  health = get("/health")
+                  status = get("/api/paper/status")
+                  positions = get("/api/paper/positions").get("positions", [])
+                  assert health.get("status") == "ok", health
+                  assert status.get("mode") == "AUTOMATED_PAPER_ONLY", status
+                  assert status.get("live_trading_enabled") is False, status
+                  assert status.get("snapshot_restored") is True, status
+                  assert status.get("state_restore_required") is False, status
+                  assert status.get("worker_running") is True, status
+                  assert status.get("worker_stale") is False, status
+                  names = [p.get("symbol") for p in positions if isinstance(p.get("symbol"), str)]
+                  canonical = [name.replace("TBV_", "") for name in names]
+                  assert len(canonical) == len(set(canonical)), names
+                  snapshot = get("/api/paper/state")
+                  assert isinstance(snapshot.get("positions"), dict), snapshot
+                  if status.get("scan_quality") == "degraded":
+                      print("WARNING: market data quality degraded:", status.get("scan_errors", [])[:5])
+                  print("PASS: service health, restored snapshot, active worker, paper-only mode, unique positions")
+                  break
+              except Exception as exc:
+                  last = exc
+                  time.sleep(10)
+          else:
+              raise SystemExit(f"Production watchdog failed: {last!r}")
+          PY

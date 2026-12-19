@@ -118,6 +118,8 @@ class ToobitExecutionPreflightTests(unittest.TestCase):
         filters = ContractFilters.from_toobit_spec({
             "quantity_unit": "contracts",
             "lot_size_unit": "underlying_asset",
+            "inverse": False,
+            "can_open": True,
             "tick_size_price": "0.1",
             "step_size_underlying": "0.001",
             "min_qty_underlying": "0.001",
@@ -139,6 +141,16 @@ class ToobitExecutionPreflightTests(unittest.TestCase):
                 "quantity_unit": "underlying_asset",
                 "lot_size_unit": "contracts",
             })
+
+    def test_filters_reject_contracts_that_are_not_openable(self):
+        spec = {
+            "quantity_unit": "contracts",
+            "lot_size_unit": "underlying_asset",
+            "inverse": False,
+            "can_open": False,
+        }
+        with self.assertRaisesRegex(InvalidOrderIntent, "invalid_toobit_contract_spec"):
+            ContractFilters.from_toobit_spec(spec)
 
     def test_toobit_contract_quantity_converts_to_underlying_lot_size(self):
         filters = ContractFilters(

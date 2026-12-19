@@ -789,9 +789,8 @@ def classify_headline(text: str) -> list[str]:
         "crypto": ("bitcoin", "ethereum", "crypto", "digital asset", "blockchain"),
         "rates": ("interest rate", "federal funds", "monetary policy", "rate decision", "inflation", "cpi"),
         "central_banks": ("central bank", "bank of england", "bank of japan", "bank of canada", "bank for international settlements", "bis", "monetary policy committee", "fomc", "boj", "boe"),
-        "oil_energy": ("oil", "crude", "petroleum", "natural gas", "energy"),
-        "gold_metals": ("gold", "silver", "precious metal"),
         "oil_energy": ("oil", "crude", "petroleum", "natural gas", "energy", "gasoline", "diesel"),
+        "gold_metals": ("gold", "silver", "precious metal"),
         "jobs_economy": ("employment", "unemployment", "payroll", "jobs", "gdp", "economic growth"),
     }
     for tag, words in groups.items():
@@ -807,6 +806,17 @@ def news_risk_for_symbol(symbol: str, now=None):
     now = now or datetime.now(timezone.utc)
     symbol_class = market_category(symbol)
     relevant = []
+    connected_feeds = cache.get("feeds_connected")
+    if not isinstance(connected_feeds, int) or connected_feeds <= 0:
+        return {
+            "blocked": True,
+            "risk_score": 100,
+            "matched_count": 0,
+            "matched_headlines": [],
+            "window_minutes": 90,
+            "source_status": cache.get("status", "INITIALIZING"),
+            "reason": "NEWS_DATA_UNAVAILABLE",
+        }
     high_impact_terms = (
         "inflation", "consumer price", "cpi", "rate decision", "interest rate",
         "federal funds", "monetary policy decision", "monetary policy statement",

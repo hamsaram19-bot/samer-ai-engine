@@ -956,3 +956,38 @@ class WeeklyPaperReportTests(unittest.TestCase):
         self.assertEqual(result["closed_trades"], 0)
         self.assertEqual(result["realized_net_pnl"], 0.0)
         self.assertEqual(result["daily_breakdown"], [])
+
+
+class ChronologicalHoldoutBoundaryTests(unittest.TestCase):
+    def test_holdout_excludes_trades_crossing_split_boundary(self):
+        candles = [{"time": i * 10} for i in range(11)]
+        trades = [
+            {"entry_time": 10, "exit_time": 20, "net_return_pct": 1.0},
+            {"entry_time": 50, "exit_time": 70, "net_return_pct": 9.0},
+            {"entry_time": 70, "exit_time": 80, "net_return_pct": -1.0},
+            {"entry_time": 80, "exit_time": 90, "net_return_pct": 2.0},
+        ]
+        result = main.chronological_holdout_evaluation(trades, candles, split_fraction=0.5)
+        self.assertEqual(result["in_sample"]["trades"], 1)
+        self.assertEqual(result["out_of_sample"]["trades"], 2)
+        self.assertEqual(result["excluded_boundary_trades"], 1)
+        self.assertEqual(result["out_of_sample"]["net_compounded_return_pct"], 0.98)
+        self.assertEqual(result["sample_status"], "insufficient_sample")
+
+    def test_holdout_marks_large_enough_sample_as_screening_only(self):
+        candles = [{"time": i * 10} for i in range(11)]
+        trades = [
+            {"entry_time": 60 + i * 10, "exit_time": 61 + i * 10, "net_return_pct": 0.1}
+            for i in range(20)
+        ]
+        result = main.chronological_holdout_evaluation(trades, candles, split_fraction=0.5)
+        self.assertEqual(result["out_of_sample"]["trades"], 20)
+        self.assertEqual(result["sample_status"], "adequate_for_screening_only")
+        self.assertIn("not proof", result["warning"])
+
+    def test_holdout_rejects_invalid_split_and_minimum(self):
+        candles = [{"time": i} for i in range(10)]
+        with self.assertRaisesRegex(ValueError, "split_fraction"):
+            main.chronological_holdout_evaluation([], candles, split_fraction=0.2)
+        with self.assertRaisesRegex(ValueError, "minimum_oos_trades"):
+            main.chronological_holdout_evaluation([], candles, minimum_oos_trades=0)

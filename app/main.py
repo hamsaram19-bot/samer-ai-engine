@@ -23,6 +23,7 @@ from app import persistence
 ROOT = Path(__file__).resolve().parent.parent
 TOOBIT_BASE = "https://api.toobit.com"
 TIMEOUT = httpx.Timeout(12.0, connect=5.0)
+BACKTEST_POSITION_NOTIONAL_PCT = 10.0
 logger = logging.getLogger("samer.toobit")
 
 app = FastAPI(title="SAMER OODA PRO", version="0.3.0", description="Mobile-first market intelligence and paper trading platform")
@@ -745,7 +746,10 @@ async def analysis_signal(
 
 
 
-def summarize_backtest_trades(trades):
+def summarize_backtest_trades(trades, position_notional_pct=BACKTEST_POSITION_NOTIONAL_PCT):
+    if (isinstance(position_notional_pct, bool) or not isinstance(position_notional_pct, (int, float))
+            or not math.isfinite(position_notional_pct) or not 0 < position_notional_pct <= 100):
+        raise ValueError("position_notional_pct_must_be_between_0_and_100")
     returns = [float(t.get("net_return_pct", 0.0)) for t in trades]
     if not all(math.isfinite(value) for value in returns):
         raise ValueError("backtest_trade_returns_must_be_finite")
@@ -755,7 +759,7 @@ def summarize_backtest_trades(trades):
     max_drawdown = 0.0
     max_consecutive_losses = consecutive_losses = 0
     for value in returns:
-        equity *= 1.0 + value / 100.0
+        equity *= 1.0 + (value * position_notional_pct / 10000.0)
         peak = max(peak, equity)
         if peak > 0:
             max_drawdown = max(max_drawdown, (peak - equity) / peak * 100.0)
@@ -776,6 +780,7 @@ def summarize_backtest_trades(trades):
     sortino_per_trade = mean_return / downside_deviation if downside_deviation > 0 else None
     return {
         "trades": len(returns),
+        "position_notional_pct": round(position_notional_pct, 2),
         "wins": len(wins),
         "losses": len(losses),
         "win_rate_pct": round(len(wins) / len(returns) * 100.0, 2) if returns else 0.0,
@@ -1060,7 +1065,7 @@ async def backtest(
     equity = peak = 100.0
     max_drawdown = 0.0
     for trade in trades:
-        equity *= (1 + trade["net_return_pct"] / 100)
+        equity *= 1 + (trade["net_return_pct"] * BACKTEST_POSITION_NOTIONAL_PCT / 10000.0)
         peak = max(peak, equity)
         if peak:
             max_drawdown = max(max_drawdown, (peak - equity) / peak * 100)
@@ -1104,7 +1109,7 @@ async def backtest(
             "slippage": "adverse entry and exit fill applied",
             "funding": "historical settlement events applied where available; coverage may be partial",
             "intrabar_ambiguity": "stop loss assumed first",
-            "position_sizing": "equal notional, unleveraged returns",
+            "position_sizing": f"{BACKTEST_POSITION_NOTIONAL_PCT:.1f}% of current equity per sequential trade; unleveraged; no overlapping positions", 
             "historical_orderbook_and_higher_timeframe_filters": "not included",
         },
         "metrics": {
@@ -1202,7 +1207,7 @@ def evaluate_strategy_variant(candles, strategy_id, fee_bps=5.0, slippage_bps=2.
     metrics = summarize_backtest_trades(trades)
     equity = 100.0
     for trade in trades:
-        equity *= 1 + trade["net_return_pct"] / 100.0
+        equity *= 1 + (trade["net_return_pct"] * BACKTEST_POSITION_NOTIONAL_PCT / 10000.0)
     holdout = chronological_holdout_evaluation(trades, candles)
     return {
         "strategy_id": strategy_id,
@@ -1262,7 +1267,8 @@ async def compare_backtest_strategies(
         "candles_used": len(candles), "candles_requested": limit,
         "cost_assumptions": {"fee_per_side_bps": fee_bps, "slippage_per_side_bps": slippage_bps,
                              "funding_requested": include_funding, "funding_status": funding_status,
-                             "funding_events_available": len(funding_events)},
+                             "funding_events_available": len(funding_events),
+                             "position_notional_pct": BACKTEST_POSITION_NOTIONAL_PCT},
         "funding_coverage": funding_coverage_summary(candles, funding_events, include_funding),
         "ranking_basis": "chronological 70/30 holdout net compounded return; tie-breaker lower closed-trade-path drawdown",
         "strategies": results,

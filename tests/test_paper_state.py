@@ -747,3 +747,33 @@ class BacktestDashboardUiTests(unittest.TestCase):
         dashboard = (main.ROOT / "static" / "index.html").read_text(encoding="utf-8")
         self.assertIn("هیچ سفارش واقعی ارسال نمی‌شود", dashboard)
         self.assertIn("fee_bps=5&slippage_bps=2&include_funding=true", dashboard)
+
+
+class BacktestRiskMetricTests(unittest.TestCase):
+    def test_summary_exposes_per_trade_risk_and_expectancy_metrics(self):
+        result = main.summarize_backtest_trades([
+            {"net_return_pct": 2.0},
+            {"net_return_pct": -1.0},
+            {"net_return_pct": 1.0},
+            {"net_return_pct": -0.5},
+        ])
+        self.assertAlmostEqual(result["expectancy_pct_per_trade"], 0.375, places=4)
+        self.assertAlmostEqual(result["average_win_pct"], 1.5, places=4)
+        self.assertAlmostEqual(result["average_loss_pct"], -0.75, places=4)
+        self.assertAlmostEqual(result["sharpe_ratio_per_trade"], 0.3651, places=3)
+        self.assertAlmostEqual(result["sortino_ratio_per_trade"], 0.5477, places=3)
+        self.assertEqual(result["max_consecutive_losses"], 1)
+        self.assertEqual(result["best_trade_pct"], 2.0)
+        self.assertEqual(result["worst_trade_pct"], -1.0)
+
+    def test_summary_returns_null_ratios_for_zero_variance_or_no_downside(self):
+        result = main.summarize_backtest_trades([
+            {"net_return_pct": 1.0},
+            {"net_return_pct": 1.0},
+        ])
+        self.assertIsNone(result["sharpe_ratio_per_trade"])
+        self.assertIsNone(result["sortino_ratio_per_trade"])
+
+    def test_summary_rejects_non_finite_trade_returns(self):
+        with self.assertRaisesRegex(ValueError, "finite"):
+            main.summarize_backtest_trades([{"net_return_pct": float("nan")}])

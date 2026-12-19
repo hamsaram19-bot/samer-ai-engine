@@ -1,0 +1,119 @@
+"""Read-only Toobit V2 audit for effective attached USDT-M TP/SL orders."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import hashlib
+import hmac
+import os
+import re
+from urllib.parse import urlencode
+
+import httpx
+from fastapi import APIRouter, Header, HTTPException, Response
+
+from app.internal_auth import internal_token_is_configured, valid_internal_bearer
+
+TOOBIT_BASE = "https://api.toobit.com"
+router = APIRouter()
+SYMBOL_RE = re.compile(r"^[A-Z0-9]+-SWAP-USDT$")
+
+
+def signed_v2_query(api_secret: str, params: dict[str, object]) -> str:
+    """Sign the exact URL-encoded query used by a V2 GET request."""
+    if not api_secret or not api_secret.isascii():
+        raise ValueError("invalid_api_secret")
+    query = urlencode(params)
+    signature = hmac.new(
+        api_secret.encode("utf-8"), query.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+    return f"{query}&signature={signature}"
+
+
+def parse_open_tpsl_payload(payload: object) -> list[dict[str, str]]:
+    """Return only documented, non-secret fields from the V2 open TP/SL list."""
+    if not isinstance(payload, dict) or payload.get("code") != 200:
+        raise ValueError("unexpected_exchange_response")
+    rows = payload.get("data")
+    if not isinstance(rows, list):
+        raise ValueError("unexpected_exchange_data")
+    result: list[dict[str, str]] = []
+    allowed = (
+        "orderId", "clientOrderId", "symbol", "type", "side",
+        "positionSide", "status", "stopPrice", "triggerBy",
+        "stopOrderType", "stopType", "origQty",
+    )
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("unexpected_order_row")
+        if str(row.get("status", "")).upper() != "ORDER_NEW":
+            continue
+        if str(row.get("stopOrderType", "")).upper() not in {"STOP_LOSS", "TAKE_PROFIT"}:
+            continue
+        result.append({key: str(row[key]) for key in allowed if row.get(key) is not None})
+    return result
+
+
+@router.get("/api/private/toobit/open-tpsl/{symbol}")
+async def toobit_open_tpsl_readonly(
+    symbol: str,
+    response: Response,
+    authorization: str | None = Header(default=None),
+):
+    """Read effective attached TP/SL orders for one USDT-M contract; no order mutation."""
+    normalized = str(symbol or "").strip().upper()
+    if not SYMBOL_RE.fullmatch(normalized):
+        raise HTTPException(status_code=400, detail="Invalid Toobit USDT-M futures symbol")
+
+    internal_token = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
+    if not internal_token_is_configured(internal_token):
+        raise HTTPException(status_code=503, detail="Private Toobit audit is not configured")
+    if not valid_internal_bearer(internal_token, authorization):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    api_key = "".join(ch for ch in os.getenv("TOOBIT_API_KEY", "") if ch not in " \t\r\n\v\f")
+    api_secret = "".join(ch for ch in os.getenv("TOOBIT_API_SECRET", "") if ch not in " \t\r\n\v\f")
+    if (
+        not api_key or not api_secret or not api_key.isascii()
+        or not all(33 <= ord(ch) <= 126 for ch in api_key)
+        or not api_secret.isascii()
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in api_secret)
+    ):
+        raise HTTPException(status_code=503, detail="Toobit API credentials are not configured correctly")
+
+    params = {
+        "symbol": normalized,
+        "stopCategory": "STOP_PROFIT_LOSS",
+        "limit": 1000,
+        "category": "USDT",
+        "timestamp": int(datetime.now(timezone.utc).timestamp() * 1000),
+        "recvWindow": 5000,
+    }
+    try:
+        signed_query = signed_v2_query(api_secret, params)
+        async with httpx.AsyncClient(base_url=TOOBIT_BASE, timeout=httpx.Timeout(12.0, connect=5.0)) as client:
+            upstream = await client.get(
+                f"/api/v2/futures/open-algo-orders?{signed_query}",
+                headers={"X-BB-APIKEY": api_key},
+            )
+            if upstream.is_error:
+                raise HTTPException(status_code=502, detail="Toobit TP/SL audit request failed")
+            payload = upstream.json()
+        orders = parse_open_tpsl_payload(payload)
+    except HTTPException:
+        raise
+    except (httpx.RequestError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail="Unable to verify Toobit TP/SL orders") from exc
+
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    return {
+        "status": "connected",
+        "mode": "READ_ONLY_TPSL_AUDIT",
+        "source": "Toobit V2 GET /api/v2/futures/open-algo-orders",
+        "symbol": normalized,
+        "stop_category": "STOP_PROFIT_LOSS",
+        "effective_order_count": len(orders),
+        "orders": orders,
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "live_order_submission": False,
+    }

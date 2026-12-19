@@ -82,6 +82,19 @@ def _rows(payload: Any, field: str) -> list[dict[str, Any]]:
     return rows
 
 
+def _validated_snapshot_fetch_duration(started: float, completed: float) -> Decimal:
+    """Reject slow fresh reads; this is fetch duration, not cached-data age."""
+    try:
+        duration = Decimal(str(completed - started))
+    except (InvalidOperation, TypeError, ValueError):
+        raise LiveSignalPreflightError("invalid_snapshot_fetch_duration") from None
+    if not duration.is_finite() or duration < 0:
+        raise LiveSignalPreflightError("invalid_snapshot_fetch_duration")
+    if duration > MAX_ACCOUNT_SNAPSHOT_FETCH_SECONDS:
+        raise LiveSignalPreflightError("account_snapshot_fetch_too_slow")
+    return duration
+
+
 def _floor_step(value: Decimal, step: Decimal) -> Decimal:
     if not step.is_finite() or step <= 0:
         raise LiveSignalPreflightError("invalid_exchange_quantity_step")
@@ -171,9 +184,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
 
     # This measures how long the four fresh exchange reads took, not the age of
     # a cached account record. All account endpoints are fetched on this request.
-    fetch_duration = Decimal(str(time.monotonic() - started))
-    if fetch_duration > MAX_ACCOUNT_SNAPSHOT_FETCH_SECONDS:
-        raise LiveSignalPreflightError("account_snapshot_fetch_too_slow")
+    fetch_duration = _validated_snapshot_fetch_duration(started, time.monotonic())
     balances = _rows(balance_payload, "futures_balance")
     usdt = [row for row in balances if str(row.get("coin", "")).upper() == "USDT"]
     if len(usdt) != 1:

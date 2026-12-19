@@ -19,7 +19,7 @@ import httpx
 from app.live_execution import ContractFilters, InvalidOrderIntent, prepare_order_intent
 from app.position_sync import parse_futures_positions
 from app.toobit_contracts_readonly import parse_contract_spec
-from app.toobit_tpsl_lifecycle import verify_effective_stop_loss
+from app.toobit_tpsl_lifecycle import ProtectionVerificationError, verify_effective_stop_loss
 from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
 
 
@@ -272,34 +272,32 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
                 algo_payload = await protection_client.list_open_algo_orders(symbol=position.symbol)
                 close_side = "SELL" if position.side == "LONG" else "BUY"
                 try:
+                    algo_rows = algo_payload.get("data") if isinstance(algo_payload, dict) else None
+                    if not isinstance(algo_rows, list):
+                        raise ProtectionVerificationError("unexpected_tpsl_data")
+                    candidates = [
+                        row for row in algo_rows
+                        if isinstance(row, dict)
+                        and str(row.get("stopOrderType", "")).upper() == "STOP_LOSS"
+                        and str(row.get("status", "")).upper() == "ORDER_NEW"
+                        and str(row.get("symbol", "")).upper() == position.symbol
+                        and str(row.get("positionSide", "")).upper() == position.side
+                        and str(row.get("side", "")).upper() == close_side
+                        and _d(row.get("origQty"), "existing_stop_quantity") == position.contracts
+                    ]
+                    if len(candidates) != 1:
+                        raise ProtectionVerificationError("effective_stop_loss_missing_or_ambiguous")
+                    candidate = candidates[0]
                     effective_stop = verify_effective_stop_loss(
                         algo_payload,
                         symbol=position.symbol,
                         position_side=position.side,
                         close_side=close_side,
                         quantity=position.contracts,
-                        stop_price=next(
-                            (row.get("stopPrice") for row in algo_payload.get("data", [])
-                             if isinstance(row, dict)
-                             and str(row.get("stopOrderType", "")).upper() == "STOP_LOSS"
-                             and str(row.get("status", "")).upper() == "ORDER_NEW"
-                             and str(row.get("positionSide", "")).upper() == position.side
-                             and str(row.get("side", "")).upper() == close_side
-                             and str(row.get("origQty", "")) == str(position.contracts)),
-                            None,
-                        ),
-                        trigger_by=next(
-                            (str(row.get("triggerBy", "")).upper() for row in algo_payload.get("data", [])
-                             if isinstance(row, dict)
-                             and str(row.get("stopOrderType", "")).upper() == "STOP_LOSS"
-                             and str(row.get("status", "")).upper() == "ORDER_NEW"
-                             and str(row.get("positionSide", "")).upper() == position.side
-                             and str(row.get("side", "")).upper() == close_side
-                             and str(row.get("origQty", "")) == str(position.contracts)),
-                            "",
-                        ),
+                        stop_price=candidate.get("stopPrice"),
+                        trigger_by=str(candidate.get("triggerBy", "")).upper(),
                     )
-                except (ProtectionVerificationError, AttributeError, TypeError) as exc:
+                except (ProtectionVerificationError, AttributeError, TypeError, LiveSignalPreflightError):
                     raise LiveSignalPreflightError("existing_position_stop_loss_unverified") from None
                 stop = _d(effective_stop.get("stop_price"), "existing_stop_price")
                 distance_to_stop = (

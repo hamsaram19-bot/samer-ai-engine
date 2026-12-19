@@ -19,4 +19,6 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build unsigned iOS Simulator app
         run: |
+          set -o pipefail
+          xcodebuild -version
           xcodebuild -project ios/SAMERApp.xcodeproj -scheme SAMERApp -sdk iphonesimulator -configuration Debug -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build

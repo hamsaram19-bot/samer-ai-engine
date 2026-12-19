@@ -926,3 +926,33 @@ class SymbolRiskMonitorTests(unittest.TestCase):
         self.assertEqual(rows[0]["open_notional"], 0.0)
         self.assertEqual(rows[0]["unrealized_pnl"], 0.0)
         self.assertIsNone(rows[0]["open_risk_pct_equity"])
+
+
+class WeeklyPaperReportTests(unittest.TestCase):
+    def test_weekly_summary_uses_utc_half_open_window_and_daily_breakdown(self):
+        start = main.datetime(2026, 12, 13, tzinfo=main.timezone.utc)
+        end = main.datetime(2026, 12, 20, tzinfo=main.timezone.utc)
+        trades = [
+            {"exit_time": "2026-12-13T00:00:00Z", "net_pnl": 10, "fees": 1, "funding_pnl": -0.2},
+            {"exit_time": "2026-12-19T12:00:00Z", "net_pnl": -4, "fees": 0.5, "funding_pnl": 0.1},
+            {"exit_time": "2026-12-20T00:00:00Z", "net_pnl": 99},
+            {"exit_time": "invalid", "net_pnl": 5},
+            {"exit_time": "2026-12-18T10:00:00Z", "net_pnl": float("nan")},
+        ]
+        result = main.summarize_paper_period(trades, start, end)
+        self.assertEqual(result["closed_trades"], 2)
+        self.assertEqual(result["wins"], 1)
+        self.assertEqual(result["losses"], 1)
+        self.assertAlmostEqual(result["realized_net_pnl"], 6.0)
+        self.assertAlmostEqual(result["fees_paid"], 1.5)
+        self.assertEqual([x["date_utc"] for x in result["daily_breakdown"]], ["2026-12-13", "2026-12-19"])
+
+    def test_weekly_summary_empty_and_malformed_input_is_safe(self):
+        start = main.datetime(2026, 12, 13, tzinfo=main.timezone.utc)
+        end = main.datetime(2026, 12, 20, tzinfo=main.timezone.utc)
+        result = main.summarize_paper_period(
+            [{"exit_time": "2026-12-19T12:00:00Z", "net_pnl": "bad"}], start, end
+        )
+        self.assertEqual(result["closed_trades"], 0)
+        self.assertEqual(result["realized_net_pnl"], 0.0)
+        self.assertEqual(result["daily_breakdown"], [])

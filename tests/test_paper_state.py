@@ -802,6 +802,16 @@ class BacktestRiskMetricTests(unittest.TestCase):
             main.summarize_backtest_trades([{"net_return_pct": float("nan")}])
 
 
+class DailyReportNumberSafetyTests(unittest.TestCase):
+    def test_finite_report_number_accepts_finite_values(self):
+        self.assertEqual(main.finite_report_number(12.5), 12.5)
+        self.assertEqual(main.finite_report_number("3.25"), 3.25)
+
+    def test_finite_report_number_rejects_non_finite_and_malformed_values(self):
+        for value in (float("nan"), float("inf"), float("-inf"), "not-a-number", None, True):
+            self.assertEqual(main.finite_report_number(value, default=-1.0), -1.0)
+
+
 class StrategyComparisonTests(unittest.IsolatedAsyncioTestCase):
     def make_candles(self, count=240):
         candles = []

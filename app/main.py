@@ -1342,12 +1342,20 @@ async def fetch_paper_market_confirmation(symbol):
     depth_age_ms = None
     if isinstance(depth_data, dict) and isinstance(depth_data.get("b"), list) and isinstance(depth_data.get("a"), list):
         try:
-            bid_qty = sum(float(level[1]) for level in depth_data["b"][:10] if isinstance(level, list) and len(level) >= 2)
-            ask_qty = sum(float(level[1]) for level in depth_data["a"][:10] if isinstance(level, list) and len(level) >= 2)
+            def valid_depth_quantity(level):
+                if not isinstance(level, list) or len(level) < 2:
+                    return 0.0
+                quantity = float(level[1])
+                return quantity if math.isfinite(quantity) and quantity >= 0 else 0.0
+
+            bid_qty = sum(valid_depth_quantity(level) for level in depth_data["b"][:10])
+            ask_qty = sum(valid_depth_quantity(level) for level in depth_data["a"][:10])
             total = bid_qty + ask_qty
             timestamp = int(depth_data.get("t") or 0)
             depth_age_ms = now_ms - timestamp if timestamp else None
-            if total > 0 and (depth_age_ms is None or -5000 <= depth_age_ms <= 30000):
+            # A depth snapshot without an exchange timestamp is not trusted:
+            # fail closed rather than treating unknown-age liquidity as current.
+            if total > 0 and depth_age_ms is not None and -5000 <= depth_age_ms <= 30000:
                 imbalance = (bid_qty - ask_qty) / total
         except (TypeError, ValueError, IndexError, OverflowError):
             imbalance = None
@@ -1371,8 +1379,11 @@ async def fetch_paper_market_confirmation(symbol):
         try:
             stamp = int(latest_ratio.get("timeStamp") or 0)
             ratio_age_ms = now_ms - stamp if stamp else None
-            if ratio_age_ms is None or -60000 <= ratio_age_ms <= 45 * 60 * 1000:
-                long_account = float(latest_ratio["longAccount"]) if latest_ratio.get("longAccount") is not None else None
+            # Missing timestamps are treated as stale/unknown, never as fresh.
+            if ratio_age_ms is not None and -60000 <= ratio_age_ms <= 45 * 60 * 1000:
+                candidate_long_account = float(latest_ratio["longAccount"]) if latest_ratio.get("longAccount") is not None else None
+                if candidate_long_account is not None and math.isfinite(candidate_long_account) and 0 <= candidate_long_account <= 1:
+                    long_account = candidate_long_account
         except (TypeError, ValueError):
             long_account = None
     trade_flow_imbalance = None

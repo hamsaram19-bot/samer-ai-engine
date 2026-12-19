@@ -568,6 +568,30 @@ async def analysis_signal(
 
 
 
+def summarize_backtest_trades(trades):
+    returns = [float(t.get("net_return_pct", 0.0)) for t in trades]
+    wins = [x for x in returns if x > 0]
+    losses = [x for x in returns if x <= 0]
+    equity = peak = 100.0
+    max_drawdown = 0.0
+    for value in returns:
+        equity *= 1.0 + value / 100.0
+        peak = max(peak, equity)
+        if peak > 0:
+            max_drawdown = max(max_drawdown, (peak - equity) / peak * 100.0)
+    gross_loss = abs(sum(losses))
+    return {
+        "trades": len(returns),
+        "wins": len(wins),
+        "losses": len(losses),
+        "win_rate_pct": round(len(wins) / len(returns) * 100.0, 2) if returns else 0.0,
+        "net_compounded_return_pct": round(equity - 100.0, 4),
+        "average_net_return_pct": round(sum(returns) / len(returns), 4) if returns else 0.0,
+        "profit_factor": round(sum(wins) / gross_loss, 4) if gross_loss > 0 else None,
+        "max_drawdown_pct_closed_trade_path": round(max_drawdown, 4),
+    }
+
+
 @app.get("/api/backtest/{symbol}")
 async def backtest(
     symbol: str,
@@ -691,6 +715,19 @@ async def backtest(
             max_drawdown = max(max_drawdown, (peak - equity) / peak * 100)
 
     coverage_pct = round(len(candles) / limit * 100, 2)
+    # Chronological 70/30 holdout; fixed parameters, no optimization on holdout.
+    split_time = candles[int((len(candles) - 1) * 0.70)]["time"]
+    in_sample_trades = [t for t in trades if t["entry_time"] < split_time]
+    out_of_sample_trades = [t for t in trades if t["entry_time"] >= split_time]
+    chronological_holdout = {
+        "method": "chronological_70_30_holdout_fixed_strategy",
+        "split_time_ms": split_time,
+        "split_time_utc": datetime.fromtimestamp(split_time / 1000, tz=timezone.utc).isoformat(),
+        "parameter_optimization": "none; fixed EMA/RSI/ATR rules used in both periods",
+        "in_sample": summarize_backtest_trades(in_sample_trades),
+        "out_of_sample": summarize_backtest_trades(out_of_sample_trades),
+        "warning": "A single chronological holdout is not a full rolling walk-forward optimization. Historical results are sample-dependent, not a prediction.",
+    }
     return {
         "status": "ok" if len(candles) == limit else "partial",
         "mode": "HISTORICAL_BACKTEST_ONLY",
@@ -732,6 +769,7 @@ async def backtest(
             "profit_factor": round(gross_profit / gross_loss, 3) if gross_loss else None,
             "max_drawdown_pct": round(max_drawdown, 3),
         },
+        "chronological_holdout": chronological_holdout,
         "trades_detail": trades[-100:],
         "warning": ("بک‌تست محدود است: لغزش نامطلوب و کارمزد اعمال شده و Funding تاریخی فقط برای بازه‌هایی که داده تسویه موجود است لحاظ شده؛ پوشش Funding را بررسی کنید. دفتر سفارش تاریخی، نقدشوندگی و اثر بازار کامل مدل نشده‌اند. نتیجه تضمین‌کننده آینده نیست و سفارش واقعی ثبت نمی‌شود."
                     if len(candles) >= limit else

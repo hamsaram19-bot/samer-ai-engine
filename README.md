@@ -63,3 +63,12 @@ The mobile dashboard includes a historical backtest panel. Select a Toobit contr
 - The dashboard registers a root-scoped service worker and can be added to a compatible mobile home screen using the web app manifest.
 - The service worker caches only the application shell and same-origin static assets. API, market data, paper account state, health and live-readiness responses are never cached; offline mode therefore does not display stale prices or trading state as current.
 - Offline use is limited to opening the cached dashboard shell. Market intelligence, charts, paper trading and alerts still require connectivity. This is a PWA, not a native iOS application, and it does not provide native push notifications.
+
+
+## Durable SQLite state and iPhone push notifications
+The application supports a transactional SQLite store for the paper-state snapshot and web-push subscriptions. Configure `SAMER_SQLITE_PATH=/data/samer.sqlite3` only after attaching a persistent Railway volume mounted at `/data`. Without that volume the SQLite file is not durable across deploys; the existing free GitHub Actions paper snapshot remains the recovery fallback. The app deliberately does not provision paid storage automatically.
+
+For web push, configure `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY_PEM` and `VAPID_SUBJECT` as Railway secrets after generating a fresh key pair with `python scripts/generate_vapid_keys.py`. Never commit the private key. iOS web push requires iOS 16.4 or newer and the web app added to the Home Screen. Push events are limited to simulated position open/close and risk-lock events.
+
+## Native iOS wrapper source
+An Xcode SwiftUI project is provided under `ios/SAMERApp`. It wraps the hosted dashboard in WKWebView. The GitHub workflow builds an unsigned iOS Simulator app to validate the source. Installing on a physical iPhone or publishing to the App Store requires macOS/Xcode signing with an Apple Developer team. Native APNs push is not configured; use the documented Home Screen web-push path instead.

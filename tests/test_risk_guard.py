@@ -30,6 +30,17 @@ class RiskGuardTests(unittest.TestCase):
         self.assertEqual(result.risk_amount, "1")
         self.assertEqual(result.required_margin, "50")
 
+    def test_toobit_contract_multiplier_scales_notional_risk_and_margin(self):
+        result = evaluate_order_risk(
+            side="BUY", quantity="10", entry_price="100",
+            stop_price="99", leverage="2", snapshot=snapshot(),
+            contract_multiplier="0.001",
+        )
+        self.assertTrue(result.approved)
+        self.assertEqual(result.notional, "1.000")
+        self.assertEqual(result.risk_amount, "0.010")
+        self.assertEqual(result.required_margin, "0.500")
+
     def test_valid_small_short_passes_math_only(self):
         result = evaluate_order_risk(
             side="SELL", quantity="1", entry_price="100",

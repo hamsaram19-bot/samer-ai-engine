@@ -1044,3 +1044,38 @@ class LiveReadinessDashboardTests(unittest.TestCase):
         self.assertIn("/api/live/readiness", dashboard)
         self.assertIn("live_trading_enabled!==false", dashboard)
         self.assertIn("سفارش واقعی غیرفعال", dashboard)
+
+
+class LiveExecutionRouteInventoryTests(unittest.TestCase):
+    def test_only_explicit_paper_controls_accept_post_requests(self):
+        post_routes = {
+            route.path
+            for route in main.app.routes
+            if hasattr(route, "methods") and "POST" in (route.methods or set())
+        }
+        self.assertEqual(post_routes, {"/api/paper/pause", "/api/paper/resume"})
+
+    def test_no_exchange_order_or_withdrawal_routes_are_registered(self):
+        forbidden_terms = ("order", "withdraw", "transfer", "execution")
+        registered = [
+            (route.path, method)
+            for route in main.app.routes
+            if hasattr(route, "methods")
+            for method in (route.methods or set())
+            if method in {"POST", "PUT", "PATCH", "DELETE"}
+            and any(term in route.path.lower() for term in forbidden_terms)
+        ]
+        self.assertEqual(registered, [])
+
+    def test_live_readiness_stays_blocked_under_all_opt_in_flags(self):
+        with patch.dict(main.os.environ, {
+            "SAMER_ENABLE_LIVE_TRADING": "true",
+            "SAMER_LIVE_RISK_ACK": "I_ACCEPT_LIVE_TRADING_RISK",
+            "TOOBIT_API_KEY": "dummy-key",
+            "TOOBIT_API_SECRET": "dummy-secret",
+        }, clear=True):
+            report = main.live_trading_readiness_report()
+        self.assertEqual(report["status"], "BLOCKED")
+        self.assertIs(report["ready_for_live_trading"], False)
+        self.assertIs(report["live_trading_enabled"], False)
+        self.assertIs(report["live_orders_supported"], False)

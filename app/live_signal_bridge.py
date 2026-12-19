@@ -6,7 +6,7 @@ and exchange contract data. It never submits, cancels, or amends exchange orders
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from decimal import Decimal, InvalidOperation, ROUND_DOWN
+from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_DOWN
 import hashlib
 import hmac
 import os
@@ -126,7 +126,7 @@ def _floor_step(value: Decimal, step: Decimal) -> Decimal:
 def _ceil_step(value: Decimal, step: Decimal) -> Decimal:
     if not step.is_finite() or step <= 0:
         raise LiveSignalPreflightError("invalid_exchange_quantity_step")
-    return (value / step).to_integral_value(rounding="ROUND_CEILING") * step
+    return (value / step).to_integral_value(rounding=ROUND_CEILING) * step
 
 
 def _minimum_compliant_quantity(
@@ -277,10 +277,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     precision = _d(spec.get("quantity_precision_step"), "quantity_precision_step")
     underlying_step = _d(spec.get("step_size_underlying"), "step_size_underlying")
     exchange_minimum = _d(spec.get("min_qty_underlying"), "min_qty_underlying")
-    contract_quantity = _floor_step(
-        _floor_step(max_underlying_quantity / multiplier, precision),
-        precision,
-    )
+    contract_quantity = _floor_step(max_underlying_quantity / multiplier, precision)
     underlying_quantity = _floor_step(contract_quantity * multiplier, underlying_step)
     contract_quantity = underlying_quantity / multiplier
     if underlying_quantity < exchange_minimum:

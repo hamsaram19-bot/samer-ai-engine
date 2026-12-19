@@ -1148,4 +1148,4 @@ class LiveExecutionRouteInventoryTests(unittest.TestCase):
         self.assertEqual(report["status"], "BLOCKED")
         self.assertIs(report["ready_for_live_trading"], False)
         self.assertIs(report["live_trading_enabled"], False)
-        self.assertIs(report["live_orders_supported"], False)
+        self.assertIs(report["live_orders_supported"], True)

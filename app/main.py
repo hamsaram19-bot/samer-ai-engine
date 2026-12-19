@@ -994,13 +994,18 @@ async def collect_intelligence_whales(min_btc: float = 100.0):
             "source": "mempool.space public API",
             "threshold_btc": min_btc,
             "transactions_checked": len(normalized_ids[:12]),
+            "measurement": "sum of transaction outputs; not net wallet-to-wallet transfer volume",
+            "warning": "Transaction outputs can include change and do not identify the sender, recipient or exchange flow.",
             "count": len(large), "events": large[:20],
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
     except Exception as exc:
         logger.warning("Mempool public feed unavailable error=%s", type(exc).__name__)
         return {"status": "unavailable", "coverage": "BTC mempool only",
-                "source": "mempool.space public API", "count": 0, "events": [],
+                "source": "mempool.space public API",
+                "measurement": "sum of transaction outputs; not net wallet-to-wallet transfer volume",
+                "warning": "Transaction outputs can include change and do not identify the sender, recipient or exchange flow.",
+                "count": 0, "events": [],
                 "error": type(exc).__name__, "updated_at": datetime.now(timezone.utc).isoformat()}
 
 

@@ -6,6 +6,7 @@ from app.live_signal_bridge import (
     _clean_credential,
     _d,
     _floor_step,
+    _prepare_order_intent_safely,
     _validated_snapshot_fetch_duration,
     prepare_live_signal,
 )
@@ -42,6 +43,20 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                 "entry_price": "100",
                 "atr": "2",
             })
+
+    def test_invalid_exchange_order_intent_becomes_preflight_blocker(self):
+        with self.assertRaisesRegex(
+            LiveSignalPreflightError,
+            "exchange_order_intent_invalid:invalid_futures_symbol",
+        ):
+            _prepare_order_intent_safely(
+                symbol="not-a-contract",
+                side="BUY",
+                order_type="MARKET",
+                quantity="1",
+                client_order_id="SAMER-PREFLIGHT",
+                filters=None,
+            )
 
     def test_snapshot_fetch_duration_accepts_fresh_exchange_reads(self):
         self.assertEqual(_validated_snapshot_fetch_duration(10.0, 18.5), Decimal("8.5"))

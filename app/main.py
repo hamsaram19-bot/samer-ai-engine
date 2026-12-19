@@ -1696,11 +1696,12 @@ def paper_persist():
     try:
         if PAPER_SQLITE_PATH:
             persistence.save_paper_state(paper_state_payload())
-        path=Path(PAPER_STATE_PATH)
-        path.parent.mkdir(parents=True,exist_ok=True)
-        temp=path.with_suffix(path.suffix+".tmp")
-        temp.write_text(json.dumps(paper_state_payload(),ensure_ascii=False),encoding="utf-8")
-        os.replace(temp,path)
+        if PAPER_STATE_PATH:
+            path=Path(PAPER_STATE_PATH)
+            path.parent.mkdir(parents=True,exist_ok=True)
+            temp=path.with_suffix(path.suffix+".tmp")
+            temp.write_text(json.dumps(paper_state_payload(),ensure_ascii=False),encoding="utf-8")
+            os.replace(temp,path)
     except Exception as exc:
         PAPER["last_error"]="PERSISTENCE_"+type(exc).__name__
         logger.error("Paper state persistence failed: %s",type(exc).__name__)

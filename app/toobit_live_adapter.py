@@ -21,7 +21,9 @@ from app.live_execution import ContractFilters, PreparedOrder, prepare_order_int
 from app.order_ledger import SQLiteOrderLedger
 from app.position_sync import PositionSnapshotError, parse_futures_positions
 from app.toobit_contracts_readonly import parse_contract_spec
-from app.toobit_tpsl_lifecycle import (\n    ProtectionVerificationError, verify_effective_stop_loss, verify_effective_take_profit,\n)
+from app.toobit_tpsl_lifecycle import (
+    ProtectionVerificationError, verify_effective_stop_loss, verify_effective_take_profit,
+)
 from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
 
 router = APIRouter()

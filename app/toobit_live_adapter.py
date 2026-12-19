@@ -211,6 +211,10 @@ async def submit_toobit_live_order(
         quantity=intent.get("quantity"), price=price,
         client_order_id=cid, filters=filters,
     )
+    if Decimal(str(intent.get("quantity"))) != Decimal(prepared.quantity):
+        raise HTTPException(status_code=422, detail="quantity_not_aligned_to_exchange_precision")
+    if price is not None and Decimal(str(price)) != Decimal(str(prepared.price)):
+        raise HTTPException(status_code=422, detail="price_not_aligned_to_exchange_tick")
     tick = filters.tick_size
     if stop_price / tick != (stop_price / tick).to_integral_value():
         raise HTTPException(status_code=422, detail="stopLoss_not_aligned_to_exchange_tick")
@@ -235,15 +239,19 @@ async def submit_toobit_live_order(
         client = ToobitV2OrderClient(key, secret, mutations_enabled=True)
         try:
             open_orders = await client.list_open_orders(symbol=symbol)
-            open_rows = open_orders.get("data", [])
-            if isinstance(open_rows, list) and any(
+            open_rows = open_orders.get("data")
+            if not isinstance(open_rows, list):
+                raise HTTPException(status_code=502, detail="Unexpected Toobit open-orders response")
+            if any(
                 isinstance(row, dict) and row.get("positionSide") == position_side and row.get("side") == side
                 for row in open_rows
             ):
                 raise HTTPException(status_code=409, detail="existing_opening_order_on_symbol_side")
             algo = await client.list_open_algo_orders(symbol=symbol)
-            algo_rows = algo.get("data", [])
-            if isinstance(algo_rows, list) and any(
+            algo_rows = algo.get("data")
+            if not isinstance(algo_rows, list):
+                raise HTTPException(status_code=502, detail="Unexpected Toobit open TP/SL response")
+            if any(
                 isinstance(row, dict) and row.get("positionSide") == position_side and row.get("stopOrderType") == "STOP_LOSS"
                 for row in algo_rows
             ):

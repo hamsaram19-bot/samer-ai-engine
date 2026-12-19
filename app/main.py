@@ -2366,6 +2366,86 @@ async def paper_metrics():
     return {"mode": "PAPER_ONLY", **paper_performance_metrics()}
 
 
+def summarize_symbol_risk(trades, positions, equity):
+    """Build read-only per-symbol realized performance and current exposure."""
+    grouped = {}
+    for trade in trades if isinstance(trades, list) else []:
+        if not isinstance(trade, dict):
+            continue
+        symbol = trade.get("symbol")
+        if not isinstance(symbol, str) or not re.fullmatch(r"[A-Za-z0-9_-]{3,80}", symbol):
+            continue
+        net = finite_report_number(trade.get("net_pnl"), default=float("nan"))
+        if not math.isfinite(net):
+            continue
+        row = grouped.setdefault(symbol, {"closed_trades": 0, "wins": 0, "losses": 0,
+            "realized_net_pnl": 0.0, "gross_wins": 0.0, "gross_losses": 0.0,
+            "fees_paid": 0.0, "funding_pnl": 0.0})
+        row["closed_trades"] += 1
+        row["wins"] += int(net > 0)
+        row["losses"] += int(net < 0)
+        row["realized_net_pnl"] += net
+        row["gross_wins"] += max(0.0, net)
+        row["gross_losses"] += abs(min(0.0, net))
+        row["fees_paid"] += finite_report_number(trade.get("fees", 0.0))
+        row["funding_pnl"] += finite_report_number(trade.get("funding_pnl", 0.0))
+
+    open_by_symbol = {}
+    for symbol, position in (positions.items() if isinstance(positions, dict) else []):
+        if not isinstance(symbol, str) or not isinstance(position, dict):
+            continue
+        row = open_by_symbol.setdefault(symbol, {"open_positions": 0, "open_risk_amount": 0.0,
+            "open_notional": 0.0, "unrealized_pnl": 0.0})
+        row["open_positions"] += 1
+        row["open_risk_amount"] += max(0.0, finite_report_number(position.get("risk_amount", 0.0)))
+        row["open_notional"] += max(0.0, finite_report_number(position.get("notional", 0.0)))
+        row["unrealized_pnl"] += finite_report_number(position.get("unrealized_pnl", 0.0))
+
+    symbols = set(grouped) | set(open_by_symbol)
+    safe_equity = max(0.0, finite_report_number(equity))
+    result = []
+    for symbol in symbols:
+        row = grouped.get(symbol, {"closed_trades": 0, "wins": 0, "losses": 0,
+            "realized_net_pnl": 0.0, "gross_wins": 0.0, "gross_losses": 0.0,
+            "fees_paid": 0.0, "funding_pnl": 0.0})
+        exposure = open_by_symbol.get(symbol, {"open_positions": 0, "open_risk_amount": 0.0,
+            "open_notional": 0.0, "unrealized_pnl": 0.0})
+        count = row["closed_trades"]
+        risk = exposure["open_risk_amount"]
+        result.append({
+            "symbol": symbol, "closed_trades": count, "wins": row["wins"], "losses": row["losses"],
+            "win_rate_pct": round(row["wins"] / count * 100, 2) if count else 0.0,
+            "realized_net_pnl": round(row["realized_net_pnl"], 6),
+            "average_net_pnl_per_trade": round(row["realized_net_pnl"] / count, 6) if count else 0.0,
+            "profit_factor": round(row["gross_wins"] / row["gross_losses"], 4) if row["gross_losses"] else None,
+            "fees_paid": round(row["fees_paid"], 6), "funding_pnl": round(row["funding_pnl"], 6),
+            "open_positions": exposure["open_positions"], "open_risk_amount": round(risk, 6),
+            "open_risk_pct_equity": round(risk / safe_equity * 100, 4) if safe_equity else None,
+            "open_notional": round(exposure["open_notional"], 6),
+            "unrealized_pnl": round(exposure["unrealized_pnl"], 6),
+        })
+    return sorted(result, key=lambda item: (item["open_risk_amount"], abs(item["realized_net_pnl"])), reverse=True)
+
+
+@app.get("/api/paper/risk-monitor")
+async def paper_risk_monitor():
+    """Read-only symbol-level exposure and realized-performance monitor."""
+    paper_equity()
+    rows = summarize_symbol_risk(PAPER.get("trades", []), PAPER.get("positions", {}), PAPER.get("equity", 0.0))
+    total_open_risk = sum(row["open_risk_amount"] for row in rows)
+    cap = max(0.0, finite_report_number(PAPER.get("equity", 0.0))) * PAPER_MAX_PORTFOLIO_RISK_PCT / 100
+    return {
+        "status": "ok", "mode": "PAPER_ONLY", "live_trading_enabled": False,
+        "equity": round(finite_report_number(PAPER.get("equity", 0.0)), 6),
+        "portfolio_open_risk_amount": round(total_open_risk, 6),
+        "portfolio_open_risk_cap_amount": round(cap, 6),
+        "portfolio_risk_over_cap": total_open_risk > cap,
+        "new_entries_blocked_by_portfolio_risk": total_open_risk > cap,
+        "symbols": rows,
+        "warning": "آمار عملکرد فقط معاملات بسته‌شده نگهداری‌شده را پوشش می‌دهد؛ سود/زیان تحقق‌نیافته موقعیت‌های باز جداگانه نمایش داده می‌شود. این پایش فقط آزمایشی است.",
+    }
+
+
 def finite_report_number(value, default=0.0):
     """Return a finite numeric report value; ignore malformed persisted legacy fields."""
     if isinstance(value, bool):

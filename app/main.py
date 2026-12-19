@@ -2055,25 +2055,44 @@ def paper_open(symbol,side,entry,atr,market_context=None):
             or not math.isfinite(entry) or not math.isfinite(atr)
             or entry <= 0 or atr <= 0):
         return
-    if symbol in PAPER["positions"] or PAPER["locked"] or not PAPER["enabled"]:return
+    # Refresh equity before sizing so prior fees and mark-to-market PnL are included.
+    paper_equity()
+    if symbol in PAPER["positions"] or PAPER["locked"] or not PAPER["enabled"]:
+        return
     entry=paper_execution_price(entry,side,True)
     distance=max(atr*1.5,entry*.001)
-    used_risk=sum(float(p.get("risk_amount",0)) for p in PAPER["positions"].values())
-    remaining_portfolio_risk=max(0.0,PAPER["equity"]*PAPER_MAX_PORTFOLIO_RISK_PCT/100-used_risk)
-    risk_cash=min(PAPER["equity"]*PAPER_RISK_PCT/100,remaining_portfolio_risk)
-    used_notional=sum(float(p.get("notional",0)) for p in PAPER["positions"].values())
-    remaining_notional=max(0.0,PAPER["equity"]*PAPER_MAX_LEVERAGE-used_notional)
+    equity=max(0.0,float(PAPER["equity"]))
+    used_risk=sum(max(0.0,float(p.get("risk_amount",0))) for p in PAPER["positions"].values())
+    used_notional=sum(max(0.0,float(p.get("notional",0))) for p in PAPER["positions"].values())
     estimated_execution_cost=entry*(2*PAPER_SLIPPAGE_BPS+2*5.0)/10000
     effective_risk_per_unit=distance+estimated_execution_cost
-    qty=min(risk_cash/effective_risk_per_unit,remaining_notional/entry)
-    if qty<=0:return
+    entry_fee_per_unit=entry*0.0005
+    if equity<=0 or effective_risk_per_unit<=0:
+        return
+    # Solve each sizing constraint against projected post-entry equity, including
+    # the entry fee. This prevents a batch of same-cycle entries from exceeding
+    # the per-trade, aggregate portfolio-risk, or leverage caps by fee leakage.
+    trade_risk_pct=PAPER_RISK_PCT/100
+    portfolio_risk_pct=PAPER_MAX_PORTFOLIO_RISK_PCT/100
+    trade_risk_budget=equity*trade_risk_pct
+    portfolio_risk_budget=max(0.0,equity*portfolio_risk_pct-used_risk)
+    qty_trade=trade_risk_budget/(effective_risk_per_unit+entry_fee_per_unit*trade_risk_pct)
+    qty_portfolio=portfolio_risk_budget/(effective_risk_per_unit+entry_fee_per_unit*portfolio_risk_pct)
+    leverage_budget=max(0.0,equity*PAPER_MAX_LEVERAGE-used_notional)
+    qty_leverage=leverage_budget/(entry+entry_fee_per_unit*PAPER_MAX_LEVERAGE)
+    qty=max(0.0,min(qty_trade,qty_portfolio,qty_leverage))
+    qty=math.floor(qty*10000000000)/10000000000
+    if qty<=0:
+        return
     stop=entry-distance if side=="LONG" else entry+distance
     target=entry+2*distance if side=="LONG" else entry-2*distance
-    entry_fee=qty*entry*0.0005
+    entry_fee=qty*entry_fee_per_unit
     PAPER["balance"]=round(PAPER["balance"]-entry_fee,8)
-    p={"symbol":symbol,"side":side,"entry_price":round(entry,10),"reference_entry_price":round(entry/(1+(PAPER_SLIPPAGE_BPS/10000 if side=="LONG" else -PAPER_SLIPPAGE_BPS/10000)),10),"quantity":round(qty,10),"notional":round(qty*entry,4),"risk_amount":round(qty*effective_risk_per_unit,4),"stop_loss":round(stop,10),"take_profit":round(target,10),"opened_at":datetime.now(timezone.utc).isoformat(),"unrealized_pnl":0.0,"fee_bps":5.0,"entry_fee":round(entry_fee,6),"slippage_bps":PAPER_SLIPPAGE_BPS,"leverage_cap":PAPER_MAX_LEVERAGE,"funding_pnl":0.0,"funding_applied_ids":[],"market_confirmation":market_context or {}}
+    p={"symbol":symbol,"side":side,"entry_price":round(entry,10),"reference_entry_price":round(entry/(1+(PAPER_SLIPPAGE_BPS/10000 if side=="LONG" else -PAPER_SLIPPAGE_BPS/10000)),10),"quantity":round(qty,10),"notional":round(qty*entry,8),"risk_amount":round(qty*effective_risk_per_unit,8),"stop_loss":round(stop,10),"take_profit":round(target,10),"opened_at":datetime.now(timezone.utc).isoformat(),"unrealized_pnl":0.0,"fee_bps":5.0,"entry_fee":round(entry_fee,8),"slippage_bps":PAPER_SLIPPAGE_BPS,"leverage_cap":PAPER_MAX_LEVERAGE,"funding_pnl":0.0,"funding_applied_ids":[],"market_confirmation":market_context or {}}
     PAPER["positions"][symbol]=p
+    paper_equity()
     paper_event("opened",f"ورود آزمایشی {side} روی {symbol}",symbol=symbol,entry=entry,stop=stop,target=target)
+
 
 def market_confirmation_decision(side, orderbook_imbalance, funding_rate=None, long_account=None, oi_change_pct=None, price_change_pct=None, trade_flow_imbalance=None, news_risk=None):
     """Conservative confirmation gate. Open interest is context only without a time series."""

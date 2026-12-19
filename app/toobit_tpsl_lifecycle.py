@@ -1,6 +1,8 @@
-"""Fail-closed validation of Toobit V2 effective attached stop-loss records.
+"""Validate Toobit V2 active attached stop-loss records using native fields.
 
-This module only validates exchange response data; it does not submit orders.
+Toobit assigns TP/SL orders their own orderId/clientOrderId; they do not
+inherit the opening order's newClientOrderId. Match the exchange stop by its
+documented position and protection fields, and reject non-unique matches.
 """
 from __future__ import annotations
 
@@ -28,18 +30,13 @@ def verify_effective_stop_loss(
     payload: Mapping[str, Any],
     *,
     symbol: str,
-    client_order_id: str,
     position_side: str,
     close_side: str,
     quantity: Any,
     stop_price: Any,
     trigger_by: str,
 ) -> dict[str, str]:
-    """Return a sanitized verified stop record or fail closed.
-
-    The record must be an active ORDER_NEW STOP_LOSS for the exact symbol,
-    client order, position side, close side, quantity, trigger and stop price.
-    """
+    """Verify one unique active Toobit stop matching the requested protection."""
     if not isinstance(payload, Mapping) or payload.get("code") not in (None, 0, "0", "SUCCESS", 200, "200"):
         raise ProtectionVerificationError("unexpected_tpsl_response")
     rows = payload.get("data")
@@ -51,27 +48,25 @@ def verify_effective_stop_loss(
     for row in rows:
         if not isinstance(row, Mapping):
             raise ProtectionVerificationError("invalid_tpsl_row")
-        if str(row.get("clientOrderId", "")) != client_order_id:
-            continue
         if str(row.get("stopOrderType", "")).upper() != "STOP_LOSS":
             continue
-        matches.append(row)
+        if (
+            str(row.get("status", "")).upper() == "ORDER_NEW"
+            and str(row.get("symbol", "")).upper() == symbol.upper()
+            and str(row.get("positionSide", "")).upper() == position_side.upper()
+            and str(row.get("side", "")).upper() == close_side.upper()
+            and str(row.get("triggerBy", "")).upper() == trigger_by.upper()
+            and _decimal(row.get("origQty")) == expected_qty
+            and _decimal(row.get("stopPrice")) == expected_stop
+        ):
+            matches.append(row)
     if len(matches) != 1:
-        raise ProtectionVerificationError("effective_stop_loss_missing_or_ambiguous")
+        reason = "effective_stop_loss_missing" if not matches else "effective_stop_loss_ambiguous"
+        raise ProtectionVerificationError(reason)
     row = matches[0]
-    exact = (
-        str(row.get("status", "")).upper() == "ORDER_NEW"
-        and str(row.get("symbol", "")).upper() == symbol.upper()
-        and str(row.get("positionSide", "")).upper() == position_side.upper()
-        and str(row.get("side", "")).upper() == close_side.upper()
-        and str(row.get("triggerBy", "")).upper() == trigger_by.upper()
-        and _decimal(row.get("origQty")) == expected_qty
-        and _decimal(row.get("stopPrice")) == expected_stop
-    )
-    if not exact:
-        raise ProtectionVerificationError("effective_stop_loss_mismatch")
     return {
-        "client_order_id": client_order_id,
+        "order_id": str(row.get("orderId", "")),
+        "stop_client_order_id": str(row.get("clientOrderId", "")),
         "symbol": symbol.upper(),
         "position_side": position_side.upper(),
         "close_side": close_side.upper(),
@@ -87,24 +82,17 @@ async def verify_effective_stop_loss_from_exchange(
     client: Any,
     *,
     symbol: str,
-    client_order_id: str,
     position_side: str,
     close_side: str,
     quantity: Any,
     stop_price: Any,
     trigger_by: str,
 ) -> dict[str, str]:
-    """Fetch Toobit V2 open algo orders and verify the exact active stop.
-
-    This performs a signed read only. It never submits, cancels, or amends an
-    exchange order. Any transport, schema, or matching failure raises and
-    therefore cannot mark a position as protected.
-    """
+    """Read Toobit V2 open TP/SL orders and verify one unique matching stop."""
     payload = await client.list_open_algo_orders(symbol=symbol)
     return verify_effective_stop_loss(
         payload,
         symbol=symbol,
-        client_order_id=client_order_id,
         position_side=position_side,
         close_side=close_side,
         quantity=quantity,

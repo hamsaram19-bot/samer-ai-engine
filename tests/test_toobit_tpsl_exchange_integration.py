@@ -21,7 +21,8 @@ class EffectiveStopExchangeIntegrationTests(unittest.IsolatedAsyncioTestCase):
         client = FakeToobitClient({
             "code": 0,
             "data": [{
-                "clientOrderId": "samer-123",
+                "orderId": "algo-123",
+                "clientOrderId": "toobit-generated-stop-id",
                 "stopOrderType": "STOP_LOSS",
                 "status": "ORDER_NEW",
                 "symbol": "BTC-SWAP-USDT",
@@ -35,7 +36,6 @@ class EffectiveStopExchangeIntegrationTests(unittest.IsolatedAsyncioTestCase):
         result = await verify_effective_stop_loss_from_exchange(
             client,
             symbol="BTC-SWAP-USDT",
-            client_order_id="samer-123",
             position_side="LONG",
             close_side="SELL",
             quantity="0.01",
@@ -51,8 +51,7 @@ class EffectiveStopExchangeIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await verify_effective_stop_loss_from_exchange(
                 client,
                 symbol="BTC-SWAP-USDT",
-                client_order_id="samer-123",
-                position_side="LONG",
+                    position_side="LONG",
                 close_side="SELL",
                 quantity="0.01",
                 stop_price="64000",

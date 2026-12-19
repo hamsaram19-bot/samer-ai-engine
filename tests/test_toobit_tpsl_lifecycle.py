@@ -11,7 +11,8 @@ class EffectiveStopLossTests(unittest.TestCase):
         self.payload = {
             "code": 200,
             "data": [{
-                "clientOrderId": "samer-live-001",
+                "orderId": "algo-9001",
+                "clientOrderId": "toobit-generated-stop-id",
                 "stopOrderType": "STOP_LOSS",
                 "status": "ORDER_NEW",
                 "symbol": "BTC-SWAP-USDT",
@@ -24,7 +25,6 @@ class EffectiveStopLossTests(unittest.TestCase):
         }
         self.expected = dict(
             symbol="BTC-SWAP-USDT",
-            client_order_id="samer-live-001",
             position_side="LONG",
             close_side="SELL",
             quantity="0.01",
@@ -32,31 +32,31 @@ class EffectiveStopLossTests(unittest.TestCase):
             trigger_by="MARK_PRICE",
         )
 
-    def test_exact_active_stop_is_verified(self):
+    def test_exact_active_stop_is_verified_with_its_own_exchange_ids(self):
         result = verify_effective_stop_loss(self.payload, **self.expected)
         self.assertEqual(result["verified"], "true")
         self.assertEqual(result["status"], "ORDER_NEW")
+        self.assertEqual(result["order_id"], "algo-9001")
+        self.assertEqual(result["stop_client_order_id"], "toobit-generated-stop-id")
 
-    def test_missing_stop_fails_closed(self):
+    def test_missing_stop_fails(self):
         self.payload["data"] = []
-        with self.assertRaisesRegex(
-            ProtectionVerificationError, "effective_stop_loss_missing_or_ambiguous"
-        ):
+        with self.assertRaisesRegex(ProtectionVerificationError, "effective_stop_loss_missing"):
             verify_effective_stop_loss(self.payload, **self.expected)
 
-    def test_quantity_or_trigger_mismatch_fails_closed(self):
+    def test_quantity_or_trigger_mismatch_fails(self):
         self.payload["data"][0]["origQty"] = "0.02"
-        with self.assertRaisesRegex(ProtectionVerificationError, "mismatch"):
+        with self.assertRaisesRegex(ProtectionVerificationError, "effective_stop_loss_missing"):
             verify_effective_stop_loss(self.payload, **self.expected)
 
-    def test_duplicate_matching_stops_fail_closed(self):
+    def test_duplicate_matching_stops_fail_as_ambiguous(self):
         self.payload["data"].append(dict(self.payload["data"][0]))
-        with self.assertRaisesRegex(ProtectionVerificationError, "ambiguous"):
+        with self.assertRaisesRegex(ProtectionVerificationError, "effective_stop_loss_ambiguous"):
             verify_effective_stop_loss(self.payload, **self.expected)
 
-    def test_non_active_stop_fails_closed(self):
+    def test_non_active_stop_fails(self):
         self.payload["data"][0]["status"] = "ORDER_PENDING"
-        with self.assertRaisesRegex(ProtectionVerificationError, "mismatch"):
+        with self.assertRaisesRegex(ProtectionVerificationError, "effective_stop_loss_missing"):
             verify_effective_stop_loss(self.payload, **self.expected)
 
 

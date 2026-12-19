@@ -1,18 +1,46 @@
 # SAMER OODA PRO
 
-Mobile-first Persian market-intelligence and paper-trading platform.
+Mobile-first Persian market-intelligence and automated paper-trading platform.
 
-## Current safety state
-- Paper mode only.
-- Live trading disabled.
-- No exchange credentials are stored in the repository.
-- Market, news and whale feeds are marked pending until their adapters are implemented and tested.
+## Safety state
+- Automated simulation only; live exchange orders are not implemented or enabled.
+- Withdrawals are not implemented.
+- Public market-data adapters do not require exchange API credentials.
+- The optional `GROQ_API_KEY` is used only for the configured AI features; never commit secrets.
+- Paper state is restored from the free GitHub Actions snapshot. If restoration fails, the paper engine fails closed and stays paused.
 
-## Run locally
+## Implemented market intelligence
+- Toobit public perpetual-market tickers, contract catalog, candles, order book, funding, open interest, long/short account ratio and recent trade flow.
+- Multi-timeframe technical analysis and a conservative confirmation gate.
+- Five official RSS sources: Federal Reserve, ECB, Bank of England, BIS and US Bureau of Labor Statistics. Fresh relevant high-impact headlines can veto new entries; headlines are not used as a directional signal.
+- BTC unconfirmed mempool observations through mempool.space. This is not wallet attribution, exchange-flow tracking or multi-chain whale intelligence.
+- TradingView chart embed in the mobile dashboard. Chart symbols are mapped to Binance USDT perpetual markets where available; prices may differ from Toobit.
+
+## Paper engine and risk controls
+- Closed-candle strategy with EMA/RSI, ATR-derived stop, 2R target and reversal monitoring.
+- Market confirmation checks order-book freshness, funding, positioning, open-interest trend, trade flow and fresh news risk. Missing critical data blocks new entries.
+- Per-trade risk target 0.5%, daily loss lock 2%, portfolio open-risk cap 1.5%, maximum simulated leverage 3x.
+- Simulated adverse slippage and trading fees; historical funding is applied where settlement data is available.
+- Eight new symbols are scanned per 60-second cycle, while open positions are monitored each cycle. With roughly 915 contracts, a full new-symbol rotation takes about 115 minutes.
+- Thin-history, stale or malformed market data is skipped rather than traded.
+
+## Important limitations
+- The RSS sources are a narrow official-source set, not a complete global financial/geopolitical newswire.
+- Whale observations cover BTC mempool only and do not identify wallet owners or exchange deposits/withdrawals.
+- Funding history can be incomplete. Backtests do not model full historical order-book liquidity, market impact or liquidation mechanics.
+- Paper results are not evidence of future profitability. Out-of-sample and walk-forward evaluation plus a long observation period are still required.
+- iOS push notifications and a native iOS app are not implemented.
+- Free GitHub snapshot persistence is not a transactional database; backup scheduling can be delayed. The snapshot branch contains public virtual trading state, never secrets.
+
+## Local development
 
 ```bash
 pip install -r requirements.txt
 uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
-Open `/` for the responsive Persian dashboard and `/health` for service health.
+Open `/` for the responsive Persian dashboard and `/health` for liveness. Useful read-only endpoints include `/api/status`, `/api/market/catalog`, `/api/intelligence/news`, `/api/intelligence/whales`, `/api/paper/status` and `/api/paper/metrics`.
+
+## Verification
+
+GitHub Actions runs automated unit tests, production smoke checks, a production watchdog and a free paper-state backup. Production checks verify paper-only mode, restored state, worker freshness, unique open-position symbols and risk-lock consistency.

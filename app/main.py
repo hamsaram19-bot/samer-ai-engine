@@ -1559,7 +1559,8 @@ async def groq_market_brief(
                 raise ValueError("empty_ai_response")
     except httpx.HTTPStatusError as exc:
         status_code = exc.response.status_code
-        logger.warning("Groq request failed status=%s", status_code)
+        error_excerpt = exc.response.text[:240].replace(api_key, "[redacted]")
+        logger.warning("Groq request failed status=%s provider_error=%s", status_code, error_excerpt)
         raise HTTPException(status_code=502, detail="AI provider request failed") from exc
     except (httpx.RequestError, ValueError, KeyError, IndexError, TypeError) as exc:
         logger.warning("Groq response unavailable error=%s", type(exc).__name__)

@@ -65,6 +65,7 @@ def evaluate_order_risk(
     stop_price: Any,
     leverage: Any,
     snapshot: RiskSnapshot,
+    contract_multiplier: Any = "1",
     policy: RiskPolicy = RiskPolicy(),
 ) -> RiskDecision:
     """Evaluate an order using caller-supplied values; no I/O or exchange mutation."""
@@ -76,13 +77,14 @@ def evaluate_order_risk(
     entry = _d(entry_price, "entry_price")
     stop = _d(stop_price, "stop_price")
     lev = _d(leverage, "leverage")
+    multiplier = _d(contract_multiplier, "contract_multiplier")
     equity = _d(snapshot.equity, "equity")
     margin = _d(snapshot.available_margin, "available_margin")
     daily_pnl = _d(snapshot.daily_realized_pnl, "daily_realized_pnl", allow_negative=True)
     open_risk = _d(snapshot.portfolio_open_risk, "portfolio_open_risk")
     age = _d(snapshot.snapshot_age_seconds, "snapshot_age_seconds")
 
-    if qty <= 0 or entry <= 0 or stop <= 0 or lev <= 0 or equity <= 0:
+    if qty <= 0 or entry <= 0 or stop <= 0 or lev <= 0 or multiplier <= 0 or equity <= 0:
         raise RiskRejected("non_positive_order_or_account_value")
     if side_value == "BUY" and stop >= entry:
         raise RiskRejected("long_stop_must_be_below_entry")
@@ -99,8 +101,11 @@ def evaluate_order_risk(
     if lev > policy.max_leverage:
         reasons.append("leverage_limit_exceeded")
 
-    notional = qty * entry
-    risk_amount = qty * abs(entry - stop)
+    # Toobit order quantity and position snapshots are contracts. Convert to
+    # underlying asset units before computing USDT notional, loss and margin.
+    underlying_qty = qty * multiplier
+    notional = underlying_qty * entry
+    risk_amount = underlying_qty * abs(entry - stop)
     required_margin = notional / lev
     if notional > equity * policy.max_single_position_notional_pct:
         reasons.append("single_position_notional_limit_exceeded")

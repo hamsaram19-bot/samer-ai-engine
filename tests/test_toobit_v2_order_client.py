@@ -34,7 +34,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 request.content,
                 b'{"category":"USDT","symbol":"BTC-SWAP-USDT","side":"BUY",'
-                b'"positionSide":"LONG","slTriggerBy":"MARK_PRICE","stopLoss":"64000",'
+                b'"positionSide":"LONG","type":"MARKET","slTriggerBy":"MARK_PRICE","stopLoss":"64000",'
                 b'"newClientOrderId":"samer-test-2","quantity":"1"}',
             )
             self.assertRegex(str(request.url), r"signature=[0-9a-f]{64}$")
@@ -47,11 +47,51 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             )
             result = await client.create_order({
                 "category": "USDT", "symbol": "BTC-SWAP-USDT", "side": "BUY",
-                "positionSide": "LONG", "slTriggerBy": "MARK_PRICE", "stopLoss": "64000",
+                "positionSide": "LONG", "type": "MARKET", "slTriggerBy": "MARK_PRICE", "stopLoss": "64000",
                 "newClientOrderId": "samer-test-2", "quantity": "1",
             })
             self.assertEqual(result["orderId"], "fake-123")
         self.assertEqual(len(seen), 1)
+
+    async def test_create_order_rejects_missing_type_and_invalid_market_price(self):
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, json={"code": 200, "data": {}})
+        )
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient(
+                "key", "secret", http_client=http, mutations_enabled=True
+            )
+            base = {
+                "category": "USDT", "symbol": "BTC-SWAP-USDT", "side": "BUY",
+                "positionSide": "LONG", "slTriggerBy": "MARK_PRICE",
+                "stopLoss": "64000", "newClientOrderId": "samer-test-5",
+                "quantity": "1",
+            }
+            with self.assertRaisesRegex(ValueError, "invalid_order_type"):
+                await client.create_order(base)
+            with self.assertRaisesRegex(ValueError, "market_order_must_omit_price"):
+                await client.create_order({**base, "type": "MARKET", "price": "64001"})
+            with self.assertRaisesRegex(ValueError, "limit_order_price_required"):
+                await client.create_order({**base, "type": "LIMIT"})
+
+    async def test_create_order_rejects_invalid_position_and_quantity(self):
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, json={"code": 200, "data": {}})
+        )
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient(
+                "key", "secret", http_client=http, mutations_enabled=True
+            )
+            base = {
+                "category": "USDT", "symbol": "BTC-SWAP-USDT", "side": "BUY",
+                "positionSide": "SHORT", "type": "MARKET",
+                "slTriggerBy": "MARK_PRICE", "stopLoss": "64000",
+                "newClientOrderId": "samer-test-6", "quantity": "1",
+            }
+            with self.assertRaisesRegex(ValueError, "opening_side_position_mismatch"):
+                await client.create_order(base)
+            with self.assertRaisesRegex(ValueError, "positive_quantity_or_value_quantity_required"):
+                await client.create_order({**base, "positionSide": "LONG", "quantity": "0"})
 
     async def test_read_and_cancel_use_client_order_id_and_signed_query(self):
         seen = []

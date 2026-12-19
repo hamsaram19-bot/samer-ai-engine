@@ -183,11 +183,7 @@ class ToobitExecutionAdapter:
     """Intentionally inert adapter: all exchange mutations fail closed."""
 
     def __init__(self) -> None:
-        self.blockers = (
-            "LIVE_SUBMISSION_NOT_IMPLEMENTED",
-            "TOOBIT_FUTURES_TESTNET_CERTIFICATION_UNAVAILABLE",
-            "INDEPENDENT_KILL_SWITCH_NOT_CERTIFIED",
-        )
+        self.blockers = ("LIVE_SUBMISSION_NOT_IMPLEMENTED",)
 
     def prepare(self, **intent: Any) -> PreparedOrder:
         return prepare_order_intent(**intent)

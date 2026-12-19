@@ -2682,35 +2682,36 @@ async def live_kill_switch_stop(
 
 
 def live_trading_readiness_report():
-    """Read-only preflight; intentionally cannot enable or submit live orders."""
-    required_flags = {
-        "explicit_live_opt_in": os.getenv("SAMER_ENABLE_LIVE_TRADING", "").strip().lower() == "true",
-        "manual_risk_acknowledgement": os.getenv("SAMER_LIVE_RISK_ACK", "").strip() == "I_ACCEPT_LIVE_TRADING_RISK",
+    """Report Toobit credential readiness and the remaining application implementation gap.
+
+    Toobit does not provide a USDT-M Futures testnet in this integration flow;
+    absence of a testnet is not treated as an exchange requirement.
+    """
+    required_exchange_credentials = {
         "exchange_api_key_present": bool(os.getenv("TOOBIT_API_KEY", "").strip()),
         "exchange_api_secret_present": bool(os.getenv("TOOBIT_API_SECRET", "").strip()),
-        "paper_state_restored": PAPER.get("state_restored") is True,
-        "paper_engine_enabled": PAPER.get("enabled") is True,
-        "independent_kill_switch_available": live_kill_switch_available(),
     }
-    # Exchange submission and end-to-end certification remain deliberately disabled.
     blockers = [
-        {"code": "LIVE_EXECUTION_ADAPTER_NOT_IMPLEMENTED", "message": "اتصال خصوصی و آداپتور اجرای سفارش واقعی پیاده‌سازی و ممیزی نشده است."},
-        {"code": "TESTNET_CERTIFICATION_MISSING", "message": "آزمون کامل چرخه سفارش در محیط آزمایشی صرافی تأیید نشده است."},
+        {"code": "LIVE_EXECUTION_ADAPTER_NOT_IMPLEMENTED",
+         "message": "آداپتور اجرای سفارش و تطبیق چرخه سفارش هنوز به API واقعی Toobit متصل نشده است."}
     ]
     blockers.extend(
-        {"code": key.upper(), "message": "پیش‌نیاز امنیتی تکمیل نشده است."}
-        for key, passed in required_flags.items() if not passed
+        {"code": key.upper(), "message": "اطلاعات دسترسی API صرافی تنظیم نشده است."}
+        for key, passed in required_exchange_credentials.items() if not passed
     )
     return {
         "status": "BLOCKED",
-        "mode": "READ_ONLY_PREFLIGHT",
+        "mode": "TOOBIT_V2_EXECUTION_PREFLIGHT",
         "ready_for_live_trading": False,
         "live_trading_enabled": False,
         "live_orders_supported": False,
-        "checks": required_flags,
+        "exchange": "TOOBIT",
+        "market": "USDT_M_FUTURES",
+        "checks": required_exchange_credentials,
         "blockers": blockers,
         "secrets_returned": False,
-        "note": "این گزارش فقط بررسی آمادگی است؛ هیچ سفارش واقعی یا درخواست برداشت اجرا نمی‌کند و از این مسیر امکان فعال‌سازی معامله واقعی وجود ندارد.",
+        "testnet_required": False,
+        "note": "این گزارش فقط وضعیت اتصال را می‌سنجد؛ هیچ سفارش واقعی ارسال نمی‌کند.",
     }
 
 

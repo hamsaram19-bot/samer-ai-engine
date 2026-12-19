@@ -838,7 +838,7 @@ async def fetch_rss_feed(feed: dict) -> dict:
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=4.0),
                                      headers={"User-Agent": "SAMER-OODA-PRO/0.3"}) as client:
-            response = await client.get(feed["url"])
+            response = await retry_public_get(client, feed["url"])
             response.raise_for_status()
         root = ET.fromstring(response.content)
         nodes = root.findall(".//item")
@@ -897,7 +897,7 @@ async def intelligence_news():
     return result
 
 
-async def mempool_get(client: httpx.AsyncClient, url: str):
+async def retry_public_get(client: httpx.AsyncClient, url: str):
     """Retry transient Mempool API failures without hiding permanent client errors."""
     for attempt in range(3):
         try:
@@ -920,7 +920,7 @@ async def mempool_get(client: httpx.AsyncClient, url: str):
 
 async def fetch_mempool_tx(client: httpx.AsyncClient, txid: str):
     try:
-        response = await mempool_get(client, f"https://mempool.space/api/tx/{txid}")
+        response = await retry_public_get(client, f"https://mempool.space/api/tx/{txid}")
         response.raise_for_status()
         tx = response.json()
         outputs = tx.get("vout", [])
@@ -940,7 +940,7 @@ async def collect_intelligence_whales(min_btc: float = 100.0):
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=4.0),
                                      headers={"User-Agent": "SAMER-OODA-PRO/0.3"}) as client:
-            response = await mempool_get(client, "https://mempool.space/api/mempool/recent")
+            response = await retry_public_get(client, "https://mempool.space/api/mempool/recent")
             response.raise_for_status()
             payload = response.json()
             if isinstance(payload, dict):

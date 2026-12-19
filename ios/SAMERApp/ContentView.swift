@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import WebKit
 
 private let dashboardURL = URL(string: "https://samer-ai-engine-production.up.railway.app/")!

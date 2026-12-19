@@ -148,3 +148,138 @@ class ToobitExecutionAdapter:
 
     async def cancel(self, symbol: str, client_order_id: str) -> None:
         raise LiveExecutionBlocked(",".join(self.blockers))
+
+
+# Local reconciliation model only. It has no persistence or exchange transport.
+from enum import Enum
+
+
+class OrderState(str, Enum):
+    SUBMITTING = "SUBMITTING"
+    ACKNOWLEDGED = "ACKNOWLEDGED"
+    PARTIALLY_FILLED = "PARTIALLY_FILLED"
+    CANCEL_PENDING = "CANCEL_PENDING"
+    FILLED = "FILLED"
+    CANCELED = "CANCELED"
+    REJECTED = "REJECTED"
+    UNKNOWN = "UNKNOWN"
+
+
+@dataclass
+class OrderRecord:
+    intent: PreparedOrder
+    original_quantity: Decimal
+    executed_quantity: Decimal = Decimal("0")
+    state: OrderState = OrderState.SUBMITTING
+    exchange_order_id: str | None = None
+
+
+class OrderLifecycleError(ValueError):
+    """Raised when an exchange update is inconsistent or out of sequence."""
+
+
+class LocalOrderReconciliationBook:
+    """Deterministic in-memory model for tests; not a production order ledger.
+
+    Repeated registration with the same client ID and same immutable intent
+    returns the existing record and never creates a second record. A conflicting
+    intent under the same ID is rejected.
+    """
+
+    _TERMINAL = {OrderState.FILLED, OrderState.CANCELED, OrderState.REJECTED}
+
+    def __init__(self) -> None:
+        self._orders: dict[str, OrderRecord] = {}
+
+    def register_submission(self, intent: PreparedOrder) -> OrderRecord:
+        quantity = _decimal(intent.quantity, "quantity")
+        existing = self._orders.get(intent.client_order_id)
+        if existing is not None:
+            if existing.intent != intent:
+                raise OrderLifecycleError("client_order_id_conflict")
+            return existing
+        record = OrderRecord(intent=intent, original_quantity=quantity)
+        self._orders[intent.client_order_id] = record
+        return record
+
+    def get(self, client_order_id: str) -> OrderRecord:
+        try:
+            return self._orders[client_order_id]
+        except KeyError:
+            raise OrderLifecycleError("unknown_client_order_id") from None
+
+    def mark_unknown(self, client_order_id: str) -> OrderRecord:
+        record = self.get(client_order_id)
+        if record.state in self._TERMINAL:
+            raise OrderLifecycleError("terminal_order_cannot_become_unknown")
+        record.state = OrderState.UNKNOWN
+        return record
+
+    def acknowledge(self, client_order_id: str, exchange_order_id: str) -> OrderRecord:
+        record = self.get(client_order_id)
+        exchange_id = str(exchange_order_id or "").strip()
+        if not exchange_id:
+            raise OrderLifecycleError("missing_exchange_order_id")
+        if record.state in self._TERMINAL:
+            raise OrderLifecycleError("terminal_order_cannot_be_acknowledged")
+        if record.exchange_order_id and record.exchange_order_id != exchange_id:
+            raise OrderLifecycleError("exchange_order_id_conflict")
+        record.exchange_order_id = exchange_id
+        if record.state != OrderState.PARTIALLY_FILLED:
+            record.state = OrderState.ACKNOWLEDGED
+        return record
+
+    def request_cancel(self, client_order_id: str) -> OrderRecord:
+        record = self.get(client_order_id)
+        if record.state not in {OrderState.ACKNOWLEDGED, OrderState.PARTIALLY_FILLED}:
+            raise OrderLifecycleError("cancel_not_allowed_in_current_state")
+        record.state = OrderState.CANCEL_PENDING
+        return record
+
+    def apply_exchange_update(
+        self, client_order_id: str, *, status: str, executed_quantity: Any
+    ) -> OrderRecord:
+        record = self.get(client_order_id)
+        normalized = str(status or "").strip().upper()
+        allowed = {"NEW", "PARTIALLY_FILLED", "FILLED", "CANCELED", "REJECTED"}
+        if normalized not in allowed:
+            raise OrderLifecycleError("unsupported_exchange_order_status")
+        try:
+            executed = Decimal("0") if executed_quantity is None else Decimal(str(executed_quantity))
+        except (InvalidOperation, ValueError, TypeError):
+            raise OrderLifecycleError("invalid_executed_quantity") from None
+        if not executed.is_finite() or executed < 0:
+            raise OrderLifecycleError("invalid_executed_quantity")
+        if executed < record.executed_quantity:
+            raise OrderLifecycleError("executed_quantity_regressed")
+        if executed > record.original_quantity:
+            raise OrderLifecycleError("executed_quantity_exceeds_original")
+
+        if record.state in self._TERMINAL:
+            if normalized != record.state.value or executed != record.executed_quantity:
+                raise OrderLifecycleError("terminal_order_update_conflict")
+            return record
+
+        if normalized == "NEW":
+            if executed != 0:
+                raise OrderLifecycleError("new_order_has_execution")
+            if record.state == OrderState.CANCEL_PENDING:
+                raise OrderLifecycleError("new_update_after_cancel_request")
+            record.state = OrderState.ACKNOWLEDGED
+        elif normalized == "PARTIALLY_FILLED":
+            if not (Decimal("0") < executed < record.original_quantity):
+                raise OrderLifecycleError("invalid_partial_fill_quantity")
+            record.state = OrderState.PARTIALLY_FILLED
+        elif normalized == "FILLED":
+            if executed != record.original_quantity:
+                raise OrderLifecycleError("filled_quantity_mismatch")
+            record.state = OrderState.FILLED
+        elif normalized == "CANCELED":
+            record.state = OrderState.CANCELED
+        elif normalized == "REJECTED":
+            if executed != 0:
+                raise OrderLifecycleError("rejected_order_has_execution")
+            record.state = OrderState.REJECTED
+
+        record.executed_quantity = executed
+        return record

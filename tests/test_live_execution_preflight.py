@@ -5,6 +5,9 @@ from app.live_execution import (
     ContractFilters,
     InvalidOrderIntent,
     LiveExecutionBlocked,
+    LocalOrderReconciliationBook,
+    OrderLifecycleError,
+    OrderState,
     LIVE_SUBMISSION_IMPLEMENTED,
     TESTNET_CERTIFIED,
     INDEPENDENT_KILL_SWITCH_CERTIFIED,
@@ -111,6 +114,88 @@ class ToobitExecutionPreflightTests(unittest.TestCase):
                     min_notional=Decimal("5"),
                 ),
             )
+
+
+    def _intent(self, client_order_id="ledger_001"):
+        return prepare_order_intent(
+            symbol="BTCUSDT", side="BUY", order_type="LIMIT",
+            quantity="1", price="100", client_order_id=client_order_id,
+            filters=ContractFilters(
+                tick_size=Decimal("0.1"), step_size=Decimal("0.001"),
+                min_qty=Decimal("0.001"), max_qty=Decimal("100"),
+            ),
+        )
+
+    def test_duplicate_client_id_is_idempotent_and_conflicting_intent_rejected(self):
+        book = LocalOrderReconciliationBook()
+        first = book.register_submission(self._intent())
+        second = book.register_submission(self._intent())
+        self.assertIs(first, second)
+        with self.assertRaisesRegex(OrderLifecycleError, "client_order_id_conflict"):
+            book.register_submission(prepare_order_intent(
+                symbol="ETHUSDT", side="BUY", order_type="LIMIT",
+                quantity="1", price="100", client_order_id="ledger_001",
+                filters=ContractFilters(Decimal("0.1"), Decimal("0.001"), Decimal("0.001"), Decimal("100")),
+            ))
+
+    def test_partial_fill_then_full_fill_is_monotonic(self):
+        book = LocalOrderReconciliationBook()
+        book.register_submission(self._intent())
+        partial = book.apply_exchange_update("ledger_001", status="PARTIALLY_FILLED", executed_quantity="0.4")
+        self.assertEqual(partial.state, OrderState.PARTIALLY_FILLED)
+        filled = book.apply_exchange_update("ledger_001", status="FILLED", executed_quantity="1")
+        self.assertEqual(filled.state, OrderState.FILLED)
+        self.assertEqual(filled.executed_quantity, Decimal("1"))
+
+    def test_rejects_fill_regression_and_overfill(self):
+        book = LocalOrderReconciliationBook()
+        book.register_submission(self._intent())
+        book.apply_exchange_update("ledger_001", status="PARTIALLY_FILLED", executed_quantity="0.4")
+        with self.assertRaisesRegex(OrderLifecycleError, "executed_quantity_regressed"):
+            book.apply_exchange_update("ledger_001", status="PARTIALLY_FILLED", executed_quantity="0.3")
+        with self.assertRaisesRegex(OrderLifecycleError, "executed_quantity_exceeds_original"):
+            book.apply_exchange_update("ledger_001", status="FILLED", executed_quantity="1.1")
+
+    def test_cancel_race_allows_final_canceled_quantity_to_include_partial_fill(self):
+        book = LocalOrderReconciliationBook()
+        book.register_submission(self._intent())
+        book.acknowledge("ledger_001", "exchange-1")
+        book.request_cancel("ledger_001")
+        canceled = book.apply_exchange_update("ledger_001", status="CANCELED", executed_quantity="0.25")
+        self.assertEqual(canceled.state, OrderState.CANCELED)
+        self.assertEqual(canceled.executed_quantity, Decimal("0.25"))
+
+    def test_unknown_state_requires_reconciliation_and_terminal_state_is_immutable(self):
+        book = LocalOrderReconciliationBook()
+        book.register_submission(self._intent())
+        self.assertEqual(book.mark_unknown("ledger_001").state, OrderState.UNKNOWN)
+        book.apply_exchange_update("ledger_001", status="NEW", executed_quantity="0")
+        book.apply_exchange_update("ledger_001", status="FILLED", executed_quantity="1")
+        with self.assertRaisesRegex(OrderLifecycleError, "terminal_order_update_conflict"):
+            book.apply_exchange_update("ledger_001", status="CANCELED", executed_quantity="1")
+
+    def test_rejects_invalid_fill_state_combinations(self):
+        book = LocalOrderReconciliationBook()
+        book.register_submission(self._intent())
+        with self.assertRaisesRegex(OrderLifecycleError, "filled_quantity_mismatch"):
+            book.apply_exchange_update("ledger_001", status="FILLED", executed_quantity="0.5")
+        with self.assertRaisesRegex(OrderLifecycleError, "rejected_order_has_execution"):
+            book.apply_exchange_update("ledger_001", status="REJECTED", executed_quantity="0.1")
+        with self.assertRaisesRegex(OrderLifecycleError, "invalid_partial_fill_quantity"):
+            book.apply_exchange_update("ledger_001", status="PARTIALLY_FILLED", executed_quantity="1")
+
+    def test_cancel_is_not_allowed_before_acknowledgement(self):
+        book = LocalOrderReconciliationBook()
+        book.register_submission(self._intent())
+        with self.assertRaisesRegex(OrderLifecycleError, "cancel_not_allowed_in_current_state"):
+            book.request_cancel("ledger_001")
+
+    def test_exchange_order_id_cannot_change(self):
+        book = LocalOrderReconciliationBook()
+        book.register_submission(self._intent())
+        book.acknowledge("ledger_001", "exchange-1")
+        with self.assertRaisesRegex(OrderLifecycleError, "exchange_order_id_conflict"):
+            book.acknowledge("ledger_001", "exchange-2")
 
     def test_live_capabilities_are_not_enabled_by_environment_or_credentials(self):
         self.assertFalse(LIVE_SUBMISSION_IMPLEMENTED)

@@ -38,11 +38,16 @@ jobs:
                   news = get("/api/intelligence/news")
                   assert news.get("feeds_total") == 5, news
                   assert isinstance(news.get("feeds_connected"), int), news
+                  sentiment = get("/api/intelligence/sentiment")
+                  assert sentiment.get("status") in ("connected", "unavailable"), sentiment
+                  if sentiment.get("status") == "connected":
+                      assert isinstance(sentiment.get("value"), int) and 0 <= sentiment["value"] <= 100, sentiment
+                      assert sentiment.get("source") == "Alternative.me Crypto Fear & Greed Index", sentiment
                   symbols = [p.get("symbol") for p in positions]
                   canonical = [s.replace("TBV_", "") for s in symbols if isinstance(s, str)]
                   assert len(canonical) == len(set(canonical)), symbols
                   get("/api/paper/state")
-                  print("PASS: health, snapshot restore, paper worker, no live orders, alias dedup, state export, scan-skip metric, five official news feeds; connected=", news.get("feeds_connected"))
+                  print("PASS: health, snapshot restore, paper worker, no live orders, alias dedup, state export, scan-skip metric, five official news feeds and validated optional crypto sentiment; connected=", news.get("feeds_connected"), "sentiment=", sentiment.get("status"))
                   break
               except Exception as exc:
                   last = exc

@@ -176,7 +176,7 @@ class ToobitV2OrderClient:
             # No automatic retry: a timeout can mean the exchange accepted the order.
             response = await self._http.post(
                 f"{ORDER_PATH}?{query}&signature={signature}",
-                content=raw_body.encode("utf-8),
+                content=raw_body.encode("utf-8"),
                 headers=self._headers(),
             )
         except httpx.RequestError as exc:

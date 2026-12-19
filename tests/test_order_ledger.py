@@ -94,6 +94,42 @@ class SQLiteOrderLedgerTests(unittest.TestCase):
         self.assertEqual(updated.state, OrderState.CANCEL_PENDING)
         self.assertEqual(updated.executed_quantity, Decimal("0.25"))
 
+    def test_storage_failure_rolls_back_order_transition_after_reopen(self):
+        import sqlite3
+
+        self.ledger.register_submission(self.intent())
+        self.ledger.acknowledge("persist_001", "exchange-persist-1")
+
+        connection = sqlite3.connect(self.database_path)
+        try:
+            connection.execute(
+                """
+                CREATE TRIGGER reject_ledger_update
+                BEFORE UPDATE ON samer_order_ledger
+                BEGIN
+                    SELECT RAISE(ABORT, 'simulated_storage_failure');
+                END
+                """
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "simulated_storage_failure"):
+            self.ledger.apply_exchange_update(
+                "persist_001", status="PARTIALLY_FILLED", executed_quantity="0.4"
+            )
+
+        check = sqlite3.connect(self.database_path)
+        try:
+            row = check.execute(
+                "SELECT state, executed_quantity FROM samer_order_ledger WHERE client_order_id = ?",
+                ("persist_001",),
+            ).fetchone()
+        finally:
+            check.close()
+        self.assertEqual(row, (OrderState.ACKNOWLEDGED.value, "0"))
+
     def test_fill_regression_is_rejected_without_mutating_persisted_state(self):
         self.ledger.register_submission(self.intent())
         self.ledger.apply_exchange_update(

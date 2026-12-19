@@ -170,7 +170,9 @@ class SQLiteOrderLedger:
                 return updated
             except sqlite3.IntegrityError as exc:
                 connection.rollback()
-                raise OrderLifecycleError("exchange_order_id_conflict") from exc
+                if "samer_order_ledger.exchange_order_id" in str(exc):
+                    raise OrderLifecycleError("exchange_order_id_conflict") from exc
+                raise
             except Exception:
                 connection.rollback()
                 raise

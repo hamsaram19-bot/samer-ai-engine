@@ -50,3 +50,10 @@ GitHub Actions runs automated unit tests, production smoke checks, a production 
 ### Dashboard historical backtest
 
 The mobile dashboard includes a historical backtest panel. Select a Toobit contract and candle interval, then run a 500/1,000/2,000 closed-candle simulation. The panel displays total metrics, chronological 70/30 holdout, five expanding-window rolling out-of-sample folds, boundary-trade exclusions, and recent simulated trades. Fees (5 bps per side) and adverse slippage (2 bps per side) are included by default; historical funding is included where the public feed provides it. Results are educational only, do not model historical order-book execution impact, and never submit live orders.
+
+## Execution-surface security audit
+- The application exposes no exchange order-placement, order-cancellation, transfer, or withdrawal API routes.
+- The only registered POST routes are the paper simulator pause/resume controls.
+- Automated route-inventory tests fail if a mutating exchange execution or withdrawal route is introduced.
+- The live-readiness endpoint is permanently fail-closed in application code; environment flags and dummy credentials cannot enable live orders.
+- This is an application-level control, not an independent exchange-side kill switch. Live trading remains blocked and must not be enabled without separately reviewed testnet certification and exchange-side controls.

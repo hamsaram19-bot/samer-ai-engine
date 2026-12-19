@@ -13,6 +13,7 @@ Mobile-first Persian market-intelligence and automated paper-trading platform.
 - Toobit public perpetual-market tickers, contract catalog, candles, order book, funding, open interest, long/short account ratio and recent trade flow.
 - Multi-timeframe technical analysis and a conservative confirmation gate.
 - Five official RSS sources: Federal Reserve, ECB, Bank of England, BIS and US Bureau of Labor Statistics. Fresh relevant high-impact headlines can veto new entries; headlines are not used as a directional signal.
+- Public Crypto Fear & Greed sentiment index via Alternative.me, shown as broad context only; it is not used as an entry signal and is not asset-specific.
 - BTC unconfirmed mempool observations through mempool.space. This is not wallet attribution, exchange-flow tracking or multi-chain whale intelligence.
 - TradingView chart embed in the mobile dashboard. Chart symbols are mapped to Binance USDT perpetual markets where available; prices may differ from Toobit.
 

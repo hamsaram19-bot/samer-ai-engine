@@ -1120,19 +1120,20 @@ class LiveExecutionRouteInventoryTests(unittest.TestCase):
             for route in main.app.routes
             if hasattr(route, "methods") and "POST" in (route.methods or set())
         }
-        self.assertEqual(post_routes, {"/api/paper/pause", "/api/paper/resume", "/api/private/live/kill-switch/stop"})
+        self.assertEqual(post_routes, {"/api/paper/pause", "/api/paper/resume", "/api/private/live/kill-switch/stop", "/api/private/toobit/order"})
 
-    def test_no_exchange_order_or_withdrawal_routes_are_registered(self):
-        forbidden_terms = ("order", "withdraw", "transfer", "execution")
+    def test_only_authenticated_toobit_order_submission_route_is_registered(self):
         registered = [
             (route.path, method)
             for route in main.app.routes
             if hasattr(route, "methods")
             for method in (route.methods or set())
             if method in {"POST", "PUT", "PATCH", "DELETE"}
-            and any(term in route.path.lower() for term in forbidden_terms)
+            and any(term in route.path.lower() for term in ("order", "withdraw", "transfer", "execution"))
         ]
-        self.assertEqual(registered, [])
+        self.assertEqual(registered, [("/api/private/toobit/order", "POST")])
+        route = next(route for route in main.app.routes if getattr(route, "path", None) == "/api/private/toobit/order")
+        self.assertIn("authorization", route.dependant.header_params[0].name.lower())
 
     def test_live_readiness_stays_blocked_under_all_opt_in_flags(self):
         with patch.dict(main.os.environ, {

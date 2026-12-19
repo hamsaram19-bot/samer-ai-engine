@@ -185,3 +185,8 @@ async def verify_toobit_effective_stop_readonly(
         "live_order_submission": False,
         "checked_at": datetime.now(timezone.utc).isoformat(),
     }
+
+
+# Live order lifecycle routes share the private Toobit API namespace.
+from app.toobit_live_adapter import router as toobit_live_order_router
+router.include_router(toobit_live_order_router)

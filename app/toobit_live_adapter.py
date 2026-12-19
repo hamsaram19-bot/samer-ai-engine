@@ -1,0 +1,326 @@
+"""Toobit USDT-M live order lifecycle: submit once, persist, reconcile, verify SL."""
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+import hashlib
+import hmac
+import os
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlencode
+
+import httpx
+from fastapi import APIRouter, Body, Header, HTTPException, Response
+
+from app.internal_auth import internal_token_is_configured, valid_internal_bearer
+from app.live_execution import ContractFilters, PreparedOrder, prepare_order_intent
+from app.order_ledger import SQLiteOrderLedger
+from app.position_sync import PositionSnapshotError, parse_futures_positions
+from app.toobit_contracts_readonly import parse_contract_spec
+from app.toobit_tpsl_lifecycle import ProtectionVerificationError, verify_effective_stop_loss
+from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
+
+router = APIRouter()
+BASE_URL = "https://api.toobit.com"
+_SUBMIT_LOCK = asyncio.Lock()
+
+
+def _credentials() -> tuple[str, str]:
+    key = "".join(ch for ch in os.getenv("TOOBIT_API_KEY", "") if ch not in " \\t\\r\\n\\v\\f")
+    secret = "".join(ch for ch in os.getenv("TOOBIT_API_SECRET", "") if ch not in " \\t\\r\\n\\v\\f")
+    if not key or not secret or not key.isascii() or not secret.isascii():
+        raise HTTPException(status_code=503, detail="Toobit API credentials unavailable")
+    if any(ord(ch) < 33 or ord(ch) > 126 for ch in key) or any(ord(ch) < 32 or ord(ch) == 127 for ch in secret):
+        raise HTTPException(status_code=503, detail="Toobit API credentials invalid")
+    return key, secret
+
+
+def _authorize(authorization: str | None) -> None:
+    token = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
+    if not internal_token_is_configured(token):
+        raise HTTPException(status_code=503, detail="Private order API is not configured")
+    if not valid_internal_bearer(token, authorization):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+
+def _db_path() -> str:
+    path = os.getenv("SAMER_SQLITE_PATH", "/data/samer.db")
+    if path == ":memory:":
+        raise HTTPException(status_code=503, detail="Persistent order storage is unavailable")
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _meta_db(path: str) -> None:
+    with closing(sqlite3.connect(path, timeout=10)) as db:
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS samer_live_order_protection (
+                client_order_id TEXT PRIMARY KEY,
+                position_side TEXT NOT NULL,
+                stop_price TEXT NOT NULL,
+                trigger_by TEXT NOT NULL,
+                close_side TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """)
+        db.commit()
+
+
+def _save_meta(path: str, cid: str, position_side: str, stop_price: str, trigger_by: str, close_side: str) -> None:
+    _meta_db(path)
+    with closing(sqlite3.connect(path, timeout=10)) as db:
+        db.execute(
+            "INSERT INTO samer_live_order_protection VALUES (?, ?, ?, ?, ?, ?)",
+            (cid, position_side, stop_price, trigger_by, close_side, datetime.now(timezone.utc).isoformat()),
+        )
+        db.commit()
+
+
+def _get_meta(path: str, cid: str) -> dict[str, str]:
+    _meta_db(path)
+    with closing(sqlite3.connect(path, timeout=10)) as db:
+        row = db.execute(
+            "SELECT position_side, stop_price, trigger_by, close_side FROM samer_live_order_protection WHERE client_order_id=?",
+            (cid,),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Order protection record not found")
+    return dict(zip(("position_side", "stop_price", "trigger_by", "close_side"), map(str, row)))
+
+
+def _signed_v1_query(secret: str, params: dict[str, Any]) -> str:
+    query = urlencode(params)
+    signature = hmac.new(secret.encode("utf-8"), query.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{query}&signature={signature}"
+
+
+async def _positions(key: str, secret: str) -> tuple:
+    params = {"timestamp": int(datetime.now(timezone.utc).timestamp() * 1000), "recvWindow": 5000}
+    query = _signed_v1_query(secret, params)
+    try:
+        async with httpx.AsyncClient(base_url=BASE_URL, timeout=httpx.Timeout(12.0, connect=5.0)) as http:
+            response = await http.get(f"/api/v1/futures/positions?{query}", headers={"X-BB-APIKEY": key})
+            response.raise_for_status()
+            payload = response.json()
+        return parse_futures_positions(payload)
+    except (httpx.RequestError, httpx.HTTPStatusError, ValueError, PositionSnapshotError) as exc:
+        raise HTTPException(status_code=502, detail="Unable to reconcile Toobit positions") from exc
+
+
+async def _contract_filters(symbol: str) -> ContractFilters:
+    try:
+        async with httpx.AsyncClient(base_url=BASE_URL, timeout=httpx.Timeout(12.0, connect=5.0)) as http:
+            response = await http.get("/api/v1/exchangeInfo")
+            response.raise_for_status()
+            payload = response.json()
+        spec = parse_contract_spec(payload, symbol)
+        return ContractFilters.from_toobit_spec(spec)
+    except (httpx.RequestError, httpx.HTTPStatusError, ValueError, InvalidOperation) as exc:
+        raise HTTPException(status_code=502, detail="Unable to validate Toobit contract rules") from exc
+
+
+def _positive(value: Any, field: str) -> Decimal:
+    if isinstance(value, bool) or value is None:
+        raise HTTPException(status_code=422, detail=f"invalid_{field}")
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        raise HTTPException(status_code=422, detail=f"invalid_{field}") from None
+    if not number.is_finite() or number <= 0:
+        raise HTTPException(status_code=422, detail=f"invalid_{field}")
+    return number
+
+
+def _order_data(payload: dict[str, Any]) -> dict[str, Any]:
+    data = payload.get("data", payload)
+    if isinstance(data, list):
+        data = data[0] if data else {}
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=502, detail="Unexpected Toobit order response")
+    return data
+
+
+async def _reconcile(client: ToobitV2OrderClient, ledger: SQLiteOrderLedger, path: str, cid: str, symbol: str) -> dict[str, Any]:
+    try:
+        payload = await client.get_order(symbol=symbol, orig_client_order_id=cid)
+    except ToobitV2OrderError as exc:
+        raise HTTPException(status_code=409, detail="Order state remains unknown; do not resubmit") from exc
+    data = _order_data(payload)
+    record = ledger.get(cid)
+    status = str(data.get("status", "")).upper()
+    executed = data.get("executedQty", data.get("executedQuantity", "0"))
+    exchange_id = str(data.get("orderId") or record.exchange_order_id or "")
+    if exchange_id and not record.exchange_order_id:
+        ledger.acknowledge(cid, exchange_id)
+    if status in {"NEW", "PARTIALLY_FILLED", "FILLED", "CANCELED", "REJECTED"}:
+        record = ledger.apply_exchange_update(cid, status=status, executed_quantity=executed)
+    meta = _get_meta(path, cid)
+    if record.executed_quantity <= 0:
+        return {"order_state": record.state.value, "executed_quantity": str(record.executed_quantity), "stop_loss": "PENDING_UNTIL_FILL", "protected": False}
+    positions = await _positions(client._api_key, client._api_secret.decode("utf-8"))
+    matching_positions = [p for p in positions if p.symbol == symbol and p.side == meta["position_side"]]
+    if len(matching_positions) != 1 or matching_positions[0].contracts != record.executed_quantity:
+        return {"order_state": record.state.value, "executed_quantity": str(record.executed_quantity), "stop_loss": "POSITION_QUANTITY_NOT_RECONCILED", "protected": False}
+    try:
+        stop_payload = await client.list_open_algo_orders(symbol=symbol)
+        verified = verify_effective_stop_loss(
+            stop_payload,
+            symbol=symbol,
+            position_side=meta["position_side"],
+            close_side=meta["close_side"],
+            quantity=record.executed_quantity,
+            stop_price=meta["stop_price"],
+            trigger_by=meta["trigger_by"],
+        )
+    except (ToobitV2OrderError, ProtectionVerificationError):
+        return {"order_state": record.state.value, "executed_quantity": str(record.executed_quantity), "stop_loss": "NOT_VERIFIED_EFFECTIVE", "protected": False}
+    return {"order_state": record.state.value, "executed_quantity": str(record.executed_quantity), "stop_loss": "ORDER_NEW", "protected": True, "protection": verified}
+
+
+@router.post("/api/private/toobit/order")
+async def submit_toobit_live_order(
+    response: Response,
+    intent: dict[str, Any] = Body(...),
+    authorization: str | None = Header(default=None),
+):
+    """Submit one explicit Toobit opening order and reconcile its native attached SL."""
+    _authorize(authorization)
+    symbol = str(intent.get("symbol", "")).strip().upper()
+    side = str(intent.get("side", "")).strip().upper()
+    position_side = str(intent.get("positionSide", "")).strip().upper()
+    order_type = str(intent.get("type", "")).strip().upper()
+    cid = str(intent.get("newClientOrderId", "")).strip()
+    if position_side not in {"LONG", "SHORT"} or (side, position_side) not in {("BUY", "LONG"), ("SELL", "SHORT")}:
+        raise HTTPException(status_code=422, detail="opening_side_position_mismatch")
+    if intent.get("category", "USDT") != "USDT":
+        raise HTTPException(status_code=422, detail="usdtm_category_required")
+    stop_price = _positive(intent.get("stopLoss"), "stopLoss")
+    trigger_by = str(intent.get("slTriggerBy", "")).upper()
+    if trigger_by not in {"MARK_PRICE", "CONTRACT_PRICE"}:
+        raise HTTPException(status_code=422, detail="invalid_slTriggerBy")
+    close_side = "SELL" if position_side == "LONG" else "BUY"
+    key, secret = _credentials()
+    filters = await _contract_filters(symbol)
+    price = intent.get("price")
+    prepared = prepare_order_intent(
+        symbol=symbol, side=side, order_type=order_type,
+        quantity=intent.get("quantity"), price=price,
+        client_order_id=cid, filters=filters,
+    )
+    if Decimal(str(intent.get("quantity"))) != Decimal(prepared.quantity):
+        raise HTTPException(status_code=422, detail="quantity_not_aligned_to_exchange_precision")
+    if price is not None and Decimal(str(price)) != Decimal(str(prepared.price)):
+        raise HTTPException(status_code=422, detail="price_not_aligned_to_exchange_tick")
+    tick = filters.tick_size
+    if stop_price / tick != (stop_price / tick).to_integral_value():
+        raise HTTPException(status_code=422, detail="stopLoss_not_aligned_to_exchange_tick")
+    if order_type == "LIMIT" and intent.get("timeInForce") not in {"GTC", "FOK", "IOC", "POST_ONLY"}:
+        raise HTTPException(status_code=422, detail="invalid_timeInForce")
+    path = _db_path()
+    ledger = SQLiteOrderLedger(path)
+    try:
+        ledger.get(cid)
+        raise HTTPException(status_code=409, detail="client_order_id_already_registered; reconcile instead of resubmitting")
+    except Exception as exc:
+        if isinstance(exc, HTTPException):
+            raise
+        if "unknown_client_order_id" not in str(exc):
+            raise
+    _save_meta(path, cid, position_side, str(stop_price), trigger_by, close_side)
+
+    async with _SUBMIT_LOCK:
+        positions = await _positions(key, secret)
+        if any(p.symbol == symbol and p.side == position_side and p.contracts > 0 for p in positions):
+            raise HTTPException(status_code=409, detail="existing_position_on_symbol_side; ambiguous_stop_link")
+        client = ToobitV2OrderClient(key, secret, mutations_enabled=True)
+        try:
+            open_orders = await client.list_open_orders(symbol=symbol)
+            open_rows = open_orders.get("data")
+            if not isinstance(open_rows, list):
+                raise HTTPException(status_code=502, detail="Unexpected Toobit open-orders response")
+            if any(
+                isinstance(row, dict) and row.get("positionSide") == position_side and row.get("side") == side
+                for row in open_rows
+            ):
+                raise HTTPException(status_code=409, detail="existing_opening_order_on_symbol_side")
+            algo = await client.list_open_algo_orders(symbol=symbol)
+            algo_rows = algo.get("data")
+            if not isinstance(algo_rows, list):
+                raise HTTPException(status_code=502, detail="Unexpected Toobit open TP/SL response")
+            if any(
+                isinstance(row, dict) and row.get("positionSide") == position_side and row.get("stopOrderType") == "STOP_LOSS"
+                for row in algo_rows
+            ):
+                raise HTTPException(status_code=409, detail="existing_stop_on_symbol_side")
+            record = ledger.register_submission(prepared)
+            body = {
+                "category": "USDT", "symbol": prepared.symbol, "side": prepared.side,
+                "positionSide": position_side, "type": prepared.order_type,
+                "newClientOrderId": cid, "quantity": prepared.quantity,
+                "stopLoss": str(stop_price), "slTriggerBy": trigger_by,
+                "slOrderType": str(intent.get("slOrderType", "MARKET")).upper(),
+            }
+            if prepared.price is not None:
+                body["price"] = prepared.price
+                body["timeInForce"] = intent["timeInForce"]
+            if body["slOrderType"] == "LIMIT":
+                body["slLimitPrice"] = str(_positive(intent.get("slLimitPrice"), "slLimitPrice"))
+            try:
+                submitted = await client.create_order(body)
+                data = _order_data(submitted)
+            except ToobitV2OrderError:
+                ledger.mark_unknown(cid)
+                try:
+                    data = _order_data(await client.get_order(symbol=symbol, orig_client_order_id=cid))
+                except ToobitV2OrderError:
+                    raise HTTPException(status_code=409, detail="submission_state_unknown; do_not_resubmit")
+            exchange_id = str(data.get("orderId") or "")
+            if exchange_id:
+                ledger.acknowledge(cid, exchange_id)
+            status = str(data.get("status", "NEW")).upper()
+            executed = data.get("executedQty", "0")
+            if status in {"NEW", "PARTIALLY_FILLED", "FILLED", "CANCELED", "REJECTED"}:
+                ledger.apply_exchange_update(cid, status=status, executed_quantity=executed)
+            result = await _reconcile(client, ledger, path, cid, symbol)
+            result.update({
+                "status": "accepted",
+                "client_order_id": cid,
+                "exchange_order_id": exchange_id or None,
+                "symbol": symbol,
+                "position_side": position_side,
+                "live_order_submitted": True,
+            })
+            response.headers["Cache-Control"] = "no-store"
+            return result
+        except HTTPException:
+            raise
+        except (ValueError, ToobitV2OrderError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)[:160]) from exc
+        finally:
+            await client.aclose()
+
+
+@router.get("/api/private/toobit/order/{client_order_id}")
+async def reconcile_toobit_live_order(
+    client_order_id: str,
+    response: Response,
+    authorization: str | None = Header(default=None),
+):
+    _authorize(authorization)
+    key, secret = _credentials()
+    path = _db_path()
+    ledger = SQLiteOrderLedger(path)
+    record = ledger.get(client_order_id)
+    client = ToobitV2OrderClient(key, secret)
+    try:
+        result = await _reconcile(client, ledger, path, client_order_id, record.intent.symbol)
+    except HTTPException:
+        raise
+    finally:
+        await client.aclose()
+    response.headers["Cache-Control"] = "no-store"
+    return {"client_order_id": client_order_id, "symbol": record.intent.symbol, **result}

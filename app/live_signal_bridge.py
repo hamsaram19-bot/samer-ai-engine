@@ -16,7 +16,7 @@ from urllib.parse import urlencode
 
 import httpx
 
-from app.live_execution import ContractFilters, prepare_order_intent
+from app.live_execution import ContractFilters, InvalidOrderIntent, prepare_order_intent
 from app.position_sync import parse_futures_positions
 from app.toobit_contracts_readonly import parse_contract_spec
 
@@ -93,6 +93,22 @@ def _validated_snapshot_fetch_duration(started: float, completed: float) -> Deci
     if duration > MAX_ACCOUNT_SNAPSHOT_FETCH_SECONDS:
         raise LiveSignalPreflightError("account_snapshot_fetch_too_slow")
     return duration
+
+
+
+def _prepare_order_intent_safely(**kwargs: Any):
+    """Translate local exchange-filter failures into a preflight blocker.
+
+    A malformed/minimum-size intent must reject this signal, not abort the
+    enclosing paper scan worker.
+    """
+    try:
+        return prepare_order_intent(**kwargs)
+    except InvalidOrderIntent as exc:
+        reason = str(exc).strip() or "unknown"
+        raise LiveSignalPreflightError(
+            f"exchange_order_intent_invalid:{reason[:100]}"
+        ) from None
 
 
 def _floor_step(value: Decimal, step: Decimal) -> Decimal:
@@ -236,7 +252,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         raise LiveSignalPreflightError("sized_quantity_below_exchange_minimum")
 
     side_order = "BUY" if side == "LONG" else "SELL"
-    intent = prepare_order_intent(
+    intent = _prepare_order_intent_safely(
         symbol=symbol,
         side=side_order,
         order_type="MARKET",

@@ -860,12 +860,8 @@ async def backtest(
             "historical_orderbook_and_higher_timeframe_filters": "not included",
         },
         "metrics": {
-            "trades": len(trades),
-            "wins": len(wins),
-            "losses": len(losses),
-            "win_rate_pct": round(len(wins) / len(trades) * 100, 2) if trades else 0,
+            **summarize_backtest_trades(trades),
             "net_total_return_pct": round((equity / 100 - 1) * 100, 3),
-            "profit_factor": round(gross_profit / gross_loss, 3) if gross_loss else None,
             "max_drawdown_pct": round(max_drawdown, 3),
         },
         "chronological_holdout": chronological_holdout,

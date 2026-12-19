@@ -30,6 +30,12 @@ jobs:
               try:
                   health = get("/health")
                   dashboard = get_text("/")
+                  manifest = get_text("/static/manifest.webmanifest")
+                  service_worker = get_text("/service-worker.js")
+                  assert '"display": "standalone"' in manifest, "installable web manifest missing"
+                  assert "self.addEventListener(\"fetch\"" in service_worker, "service worker fetch handler missing"
+                  assert 'url.pathname.startsWith("/api/")' in service_worker, "API cache exclusion missing"
+                  assert "caches.match(\"/\")" in service_worker, "offline dashboard fallback missing"
                   assert 'id="newsSources"' in dashboard, "per-feed source status panel missing"
                   assert "دو فید EIA انرژی" in dashboard, "dashboard news coverage labels are stale"
                   status = get("/api/paper/status")

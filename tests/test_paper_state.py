@@ -1128,7 +1128,7 @@ class LiveExecutionRouteInventoryTests(unittest.TestCase):
             for route in main.app.routes
             if hasattr(route, "methods") and "POST" in (route.methods or set())
         }
-        self.assertEqual(post_routes, {"/api/paper/pause", "/api/paper/resume", "/api/private/live/kill-switch/stop", "/api/private/toobit/order"})
+        self.assertEqual(post_routes, {"/api/paper/pause", "/api/paper/resume", "/api/private/live/kill-switch/stop", "/api/private/toobit/order", "/api/private/toobit/kill-switch/stop", "/api/private/toobit/position/{symbol}/{position_side}/flash-close"})
 
     def test_only_authenticated_toobit_order_submission_route_is_registered(self):
         registered = [
@@ -1139,9 +1139,10 @@ class LiveExecutionRouteInventoryTests(unittest.TestCase):
             if method in {"POST", "PUT", "PATCH", "DELETE"}
             and any(term in route.path.lower() for term in ("order", "withdraw", "transfer", "execution"))
         ]
-        self.assertEqual(registered, [("/api/private/toobit/order", "POST")])
-        route = next(route for route in main.app.routes if getattr(route, "path", None) == "/api/private/toobit/order")
-        self.assertIn("authorization", route.dependant.header_params[0].name.lower())
+        self.assertEqual(registered, [("/api/private/toobit/order", "POST"), ("/api/private/toobit/order/{client_order_id}", "DELETE")])
+        for path in ("/api/private/toobit/order", "/api/private/toobit/order/{client_order_id}"):
+            route = next(route for route in main.app.routes if getattr(route, "path", None) == path)
+            self.assertIn("authorization", route.dependant.header_params[0].name.lower())
 
     def test_live_readiness_stays_blocked_under_all_opt_in_flags(self):
         with patch.dict(main.os.environ, {

@@ -1,0 +1,58 @@
+name: SAMER supplementary safety watch
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: samer-supplementary-safety-watch
+  cancel-in-progress: true
+
+jobs:
+  read-only-production-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check production safety boundaries (read-only)
+        env:
+          BASE_URL: https://samer-ai-engine-production.up.railway.app
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import urllib.request
+
+          base = os.environ["BASE_URL"].rstrip("/")
+
+          def get_json(path):
+              request = urllib.request.Request(
+                  base + path,
+                  headers={"Accept": "application/json", "Cache-Control": "no-cache"},
+                  method="GET",
+              )
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  if response.status != 200:
+                      raise RuntimeError(f"{path}: HTTP {response.status}")
+                  return json.loads(response.read().decode("utf-8"))
+
+          health = get_json("/health")
+          paper = get_json("/api/paper/status")
+          readiness = get_json("/api/live/readiness")
+
+          assert health.get("status") == "ok", f"health check failed: {health}"
+          assert paper.get("mode") == "AUTOMATED_PAPER_ONLY", f"unexpected paper mode: {paper.get('mode')!r}"
+          assert paper.get("live_trading_enabled") is False, "paper status reports live trading enabled"
+          assert paper.get("worker_running") is True, "paper worker is not running"
+          assert paper.get("worker_stale") is False, "paper worker is stale"
+          assert readiness.get("ready_for_live_trading") is False, "live readiness must remain blocked"
+          assert readiness.get("live_trading_enabled") is False, "live trading must remain disabled"
+          assert readiness.get("live_orders_supported") is False, "live orders must remain unsupported"
+          assert readiness.get("secrets_returned") is False, "readiness response must not expose secrets"
+
+          print("PASS: production health and paper worker are healthy; live execution remains fail-closed.")
+          print("READ-ONLY CHECK ONLY: this workflow does not place orders, change settings, or act as an independent kill switch.")
+          PY

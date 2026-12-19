@@ -152,6 +152,27 @@ class ToobitV2OrderClient:
             ) from None
         return self._decode(response)
 
+    async def list_open_algo_orders(self, *, symbol: str) -> dict[str, Any]:
+        """Read attached TP/SL algo orders for one USDT-M contract."""
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", str(symbol).upper()):
+            raise ValueError("invalid_futures_symbol")
+        query = self._signed_query({
+            "symbol": str(symbol).upper(),
+            "stopCategory": "STOP_PROFIT_LOSS",
+            "limit": 1000,
+            "category": "USDT",
+        })
+        try:
+            response = await self._http.get(
+                f"/api/v2/futures/open-algo-orders?{query}",
+                headers=self._headers(),
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_transport_error:{type(exc).__name__}"
+            ) from None
+        return self._decode(response)
+
     async def create_order(self, body: Mapping[str, Any]) -> dict[str, Any]:
         if not self._mutations_enabled:
             raise LiveMutationDisabled("live_order_submission_disabled")

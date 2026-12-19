@@ -2327,6 +2327,45 @@ async def stop_paper_worker():
         PAPER_TASK=None
     paper_persist()
 
+def live_trading_readiness_report():
+    """Read-only preflight; intentionally cannot enable or submit live orders."""
+    required_flags = {
+        "explicit_live_opt_in": os.getenv("SAMER_ENABLE_LIVE_TRADING", "").strip().lower() == "true",
+        "manual_risk_acknowledgement": os.getenv("SAMER_LIVE_RISK_ACK", "").strip() == "I_ACCEPT_LIVE_TRADING_RISK",
+        "exchange_api_key_present": bool(os.getenv("TOOBIT_API_KEY", "").strip()),
+        "exchange_api_secret_present": bool(os.getenv("TOOBIT_API_SECRET", "").strip()),
+        "paper_state_restored": PAPER.get("state_restored") is True,
+        "paper_engine_enabled": PAPER.get("enabled") is True,
+    }
+    # The private exchange execution adapter, testnet certification and
+    # independent live-order kill switch are deliberately not implemented.
+    blockers = [
+        {"code": "LIVE_EXECUTION_ADAPTER_NOT_IMPLEMENTED", "message": "اتصال خصوصی و آداپتور اجرای سفارش واقعی پیاده‌سازی و ممیزی نشده است."},
+        {"code": "TESTNET_CERTIFICATION_MISSING", "message": "آزمون کامل چرخه سفارش در محیط آزمایشی صرافی تأیید نشده است."},
+        {"code": "INDEPENDENT_KILL_SWITCH_MISSING", "message": "کلید توقف مستقل و آزموده‌شده برای سفارش‌های واقعی وجود ندارد."},
+    ]
+    blockers.extend(
+        {"code": key.upper(), "message": "پیش‌نیاز امنیتی تکمیل نشده است."}
+        for key, passed in required_flags.items() if not passed
+    )
+    return {
+        "status": "BLOCKED",
+        "mode": "READ_ONLY_PREFLIGHT",
+        "ready_for_live_trading": False,
+        "live_trading_enabled": False,
+        "live_orders_supported": False,
+        "checks": required_flags,
+        "blockers": blockers,
+        "secrets_returned": False,
+        "note": "این گزارش فقط بررسی آمادگی است؛ هیچ سفارش واقعی یا درخواست برداشت اجرا نمی‌کند و از این مسیر امکان فعال‌سازی معامله واقعی وجود ندارد.",
+    }
+
+
+@app.get("/api/live/readiness")
+async def live_trading_readiness():
+    return live_trading_readiness_report()
+
+
 @app.get("/api/paper/status")
 async def paper_status():
     paper_equity()

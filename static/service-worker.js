@@ -24,3 +24,31 @@ self.addEventListener("fetch", event => {
     })));
   }
 });
+self.addEventListener("push", event => {
+  let payload = {};
+  try { payload = event.data ? event.data.json() : {}; } catch (_) {}
+  const title = payload.title || "SAMER AI";
+  const options = {
+    body: payload.body || "یک رویداد جدید در موتور آزمایشی ثبت شد.",
+    tag: payload.tag || "samer-alert",
+    icon: "/static/icon.svg",
+    badge: "/static/icon.svg",
+    data: { url: "/" },
+    renotify: false
+  };
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+
+self.addEventListener("notificationclick", event => {
+  event.notification.close();
+  const target = new URL(event.notification.data?.url || "/", self.location.origin).href;
+  event.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(clients => {
+    for (const client of clients) {
+      if (client.url.startsWith(self.location.origin) && "focus" in client) {
+        client.navigate(target);
+        return client.focus();
+      }
+    }
+    return self.clients.openWindow(target);
+  }));
+});

@@ -91,6 +91,18 @@ class PaperSnapshotValidationTests(unittest.TestCase):
         self.assertEqual([x[1] for x in batch], ["ASSET-8", "ASSET-9"])
         self.assertEqual(next_cursor, 0)
 
+    def test_symbol_rotation_is_stable_when_liquidity_ranking_changes(self):
+        first = [(90.0, "C-COIN", 1.0), (100.0, "A-COIN", 1.0),
+                 (80.0, "D-COIN", 1.0), (95.0, "B-COIN", 1.0)]
+        batch1, cursor1 = main.paper_select_batch_after_symbol(first, "", 2)
+        self.assertEqual({item[1] for item in batch1}, {"A-COIN", "B-COIN"})
+        changed = [(200.0, "D-COIN", 1.0), (300.0, "C-COIN", 1.0),
+                   (400.0, "B-COIN", 1.0), (500.0, "A-COIN", 1.0)]
+        batch2, cursor2 = main.paper_select_batch_after_symbol(changed, cursor1, 2)
+        self.assertEqual({item[1] for item in batch2}, {"C-COIN", "D-COIN"})
+        batch3, _ = main.paper_select_batch_after_symbol(changed, cursor2, 2)
+        self.assertEqual({item[1] for item in batch3}, {"A-COIN", "B-COIN"})
+
 class MarketConfirmationTests(unittest.TestCase):
     def test_long_requires_buy_side_orderbook_confirmation(self):
         result = main.market_confirmation_decision("LONG", 0.20, 0.0001, 0.55)

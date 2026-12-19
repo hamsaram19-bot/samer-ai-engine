@@ -8,6 +8,7 @@ transport in automated tests until the complete lifecycle is certified.
 from __future__ import annotations
 
 import hashlib
+from decimal import Decimal, InvalidOperation
 import hmac
 import json
 import re
@@ -188,13 +189,44 @@ class ToobitV2OrderClient:
             raise ValueError("explicit_position_side_required")
         if (body.get("side"), body.get("positionSide")) not in {("BUY", "LONG"), ("SELL", "SHORT")}:
             raise ValueError("opening_side_position_mismatch")
+        order_type = body.get("type")
+        if order_type not in {"MARKET", "LIMIT"}:
+            raise ValueError("invalid_order_type")
+        if body.get("timeInForce") is not None and body.get("timeInForce") not in {"GTC", "FOK", "IOC", "POST_ONLY"}:
+            raise ValueError("invalid_time_in_force")
+
+        def positive_decimal(value: Any) -> bool:
+            if isinstance(value, bool) or value is None:
+                return False
+            try:
+                number = Decimal(str(value))
+            except (InvalidOperation, TypeError, ValueError):
+                return False
+            return number.is_finite() and number > 0
+
+        quantity = body.get("quantity")
+        value_quantity = body.get("valueQuantity")
+        if not (positive_decimal(quantity) or positive_decimal(value_quantity)):
+            raise ValueError("positive_quantity_or_value_quantity_required")
+        if quantity is not None and not positive_decimal(quantity):
+            raise ValueError("invalid_quantity")
+        if value_quantity is not None and not positive_decimal(value_quantity):
+            raise ValueError("invalid_value_quantity")
+        if order_type == "LIMIT":
+            if not positive_decimal(body.get("price")):
+                raise ValueError("limit_order_price_required")
+        elif body.get("price") is not None:
+            raise ValueError("market_order_must_omit_price")
+
         if body.get("slTriggerBy") not in {"MARK_PRICE", "CONTRACT_PRICE"}:
             raise ValueError("attached_stop_loss_required")
-        try:
-            if float(body.get("stopLoss", 0)) <= 0 or float(body.get("quantity", 0)) <= 0:
-                raise ValueError("positive_quantity_and_stop_required")
-        except (TypeError, ValueError):
-            raise ValueError("positive_quantity_and_stop_required") from None
+        if not positive_decimal(body.get("stopLoss")):
+            raise ValueError("positive_stop_loss_required")
+        sl_order_type = body.get("slOrderType", "MARKET")
+        if sl_order_type not in {"MARKET", "LIMIT"}:
+            raise ValueError("invalid_sl_order_type")
+        if sl_order_type == "LIMIT" and not positive_decimal(body.get("slLimitPrice")):
+            raise ValueError("sl_limit_price_required")
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", str(body.get("newClientOrderId", ""))):
             raise ValueError("client_order_id_required")
         raw_body = json.dumps(dict(body), separators=(",", ":"), ensure_ascii=False)

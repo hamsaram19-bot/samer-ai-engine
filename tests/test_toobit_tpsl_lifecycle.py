@@ -2,7 +2,8 @@ import unittest
 
 from app.toobit_tpsl_lifecycle import (
     ProtectionVerificationError,
-    verify_effective_stop_loss,\n    verify_effective_take_profit,
+    verify_effective_stop_loss,
+    verify_effective_take_profit,
 )
 
 

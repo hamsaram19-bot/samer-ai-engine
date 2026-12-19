@@ -53,6 +53,25 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["orderId"], "fake-123")
         self.assertEqual(len(seen), 1)
 
+    async def test_create_order_requires_attached_take_profit(self):
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, json={"code": 200, "data": {}})
+        )
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient(
+                "key", "secret", http_client=http, mutations_enabled=True
+            )
+            base = {
+                "category": "USDT", "symbol": "BTC-SWAP-USDT", "side": "BUY",
+                "positionSide": "LONG", "type": "MARKET",
+                "slTriggerBy": "MARK_PRICE", "stopLoss": "64000",
+                "newClientOrderId": "samer-test-tp-required", "quantity": "1",
+            }
+            with self.assertRaisesRegex(ValueError, "attached_take_profit_required"):
+                await client.create_order(base)
+            with self.assertRaisesRegex(ValueError, "positive_take_profit_required"):
+                await client.create_order({**base, "tpTriggerBy": "MARK_PRICE", "takeProfit": "0"})
+
     async def test_create_order_rejects_missing_type_and_invalid_market_price(self):
         transport = httpx.MockTransport(
             lambda request: httpx.Response(200, json={"code": 200, "data": {}})

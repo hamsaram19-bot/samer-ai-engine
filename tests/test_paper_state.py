@@ -669,3 +669,33 @@ class BacktestHoldoutMetricsTests(unittest.TestCase):
         self.assertEqual(result["win_rate_pct"], 0.0)
         self.assertEqual(result["net_compounded_return_pct"], 0.0)
         self.assertIsNone(result["profit_factor"])
+
+
+class RollingOutOfSampleEvaluationTests(unittest.TestCase):
+    def test_rolling_windows_exclude_trades_that_cross_window_boundary(self):
+        candles = [{"time": index * 10} for index in range(10)]
+        trades = [
+            {"entry_time": 10, "exit_time": 20, "net_return_pct": 1.0},
+            {"entry_time": 55, "exit_time": 60, "net_return_pct": 2.0},
+            {"entry_time": 55, "exit_time": 65, "net_return_pct": -1.0},
+            {"entry_time": 70, "exit_time": 80, "net_return_pct": 3.0},
+        ]
+        result = main.rolling_out_of_sample_evaluation(
+            trades, candles, initial_train_fraction=0.5, folds=2
+        )
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["folds_evaluated"], 2)
+        self.assertEqual(result["windows"][0]["out_of_sample"]["trades"], 1)
+        self.assertEqual(result["windows"][1]["out_of_sample"]["trades"], 1)
+        self.assertEqual(result["excluded_boundary_trades"], 1)
+        self.assertEqual(result["aggregated_out_of_sample"]["trades"], 2)
+
+    def test_rolling_evaluation_handles_insufficient_candles(self):
+        result = main.rolling_out_of_sample_evaluation([], [{"time": 1}] * 5)
+        self.assertEqual(result["status"], "insufficient_candles")
+        self.assertEqual(result["folds_evaluated"], 0)
+
+    def test_rolling_evaluation_rejects_invalid_fold_count(self):
+        candles = [{"time": index} for index in range(20)]
+        with self.assertRaisesRegex(ValueError, "folds"):
+            main.rolling_out_of_sample_evaluation([], candles, folds=1)

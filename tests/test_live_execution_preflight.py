@@ -114,6 +114,32 @@ class ToobitExecutionPreflightTests(unittest.TestCase):
         )
         self.assertEqual(order.quantity, "0.01")
 
+    def test_filters_load_directly_from_toobit_contract_spec(self):
+        filters = ContractFilters.from_toobit_spec({
+            "quantity_unit": "contracts",
+            "lot_size_unit": "underlying_asset",
+            "tick_size_price": "0.1",
+            "step_size_underlying": "0.001",
+            "min_qty_underlying": "0.001",
+            "max_qty_underlying": "100",
+            "min_notional_usdt": "0",
+            "contract_multiplier": "0.01",
+            "quantity_precision_step": "0.1",
+        })
+        order = prepare_order_intent(
+            symbol="ETHUSDT", side="BUY", order_type="LIMIT",
+            quantity="0.1", price="2000", client_order_id="spec_loaded_01",
+            filters=filters,
+        )
+        self.assertEqual(order.quantity, "0.1")
+
+    def test_filters_reject_unexpected_toobit_quantity_units(self):
+        with self.assertRaisesRegex(InvalidOrderIntent, "invalid_toobit_contract_spec"):
+            ContractFilters.from_toobit_spec({
+                "quantity_unit": "underlying_asset",
+                "lot_size_unit": "contracts",
+            })
+
     def test_toobit_contract_quantity_converts_to_underlying_lot_size(self):
         filters = ContractFilters(
             tick_size=Decimal("0.1"),

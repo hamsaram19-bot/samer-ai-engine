@@ -844,3 +844,12 @@ class StrategyComparisonTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["cost_assumptions"]["fee_per_side_bps"], 5.0)
         self.assertEqual(result["cost_assumptions"]["slippage_per_side_bps"], 2.0)
 
+
+
+    def test_dashboard_exposes_strategy_comparison_controls(self):
+        from pathlib import Path
+        dashboard = Path("static/index.html").read_text(encoding="utf-8")
+        self.assertIn('id="runStrategyCompare"', dashboard)
+        self.assertIn('id="strategyCompareResults"', dashboard)
+        self.assertIn('/api/backtest/compare/', dashboard)
+        self.assertIn('HISTORICAL_BACKTEST_COMPARISON_ONLY', dashboard)

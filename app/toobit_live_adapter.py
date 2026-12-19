@@ -26,7 +26,8 @@ from app.toobit_contracts_readonly import parse_contract_spec
 from app.toobit_tpsl_lifecycle import (
     ProtectionVerificationError, verify_effective_stop_loss, verify_effective_take_profit,
 )
-from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError\nfrom app.live_kill_switch import live_execution_must_be_blocked
+from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
+from app.live_kill_switch import live_execution_must_be_blocked
 
 router = APIRouter()
 BASE_URL = "https://api.toobit.com"

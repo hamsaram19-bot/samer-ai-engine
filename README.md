@@ -18,7 +18,7 @@ Mobile-first Persian market-intelligence and automated paper-trading platform.
 - TradingView chart embed in the mobile dashboard. Chart symbols are mapped to Binance USDT perpetual markets where available; prices may differ from Toobit.
 
 ## Paper engine and risk controls
-- Closed-candle strategy with EMA/RSI, ATR-derived stop, 2R target and reversal monitoring. Historical backtests also report a chronological 70/30 in-sample versus out-of-sample holdout with fixed parameters and separate trade metrics.
+- Closed-candle strategy with EMA/RSI, ATR-derived stop, 2R target and reversal monitoring. Historical backtests report both a chronological 70/30 holdout and five expanding-window rolling out-of-sample folds. Strategy parameters remain fixed; this is not parameter optimization. Trades crossing each test-window boundary are excluded from that fold.
 - Market confirmation checks order-book freshness, funding, positioning, open-interest trend, trade flow and fresh news risk. Missing critical data blocks new entries.
 - Per-trade risk target 0.5%, daily loss lock 2%, portfolio open-risk cap 1.5%, maximum simulated leverage 3x.
 - Simulated adverse slippage and trading fees; historical funding is applied where settlement data is available.
@@ -29,7 +29,7 @@ Mobile-first Persian market-intelligence and automated paper-trading platform.
 - The RSS sources are a narrow official-source set, not a complete global financial/geopolitical newswire.
 - Whale observations cover BTC mempool only and do not identify wallet owners or exchange deposits/withdrawals.
 - Funding history can be incomplete. Backtests do not model full historical order-book liquidity, market impact or liquidation mechanics.
-- Paper results are not evidence of future profitability. The backtest's chronological 70/30 holdout is a single fixed-parameter split, not a rolling walk-forward optimization; small trade samples and incomplete funding/order-book data can materially distort results. A long observation period is still required.
+- Paper results are not evidence of future profitability. The 70/30 holdout and five rolling out-of-sample folds use fixed EMA/RSI/ATR parameters; they are not walk-forward parameter optimization. Rolling fold samples may be small, boundary-crossing trades are excluded, and incomplete funding/order-book data can materially distort results. A long observation period is still required.
 - iOS push notifications and a native iOS app are not implemented.
 - Free GitHub snapshot persistence is not a transactional database; backup scheduling can be delayed. The snapshot branch contains public virtual trading state, never secrets.
 

@@ -40,7 +40,7 @@ def verify_effective_stop_loss(
     The record must be an active ORDER_NEW STOP_LOSS for the exact symbol,
     client order, position side, close side, quantity, trigger and stop price.
     """
-    if not isinstance(payload, Mapping) or payload.get("code") != 200:
+    if not isinstance(payload, Mapping) or payload.get("code") not in (None, 0, "0", "SUCCESS", 200, "200"):
         raise ProtectionVerificationError("unexpected_tpsl_response")
     rows = payload.get("data")
     if not isinstance(rows, list):
@@ -81,3 +81,33 @@ def verify_effective_stop_loss(
         "status": "ORDER_NEW",
         "verified": "true",
     }
+
+
+async def verify_effective_stop_loss_from_exchange(
+    client: Any,
+    *,
+    symbol: str,
+    client_order_id: str,
+    position_side: str,
+    close_side: str,
+    quantity: Any,
+    stop_price: Any,
+    trigger_by: str,
+) -> dict[str, str]:
+    """Fetch Toobit V2 open algo orders and verify the exact active stop.
+
+    This performs a signed read only. It never submits, cancels, or amends an
+    exchange order. Any transport, schema, or matching failure raises and
+    therefore cannot mark a position as protected.
+    """
+    payload = await client.list_open_algo_orders(symbol=symbol)
+    return verify_effective_stop_loss(
+        payload,
+        symbol=symbol,
+        client_order_id=client_order_id,
+        position_side=position_side,
+        close_side=close_side,
+        quantity=quantity,
+        stop_price=stop_price,
+        trigger_by=trigger_by,
+    )

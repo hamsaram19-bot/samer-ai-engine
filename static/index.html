@@ -227,7 +227,8 @@ document.getElementById('runStrategyCompare').addEventListener('click',runStrate
 let alertPermissionState='Notification' in window?Notification.permission:'unsupported';
 let lastAlertStates={};
 let alertHistory=[];
-function renderAlertState(){const p=document.getElementById('alertPermission');p.textContent=alertPermissionState==='granted'?'اعلان فعال':alertPermissionState==='denied'?'اعلان مسدود':alertPermissionState==='unsupported'?'پشتیبانی نمی‌شود':'اعلان خاموش';document.getElementById('alertState').textContent=alertPermissionState==='granted'?'اعلان‌های ایمنی در این مرورگر فعال‌اند.':'برای دریافت اعلان، دکمه فعال‌سازی را لمس کنید.';document.getElementById('alertLog').innerHTML=alertHistory.length?alertHistory.slice(0,6).map(x=>'<div class="depthline"><span>'+esc(x.message)+'</span><span>'+new Date(x.time).toLocaleTimeString('fa-IR')+'</span></div>').join(''):'هنوز هشداری ثبت نشده است.';}
+let pushStatusText='';
+function renderAlertState(){const p=document.getElementById('alertPermission');p.textContent=alertPermissionState==='granted'?'اعلان فعال':alertPermissionState==='denied'?'اعلان مسدود':alertPermissionState==='unsupported'?'پشتیبانی نمی‌شود':'اعلان خاموش';document.getElementById('alertState').textContent=pushStatusText||(alertPermissionState==='granted'?'اعلان‌های محلی در زمان بازبودن داشبورد فعال‌اند.':'برای دریافت اعلان، دکمه فعال‌سازی را لمس کنید.');document.getElementById('alertLog').innerHTML=alertHistory.length?alertHistory.slice(0,6).map(x=>'<div class="depthline"><span>'+esc(x.message)+'</span><span>'+new Date(x.time).toLocaleTimeString('fa-IR')+'</span></div>').join(''):'هنوز هشداری ثبت نشده است.';}
 function checkDashboardAlerts(status){const checks=[['snapshot','بازیابی وضعیت آزمایشی ناموفق',status.snapshot_restored===false],['stale','اسکن موتور آزمایشی قدیمی شده است',status.worker_stale===true],['daily','موتور به سقف ضرر روزانه رسیده و قفل شده است',status.daily_locked===true],['risk','ریسک باز از سقف مجاز عبور کرده؛ ورود جدید باید مسدود باشد',status.portfolio_risk_over_cap===true]];for(const [key,message,active] of checks){if(active&&!lastAlertStates[key]){alertHistory.unshift({message,time:Date.now()});if(alertPermissionState==='granted'){try{new Notification('SAMER AI · هشدار ایمنی',{body:message,tag:'samer-'+key});}catch(_){}}}lastAlertStates[key]=active;}renderAlertState();}
 async function b64urlToBytes(value){const padding='='.repeat((4-value.length%4)%4);const raw=atob((value+padding).replace(/-/g,'+').replace(/_/g,'/'));return Uint8Array.from(raw,c=>c.charCodeAt(0));}
 document.getElementById('enableAlerts').addEventListener('click',async()=>{
@@ -236,14 +237,14 @@ document.getElementById('enableAlerts').addEventListener('click',async()=>{
   alertPermissionState=await Notification.requestPermission();
   if(alertPermissionState!=='granted'){renderAlertState();return;}
   const configResponse=await fetch('/api/push/config',{cache:'no-store'}),config=await configResponse.json();
-  if(!config.enabled||!config.public_key){document.getElementById('alertState').textContent=config.reason||'اعلان پوش سرور هنوز پیکربندی نشده است؛ اعلان محلی در زمان بازبودن داشبورد فعال است.';renderAlertState();return;}
+  if(!config.enabled||!config.public_key){pushStatusText=config.reason||'اعلان پوش سرور هنوز پیکربندی نشده است؛ اعلان محلی در زمان بازبودن داشبورد فعال است.';renderAlertState();return;}
   const registration=await navigator.serviceWorker.ready;
   let subscription=await registration.pushManager.getSubscription();
   if(!subscription)subscription=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:await b64urlToBytes(config.public_key)});
   const saved=await fetch('/api/push/subscriptions',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(subscription)});
   if(!saved.ok)throw Error('ذخیره اشتراک اعلان ناموفق بود: '+saved.status);
-  document.getElementById('alertState').textContent='اعلان پوش سرور فعال شد؛ هشدارهای باز و بسته‌شدن معاملات آزمایشی و قفل ریسک ارسال می‌شوند.';
- }catch(error){document.getElementById('alertState').textContent='فعال‌سازی اعلان ناموفق: '+error.message;}
+  pushStatusText='اعلان پوش سرور فعال شد؛ هشدارهای باز و بسته‌شدن معاملات آزمایشی و قفل ریسک ارسال می‌شوند.';
+ }catch(error){pushStatusText='فعال‌سازی اعلان ناموفق: '+error.message;}
  renderAlertState();
 });
 renderAlertState();

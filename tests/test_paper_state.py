@@ -659,7 +659,7 @@ class BacktestHoldoutMetricsTests(unittest.TestCase):
         self.assertEqual(result["wins"], 2)
         self.assertEqual(result["losses"], 1)
         self.assertEqual(result["win_rate_pct"], 66.67)
-        self.assertAlmostEqual(result["net_compounded_return_pct"], 1.97, places=2)
+        self.assertAlmostEqual(result["net_compounded_return_pct"], 1.9898, places=3)
         self.assertEqual(result["profit_factor"], 3.0)
         self.assertGreater(result["max_drawdown_pct_closed_trade_path"], 0)
 

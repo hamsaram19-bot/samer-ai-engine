@@ -26,10 +26,12 @@ class LiveReadinessReportTests(unittest.TestCase):
         self.assertTrue(report["checks"]["kill_switch_stopped"])
         self.assertFalse(report["checks"]["live_submission_implemented"])
         self.assertFalse(report["checks"]["independent_kill_switch_certified"])
+        self.assertFalse(report["checks"]["live_risk_gate_certified"])
         blocker_codes = {item["code"] for item in report["blockers"]}
         self.assertIn("LIVE_KILL_SWITCH_STOPPED", blocker_codes)
         self.assertIn("LIVE_SUBMISSION_IMPLEMENTED", blocker_codes)
         self.assertIn("INDEPENDENT_KILL_SWITCH_CERTIFIED", blocker_codes)
+        self.assertIn("LIVE_RISK_GATE_CERTIFIED", blocker_codes)
         self.assertIn("LIVE_EXECUTION_RELEASE_NOT_CERTIFIED", blocker_codes)
 
 

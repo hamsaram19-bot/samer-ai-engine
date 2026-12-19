@@ -2356,6 +2356,65 @@ async def paper_metrics():
     return {"mode": "PAPER_ONLY", **paper_performance_metrics()}
 
 
+@app.get("/api/paper/daily-report")
+async def paper_daily_report(report_date: str | None = Query(None, pattern=r"^\\d{4}-\\d{2}-\\d{2}$")):
+    """Read-only UTC daily paper performance report; never places or changes orders."""
+    try:
+        selected_day = date.fromisoformat(report_date) if report_date else datetime.now(timezone.utc).date()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid report date") from exc
+    if selected_day > datetime.now(timezone.utc).date():
+        raise HTTPException(status_code=400, detail="Future report dates are not available")
+    day_start = datetime.combine(selected_day, datetime.min.time(), tzinfo=timezone.utc)
+    next_day = day_start + timedelta(days=1)
+    daily_trades = []
+    for trade in PAPER.get("trades", []):
+        if not isinstance(trade, dict):
+            continue
+        stamp = trade.get("exit_time")
+        try:
+            exited_at = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+            if exited_at.tzinfo is None:
+                exited_at = exited_at.replace(tzinfo=timezone.utc)
+            exited_at = exited_at.astimezone(timezone.utc)
+        except (TypeError, ValueError):
+            continue
+        if day_start <= exited_at < next_day:
+            daily_trades.append(trade)
+    pnl_values = [float(t.get("net_pnl", 0.0)) for t in daily_trades
+                  if isinstance(t.get("net_pnl", 0.0), (int, float))]
+    wins = sum(1 for value in pnl_values if value > 0)
+    losses = sum(1 for value in pnl_values if value < 0)
+    net_pnl = sum(pnl_values)
+    fees = sum(float(t.get("fees", 0.0) or 0.0) for t in daily_trades)
+    funding = sum(float(t.get("funding_pnl", 0.0) or 0.0) for t in daily_trades)
+    paper_equity()
+    return {
+        "status": "ok",
+        "mode": "AUTOMATED_PAPER_ONLY",
+        "report_date_utc": selected_day.isoformat(),
+        "period": {"start": day_start.isoformat(), "end_exclusive": next_day.isoformat()},
+        "daily": {
+            "closed_trades": len(pnl_values),
+            "wins": wins,
+            "losses": losses,
+            "win_rate_pct": round(wins / len(pnl_values) * 100, 2) if pnl_values else 0.0,
+            "realized_net_pnl": round(net_pnl, 6),
+            "fees_paid": round(fees, 6),
+            "funding_pnl": round(funding, 6),
+            "average_net_pnl_per_trade": round(net_pnl / len(pnl_values), 6) if pnl_values else 0.0,
+        },
+        "account": {
+            "balance": round(float(PAPER.get("balance", 0.0)), 6),
+            "equity": round(float(PAPER.get("equity", 0.0)), 6),
+            "open_positions": len(PAPER.get("positions", {})),
+            "daily_loss_locked": bool(PAPER.get("locked", False)),
+        },
+        "live_trading_enabled": False,
+        "warning": "گزارش فقط از معاملات آزمایشی بسته‌شده و تاریخچه نگهداری‌شده ساخته شده است؛ سود تحقق‌نیافته موقعیت‌های باز در PnL روزانه نیست.",
+    }
+
+
 @app.get("/api/intelligence/news/risk/{symbol}")
 async def news_risk_endpoint(symbol: str):
     if not re.fullmatch(r"[A-Za-z0-9_-]{3,40}", symbol):

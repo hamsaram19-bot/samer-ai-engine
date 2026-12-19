@@ -384,9 +384,6 @@ async def cancel_toobit_live_order(
 ):
     """Cancel one known live order; ambiguous outcomes are reconciled, never retried."""
     _authorize(authorization)
-    if live_execution_must_be_blocked() or not LIVE_SUBMISSION_IMPLEMENTED:
-        raise HTTPException(status_code=503, detail="Live execution is fail-closed and not enabled")
-
     key, secret = _credentials()
     path = _db_path()
     ledger = SQLiteOrderLedger(path)
@@ -466,3 +463,114 @@ async def stop_toobit_live_execution(
         raise HTTPException(status_code=503, detail="Emergency stop storage unavailable") from exc
     response.headers["Cache-Control"] = "no-store"
     return {"status": "stopped", "live_execution_blocked": True, **state}
+
+
+@router.post("/api/private/toobit/position/{symbol}/{position_side}/flash-close")
+async def flash_close_toobit_position(
+    symbol: str,
+    position_side: str,
+    response: Response,
+    authorization: str | None = Header(default=None),
+):
+    """Emergency-only Toobit flash close; stop new entries and verify the position afterward."""
+    _authorize(authorization)
+    normalized_symbol = str(symbol or "").strip().upper()
+    normalized_side = str(position_side or "").strip().upper()
+    if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized_symbol):
+        raise HTTPException(status_code=422, detail="invalid_futures_symbol")
+    if normalized_side not in {"LONG", "SHORT"}:
+        raise HTTPException(status_code=422, detail="invalid_position_side")
+
+    key, secret = _credentials()
+    path = _db_path()
+    try:
+        # Persist the stop before sending the close request. This endpoint remains
+        # available while ordinary live entries are disabled or the switch is stopped.
+        DurableLiveKillSwitch(path).stop("OPERATOR_FLASH_CLOSE")
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Emergency stop storage unavailable") from exc
+
+    async with _SUBMIT_LOCK:
+        before = await _positions(key, secret)
+        matching = [
+            item for item in before
+            if item.symbol == normalized_symbol and item.side == normalized_side
+            and item.contracts > 0
+        ]
+        if len(matching) > 1:
+            raise HTTPException(status_code=409, detail="position_snapshot_ambiguous")
+        if not matching:
+            response.headers["Cache-Control"] = "no-store"
+            return {
+                "status": "already_flat",
+                "symbol": normalized_symbol,
+                "position_side": normalized_side,
+                "live_execution_blocked": True,
+            }
+
+        params = {
+            "symbol": normalized_symbol,
+            "side": normalized_side,
+            "category": "USDT",
+            "timestamp": int(datetime.now(timezone.utc).timestamp() * 1000),
+            "recvWindow": 5000,
+        }
+        signed_query = _signed_v1_query(secret, params)
+        try:
+            async with httpx.AsyncClient(
+                base_url=BASE_URL,
+                timeout=httpx.Timeout(12.0, connect=5.0),
+                follow_redirects=False,
+            ) as http:
+                upstream = await http.post(
+                    f"/api/v1/futures/flashClose?{signed_query}",
+                    headers={"X-BB-APIKEY": key},
+                )
+                upstream.raise_for_status()
+                payload = upstream.json()
+            if (
+                not isinstance(payload, dict)
+                or payload.get("code") not in (200, "200", 0, "0", "SUCCESS")
+                or not payload.get("orderId")
+            ):
+                raise ValueError("unexpected_flash_close_response")
+        except (httpx.RequestError, httpx.HTTPStatusError, ValueError) as exc:
+            # Do not retry a flash close after an ambiguous response.
+            raise HTTPException(
+                status_code=409,
+                detail="flash_close_state_unknown; refresh_positions_before_retry",
+            ) from exc
+
+        try:
+            after = await _positions(key, secret)
+        except HTTPException as exc:
+            raise HTTPException(
+                status_code=409,
+                detail="flash_close_sent_but_position_recheck_failed",
+            ) from exc
+        remaining = [
+            item for item in after
+            if item.symbol == normalized_symbol and item.side == normalized_side
+            and item.contracts > 0
+        ]
+        remaining_quantity = sum((item.contracts for item in remaining), Decimal("0"))
+        response.headers["Cache-Control"] = "no-store"
+        if remaining_quantity > 0:
+            response.status_code = 202
+            return {
+                "status": "close_submitted_unconfirmed",
+                "symbol": normalized_symbol,
+                "position_side": normalized_side,
+                "close_order_id": str(payload["orderId"]),
+                "remaining_contracts": str(remaining_quantity),
+                "live_execution_blocked": True,
+                "note": "Do not repeat flash close blindly; refresh positions and order history.",
+            }
+        return {
+            "status": "closed_and_position_reconciled",
+            "symbol": normalized_symbol,
+            "position_side": normalized_side,
+            "close_order_id": str(payload["orderId"]),
+            "remaining_contracts": "0",
+            "live_execution_blocked": True,
+        }

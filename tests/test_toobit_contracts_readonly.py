@@ -11,7 +11,7 @@ def sample(status="TRADING"):
             "underlying": "BTC",
             "quoteAsset": "USDT",
             "contractMultiplier": "0.001",
-            "minTradePrecision": "1",
+            "minTradePrecision": "0.1",
             "inverse": False,
             "categories": ["Crypto"],
             "filters": [
@@ -28,6 +28,7 @@ def test_contract_rules_keep_units_explicit_and_expose_permissions():
     assert result["contract_multiplier"] == "0.001"
     assert result["min_qty_underlying"] == "0.001"
     assert result["quantity_unit"] == "contracts"
+    assert result["quantity_precision_step"] == "0.1"
     assert result["lot_size_unit"] == "underlying_asset"
     assert result["can_open"] is True
     assert result["can_close"] is True
@@ -37,6 +38,12 @@ def test_open_forbidden_contract_is_not_marked_openable():
     result = parse_contract_spec(sample("OPEN_FORBIDDEN"), "BTC-SWAP-USDT")
     assert result["can_open"] is False
     assert result["can_close"] is True
+
+
+def test_close_forbidden_contract_remains_openable_only():
+    result = parse_contract_spec(sample("CLOSE_FORBIDDEN"), "BTC-SWAP-USDT")
+    assert result["can_open"] is True
+    assert result["can_close"] is False
 
 
 def test_missing_or_duplicate_required_filter_fails_closed():

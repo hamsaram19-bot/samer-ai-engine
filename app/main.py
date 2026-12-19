@@ -7,6 +7,9 @@ from pathlib import Path
 from typing import Any
 import re
 import html
+import hmac
+import hashlib
+from urllib.parse import urlencode
 import json
 import os
 import xml.etree.ElementTree as ET
@@ -68,6 +71,51 @@ async def toobit_get(path: str) -> Any:
         status_code=502,
         detail=f"Toobit public market API unavailable: {type(last_error).__name__ if last_error else 'UnknownError'}"
     ) from last_error
+
+
+@app.get("/api/account/toobit")
+async def toobit_account_readonly():
+    """Read the authenticated Toobit account; never place or cancel orders."""
+    api_key = os.getenv("TOOBIT_API_KEY", "").strip()
+    api_secret = os.getenv("TOOBIT_API_SECRET", "").strip()
+    if not api_key or not api_secret:
+        raise HTTPException(status_code=503, detail="Toobit API credentials are not configured")
+
+    params = {"timestamp": int(datetime.now(timezone.utc).timestamp() * 1000)}
+    query = urlencode(params)
+    signature = hmac.new(
+        api_secret.encode("utf-8"), query.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+    signed_query = f"{query}&signature={signature}"
+
+    try:
+        async with httpx.AsyncClient(base_url=TOOBIT_BASE, timeout=TIMEOUT) as client:
+            response = await client.get(
+                f"/api/v1/account?{signed_query}",
+                headers={"X-BB-APIKEY": api_key},
+            )
+            if response.status_code in (401, 403):
+                logger.warning("Toobit account authorization rejected status=%s", response.status_code)
+                raise HTTPException(status_code=502, detail="Toobit rejected the read-only API credentials or permissions")
+            response.raise_for_status()
+            payload = response.json()
+    except HTTPException:
+        raise
+    except httpx.HTTPStatusError as exc:
+        logger.warning("Toobit account endpoint failed status=%s", exc.response.status_code)
+        raise HTTPException(status_code=502, detail="Toobit account endpoint returned an error") from exc
+    except (httpx.RequestError, ValueError) as exc:
+        logger.warning("Toobit account request failed error=%s", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="Unable to reach or parse Toobit account response") from exc
+
+    return {
+        "status": "connected",
+        "source": "Toobit authenticated GET /api/v1/account",
+        "mode": "READ_ONLY",
+        "live_trading_enabled": False,
+        "account": payload,
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 @app.get("/health")

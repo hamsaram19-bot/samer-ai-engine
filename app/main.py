@@ -83,13 +83,19 @@ async def toobit_account_readonly():
 
     # Validate header-safe API key bytes without ever logging or returning credentials.
     api_key_ascii = api_key.isascii()
-    api_key_header_safe = api_key_ascii and all(33 <= ord(ch) <= 126 for ch in api_key)
+    api_key_has_control = any(ord(ch) < 32 or ord(ch) == 127 for ch in api_key)
+    api_key_header_safe = api_key_ascii and not api_key_has_control and all(33 <= ord(ch) <= 126 for ch in api_key)
     api_secret_ascii = api_secret.isascii()
     api_secret_has_control = any(ord(ch) < 32 or ord(ch) == 127 for ch in api_secret)
+    logger.info(
+        "Toobit credential format diagnostics key_present=%s key_ascii=%s key_header_safe=%s key_has_control=%s secret_present=%s secret_ascii=%s secret_has_control=%s",
+        bool(api_key), api_key_ascii, api_key_header_safe, api_key_has_control,
+        bool(api_secret), api_secret_ascii, api_secret_has_control
+    )
     if not api_key_header_safe or not api_secret_ascii or api_secret_has_control:
         logger.error(
-            "Toobit credential format check failed key_ascii=%s key_header_safe=%s secret_ascii=%s secret_has_control=%s",
-            api_key_ascii, api_key_header_safe, api_secret_ascii, api_secret_has_control
+            "Toobit credential format check failed key_ascii=%s key_header_safe=%s key_has_control=%s secret_ascii=%s secret_has_control=%s",
+            api_key_ascii, api_key_header_safe, api_key_has_control, api_secret_ascii, api_secret_has_control
         )
         raise HTTPException(
             status_code=503,
@@ -143,15 +149,22 @@ async def toobit_account_readonly():
     except HTTPException:
         raise
     except (httpx.RequestError, ValueError) as exc:
-        logger.warning("Toobit account request failed error=%s", type(exc).__name__)
+        logger.warning(
+            "Toobit account request failed error=%s key_header_safe=%s secret_ascii=%s secret_has_control=%s",
+            type(exc).__name__, api_key_header_safe, api_secret_ascii, api_secret_has_control
+        )
         raise HTTPException(status_code=502, detail="Unable to reach or parse Toobit account response") from exc
 
+    # Never return balances, permissions, assets, or other private account fields
+    # from this unauthenticated public API route.
+    account_fields = sorted(payload.keys()) if isinstance(payload, dict) else []
     return {
         "status": "connected",
         "source": "Toobit authenticated GET /api/v1/account",
         "mode": "READ_ONLY",
+        "account_readable": True,
+        "account_fields_count": len(account_fields),
         "live_trading_enabled": False,
-        "account": payload,
         "checked_at": datetime.now(timezone.utc).isoformat(),
     }
 

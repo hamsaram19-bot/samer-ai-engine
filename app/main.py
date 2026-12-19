@@ -25,6 +25,7 @@ from app.live_kill_switch import DurableLiveKillSwitch, KillSwitchUnavailable, l
 from app.toobit_v2_readonly import router as toobit_v2_readonly_router
 from app.toobit_contracts_readonly import router as toobit_contracts_readonly_router
 from app.toobit_live_adapter import router as toobit_live_adapter_router
+from app.live_signal_bridge import LiveSignalPreflightError, prepare_live_signal
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOBIT_BASE = "https://api.toobit.com"
@@ -2618,6 +2619,25 @@ async def paper_scan_once():
         if not gate["eligible"]:
             rejected_signals += 1
             continue
+        # Optional authenticated live-account sizing path. This is deliberately
+        # read-only: it never submits orders and is opt-in to avoid private API
+        # polling until the operator enables live signal preflight.
+        if os.getenv("SAMER_LIVE_SIGNAL_PREFLIGHT_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}:
+            try:
+                live_preflight = await prepare_live_signal({
+                    "symbol": symbol,
+                    "side": side,
+                    "entry_price": price,
+                    "atr": atr,
+                    "signal_time": datetime.now(timezone.utc).isoformat(),
+                })
+                logger.info(
+                    "Toobit live signal preflight prepared symbol=%s side=%s qty_contracts=%s notional_usdt=%s risk_usdt=%s",
+                    symbol, side, live_preflight["quantity_contracts"],
+                    live_preflight["notional_usdt"], live_preflight["risk_amount_usdt"],
+                )
+            except LiveSignalPreflightError as exc:
+                logger.warning("Toobit live signal preflight blocked symbol=%s reason=%s", symbol, str(exc)[:160])
         paper_open(symbol,side,price,atr,market_context)
     PAPER["signals_considered"] = len(pending_entries)
     PAPER["signals_rejected"] = rejected_signals

@@ -228,7 +228,7 @@ class MarketConfirmationTests(unittest.TestCase):
             title = "Bank of Japan announces monetary policy decision"
             tags = main.classify_headline(title)
             self.assertIn("central_banks", tags)
-            main.INTELLIGENCE_CACHE["news"] = {"status": "connected", "items": [{
+            main.INTELLIGENCE_CACHE["news"] = {"status": "connected", "feeds_connected": 7, "items": [{
                 "title": title, "published_ts": "2026-12-19T11:30:00+00:00",
                 "tags": tags, "source": "Bank of Japan", "url": "https://www.boj.or.jp/"
             }]}
@@ -240,7 +240,7 @@ class MarketConfirmationTests(unittest.TestCase):
         old_cache = main.INTELLIGENCE_CACHE.get("news")
         try:
             now = main.datetime(2026, 12, 19, 12, 0, tzinfo=main.timezone.utc)
-            main.INTELLIGENCE_CACHE["news"] = {"status": "connected", "items": [{
+            main.INTELLIGENCE_CACHE["news"] = {"status": "connected", "feeds_connected": 7, "items": [{
                 "title": "Federal Reserve interest rate decision",
                 "published_ts": "2026-12-19T11:30:00+00:00",
                 "tags": ["rates"], "source": "Test", "url": "https://example.com"
@@ -437,6 +437,47 @@ class MarketSentimentNormalizationTests(unittest.TestCase):
 
 
 class NewsKeywordMatchingTests(unittest.TestCase):
+    def test_missing_news_cache_fails_closed(self):
+        old_cache = main.INTELLIGENCE_CACHE.get("news")
+        try:
+            main.INTELLIGENCE_CACHE["news"] = None
+            result = main.news_risk_for_symbol("BTC-SWAP-USDT")
+            self.assertTrue(result["blocked"])
+            self.assertEqual(result["reason"], "NEWS_DATA_UNAVAILABLE")
+            self.assertEqual(result["risk_score"], 100)
+        finally:
+            main.INTELLIGENCE_CACHE["news"] = old_cache
+
+    def test_all_news_feeds_unavailable_fails_closed(self):
+        old_cache = main.INTELLIGENCE_CACHE.get("news")
+        try:
+            main.INTELLIGENCE_CACHE["news"] = {
+                "status": "unavailable", "feeds_connected": 0, "feeds_total": 7, "items": []
+            }
+            result = main.news_risk_for_symbol("BTC-SWAP-USDT")
+            self.assertTrue(result["blocked"])
+            self.assertEqual(result["reason"], "NEWS_DATA_UNAVAILABLE")
+        finally:
+            main.INTELLIGENCE_CACHE["news"] = old_cache
+
+    def test_partial_news_feed_availability_still_checks_fresh_headlines(self):
+        old_cache = main.INTELLIGENCE_CACHE.get("news")
+        try:
+            now = main.datetime(2026, 12, 19, 12, 0, tzinfo=main.timezone.utc)
+            main.INTELLIGENCE_CACHE["news"] = {
+                "status": "connected", "feeds_connected": 1, "feeds_total": 7,
+                "items": [{
+                    "title": "Federal Reserve interest rate decision",
+                    "published_ts": "2026-12-19T11:30:00+00:00",
+                    "tags": ["rates", "central_banks"], "source": "Test",
+                    "url": "https://example.com"
+                }]
+            }
+            result = main.news_risk_for_symbol("BTC-SWAP-USDT", now)
+            self.assertEqual(result["reason"], "FRESH_HIGH_IMPACT_NEWS")
+        finally:
+            main.INTELLIGENCE_CACHE["news"] = old_cache
+
     def test_business_does_not_match_bis_acronym_inside_word(self):
         tags = main.classify_headline("Business confidence improves across major markets")
         self.assertNotIn("central_banks", tags)
@@ -449,7 +490,7 @@ class NewsKeywordMatchingTests(unittest.TestCase):
         old_cache = main.INTELLIGENCE_CACHE.get("news")
         try:
             now = main.datetime(2026, 12, 19, 12, 0, tzinfo=main.timezone.utc)
-            main.INTELLIGENCE_CACHE["news"] = {"status": "connected", "items": [{
+            main.INTELLIGENCE_CACHE["news"] = {"status": "connected", "feeds_connected": 7, "items": [{
                 "title": "Gold industry award ceremony announced",
                 "published_ts": "2026-12-19T11:30:00+00:00",
                 "tags": ["gold_metals"], "source": "Test", "url": "https://example.com"
@@ -462,7 +503,7 @@ class NewsKeywordMatchingTests(unittest.TestCase):
         old_cache = main.INTELLIGENCE_CACHE.get("news")
         try:
             now = main.datetime(2026, 12, 19, 12, 0, tzinfo=main.timezone.utc)
-            main.INTELLIGENCE_CACHE["news"] = {"status": "connected", "items": [{
+            main.INTELLIGENCE_CACHE["news"] = {"status": "connected", "feeds_connected": 7, "items": [{
                 "title": "Federal Reserve interest rate decision",
                 "published_ts": "2026-12-19T11:30:00+00:00",
                 "tags": ["rates", "central_banks"], "source": "Test", "url": "https://example.com"
@@ -480,7 +521,7 @@ class NewsKeywordMatchingTests(unittest.TestCase):
         try:
             now = main.datetime(2026, 12, 19, 12, 0, tzinfo=main.timezone.utc)
             title = "EIA reports crude oil inventories"
-            main.INTELLIGENCE_CACHE["news"] = {"status": "connected", "items": [{
+            main.INTELLIGENCE_CACHE["news"] = {"status": "connected", "feeds_connected": 7, "items": [{
                 "title": title,
                 "published_ts": "2026-12-19T11:30:00+00:00",
                 "tags": main.classify_headline(title) + ["oil_energy"],

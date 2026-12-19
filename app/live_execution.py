@@ -34,6 +34,7 @@ class ContractFilters:
     max_qty_underlying: Decimal | None = None
     step_size_underlying: Decimal | None = None
     quantity_precision: Decimal | None = None
+    can_open: bool = True
 
     @classmethod
     def from_toobit_spec(cls, spec: Mapping[str, Any]) -> "ContractFilters":
@@ -41,6 +42,8 @@ class ContractFilters:
         try:
             if spec.get("quantity_unit") != "contracts" or spec.get("lot_size_unit") != "underlying_asset":
                 raise ValueError("unexpected_quantity_units")
+            if spec.get("inverse") is not False or spec.get("can_open") is not True:
+                raise ValueError("contract_not_openable_or_not_linear")
             return cls(
                 tick_size=Decimal(str(spec["tick_size_price"])),
                 step_size=Decimal(str(spec["step_size_underlying"])),
@@ -52,6 +55,7 @@ class ContractFilters:
                 max_qty_underlying=Decimal(str(spec["max_qty_underlying"])),
                 step_size_underlying=Decimal(str(spec["step_size_underlying"])),
                 quantity_precision=Decimal(str(spec["quantity_precision_step"])),
+                can_open=True,
             )
         except (KeyError, TypeError, ValueError, InvalidOperation):
             raise InvalidOrderIntent("invalid_toobit_contract_spec") from None
@@ -122,6 +126,8 @@ def prepare_order_intent(
         raise InvalidOrderIntent("invalid_side")
     if normalized_type not in {"MARKET", "LIMIT"}:
         raise InvalidOrderIntent("invalid_order_type")
+    if filters.quantity_precision is not None and not filters.can_open:
+        raise InvalidOrderIntent("contract_opening_not_allowed")
 
     cid = str(client_order_id or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", cid):

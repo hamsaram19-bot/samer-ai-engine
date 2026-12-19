@@ -17,7 +17,7 @@ testing and future review only.
 ## Guarantees tested
 
 - Order state survives closing and reopening the ledger.
-- Duplicate client IDs are idempotent for the same immutable intent.
+- Duplicate client IDs are idempotent for the same immutable intent, including concurrent registrations from separate ledger instances.
 - Conflicting intents and duplicate exchange order IDs are rejected.
 - State transitions are serialized with SQLite `BEGIN IMMEDIATE`.
 - Cumulative executed quantity cannot regress.

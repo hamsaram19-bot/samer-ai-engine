@@ -7,6 +7,7 @@ from decimal import Decimal, InvalidOperation
 import hashlib
 import hmac
 import os
+import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path

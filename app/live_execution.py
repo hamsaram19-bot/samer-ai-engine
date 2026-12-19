@@ -203,6 +203,17 @@ class LocalOrderReconciliationBook:
         self._orders[intent.client_order_id] = record
         return record
 
+    def restore_record(self, record: OrderRecord) -> OrderRecord:
+        """Restore one persisted record without exposing the internal order map."""
+        if not isinstance(record, OrderRecord):
+            raise OrderLifecycleError("invalid_order_record")
+        client_order_id = record.intent.client_order_id
+        existing = self._orders.get(client_order_id)
+        if existing is not None and existing != record:
+            raise OrderLifecycleError("client_order_id_conflict")
+        self._orders[client_order_id] = record
+        return record
+
     def get(self, client_order_id: str) -> OrderRecord:
         try:
             return self._orders[client_order_id]

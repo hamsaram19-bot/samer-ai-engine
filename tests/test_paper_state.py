@@ -740,7 +740,7 @@ class BacktestDashboardUiTests(unittest.TestCase):
         self.assertIn('id="backtestSummary"', dashboard)
         self.assertIn('id="backtestFolds"', dashboard)
         self.assertIn("rolling_out_of_sample", dashboard)
-        self.assertIn("HISTORICAL_BACKTEST_ONLY", dashboard)
+        self.assertIn("'/api/backtest/'", dashboard)
         self.assertIn("encodeURIComponent(symbol)", dashboard)
 
     def test_backtest_ui_keeps_real_orders_out_of_scope(self):

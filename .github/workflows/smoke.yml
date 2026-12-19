@@ -34,6 +34,9 @@ jobs:
                   assert status.get("state_restore_required") is False, status
                   assert status.get("worker_running") is True, status
                   assert status.get("worker_stale") is False, status
+                  assert status.get("rotation_batch_size") == 8, status
+                  assert status.get("rotation_estimated_minutes") is None or isinstance(status.get("rotation_estimated_minutes"), int), status
+                  assert isinstance(status.get("scan_after_symbol", ""), str), status
                   assert isinstance(status.get("scan_skipped_insufficient_history", 0), int), status
                   news = get("/api/intelligence/news")
                   assert news.get("feeds_total") == 5, news

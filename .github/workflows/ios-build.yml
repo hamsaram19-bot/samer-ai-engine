@@ -14,11 +14,12 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - name: Build unsigned iOS Simulator app
         run: |
           set -o pipefail
           xcodebuild -version
+          xcodebuild -list -project ios/SAMERApp.xcodeproj
           xcodebuild -project ios/SAMERApp.xcodeproj -scheme SAMERApp -sdk iphonesimulator -configuration Debug -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build

@@ -300,11 +300,14 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
                 except (ProtectionVerificationError, AttributeError, TypeError, LiveSignalPreflightError):
                     raise LiveSignalPreflightError("existing_position_stop_loss_unverified") from None
                 stop = _d(effective_stop.get("stop_price"), "existing_stop_price")
-                distance_to_stop = (
-                    max(Decimal("0"), position.mark_price - stop)
-                    if position.side == "LONG"
-                    else max(Decimal("0"), stop - position.mark_price)
-                )
+                if position.side == "LONG":
+                    if stop >= position.mark_price:
+                        raise LiveSignalPreflightError("existing_position_stop_not_below_mark")
+                    distance_to_stop = position.mark_price - stop
+                else:
+                    if stop <= position.mark_price:
+                        raise LiveSignalPreflightError("existing_position_stop_not_above_mark")
+                    distance_to_stop = stop - position.mark_price
                 existing_open_risk += distance_to_stop * position.contracts * position_multiplier
         except ToobitV2OrderError:
             raise LiveSignalPreflightError("existing_position_protection_unavailable") from None

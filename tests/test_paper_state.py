@@ -963,7 +963,7 @@ class ChronologicalHoldoutBoundaryTests(unittest.TestCase):
         candles = [{"time": i * 10} for i in range(11)]
         trades = [
             {"entry_time": 10, "exit_time": 20, "net_return_pct": 1.0},
-            {"entry_time": 50, "exit_time": 70, "net_return_pct": 9.0},
+            {"entry_time": 40, "exit_time": 70, "net_return_pct": 9.0},
             {"entry_time": 70, "exit_time": 80, "net_return_pct": -1.0},
             {"entry_time": 80, "exit_time": 90, "net_return_pct": 2.0},
         ]
@@ -975,9 +975,9 @@ class ChronologicalHoldoutBoundaryTests(unittest.TestCase):
         self.assertEqual(result["sample_status"], "insufficient_sample")
 
     def test_holdout_marks_large_enough_sample_as_screening_only(self):
-        candles = [{"time": i * 10} for i in range(11)]
+        candles = [{"time": i * 10} for i in range(301)]
         trades = [
-            {"entry_time": 60 + i * 10, "exit_time": 61 + i * 10, "net_return_pct": 0.1}
+            {"entry_time": 1510 + i * 10, "exit_time": 1511 + i * 10, "net_return_pct": 0.1}
             for i in range(20)
         ]
         result = main.chronological_holdout_evaluation(trades, candles, split_fraction=0.5)

@@ -6,6 +6,8 @@ from app.live_signal_bridge import (
     _clean_credential,
     _d,
     _floor_step,
+    _ceil_step,
+    _minimum_compliant_quantity,
     _prepare_order_intent_safely,
     _validated_snapshot_fetch_duration,
     _validate_exchange_minimum,
@@ -29,6 +31,31 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
     def test_exchange_minimum_rejects_without_upscaling(self):
         with self.assertRaisesRegex(LiveSignalPreflightError, "quantity_below_exchange_minimum"):
             _validate_exchange_minimum(Decimal("0"), Decimal("1"))
+
+    def test_ceil_step_rounds_up_to_exchange_step(self):
+        self.assertEqual(_ceil_step(Decimal("1.001"), Decimal("0.01")), Decimal("1.01"))
+
+    def test_exchange_minimum_is_used_when_inside_all_risk_caps(self):
+        underlying, contracts = _minimum_compliant_quantity(
+            Decimal("1.25"), Decimal("1.01"), Decimal("0.1"),
+            Decimal("1"), Decimal("0.1"),
+        )
+        self.assertEqual(underlying, Decimal("1.1"))
+        self.assertEqual(contracts, Decimal("1.1"))
+
+    def test_exchange_minimum_is_rejected_when_it_exceeds_risk_cap(self):
+        with self.assertRaisesRegex(LiveSignalPreflightError, "quantity_below_exchange_minimum"):
+            _minimum_compliant_quantity(
+                Decimal("0.99"), Decimal("1"), Decimal("0.1"),
+                Decimal("1"), Decimal("0.1"),
+            )
+
+    def test_exchange_minimum_rejects_unrepresentable_contract_step(self):
+        with self.assertRaisesRegex(LiveSignalPreflightError, "minimum_quantity_not_representable"):
+            _minimum_compliant_quantity(
+                Decimal("2"), Decimal("1"), Decimal("0.3"),
+                Decimal("1"), Decimal("0.2"),
+            )
 
     def test_exchange_minimum_accepts_exact_minimum(self):
         _validate_exchange_minimum(Decimal("1"), Decimal("1"))

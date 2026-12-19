@@ -1,4 +1,5 @@
 import unittest
+import math
 from unittest.mock import patch
 from fastapi import HTTPException
 import httpx
@@ -801,7 +802,7 @@ class BacktestRiskMetricTests(unittest.TestCase):
             main.summarize_backtest_trades([{"net_return_pct": float("nan")}])
 
 
-class StrategyComparisonTests(unittest.TestCase):
+class StrategyComparisonTests(unittest.IsolatedAsyncioTestCase):
     def make_candles(self, count=240):
         candles = []
         for i in range(count):

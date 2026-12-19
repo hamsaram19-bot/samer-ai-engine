@@ -387,7 +387,8 @@ async def fetch_closed_candles(symbol: str, interval: str, limit: int = 100):
     unique = {item["time"]: item for item in candles}
     candles = sorted(unique.values(), key=lambda x: x["time"])
     if len(candles) < limit:
-        logger.warning(
+        # Thin-history contracts are an expected skip, not an operational failure.
+        logger.debug(
             "Toobit closed-candle coverage below request symbol=%s interval=%s requested=%s closed_received=%s raw_received=%s",
             symbol, interval, limit, len(candles), received_rows
         )

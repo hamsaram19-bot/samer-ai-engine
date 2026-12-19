@@ -9,8 +9,10 @@ import re
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import APIRouter, Header, HTTPException, Response
+from fastapi import APIRouter, Header, HTTPException, Query, Response
 
+from app.toobit_tpsl_lifecycle import ProtectionVerificationError, verify_effective_stop_loss_from_exchange
+from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
 from app.internal_auth import internal_token_is_configured, valid_internal_bearer
 
 TOOBIT_BASE = "https://api.toobit.com"
@@ -116,4 +118,70 @@ async def toobit_open_tpsl_readonly(
         "orders": orders,
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "live_order_submission": False,
+    }
+
+
+
+@router.get("/api/private/toobit/verify-stop/{symbol}")
+async def verify_toobit_effective_stop_readonly(
+    symbol: str,
+    response: Response,
+    client_order_id: str = Query(..., min_length=1, max_length=36, pattern=r"^[A-Za-z0-9_-]+$"),
+    position_side: str = Query(..., pattern=r"^(LONG|SHORT)$"),
+    close_side: str = Query(..., pattern=r"^(BUY|SELL)$"),
+    quantity: str = Query(..., min_length=1, max_length=40),
+    stop_price: str = Query(..., min_length=1, max_length=40),
+    trigger_by: str = Query(..., pattern=r"^(MARK_PRICE|CONTRACT_PRICE)$"),
+    authorization: str | None = Header(default=None),
+):
+    """Verify one exact active attached stop against Toobit; signed read-only only."""
+    normalized = str(symbol or "").strip().upper()
+    if not SYMBOL_RE.fullmatch(normalized):
+        raise HTTPException(status_code=400, detail="Invalid Toobit USDT-M futures symbol")
+
+    internal_token = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
+    if not internal_token_is_configured(internal_token):
+        raise HTTPException(status_code=503, detail="Private Toobit audit is not configured")
+    if not valid_internal_bearer(internal_token, authorization):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    api_key = "".join(ch for ch in os.getenv("TOOBIT_API_KEY", "") if ch not in " \t\r\n\v\f")
+    api_secret = "".join(ch for ch in os.getenv("TOOBIT_API_SECRET", "") if ch not in " \t\r\n\v\f")
+    if (
+        not api_key or not api_secret or not api_key.isascii()
+        or not all(33 <= ord(ch) <= 126 for ch in api_key)
+        or not api_secret.isascii()
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in api_secret)
+    ):
+        raise HTTPException(status_code=503, detail="Toobit API credentials are not configured correctly")
+
+    client = ToobitV2OrderClient(api_key, api_secret)
+    try:
+        verified = await verify_effective_stop_loss_from_exchange(
+            client,
+            symbol=normalized,
+            client_order_id=client_order_id,
+            position_side=position_side,
+            close_side=close_side,
+            quantity=quantity,
+            stop_price=stop_price,
+            trigger_by=trigger_by,
+        )
+    except ProtectionVerificationError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ToobitV2OrderError as exc:
+        logger.warning("Toobit effective stop verification failed reason=%s", str(exc)[:160])
+        raise HTTPException(status_code=502, detail="Unable to verify effective Toobit stop-loss") from exc
+    finally:
+        await client.aclose()
+
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    return {
+        "status": "verified",
+        "mode": "READ_ONLY_EFFECTIVE_STOP_VERIFICATION",
+        "source": "Toobit V2 signed GET /api/v2/futures/open-algo-orders",
+        **verified,
+        "live_order_submission": False,
+        "checked_at": datetime.now(timezone.utc).isoformat(),
     }

@@ -498,6 +498,9 @@ class NewsKeywordMatchingTests(unittest.TestCase):
         self.assertIn("https://www.eia.gov/rss/press_rss.xml", feeds)
         self.assertIn("https://www.eia.gov/rss/todayinenergy.xml", feeds)
 
+    def test_official_news_feed_registry_has_seven_sources(self):
+        self.assertEqual(len(main.NEWS_FEEDS), 7)
+
 
 class PublicRetryDelayTests(unittest.TestCase):
     def test_numeric_retry_after_is_honored(self):

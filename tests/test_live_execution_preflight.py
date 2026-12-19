@@ -141,7 +141,7 @@ class ToobitExecutionPreflightTests(unittest.TestCase):
             step_size=Decimal("0.001"),
             min_qty=Decimal("0.001"),
             max_qty=Decimal("100"),
-            contract_multiplier=Decimal("0.01"),
+            contract_multiplier=Decimal("0.012"),
             min_qty_underlying=Decimal("0.001"),
             max_qty_underlying=Decimal("100"),
             step_size_underlying=Decimal("0.001"),

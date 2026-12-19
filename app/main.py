@@ -76,8 +76,7 @@ async def toobit_get(path: str) -> Any:
 @app.get("/api/account/toobit")
 async def toobit_account_readonly():
     """Read the authenticated Toobit account; never place or cancel orders."""
-    api_key = os.getenv("TOOBIT_API_KEY", "").strip()
-    api_secret = os.getenv("TOOBIT_API_SECRET", "").strip()
+    # API credentials are single-token values. Remove accidental ASCII whitespace\n    # introduced by multiline copy/paste, without logging or exposing raw values.\n    api_key_raw = os.getenv("TOOBIT_API_KEY", "")\n    api_secret_raw = os.getenv("TOOBIT_API_SECRET", "")\n    api_key = "".join(ch for ch in api_key_raw if ch not in " \\t\\r\\n\\v\\f")\n    api_secret = "".join(ch for ch in api_secret_raw if ch not in " \\t\\r\\n\\v\\f")
     if not api_key or not api_secret:
         raise HTTPException(status_code=503, detail="Toobit API credentials are not configured")
 

@@ -2692,12 +2692,10 @@ def live_trading_readiness_report():
         "paper_engine_enabled": PAPER.get("enabled") is True,
         "independent_kill_switch_available": live_kill_switch_available(),
     }
-    # The private exchange execution adapter, testnet certification and
-    # independent live-order kill switch are deliberately not implemented.
+    # Exchange submission and end-to-end certification remain deliberately disabled.
     blockers = [
         {"code": "LIVE_EXECUTION_ADAPTER_NOT_IMPLEMENTED", "message": "اتصال خصوصی و آداپتور اجرای سفارش واقعی پیاده‌سازی و ممیزی نشده است."},
         {"code": "TESTNET_CERTIFICATION_MISSING", "message": "آزمون کامل چرخه سفارش در محیط آزمایشی صرافی تأیید نشده است."},
-        {"code": "KILL_SWITCH_STOPPED_OR_UNAVAILABLE", "message": "کلید توقف در حالت امن است؛ تا زمان تکمیل آداپتور و آزمون‌ها سفارش واقعی مسدود می‌ماند."},
     ]
     blockers.extend(
         {"code": key.upper(), "message": "پیش‌نیاز امنیتی تکمیل نشده است."}

@@ -280,6 +280,41 @@ def funding_pnl_pct(side: str, funding_rates: list[float]) -> float:
     return -direction * total_rate * 100.0
 
 
+def funding_coverage_summary(candles, funding_events, requested=True):
+    """Describe observed historical funding coverage without claiming completeness."""
+    if not requested:
+        status = "disabled"
+    elif not funding_events:
+        status = "unavailable"
+    else:
+        status = "available_partial_possible"
+    start_ms = candles[0]["time"] if candles else None
+    end_ms = candles[-1]["time"] if candles else None
+    in_window = [
+        event for event in funding_events
+        if start_ms is not None and end_ms is not None
+        and start_ms < event["time"] <= end_ms
+    ]
+    periods = {}
+    for event in in_window:
+        period = str(event.get("period") or "unknown")
+        periods[period] = periods.get(period, 0) + 1
+    return {
+        "requested": bool(requested),
+        "status": status,
+        "coverage_completeness": "unverified",
+        "candles_window_start_ms": start_ms,
+        "candles_window_end_ms": end_ms,
+        "history_events_returned": len(funding_events),
+        "events_inside_candle_window": len(in_window),
+        "first_returned_settlement_ms": funding_events[0]["time"] if funding_events else None,
+        "last_returned_settlement_ms": funding_events[-1]["time"] if funding_events else None,
+        "settlement_period_counts_in_window": periods,
+        "history_request_limit": 1000,
+        "note": "Observed events are applied where timestamps overlap; API response alone does not prove complete historical coverage.",
+    }
+
+
 def ema(values: list[float], period: int) -> float:
     alpha = 2.0 / (period + 1)
     result = values[0]
@@ -752,7 +787,7 @@ async def backtest(
                     stamp = int(row.get("settleTime"))
                     rate = float(row.get("settleRate"))
                     if stamp > 0 and math.isfinite(rate):
-                        funding_events.append({"time": stamp, "rate": rate})
+                        funding_events.append({"time": stamp, "rate": rate, "period": str(row.get("period") or "unknown")})
             except (AttributeError, TypeError, ValueError, OverflowError):
                 continue
         funding_events.sort(key=lambda x: x["time"])
@@ -873,6 +908,7 @@ async def backtest(
         "coverage_start_utc": datetime.fromtimestamp(candles[0]["time"] / 1000, tz=timezone.utc).isoformat(),
         "coverage_end_utc": datetime.fromtimestamp(candles[-1]["time"] / 1000, tz=timezone.utc).isoformat(),
         "strategy": "EMA 9/21 trend + RSI 55/45; next-open entry; ATR 1.5R stop; 2R target; max 20 candles",
+        "funding_coverage": funding_coverage_summary(candles, funding_events, include_funding),
         "funding": {
             "requested": include_funding,
             "status": funding_status,
@@ -1023,7 +1059,7 @@ async def compare_backtest_strategies(
                 if row.get("symbol") == symbol:
                     stamp, rate = int(row.get("settleTime")), float(row.get("settleRate"))
                     if stamp > 0 and math.isfinite(rate):
-                        funding_events.append({"time": stamp, "rate": rate})
+                        funding_events.append({"time": stamp, "rate": rate, "period": str(row.get("period") or "unknown")})
             except (AttributeError, TypeError, ValueError, OverflowError):
                 continue
         funding_events.sort(key=lambda x: x["time"])
@@ -1047,6 +1083,7 @@ async def compare_backtest_strategies(
         "cost_assumptions": {"fee_per_side_bps": fee_bps, "slippage_per_side_bps": slippage_bps,
                              "funding_requested": include_funding, "funding_status": funding_status,
                              "funding_events_available": len(funding_events)},
+        "funding_coverage": funding_coverage_summary(candles, funding_events, include_funding),
         "ranking_basis": "chronological 70/30 holdout net compounded return; tie-breaker lower closed-trade-path drawdown",
         "strategies": results,
         "warning": "مقایسه صرفاً تاریخی است؛ رتبه‌بندی روی بخش Holdout به معنی تضمین یا انتخاب قطعی نیست. پارامترها ثابت‌اند، داده و هزینه‌ها برای همه یکسان است و هیچ سفارش واقعی ثبت نمی‌شود.",

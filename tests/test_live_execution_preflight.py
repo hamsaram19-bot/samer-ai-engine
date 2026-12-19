@@ -19,7 +19,7 @@ FILTERS = ContractFilters(
     step_size=Decimal("0.001"),
     min_qty=Decimal("0.001"),
     max_qty=Decimal("100"),
-    min_notional=Decimal("5"),
+    min_notional=Decimal("0"),
 )
 
 
@@ -105,7 +105,11 @@ class ToobitExecutionPreflightTests(unittest.TestCase):
             prepare_order_intent(
                 symbol="BTCUSDT", side="BUY", order_type="LIMIT",
                 quantity="0.01", price="100", client_order_id="samer_007",
-                filters=FILTERS,
+                filters=ContractFilters(
+                    tick_size=Decimal("0.1"), step_size=Decimal("0.001"),
+                    min_qty=Decimal("0.001"), max_qty=Decimal("100"),
+                    min_notional=Decimal("5"),
+                ),
             )
 
     def test_live_capabilities_are_not_enabled_by_environment_or_credentials(self):

@@ -906,7 +906,7 @@ async def collect_intelligence_news():
     connected = sum(1 for result in results if result["status"] == "connected")
     return {
         "status": "connected" if connected else "unavailable",
-        "coverage": "Federal Reserve, ECB and US labor/economic releases; not a complete global newswire",
+        "coverage": "Official central-bank, international financial, US labor and US energy-agency feeds; not a complete global financial or geopolitical newswire",
         "feeds_connected": connected, "feeds_total": len(results),
         "sources": results, "items": items[:30],
         "updated_at": datetime.now(timezone.utc).isoformat(),

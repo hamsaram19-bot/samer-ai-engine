@@ -172,6 +172,7 @@ class OrderRecord:
     executed_quantity: Decimal = Decimal("0")
     state: OrderState = OrderState.SUBMITTING
     exchange_order_id: str | None = None
+    cancel_requested: bool = False
 
 
 class OrderLifecycleError(ValueError):
@@ -225,7 +226,9 @@ class LocalOrderReconciliationBook:
         if record.exchange_order_id and record.exchange_order_id != exchange_id:
             raise OrderLifecycleError("exchange_order_id_conflict")
         record.exchange_order_id = exchange_id
-        if record.state not in {OrderState.PARTIALLY_FILLED, OrderState.CANCEL_PENDING}:
+        if record.cancel_requested:
+            record.state = OrderState.CANCEL_PENDING
+        elif record.state != OrderState.PARTIALLY_FILLED:
             record.state = OrderState.ACKNOWLEDGED
         return record
 
@@ -233,6 +236,7 @@ class LocalOrderReconciliationBook:
         record = self.get(client_order_id)
         if record.state not in {OrderState.ACKNOWLEDGED, OrderState.PARTIALLY_FILLED}:
             raise OrderLifecycleError("cancel_not_allowed_in_current_state")
+        record.cancel_requested = True
         record.state = OrderState.CANCEL_PENDING
         return record
 
@@ -263,15 +267,17 @@ class LocalOrderReconciliationBook:
         if normalized == "NEW":
             if executed != 0:
                 raise OrderLifecycleError("new_order_has_execution")
-            if record.state == OrderState.CANCEL_PENDING:
-                raise OrderLifecycleError("new_update_after_cancel_request")
-            record.state = OrderState.ACKNOWLEDGED
+            record.state = (
+                OrderState.CANCEL_PENDING
+                if record.cancel_requested
+                else OrderState.ACKNOWLEDGED
+            )
         elif normalized == "PARTIALLY_FILLED":
             if not (Decimal("0") < executed < record.original_quantity):
                 raise OrderLifecycleError("invalid_partial_fill_quantity")
             # A fill can race with an outstanding cancel request. Preserve the
             # pending-cancel state until the exchange confirms CANCELED or FILLED.
-            if record.state != OrderState.CANCEL_PENDING:
+            if not record.cancel_requested:
                 record.state = OrderState.PARTIALLY_FILLED
         elif normalized == "FILLED":
             if executed != record.original_quantity:

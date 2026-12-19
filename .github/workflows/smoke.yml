@@ -41,6 +41,18 @@ jobs:
                   news = get("/api/intelligence/news")
                   assert news.get("feeds_total") == 7, news
                   assert isinstance(news.get("feeds_connected"), int), news
+                  sources = news.get("sources")
+                  assert isinstance(sources, list) and len(sources) == 7, news
+                  source_names = {item.get("source") for item in sources if isinstance(item, dict)}
+                  expected_sources = {
+                      "Federal Reserve", "European Central Bank", "Bank of England",
+                      "Bank for International Settlements", "Bureau of Labor Statistics",
+                      "US Energy Information Administration - Press Releases",
+                      "US Energy Information Administration - Today in Energy",
+                  }
+                  assert source_names == expected_sources, sources
+                  assert news["feeds_connected"] == sum(1 for item in sources if item.get("status") == "connected"), news
+                  assert all(item.get("status") in ("connected", "unavailable") for item in sources), sources
                   sentiment = get("/api/intelligence/sentiment")
                   assert sentiment.get("status") in ("connected", "unavailable"), sentiment
                   if sentiment.get("status") == "connected":
@@ -50,7 +62,7 @@ jobs:
                   canonical = [s.replace("TBV_", "") for s in symbols if isinstance(s, str)]
                   assert len(canonical) == len(set(canonical)), symbols
                   get("/api/paper/state")
-                  print("PASS: health, snapshot restore, paper worker, no live orders, alias dedup, state export, scan-skip metric, seven official news feeds and validated optional crypto sentiment; connected=", news.get("feeds_connected"), "sentiment=", sentiment.get("status"))
+                  print("PASS: health, snapshot restore, paper worker, no live orders, alias dedup, state export, scan-skip metric, seven named official news feeds, per-feed status/count consistency and validated optional crypto sentiment; connected=", news.get("feeds_connected"), "sentiment=", sentiment.get("status"))
                   break
               except Exception as exc:
                   last = exc

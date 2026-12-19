@@ -1,4 +1,4 @@
-"""Validate Toobit V2 active attached stop-loss records using native fields.
+"""Validate Toobit V2 active attached take-profit and stop-loss records using native fields.
 
 Toobit assigns TP/SL orders their own orderId/clientOrderId; they do not
 inherit the opening order's newClientOrderId. Match the exchange stop by its
@@ -11,7 +11,7 @@ from typing import Any, Mapping
 
 
 class ProtectionVerificationError(ValueError):
-    """The exchange response does not prove the required stop-loss is active."""
+    """The exchange response does not prove the required TP/SL protection is active."""
 
 
 def _decimal(value: Any) -> Decimal:
@@ -99,3 +99,55 @@ async def verify_effective_stop_loss_from_exchange(
         stop_price=stop_price,
         trigger_by=trigger_by,
     )
+
+
+def verify_effective_take_profit(
+    payload: Mapping[str, Any],
+    *,
+    symbol: str,
+    position_side: str,
+    close_side: str,
+    quantity: Any,
+    take_profit_price: Any,
+    trigger_by: str,
+) -> dict[str, str]:
+    """Verify one unique active Toobit take-profit matching the requested protection."""
+    if not isinstance(payload, Mapping) or payload.get("code") not in (None, 0, "0", "SUCCESS", 200, "200"):
+        raise ProtectionVerificationError("unexpected_tpsl_response")
+    rows = payload.get("data")
+    if not isinstance(rows, list):
+        raise ProtectionVerificationError("unexpected_tpsl_data")
+    expected_qty = _decimal(quantity)
+    expected_price = _decimal(take_profit_price)
+    matches = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            raise ProtectionVerificationError("invalid_tpsl_row")
+        if str(row.get("stopOrderType", "")).upper() != "TAKE_PROFIT":
+            continue
+        if (
+            str(row.get("status", "")).upper() == "ORDER_NEW"
+            and str(row.get("symbol", "")).upper() == symbol.upper()
+            and str(row.get("positionSide", "")).upper() == position_side.upper()
+            and str(row.get("side", "")).upper() == close_side.upper()
+            and str(row.get("triggerBy", "")).upper() == trigger_by.upper()
+            and _decimal(row.get("origQty")) == expected_qty
+            and _decimal(row.get("stopPrice")) == expected_price
+        ):
+            matches.append(row)
+    if len(matches) != 1:
+        reason = "effective_take_profit_missing" if not matches else "effective_take_profit_ambiguous"
+        raise ProtectionVerificationError(reason)
+    row = matches[0]
+    return {
+        "order_id": str(row.get("orderId", "")),
+        "take_profit_client_order_id": str(row.get("clientOrderId", "")),
+        "symbol": symbol.upper(),
+        "position_side": position_side.upper(),
+        "close_side": close_side.upper(),
+        "quantity": str(expected_qty),
+        "take_profit_price": str(expected_price),
+        "trigger_by": trigger_by.upper(),
+        "status": "ORDER_NEW",
+        "verified": "true",
+    }

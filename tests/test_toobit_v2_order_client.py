@@ -34,8 +34,8 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 request.content,
                 b'{"category":"USDT","symbol":"BTC-SWAP-USDT","side":"BUY",'
-                b'"positionSide":"LONG","type":"MARKET","slTriggerBy":"MARK_PRICE","stopLoss":"64000",'
-                b'"newClientOrderId":"samer-test-2","quantity":"1"}',
+                b'"positionSide":"LONG","type":"MARKET","tpTriggerBy":"MARK_PRICE","takeProfit":"68000",'
+                b'"slTriggerBy":"MARK_PRICE","stopLoss":"64000","newClientOrderId":"samer-test-2","quantity":"1"}',
             )
             self.assertRegex(str(request.url), r"signature=[0-9a-f]{64}$")
             return httpx.Response(200, json={"code": 0, "orderId": "fake-123"})
@@ -47,11 +47,30 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             )
             result = await client.create_order({
                 "category": "USDT", "symbol": "BTC-SWAP-USDT", "side": "BUY",
-                "positionSide": "LONG", "type": "MARKET", "slTriggerBy": "MARK_PRICE", "stopLoss": "64000",
+                "positionSide": "LONG", "type": "MARKET", "tpTriggerBy": "MARK_PRICE", "takeProfit": "68000", "slTriggerBy": "MARK_PRICE", "stopLoss": "64000",
                 "newClientOrderId": "samer-test-2", "quantity": "1",
             })
             self.assertEqual(result["orderId"], "fake-123")
         self.assertEqual(len(seen), 1)
+
+    async def test_create_order_requires_attached_take_profit(self):
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, json={"code": 200, "data": {}})
+        )
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient(
+                "key", "secret", http_client=http, mutations_enabled=True
+            )
+            base = {
+                "category": "USDT", "symbol": "BTC-SWAP-USDT", "side": "BUY",
+                "positionSide": "LONG", "type": "MARKET",
+                "slTriggerBy": "MARK_PRICE", "stopLoss": "64000",
+                "newClientOrderId": "samer-test-tp-required", "quantity": "1",
+            }
+            with self.assertRaisesRegex(ValueError, "attached_take_profit_required"):
+                await client.create_order(base)
+            with self.assertRaisesRegex(ValueError, "positive_take_profit_required"):
+                await client.create_order({**base, "tpTriggerBy": "MARK_PRICE", "takeProfit": "0"})
 
     async def test_create_order_rejects_missing_type_and_invalid_market_price(self):
         transport = httpx.MockTransport(
@@ -63,8 +82,8 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             )
             base = {
                 "category": "USDT", "symbol": "BTC-SWAP-USDT", "side": "BUY",
-                "positionSide": "LONG", "slTriggerBy": "MARK_PRICE",
-                "stopLoss": "64000", "newClientOrderId": "samer-test-5",
+                "positionSide": "LONG", "tpTriggerBy": "MARK_PRICE", "takeProfit": "68000",
+                "slTriggerBy": "MARK_PRICE", "stopLoss": "64000", "newClientOrderId": "samer-test-5",
                 "quantity": "1",
             }
             with self.assertRaisesRegex(ValueError, "invalid_order_type"):
@@ -84,7 +103,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             )
             base = {
                 "category": "USDT", "symbol": "BTC-SWAP-USDT", "side": "BUY",
-                "positionSide": "SHORT", "type": "MARKET",
+                "positionSide": "SHORT", "type": "MARKET", "tpTriggerBy": "MARK_PRICE", "takeProfit": "63000",
                 "slTriggerBy": "MARK_PRICE", "stopLoss": "64000",
                 "newClientOrderId": "samer-test-6", "quantity": "1",
             }

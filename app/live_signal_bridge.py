@@ -19,6 +19,8 @@ import httpx
 from app.live_execution import ContractFilters, InvalidOrderIntent, prepare_order_intent
 from app.position_sync import parse_futures_positions
 from app.toobit_contracts_readonly import parse_contract_spec
+from app.toobit_tpsl_lifecycle import verify_effective_stop_loss
+from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
 
 
 BASE_URL = "https://api.toobit.com"
@@ -257,15 +259,68 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         raise LiveSignalPreflightError("daily_loss_limit_reached")
 
     positions = parse_futures_positions(positions_payload)
-    if any(position.contracts > 0 for position in positions):
-        # Existing position stop distances cannot safely be inferred from position
-        # records alone; don't invent portfolio open-risk from the paper account.
-        raise LiveSignalPreflightError("existing_live_position_requires_risk_reconciliation")
+    existing_open_risk = Decimal("0")
+    if positions:
+        # Count existing exposure only when Toobit reports one unique active
+        # native stop-loss with the exact current position quantity and side.
+        # Missing or ambiguous protection blocks additional exposure.
+        protection_client = ToobitV2OrderClient(key, secret)
+        try:
+            for position in positions:
+                position_spec = parse_contract_spec(exchange_payload, position.symbol)
+                position_multiplier = _d(position_spec.get("contract_multiplier"), "position_contract_multiplier")
+                algo_payload = await protection_client.list_open_algo_orders(symbol=position.symbol)
+                close_side = "SELL" if position.side == "LONG" else "BUY"
+                try:
+                    effective_stop = verify_effective_stop_loss(
+                        algo_payload,
+                        symbol=position.symbol,
+                        position_side=position.side,
+                        close_side=close_side,
+                        quantity=position.contracts,
+                        stop_price=next(
+                            (row.get("stopPrice") for row in algo_payload.get("data", [])
+                             if isinstance(row, dict)
+                             and str(row.get("stopOrderType", "")).upper() == "STOP_LOSS"
+                             and str(row.get("status", "")).upper() == "ORDER_NEW"
+                             and str(row.get("positionSide", "")).upper() == position.side
+                             and str(row.get("side", "")).upper() == close_side
+                             and str(row.get("origQty", "")) == str(position.contracts)),
+                            None,
+                        ),
+                        trigger_by=next(
+                            (str(row.get("triggerBy", "")).upper() for row in algo_payload.get("data", [])
+                             if isinstance(row, dict)
+                             and str(row.get("stopOrderType", "")).upper() == "STOP_LOSS"
+                             and str(row.get("status", "")).upper() == "ORDER_NEW"
+                             and str(row.get("positionSide", "")).upper() == position.side
+                             and str(row.get("side", "")).upper() == close_side
+                             and str(row.get("origQty", "")) == str(position.contracts)),
+                            "",
+                        ),
+                    )
+                except (ProtectionVerificationError, AttributeError, TypeError) as exc:
+                    raise LiveSignalPreflightError("existing_position_stop_loss_unverified") from None
+                stop = _d(effective_stop.get("stop_price"), "existing_stop_price")
+                distance_to_stop = (
+                    max(Decimal("0"), position.mark_price - stop)
+                    if position.side == "LONG"
+                    else max(Decimal("0"), stop - position.mark_price)
+                )
+                existing_open_risk += distance_to_stop * position.contracts * position_multiplier
+        except ToobitV2OrderError:
+            raise LiveSignalPreflightError("existing_position_protection_unavailable") from None
+        finally:
+            await protection_client.aclose()
 
     spec = parse_contract_spec(exchange_payload, symbol)
     filters = ContractFilters.from_toobit_spec(spec)
     multiplier = _d(spec.get("contract_multiplier"), "contract_multiplier")
     risk_budget = equity * RISK_PER_TRADE
+    portfolio_risk_remaining = equity * MAX_PORTFOLIO_RISK - existing_open_risk
+    if portfolio_risk_remaining <= 0:
+        raise LiveSignalPreflightError("portfolio_open_risk_limit_reached")
+    risk_budget = min(risk_budget, portfolio_risk_remaining)
     notional_budget = equity * MAX_SINGLE_NOTIONAL
     leverage_budget = min(available_margin, equity) * MAX_LEVERAGE
     max_underlying_quantity = min(
@@ -328,6 +383,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         "available_margin_usdt": format(available_margin, "f"),
         "daily_pnl_usdt": format(daily_pnl, "f"),
         "risk_amount_usdt": format(risk_amount, "f"),
+        "existing_open_risk_usdt": format(existing_open_risk, "f"),
         "notional_usdt": format(notional, "f"),
         "required_margin_at_3x_usdt": format(required_margin, "f"),
         "risk_limits": {

@@ -26,6 +26,30 @@ def valid_snapshot():
     }
 
 
+class CandleSequenceQualityTests(unittest.TestCase):
+    def test_contiguous_fresh_candles_are_ok(self):
+        result = main.candle_sequence_quality([{"time": 1000}, {"time": 2000}, {"time": 3000}], 1000, 4000)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["gap_count"], 0)
+        self.assertFalse(result["stale"])
+
+    def test_missing_interval_marks_series_degraded(self):
+        result = main.candle_sequence_quality([{"time": 1000}, {"time": 3000}], 1000, 4000)
+        self.assertEqual(result["status"], "degraded")
+        self.assertEqual(result["gaps"][0]["missing_intervals"], 1)
+
+    def test_stale_last_candle_marks_series_degraded(self):
+        result = main.candle_sequence_quality([{"time": 1000}, {"time": 2000}], 1000, 5001)
+        self.assertTrue(result["stale"])
+
+    def test_non_chronological_series_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "strictly_chronological"):
+            main.candle_sequence_quality([{"time": 2000}, {"time": 1000}], 1000, 3000)
+
+    def test_invalid_interval_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "interval_ms"):
+            main.candle_sequence_quality([], 0, 1)
+
 class PaperSnapshotValidationTests(unittest.TestCase):
     def test_valid_snapshot_is_accepted(self):
         self.assertEqual(main.validate_paper_snapshot(valid_snapshot())["balance"], 9990.0)

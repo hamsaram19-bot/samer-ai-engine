@@ -33,7 +33,7 @@ class LiveMutationDisabled(ToobitV2OrderError):
 
 
 def _safe_text(value: Any, limit: int = 180) -> str:
-    return re.sub(r"[\\r\\n\\t]+", " ", str(value or ""))[:limit]
+    return re.sub(r"[\r\n\t]+", " ", str(value or ""))[:limit]
 
 
 class ToobitV2OrderClient:
@@ -161,6 +161,19 @@ class ToobitV2OrderClient:
             raise ValueError("usdtm_order_category_required")
         if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", str(body.get("symbol", ""))):
             raise ValueError("invalid_futures_symbol")
+        if body.get("side") not in {"BUY", "SELL"}:
+            raise ValueError("invalid_order_side")
+        if body.get("positionSide") not in {"LONG", "SHORT"}:
+            raise ValueError("explicit_position_side_required")
+        if (body.get("side"), body.get("positionSide")) not in {("BUY", "LONG"), ("SELL", "SHORT")}:
+            raise ValueError("opening_side_position_mismatch")
+        if body.get("slTriggerBy") not in {"MARK_PRICE", "CONTRACT_PRICE"}:
+            raise ValueError("attached_stop_loss_required")
+        try:
+            if float(body.get("stopLoss", 0)) <= 0 or float(body.get("quantity", 0)) <= 0:
+                raise ValueError("positive_quantity_and_stop_required")
+        except (TypeError, ValueError):
+            raise ValueError("positive_quantity_and_stop_required") from None
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", str(body.get("newClientOrderId", ""))):
             raise ValueError("client_order_id_required")
         raw_body = json.dumps(dict(body), separators=(",", ":"), ensure_ascii=False)

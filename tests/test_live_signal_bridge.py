@@ -6,6 +6,7 @@ from app.live_signal_bridge import (
     _clean_credential,
     _d,
     _floor_step,
+    _validated_snapshot_fetch_duration,
     prepare_live_signal,
 )
 
@@ -41,6 +42,17 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                 "entry_price": "100",
                 "atr": "2",
             })
+
+    def test_snapshot_fetch_duration_accepts_fresh_exchange_reads(self):
+        self.assertEqual(_validated_snapshot_fetch_duration(10.0, 18.5), Decimal("8.5"))
+
+    def test_snapshot_fetch_duration_rejects_slow_exchange_reads(self):
+        with self.assertRaisesRegex(LiveSignalPreflightError, "account_snapshot_fetch_too_slow"):
+            _validated_snapshot_fetch_duration(10.0, 26.0)
+
+    def test_snapshot_fetch_duration_rejects_invalid_clock_values(self):
+        with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_snapshot_fetch_duration"):
+            _validated_snapshot_fetch_duration(20.0, 19.0)
 
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@ from app.internal_auth import internal_token_is_configured, valid_internal_beare
 from app.live_kill_switch import DurableLiveKillSwitch, KillSwitchUnavailable, live_kill_switch_available
 from app.toobit_v2_readonly import router as toobit_v2_readonly_router
 from app.toobit_contracts_readonly import router as toobit_contracts_readonly_router
+from app.toobit_live_adapter import router as toobit_live_adapter_router
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOBIT_BASE = "https://api.toobit.com"
@@ -35,6 +36,7 @@ app = FastAPI(title="SAMER OODA PRO", version="0.3.0", description="Mobile-first
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 app.include_router(toobit_v2_readonly_router)
 app.include_router(toobit_contracts_readonly_router)
+app.include_router(toobit_live_adapter_router)
 
 
 async def toobit_get(path: str) -> Any:
@@ -2682,38 +2684,46 @@ async def live_kill_switch_stop(
 
 
 def live_trading_readiness_report():
-    """Report Toobit credential readiness and the remaining application implementation gap.
-
-    Toobit does not provide a USDT-M Futures testnet in this integration flow;
-    absence of a testnet is not treated as an exchange requirement.
-    """
-    required_exchange_credentials = {
+    """Report deployed Toobit order-route wiring without claiming strategy readiness."""
+    checks = {
         "exchange_api_key_present": bool(os.getenv("TOOBIT_API_KEY", "").strip()),
         "exchange_api_secret_present": bool(os.getenv("TOOBIT_API_SECRET", "").strip()),
+        "internal_api_token_present": internal_token_is_configured(os.getenv("SAMER_INTERNAL_API_TOKEN", "")),
+        "persistent_order_storage_configured": bool(os.getenv("SAMER_SQLITE_PATH", "/data/samer.db").strip())
+            and os.getenv("SAMER_SQLITE_PATH", "/data/samer.db") != ":memory:",
+        "live_order_router_registered": any(
+            route.path == "/api/private/toobit/order" and "POST" in (route.methods or set())
+            for route in app.routes
+        ),
+        "live_order_reconciliation_registered": any(
+            route.path == "/api/private/toobit/order/{client_order_id}" and "GET" in (route.methods or set())
+            for route in app.routes
+        ),
     }
-    blockers = [
-        {"code": "LIVE_EXECUTION_ADAPTER_NOT_IMPLEMENTED",
-         "message": "آداپتور اجرای سفارش و تطبیق چرخه سفارش هنوز به API واقعی Toobit متصل نشده است."}
-    ]
-    blockers.extend(
-        {"code": key.upper(), "message": "اطلاعات دسترسی API صرافی تنظیم نشده است."}
-        for key, passed in required_exchange_credentials.items() if not passed
-    )
+    blockers = []
+    for key in ("exchange_api_key_present", "exchange_api_secret_present",
+                "internal_api_token_present", "persistent_order_storage_configured",
+                "live_order_router_registered", "live_order_reconciliation_registered"):
+        if not checks[key]:
+            blockers.append({"code": key.upper(), "message": "پیش‌نیاز فنی این بخش هنوز برقرار نیست."})
+    blockers.append({
+        "code": "AUTOMATED_STRATEGY_NOT_CONNECTED_TO_LIVE_EXECUTION",
+        "message": "انتخاب و رتبه‌بندی سیگنال‌های موتور استراتژی هنوز به مسیر سفارش زنده متصل و تأیید نشده است."
+    })
     return {
-        "status": "BLOCKED",
+        "status": "BLOCKED" if blockers else "ORDER_API_READY_STRATEGY_PENDING",
         "mode": "TOOBIT_V2_EXECUTION_PREFLIGHT",
         "ready_for_live_trading": False,
         "live_trading_enabled": False,
-        "live_orders_supported": False,
+        "live_orders_supported": checks["live_order_router_registered"],
         "exchange": "TOOBIT",
         "market": "USDT_M_FUTURES",
-        "checks": required_exchange_credentials,
+        "checks": checks,
         "blockers": blockers,
         "secrets_returned": False,
         "testnet_required": False,
-        "note": "این گزارش فقط وضعیت اتصال را می‌سنجد؛ هیچ سفارش واقعی ارسال نمی‌کند.",
+        "note": "این گزارش فقط اتصال فنی و مسیر سفارش را می‌سنجد؛ هیچ سفارش واقعی ارسال نمی‌کند."
     }
-
 
 @app.get("/api/live/readiness")
 async def live_trading_readiness():

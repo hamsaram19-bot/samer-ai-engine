@@ -1,6 +1,7 @@
 import unittest
 from unittest.mock import patch
 from fastapi import HTTPException
+import httpx
 
 from app import main
 
@@ -274,6 +275,20 @@ class MarketConfirmationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             main.validate_paper_snapshot(data)
 
+
+
+class PublicRetryDelayTests(unittest.TestCase):
+    def test_numeric_retry_after_is_honored(self):
+        response = httpx.Response(429, headers={"Retry-After": "2.5"})
+        self.assertEqual(main.public_retry_delay(response, 0), 2.5)
+
+    def test_retry_after_is_capped_to_five_seconds(self):
+        response = httpx.Response(503, headers={"Retry-After": "60"})
+        self.assertEqual(main.public_retry_delay(response, 1), 5.0)
+
+    def test_invalid_retry_after_uses_exponential_backoff(self):
+        response = httpx.Response(429, headers={"Retry-After": "not-a-date"})
+        self.assertEqual(main.public_retry_delay(response, 1), 0.8)
 
 
 class MarketDataFreshnessTests(unittest.IsolatedAsyncioTestCase):

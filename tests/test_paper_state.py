@@ -1079,8 +1079,12 @@ class LiveTradingReadinessGateTests(unittest.TestCase):
             self.assertFalse(result["secrets_returned"])
             codes = {item["code"] for item in result["blockers"]}
             self.assertIn("LIVE_EXECUTION_ADAPTER_NOT_IMPLEMENTED", codes)
-            self.assertIn("TESTNET_CERTIFICATION_MISSING", codes)
-            self.assertIn("INDEPENDENT_KILL_SWITCH_AVAILABLE", codes)
+            self.assertNotIn("TESTNET_CERTIFICATION_MISSING", codes)
+            self.assertNotIn("INDEPENDENT_KILL_SWITCH_AVAILABLE", codes)
+            self.assertFalse(result["testnet_required"])
+            self.assertEqual(set(result["checks"]), {
+                "exchange_api_key_present", "exchange_api_secret_present"
+            })
         finally:
             for key, value in old.items():
                 if value is None:

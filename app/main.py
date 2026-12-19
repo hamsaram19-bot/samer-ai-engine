@@ -74,6 +74,16 @@ async def toobit_get(path: str) -> Any:
     ) from last_error
 
 
+def toobit_futures_symbol(symbol: str) -> str | None:
+    """Normalize Toobit futures symbols; spot-style and TBV aliases must not hit futures APIs."""
+    normalized = str(symbol or "").strip().upper()
+    if normalized.startswith("TBV_"):
+        normalized = normalized[4:]
+    if re.fullmatch(r"[A-Z0-9]+USDT", normalized):
+        normalized = f"{normalized[:-4]}-SWAP-USDT"
+    return normalized if re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized) else None
+
+
 @app.get("/api/account/toobit")
 async def toobit_account_readonly():
     """Read the authenticated Toobit account; never place or cancel orders."""
@@ -344,10 +354,13 @@ async def optional_toobit_get(path: str):
 async def funding_rate(symbol: str):
     if not re.fullmatch(r"[A-Za-z0-9_-]{3,40}", symbol):
         raise HTTPException(status_code=400, detail="Invalid futures symbol")
-    data = await toobit_get(f"/api/v1/futures/fundingRate?symbol={symbol}")
+    futures_symbol = toobit_futures_symbol(symbol)
+    if not futures_symbol:
+        return {"status": "unsupported_symbol", "symbol": symbol, "funding": None, "source": "Toobit USDT-M futures only"}
+    data = await toobit_get(f"/api/v1/futures/fundingRate?symbol={futures_symbol}")
     rows = data if isinstance(data, list) else [data] if isinstance(data, dict) else []
-    match = next((x for x in rows if x.get("symbol") == symbol), None)
-    return {"status": "connected" if match else "no_data", "symbol": symbol, "funding": match,
+    match = next((x for x in rows if x.get("symbol") == futures_symbol), None)
+    return {"status": "connected" if match else "no_data", "symbol": symbol, "contract_symbol": futures_symbol, "funding": match,
             "source": "Toobit GET /api/v1/futures/fundingRate",
             "updated_at": datetime.now(timezone.utc).isoformat()}
 
@@ -356,10 +369,13 @@ async def funding_rate(symbol: str):
 async def open_interest(symbol: str):
     if not re.fullmatch(r"[A-Za-z0-9_-]{3,40}", symbol):
         raise HTTPException(status_code=400, detail="Invalid futures symbol")
-    data = await toobit_get(f"/quote/v1/openInterest?symbol={symbol}")
+    futures_symbol = toobit_futures_symbol(symbol)
+    if not futures_symbol:
+        return {"status": "unsupported_symbol", "symbol": symbol, "open_interest": None, "source": "Toobit USDT-M futures only"}
+    data = await toobit_get(f"/quote/v1/openInterest?symbol={futures_symbol}")
     rows = data.get("openInterestList", []) if isinstance(data, dict) else []
-    match = next((x for x in rows if x.get("symbol") == symbol), None)
-    return {"status": "connected" if match else "no_data", "symbol": symbol, "open_interest": match,
+    match = next((x for x in rows if x.get("symbol") == futures_symbol), None)
+    return {"status": "connected" if match else "no_data", "symbol": symbol, "contract_symbol": futures_symbol, "open_interest": match,
             "source": "Toobit GET /quote/v1/openInterest",
             "updated_at": datetime.now(timezone.utc).isoformat()}
 
@@ -368,9 +384,12 @@ async def open_interest(symbol: str):
 async def long_short_ratio(symbol: str, period: str = Query("15m", pattern="^(5m|15m|30m|1h|2h|4h|6h|12h|1d)$")):
     if not re.fullmatch(r"[A-Za-z0-9_-]{3,40}", symbol):
         raise HTTPException(status_code=400, detail="Invalid futures symbol")
-    data = await toobit_get(f"/quote/v1/globalLongShortAccountRatio?symbol={symbol}&period={period}&limit=10")
+    futures_symbol = toobit_futures_symbol(symbol)
+    if not futures_symbol:
+        return {"status": "unsupported_symbol", "symbol": symbol, "period": period, "ratios": [], "source": "Toobit USDT-M futures only"}
+    data = await toobit_get(f"/quote/v1/globalLongShortAccountRatio?symbol={futures_symbol}&period={period}&limit=10")
     rows = data if isinstance(data, list) else data.get("data", []) if isinstance(data, dict) else []
-    return {"status": "connected" if rows else "no_data", "symbol": symbol, "period": period,
+    return {"status": "connected" if rows else "no_data", "symbol": symbol, "contract_symbol": futures_symbol, "period": period,
             "ratios": rows, "source": "Toobit GET /quote/v1/globalLongShortAccountRatio",
             "updated_at": datetime.now(timezone.utc).isoformat()}
 
@@ -624,13 +643,14 @@ async def analysis_signal(
         raise HTTPException(status_code=502, detail="Invalid quantities in Toobit order book")
     total_depth = bid_qty + ask_qty
     imbalance = (bid_qty - ask_qty) / total_depth if total_depth > 0 else 0.0
-    funding_data, oi_data, ratio_data = await __import__("asyncio").gather(
-        optional_toobit_get(f"/api/v1/futures/fundingRate?symbol={symbol}"),
-        optional_toobit_get(f"/quote/v1/openInterest?symbol={symbol}"),
-        optional_toobit_get(f"/quote/v1/globalLongShortAccountRatio?symbol={symbol}&period=15m&limit=10"),
+    futures_symbol = toobit_futures_symbol(symbol)
+    funding_data, oi_data, ratio_data = await asyncio.gather(
+        optional_toobit_get(f"/api/v1/futures/fundingRate?symbol={futures_symbol}") if futures_symbol else asyncio.sleep(0, result=None),
+        optional_toobit_get(f"/quote/v1/openInterest?symbol={futures_symbol}") if futures_symbol else asyncio.sleep(0, result=None),
+        optional_toobit_get(f"/quote/v1/globalLongShortAccountRatio?symbol={futures_symbol}&period=15m&limit=10") if futures_symbol else asyncio.sleep(0, result=None),
     )
     funding_rows = funding_data if isinstance(funding_data, list) else [funding_data] if isinstance(funding_data, dict) else []
-    funding = next((x for x in funding_rows if x.get("symbol") == symbol), None)
+    funding = next((x for x in funding_rows if x.get("symbol") == futures_symbol), None) if futures_symbol else None
     if isinstance(oi_data, dict):
         oi_rows = oi_data.get("openInterestList", [])
         if not oi_rows and oi_data.get("symbol") == symbol and oi_data.get("size") is not None:
@@ -966,14 +986,15 @@ async def backtest(
 
     funding_events = []
     funding_status = "disabled" if not include_funding else "unavailable"
-    if include_funding:
+    futures_symbol = toobit_futures_symbol(symbol)
+    if include_funding and futures_symbol:
         funding_payload = await optional_toobit_get(
-            f"/api/v1/futures/historyFundingRate?symbol={symbol}&limit=1000"
+            f"/api/v1/futures/historyFundingRate?symbol={futures_symbol}&limit=1000"
         )
         raw_funding = funding_payload if isinstance(funding_payload, list) else []
         for row in raw_funding:
             try:
-                if row.get("symbol") == symbol:
+                if row.get("symbol") == futures_symbol:
                     stamp = int(row.get("settleTime"))
                     rate = float(row.get("settleRate"))
                     if stamp > 0 and math.isfinite(rate):
@@ -1236,12 +1257,13 @@ async def compare_backtest_strategies(
         raise HTTPException(status_code=502, detail=f"Not enough closed candles: {len(candles)}")
     funding_events = []
     funding_status = "disabled" if not include_funding else "unavailable"
-    if include_funding:
-        payload = await optional_toobit_get(f"/api/v1/futures/historyFundingRate?symbol={symbol}&limit=1000")
+    futures_symbol = toobit_futures_symbol(symbol)
+    if include_funding and futures_symbol:
+        payload = await optional_toobit_get(f"/api/v1/futures/historyFundingRate?symbol={futures_symbol}&limit=1000")
         rows = payload if isinstance(payload, list) else []
         for row in rows:
             try:
-                if row.get("symbol") == symbol:
+                if row.get("symbol") == futures_symbol:
                     stamp, rate = int(row.get("settleTime")), float(row.get("settleRate"))
                     if stamp > 0 and math.isfinite(rate):
                         funding_events.append({"time": stamp, "rate": rate, "period": str(row.get("period") or "unknown")})
@@ -2203,11 +2225,12 @@ def update_oi_history(symbol, open_interest, price, now_ms=None):
 
 async def fetch_paper_market_confirmation(symbol):
     """Fetch public Toobit derivatives context; no API key is required."""
+    futures_symbol = toobit_futures_symbol(symbol)
     depth_data, funding_data, oi_data, ratio_data, trades_data = await asyncio.gather(
         optional_toobit_get(f"/quote/v1/depth?symbol={symbol}&limit=20"),
-        optional_toobit_get(f"/api/v1/futures/fundingRate?symbol={symbol}"),
-        optional_toobit_get(f"/quote/v1/openInterest?symbol={symbol}"),
-        optional_toobit_get(f"/quote/v1/globalLongShortAccountRatio?symbol={symbol}&period=15m&limit=2"),
+        optional_toobit_get(f"/api/v1/futures/fundingRate?symbol={futures_symbol}") if futures_symbol else asyncio.sleep(0, result=None),
+        optional_toobit_get(f"/quote/v1/openInterest?symbol={futures_symbol}") if futures_symbol else asyncio.sleep(0, result=None),
+        optional_toobit_get(f"/quote/v1/globalLongShortAccountRatio?symbol={futures_symbol}&period=15m&limit=2") if futures_symbol else asyncio.sleep(0, result=None),
         optional_toobit_get(f"/quote/v1/trades?symbol={symbol}&limit=60"),
     )
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
@@ -2233,13 +2256,13 @@ async def fetch_paper_market_confirmation(symbol):
         except (TypeError, ValueError, IndexError, OverflowError):
             imbalance = None
     funding_rows = funding_data if isinstance(funding_data, list) else [funding_data] if isinstance(funding_data, dict) else []
-    funding = next((x for x in funding_rows if isinstance(x, dict) and x.get("symbol") == symbol), None)
+    funding = next((x for x in funding_rows if isinstance(x, dict) and x.get("symbol") == futures_symbol), None) if futures_symbol else None
     try:
         funding_rate = float(funding["rate"]) if funding and funding.get("rate") is not None else None
     except (TypeError, ValueError):
         funding_rate = None
     oi_rows = oi_data.get("openInterestList", []) if isinstance(oi_data, dict) else []
-    oi_item = next((x for x in oi_rows if isinstance(x, dict) and x.get("symbol") == symbol), None)
+    oi_item = next((x for x in oi_rows if isinstance(x, dict) and x.get("symbol") == futures_symbol), None) if futures_symbol else None
     try:
         open_interest = float(oi_item["size"]) if oi_item and oi_item.get("size") is not None else None
     except (TypeError, ValueError):
@@ -2370,8 +2393,9 @@ async def paper_scan_once():
     # Apply public historical funding settlements to open paper positions before
     # stop/target checks, so positions closed in this scan still receive due payments.
     open_symbols = list(PAPER["positions"])
+    funding_symbols = [toobit_futures_symbol(symbol) for symbol in open_symbols]
     funding_results = await asyncio.gather(
-        *(optional_toobit_get(f"/api/v1/futures/historyFundingRate?symbol={symbol}&limit=1000") for symbol in open_symbols),
+        *(optional_toobit_get(f"/api/v1/futures/historyFundingRate?symbol={futures_symbol}&limit=1000") if futures_symbol else asyncio.sleep(0, result=None) for futures_symbol in funding_symbols),
         return_exceptions=True
     )
     now_funding_ms = int(datetime.now(timezone.utc).timestamp() * 1000)

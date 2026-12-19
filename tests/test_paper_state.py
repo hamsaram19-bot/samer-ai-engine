@@ -354,6 +354,42 @@ class MarketConfirmationTests(unittest.TestCase):
 
 
 
+class NewsKeywordMatchingTests(unittest.TestCase):
+    def test_business_does_not_match_bis_acronym_inside_word(self):
+        tags = main.classify_headline("Business confidence improves across major markets")
+        self.assertNotIn("central_banks", tags)
+
+    def test_bis_as_standalone_acronym_is_classified(self):
+        tags = main.classify_headline("BIS publishes its annual economic report")
+        self.assertIn("central_banks", tags)
+
+    def test_war_is_not_matched_inside_award(self):
+        old_cache = main.INTELLIGENCE_CACHE.get("news")
+        try:
+            now = main.datetime(2026, 12, 19, 12, 0, tzinfo=main.timezone.utc)
+            main.INTELLIGENCE_CACHE["news"] = {"status": "connected", "items": [{
+                "title": "Gold industry award ceremony announced",
+                "published_ts": "2026-12-19T11:30:00+00:00",
+                "tags": ["gold_metals"], "source": "Test", "url": "https://example.com"
+            }]}
+            self.assertFalse(main.news_risk_for_symbol("XAU-SWAP-USDT", now)["blocked"])
+        finally:
+            main.INTELLIGENCE_CACHE["news"] = old_cache
+
+    def test_real_high_impact_phrase_still_matches(self):
+        old_cache = main.INTELLIGENCE_CACHE.get("news")
+        try:
+            now = main.datetime(2026, 12, 19, 12, 0, tzinfo=main.timezone.utc)
+            main.INTELLIGENCE_CACHE["news"] = {"status": "connected", "items": [{
+                "title": "Federal Reserve interest rate decision",
+                "published_ts": "2026-12-19T11:30:00+00:00",
+                "tags": ["rates", "central_banks"], "source": "Test", "url": "https://example.com"
+            }]}
+            self.assertTrue(main.news_risk_for_symbol("BTC-SWAP-USDT", now)["blocked"])
+        finally:
+            main.INTELLIGENCE_CACHE["news"] = old_cache
+
+
 class PublicRetryDelayTests(unittest.TestCase):
     def test_numeric_retry_after_is_honored(self):
         response = httpx.Response(429, headers={"Retry-After": "2.5"})

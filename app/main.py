@@ -2366,6 +2366,17 @@ async def paper_metrics():
     return {"mode": "PAPER_ONLY", **paper_performance_metrics()}
 
 
+def finite_report_number(value, default=0.0):
+    """Return a finite numeric report value; ignore malformed persisted legacy fields."""
+    if isinstance(value, bool):
+        return float(default)
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return float(default)
+    return number if math.isfinite(number) else float(default)
+
+
 @app.get("/api/paper/daily-report")
 async def paper_daily_report(report_date: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$")):
     """Read-only UTC daily paper performance report; never places or changes orders."""
@@ -2391,13 +2402,16 @@ async def paper_daily_report(report_date: str | None = Query(None, pattern=r"^\d
             continue
         if day_start <= exited_at < next_day:
             daily_trades.append(trade)
-    pnl_values = [float(t.get("net_pnl", 0.0)) for t in daily_trades
-                  if isinstance(t.get("net_pnl", 0.0), (int, float))]
+    pnl_values = [
+        value for trade in daily_trades
+        if isinstance(trade.get("net_pnl", 0.0), (int, float))
+        and math.isfinite(value := finite_report_number(trade.get("net_pnl", 0.0), default=float("nan")))
+    ]
     wins = sum(1 for value in pnl_values if value > 0)
     losses = sum(1 for value in pnl_values if value < 0)
     net_pnl = sum(pnl_values)
-    fees = sum(float(t.get("fees", 0.0) or 0.0) for t in daily_trades)
-    funding = sum(float(t.get("funding_pnl", 0.0) or 0.0) for t in daily_trades)
+    fees = sum(finite_report_number(trade.get("fees", 0.0)) for trade in daily_trades)
+    funding = sum(finite_report_number(trade.get("funding_pnl", 0.0)) for trade in daily_trades)
     paper_equity()
     return {
         "status": "ok",
@@ -2415,8 +2429,8 @@ async def paper_daily_report(report_date: str | None = Query(None, pattern=r"^\d
             "average_net_pnl_per_trade": round(net_pnl / len(pnl_values), 6) if pnl_values else 0.0,
         },
         "account": {
-            "balance": round(float(PAPER.get("balance", 0.0)), 6),
-            "equity": round(float(PAPER.get("equity", 0.0)), 6),
+            "balance": round(finite_report_number(PAPER.get("balance", 0.0)), 6),
+            "equity": round(finite_report_number(PAPER.get("equity", 0.0)), 6),
             "open_positions": len(PAPER.get("positions", {})),
             "daily_loss_locked": bool(PAPER.get("locked", False)),
         },

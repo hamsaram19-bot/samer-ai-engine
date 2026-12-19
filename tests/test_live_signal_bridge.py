@@ -3,6 +3,7 @@ from decimal import Decimal
 
 from app.live_signal_bridge import (
     LiveSignalPreflightError,
+    _clean_credential,
     _d,
     _floor_step,
     prepare_live_signal,
@@ -10,6 +11,12 @@ from app.live_signal_bridge import (
 
 
 class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
+    def test_credential_cleanup_preserves_valid_key_characters(self):
+        self.assertEqual(
+            _clean_credential("  tRnfV-123\\t\\r\\n\\v\\f "),
+            "tRnfV-123",
+        )
+
     def test_floor_step_uses_decimal_rounding_down(self):
         self.assertEqual(
             _floor_step(Decimal("1.239"), Decimal("0.01")),

@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from app import persistence
 from app.position_sync import PositionSnapshotError, parse_futures_positions
 from app.internal_auth import internal_token_is_configured, valid_internal_bearer
-from app.live_kill_switch import DurableLiveKillSwitch, KillSwitchUnavailable, live_execution_must_be_blocked
+from app.live_kill_switch import DurableLiveKillSwitch, KillSwitchUnavailable, live_kill_switch_available
 from app.toobit_v2_readonly import router as toobit_v2_readonly_router
 from app.toobit_contracts_readonly import router as toobit_contracts_readonly_router
 
@@ -2690,7 +2690,7 @@ def live_trading_readiness_report():
         "exchange_api_secret_present": bool(os.getenv("TOOBIT_API_SECRET", "").strip()),
         "paper_state_restored": PAPER.get("state_restored") is True,
         "paper_engine_enabled": PAPER.get("enabled") is True,
-        "independent_kill_switch_available": not live_execution_must_be_blocked() or True,
+        "independent_kill_switch_available": live_kill_switch_available(),
     }
     # The private exchange execution adapter, testnet certification and
     # independent live-order kill switch are deliberately not implemented.

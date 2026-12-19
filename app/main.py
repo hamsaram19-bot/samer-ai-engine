@@ -592,6 +592,78 @@ def summarize_backtest_trades(trades):
     }
 
 
+def rolling_out_of_sample_evaluation(trades, candles, initial_train_fraction=0.5, folds=5):
+    """Evaluate fixed strategy trades in expanding-window chronological OOS folds.
+
+    Trades crossing a test-window boundary are excluded to avoid future-window
+    exit prices leaking into the current fold.
+    """
+    if not isinstance(candles, list) or len(candles) < 10:
+        return {
+            "method": "expanding_window_rolling_out_of_sample_fixed_strategy",
+            "status": "insufficient_candles",
+            "folds_requested": folds,
+            "folds_evaluated": 0,
+            "windows": [],
+            "aggregated_out_of_sample": summarize_backtest_trades([]),
+            "excluded_boundary_trades": 0,
+        }
+    if isinstance(folds, bool) or not isinstance(folds, int) or folds < 2 or folds > 10:
+        raise ValueError("folds must be an integer between 2 and 10")
+    if (isinstance(initial_train_fraction, bool)
+            or not isinstance(initial_train_fraction, (int, float))
+            or not math.isfinite(initial_train_fraction)
+            or not 0.2 <= initial_train_fraction < 0.8):
+        raise ValueError("initial_train_fraction must be between 0.2 and 0.8")
+    initial_end = max(2, min(len(candles) - 1, int(len(candles) * initial_train_fraction)))
+    remaining = len(candles) - initial_end
+    windows = []
+    aggregate = []
+    excluded_boundary = 0
+    for fold_index in range(folds):
+        start_index = initial_end + (remaining * fold_index) // folds
+        end_index = initial_end + (remaining * (fold_index + 1)) // folds
+        if end_index <= start_index:
+            continue
+        start_time = candles[start_index]["time"]
+        end_time = candles[end_index - 1]["time"]
+        training = [trade for trade in trades if trade.get("exit_time", 0) < start_time]
+        test = [
+            trade for trade in trades
+            if trade.get("entry_time", -1) >= start_time
+            and trade.get("exit_time", float("inf")) <= end_time
+        ]
+        crossing = [
+            trade for trade in trades
+            if trade.get("entry_time", -1) >= start_time
+            and trade.get("entry_time", -1) <= end_time
+            and trade.get("exit_time", float("inf")) > end_time
+        ]
+        excluded_boundary += len(crossing)
+        aggregate.extend(test)
+        windows.append({
+            "fold": fold_index + 1,
+            "test_start_ms": start_time,
+            "test_end_ms": end_time,
+            "training": summarize_backtest_trades(training),
+            "out_of_sample": summarize_backtest_trades(test),
+            "excluded_boundary_trades": len(crossing),
+        })
+    aggregate.sort(key=lambda trade: trade.get("entry_time", 0))
+    return {
+        "method": "expanding_window_rolling_out_of_sample_fixed_strategy",
+        "status": "ok" if windows else "insufficient_windows",
+        "initial_train_fraction": round(float(initial_train_fraction), 3),
+        "folds_requested": folds,
+        "folds_evaluated": len(windows),
+        "parameter_optimization": "none; fixed EMA/RSI/ATR rules used in every window",
+        "windows": windows,
+        "aggregated_out_of_sample": summarize_backtest_trades(aggregate),
+        "excluded_boundary_trades": excluded_boundary,
+        "warning": "Fixed-parameter rolling out-of-sample evaluation, not parameter optimization. Trades crossing a test-window boundary are excluded to avoid using future-window exits.",
+    }
+
+
 @app.get("/api/backtest/{symbol}")
 async def backtest(
     symbol: str,
@@ -770,6 +842,7 @@ async def backtest(
             "max_drawdown_pct": round(max_drawdown, 3),
         },
         "chronological_holdout": chronological_holdout,
+        "rolling_out_of_sample": rolling_out_of_sample_evaluation(trades, candles),
         "trades_detail": trades[-100:],
         "warning": ("بک‌تست محدود است: لغزش نامطلوب و کارمزد اعمال شده و Funding تاریخی فقط برای بازه‌هایی که داده تسویه موجود است لحاظ شده؛ پوشش Funding را بررسی کنید. دفتر سفارش تاریخی، نقدشوندگی و اثر بازار کامل مدل نشده‌اند. نتیجه تضمین‌کننده آینده نیست و سفارش واقعی ثبت نمی‌شود."
                     if len(candles) >= limit else

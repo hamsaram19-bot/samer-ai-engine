@@ -1,4 +1,4 @@
-"""Toobit USDT-M live order lifecycle: submit once, persist, reconcile, verify SL."""
+"""Toobit USDT-M order lifecycle: persist intent and verify attached TP/SL."""
 from __future__ import annotations
 
 import asyncio
@@ -21,7 +21,7 @@ from app.live_execution import ContractFilters, PreparedOrder, prepare_order_int
 from app.order_ledger import SQLiteOrderLedger
 from app.position_sync import PositionSnapshotError, parse_futures_positions
 from app.toobit_contracts_readonly import parse_contract_spec
-from app.toobit_tpsl_lifecycle import ProtectionVerificationError, verify_effective_stop_loss
+from app.toobit_tpsl_lifecycle import (\n    ProtectionVerificationError, verify_effective_stop_loss, verify_effective_take_profit,\n)
 from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
 
 router = APIRouter()
@@ -64,18 +64,30 @@ def _meta_db(path: str) -> None:
                 stop_price TEXT NOT NULL,
                 trigger_by TEXT NOT NULL,
                 close_side TEXT NOT NULL,
+                take_profit_price TEXT,
+                tp_trigger_by TEXT,
                 created_at TEXT NOT NULL
             )
         """)
+        columns = {row[1] for row in db.execute("PRAGMA table_info(samer_live_order_protection)")}
+        if "take_profit_price" not in columns:
+            db.execute("ALTER TABLE samer_live_order_protection ADD COLUMN take_profit_price TEXT")
+        if "tp_trigger_by" not in columns:
+            db.execute("ALTER TABLE samer_live_order_protection ADD COLUMN tp_trigger_by TEXT")
         db.commit()
 
 
-def _save_meta(path: str, cid: str, position_side: str, stop_price: str, trigger_by: str, close_side: str) -> None:
+def _save_meta(path: str, cid: str, position_side: str, stop_price: str, trigger_by: str,
+               close_side: str, take_profit_price: str, tp_trigger_by: str) -> None:
     _meta_db(path)
     with closing(sqlite3.connect(path, timeout=10)) as db:
         db.execute(
-            "INSERT INTO samer_live_order_protection VALUES (?, ?, ?, ?, ?, ?)",
-            (cid, position_side, stop_price, trigger_by, close_side, datetime.now(timezone.utc).isoformat()),
+            """INSERT INTO samer_live_order_protection
+               (client_order_id, position_side, stop_price, trigger_by, close_side,
+                take_profit_price, tp_trigger_by, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (cid, position_side, stop_price, trigger_by, close_side,
+             take_profit_price, tp_trigger_by, datetime.now(timezone.utc).isoformat()),
         )
         db.commit()
 
@@ -84,12 +96,15 @@ def _get_meta(path: str, cid: str) -> dict[str, str]:
     _meta_db(path)
     with closing(sqlite3.connect(path, timeout=10)) as db:
         row = db.execute(
-            "SELECT position_side, stop_price, trigger_by, close_side FROM samer_live_order_protection WHERE client_order_id=?",
+            """SELECT position_side, stop_price, trigger_by, close_side,
+                      take_profit_price, tp_trigger_by
+               FROM samer_live_order_protection WHERE client_order_id=?""",
             (cid,),
         ).fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="Order protection record not found")
-    return dict(zip(("position_side", "stop_price", "trigger_by", "close_side"), map(str, row)))
+    if row is None or row[4] is None or row[5] is None:
+        raise HTTPException(status_code=404, detail="Complete TP/SL protection record not found")
+    return dict(zip(("position_side", "stop_price", "trigger_by", "close_side",
+                     "take_profit_price", "tp_trigger_by"), map(str, row)))
 
 
 def _signed_v1_query(secret: str, params: dict[str, Any]) -> str:
@@ -166,19 +181,24 @@ async def _reconcile(client: ToobitV2OrderClient, ledger: SQLiteOrderLedger, pat
     if len(matching_positions) != 1 or matching_positions[0].contracts != record.executed_quantity:
         return {"order_state": record.state.value, "executed_quantity": str(record.executed_quantity), "stop_loss": "POSITION_QUANTITY_NOT_RECONCILED", "protected": False}
     try:
-        stop_payload = await client.list_open_algo_orders(symbol=symbol)
-        verified = verify_effective_stop_loss(
-            stop_payload,
-            symbol=symbol,
-            position_side=meta["position_side"],
-            close_side=meta["close_side"],
-            quantity=record.executed_quantity,
-            stop_price=meta["stop_price"],
-            trigger_by=meta["trigger_by"],
+        algo_payload = await client.list_open_algo_orders(symbol=symbol)
+        verified_sl = verify_effective_stop_loss(
+            algo_payload, symbol=symbol, position_side=meta["position_side"],
+            close_side=meta["close_side"], quantity=record.executed_quantity,
+            stop_price=meta["stop_price"], trigger_by=meta["trigger_by"],
+        )
+        verified_tp = verify_effective_take_profit(
+            algo_payload, symbol=symbol, position_side=meta["position_side"],
+            close_side=meta["close_side"], quantity=record.executed_quantity,
+            take_profit_price=meta["take_profit_price"], trigger_by=meta["tp_trigger_by"],
         )
     except (ToobitV2OrderError, ProtectionVerificationError):
-        return {"order_state": record.state.value, "executed_quantity": str(record.executed_quantity), "stop_loss": "NOT_VERIFIED_EFFECTIVE", "protected": False}
-    return {"order_state": record.state.value, "executed_quantity": str(record.executed_quantity), "stop_loss": "ORDER_NEW", "protected": True, "protection": verified}
+        return {"order_state": record.state.value, "executed_quantity": str(record.executed_quantity),
+                "stop_loss": "NOT_VERIFIED_EFFECTIVE", "take_profit": "NOT_VERIFIED_EFFECTIVE",
+                "protected": False}
+    return {"order_state": record.state.value, "executed_quantity": str(record.executed_quantity),
+            "stop_loss": "ORDER_NEW", "take_profit": "ORDER_NEW", "protected": True,
+            "protection": {"stop_loss": verified_sl, "take_profit": verified_tp}}
 
 
 @router.post("/api/private/toobit/order")
@@ -218,6 +238,8 @@ async def submit_toobit_live_order(
     tick = filters.tick_size
     if stop_price / tick != (stop_price / tick).to_integral_value():
         raise HTTPException(status_code=422, detail="stopLoss_not_aligned_to_exchange_tick")
+    if take_profit_price / tick != (take_profit_price / tick).to_integral_value():
+        raise HTTPException(status_code=422, detail="takeProfit_not_aligned_to_exchange_tick")
     if order_type == "LIMIT" and intent.get("timeInForce") not in {"GTC", "FOK", "IOC", "POST_ONLY"}:
         raise HTTPException(status_code=422, detail="invalid_timeInForce")
     path = _db_path()
@@ -230,7 +252,7 @@ async def submit_toobit_live_order(
             raise
         if "unknown_client_order_id" not in str(exc):
             raise
-    _save_meta(path, cid, position_side, str(stop_price), trigger_by, close_side)
+    _save_meta(path, cid, position_side, str(stop_price), trigger_by, close_side, str(take_profit_price), tp_trigger_by)
 
     async with _SUBMIT_LOCK:
         positions = await _positions(key, secret)
@@ -252,21 +274,25 @@ async def submit_toobit_live_order(
             if not isinstance(algo_rows, list):
                 raise HTTPException(status_code=502, detail="Unexpected Toobit open TP/SL response")
             if any(
-                isinstance(row, dict) and row.get("positionSide") == position_side and row.get("stopOrderType") == "STOP_LOSS"
+                isinstance(row, dict) and row.get("positionSide") == position_side and row.get("stopOrderType") in {"STOP_LOSS", "TAKE_PROFIT"}
                 for row in algo_rows
             ):
-                raise HTTPException(status_code=409, detail="existing_stop_on_symbol_side")
+                raise HTTPException(status_code=409, detail="existing_tp_sl_on_symbol_side")
             record = ledger.register_submission(prepared)
             body = {
                 "category": "USDT", "symbol": prepared.symbol, "side": prepared.side,
                 "positionSide": position_side, "type": prepared.order_type,
                 "newClientOrderId": cid, "quantity": prepared.quantity,
+                "takeProfit": str(take_profit_price), "tpTriggerBy": tp_trigger_by,
+                "tpOrderType": str(intent.get("tpOrderType", "MARKET")).upper(),
                 "stopLoss": str(stop_price), "slTriggerBy": trigger_by,
                 "slOrderType": str(intent.get("slOrderType", "MARKET")).upper(),
             }
             if prepared.price is not None:
                 body["price"] = prepared.price
                 body["timeInForce"] = intent["timeInForce"]
+            if body["tpOrderType"] == "LIMIT":
+                body["tpLimitPrice"] = str(_positive(intent.get("tpLimitPrice"), "tpLimitPrice"))
             if body["slOrderType"] == "LIMIT":
                 body["slLimitPrice"] = str(_positive(intent.get("slLimitPrice"), "slLimitPrice"))
             try:

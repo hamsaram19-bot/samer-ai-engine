@@ -740,7 +740,7 @@ async def backtest(
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
 
-INTELLIGENCE_CACHE = {"news": None, "whales": None, "updated_at": None}
+INTELLIGENCE_CACHE = {"news": None, "whales": None, "sentiment": None, "updated_at": None}
 INTELLIGENCE_TASK = None
 
 
@@ -904,6 +904,59 @@ async def collect_intelligence_news():
     }
 
 
+def normalize_market_sentiment(payload: Any) -> dict:
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), list) or not payload["data"]:
+        raise ValueError("invalid_sentiment_payload")
+    item = payload["data"][0]
+    if not isinstance(item, dict):
+        raise ValueError("invalid_sentiment_item")
+    value = int(item.get("value"))
+    stamp = int(item.get("timestamp"))
+    if not 0 <= value <= 100 or stamp <= 0:
+        raise ValueError("invalid_sentiment_values")
+    classification = clean_feed_text(str(item.get("value_classification") or ""))
+    if not classification:
+        raise ValueError("missing_sentiment_classification")
+    return {
+        "status": "connected",
+        "source": "Alternative.me Crypto Fear & Greed Index",
+        "scope": "crypto-wide sentiment proxy; not an asset-specific signal",
+        "value": value,
+        "classification": classification,
+        "timestamp": datetime.fromtimestamp(stamp, tz=timezone.utc).isoformat(),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "warning": "Sentiment is contextual information only and does not predict price direction.",
+    }
+
+
+async def collect_intelligence_sentiment():
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=4.0),
+                                     headers={"User-Agent": "SAMER-OODA-PRO/0.3"}) as client:
+            response = await retry_public_get(client, "https://api.alternative.me/fng/?limit=1&format=json")
+            response.raise_for_status()
+            return normalize_market_sentiment(response.json())
+    except Exception as exc:
+        logger.warning("Crypto sentiment feed unavailable error=%s", type(exc).__name__)
+        return {
+            "status": "unavailable",
+            "source": "Alternative.me Crypto Fear & Greed Index",
+            "scope": "crypto-wide sentiment proxy",
+            "error": type(exc).__name__,
+            "warning": "Sentiment is not used as a trade-entry signal.",
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+
+@app.get("/api/intelligence/sentiment")
+async def intelligence_sentiment():
+    if INTELLIGENCE_CACHE["sentiment"] is not None:
+        return INTELLIGENCE_CACHE["sentiment"]
+    result = await collect_intelligence_sentiment()
+    INTELLIGENCE_CACHE["sentiment"] = result
+    return result
+
+
 @app.get("/api/intelligence/news")
 async def intelligence_news():
     if INTELLIGENCE_CACHE["news"] is not None:
@@ -1032,12 +1085,14 @@ async def intelligence_whales(min_btc: float = Query(100.0, ge=10, le=10000)):
 async def intelligence_background_worker():
     while True:
         try:
-            news, whales = await asyncio.gather(
+            news, whales, sentiment = await asyncio.gather(
                 collect_intelligence_news(),
                 collect_intelligence_whales(100.0),
+                collect_intelligence_sentiment(),
             )
             INTELLIGENCE_CACHE["news"] = news
             INTELLIGENCE_CACHE["whales"] = whales
+            INTELLIGENCE_CACHE["sentiment"] = sentiment
             INTELLIGENCE_CACHE["updated_at"] = datetime.now(timezone.utc).isoformat()
             logger.info("Background intelligence refresh complete news_feeds=%s/%s btc_mempool=%s",
                         news.get("feeds_connected", 0), news.get("feeds_total", 0), whales.get("status"))
@@ -1067,10 +1122,10 @@ async def stop_intelligence_worker():
 
 @app.get("/api/intelligence/overview")
 async def intelligence():
-    news, whales = await asyncio.gather(intelligence_news(), intelligence_whales())
+    news, whales, sentiment = await asyncio.gather(intelligence_news(), intelligence_whales(), intelligence_sentiment())
     return {
-        "status": "partial" if news["status"] == "connected" or whales["status"] == "connected" else "unavailable",
-        "news": news, "whale_events": whales,
+        "status": "partial" if news["status"] == "connected" or whales["status"] == "connected" or sentiment["status"] == "connected" else "unavailable",
+        "news": news, "whale_events": whales, "sentiment": sentiment,
         "large_trades": [],
         "note": "News RSS and BTC mempool observations are public signals, not proof of wallet ownership or directional intent."
     }

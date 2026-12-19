@@ -897,8 +897,27 @@ async def intelligence_news():
     return result
 
 
+def public_retry_delay(response: httpx.Response, attempt: int) -> float:
+    """Honor a bounded Retry-After hint; otherwise use short exponential backoff."""
+    retry_after = response.headers.get("Retry-After")
+    if retry_after:
+        try:
+            delay = float(retry_after)
+        except (TypeError, ValueError):
+            try:
+                retry_at = parsedate_to_datetime(retry_after)
+                if retry_at.tzinfo is None:
+                    retry_at = retry_at.replace(tzinfo=timezone.utc)
+                delay = (retry_at - datetime.now(timezone.utc)).total_seconds()
+            except (TypeError, ValueError, OverflowError):
+                delay = 0.4 * (2 ** attempt)
+        if math.isfinite(delay):
+            return min(5.0, max(0.0, delay))
+    return min(5.0, 0.4 * (2 ** attempt))
+
+
 async def retry_public_get(client: httpx.AsyncClient, url: str):
-    """Retry transient Mempool API failures without hiding permanent client errors."""
+    """Retry transient public-feed failures without hiding permanent client errors."""
     for attempt in range(3):
         try:
             response = await client.get(url)
@@ -909,13 +928,14 @@ async def retry_public_get(client: httpx.AsyncClient, url: str):
             retryable = status == 429 or status in (500, 502, 503, 504)
             if not retryable or attempt == 2:
                 raise
-            logger.warning("Mempool HTTP failure status=%s attempt=%s", status, attempt + 1)
+            logger.warning("Public feed HTTP failure status=%s attempt=%s", status, attempt + 1)
+            await asyncio.sleep(public_retry_delay(exc.response, attempt))
         except httpx.RequestError as exc:
             if attempt == 2:
                 raise
-            logger.warning("Mempool transport failure attempt=%s error=%s", attempt + 1, type(exc).__name__)
-        await asyncio.sleep(0.4 * (2 ** attempt))
-    raise RuntimeError("mempool_retries_exhausted")
+            logger.warning("Public feed transport failure attempt=%s error=%s", attempt + 1, type(exc).__name__)
+            await asyncio.sleep(min(5.0, 0.4 * (2 ** attempt)))
+    raise RuntimeError("public_feed_retries_exhausted")
 
 
 async def fetch_mempool_tx(client: httpx.AsyncClient, txid: str):

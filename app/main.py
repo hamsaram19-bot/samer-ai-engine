@@ -377,9 +377,18 @@ async def fetch_closed_candles(symbol: str, interval: str, limit: int = 100):
                     # newest row because it may already be a completed interval.
                     if candle_time + interval_length > now_ms:
                         continue
+                    open_price, high_price, low_price, close_price, volume = map(float, row[1:6])
+                    values = (open_price, high_price, low_price, close_price, volume)
+                    if (not all(math.isfinite(value) for value in values)
+                            or min(open_price, high_price, low_price, close_price) <= 0
+                            or volume < 0
+                            or high_price < max(open_price, close_price, low_price)
+                            or low_price > min(open_price, close_price, high_price)):
+                        logger.warning("Skipping malformed Toobit candle symbol=%s interval=%s time=%s", symbol, interval, candle_time)
+                        continue
                     candles.append({
-                        "time": candle_time, "open": float(row[1]), "high": float(row[2]),
-                        "low": float(row[3]), "close": float(row[4]), "volume": float(row[5])
+                        "time": candle_time, "open": open_price, "high": high_price,
+                        "low": low_price, "close": close_price, "volume": volume
                     })
                 except (TypeError, ValueError):
                     continue

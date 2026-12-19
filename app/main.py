@@ -2367,7 +2367,7 @@ async def paper_metrics():
 
 
 @app.get("/api/paper/daily-report")
-async def paper_daily_report(report_date: str | None = Query(None, pattern=r"^\\d{4}-\\d{2}-\\d{2}$")):
+async def paper_daily_report(report_date: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$")):
     """Read-only UTC daily paper performance report; never places or changes orders."""
     try:
         selected_day = date.fromisoformat(report_date) if report_date else datetime.now(timezone.utc).date()
@@ -2426,7 +2426,7 @@ async def paper_daily_report(report_date: str | None = Query(None, pattern=r"^\\
 
 
 @app.get("/api/paper/daily-report/ai")
-async def paper_daily_report_ai(report_date: str | None = Query(None, pattern=r"^\\d{4}-\\d{2}-\\d{2}$")):
+async def paper_daily_report_ai(report_date: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$")):
     """Read-only Groq commentary over aggregate daily paper metrics; never places orders."""
     api_key = os.getenv("GROQ_API_KEY", "").strip()
     if not api_key:

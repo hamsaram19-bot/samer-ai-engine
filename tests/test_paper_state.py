@@ -376,6 +376,27 @@ class MarketConfirmationTests(unittest.TestCase):
 
 
 
+class MarketSentimentNormalizationTests(unittest.TestCase):
+    def test_valid_fear_and_greed_payload_is_normalized(self):
+        result = main.normalize_market_sentiment({
+            "data": [{"value": "27", "value_classification": "Fear", "timestamp": "1797638400"}]
+        })
+        self.assertEqual(result["status"], "connected")
+        self.assertEqual(result["value"], 27)
+        self.assertEqual(result["classification"], "Fear")
+        self.assertIn("not an asset-specific signal", result["scope"])
+
+    def test_invalid_sentiment_range_is_rejected(self):
+        with self.assertRaises(ValueError):
+            main.normalize_market_sentiment({
+                "data": [{"value": "101", "value_classification": "Extreme Greed", "timestamp": "1797638400"}]
+            })
+
+    def test_missing_sentiment_data_is_rejected(self):
+        with self.assertRaises(ValueError):
+            main.normalize_market_sentiment({"data": []})
+
+
 class NewsKeywordMatchingTests(unittest.TestCase):
     def test_business_does_not_match_bis_acronym_inside_word(self):
         tags = main.classify_headline("Business confidence improves across major markets")

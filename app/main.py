@@ -1203,6 +1203,13 @@ def validate_paper_snapshot(saved):
         for field in ("entry_price", "quantity", "notional", "risk_amount", "stop_loss", "take_profit"):
             if values[field] <= 0:
                 raise ValueError("snapshot_nonpositive_position_" + field)
+        # Position sizing and the portfolio leverage cap both rely on notional.
+        # Reject internally inconsistent snapshots before they can understate exposure.
+        expected_notional = values["entry_price"] * values["quantity"]
+        if not math.isclose(values["notional"], expected_notional, rel_tol=0.005, abs_tol=0.01):
+            raise ValueError("snapshot_position_notional_mismatch")
+        if values["risk_amount"] > values["notional"] * 1.01:
+            raise ValueError("snapshot_position_risk_exceeds_notional")
         if side == "LONG" and not (values["stop_loss"] < values["entry_price"] < values["take_profit"]):
             raise ValueError("snapshot_invalid_long_price_levels")
         if side == "SHORT" and not (values["take_profit"] < values["entry_price"] < values["stop_loss"]):

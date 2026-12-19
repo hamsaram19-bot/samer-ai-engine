@@ -699,3 +699,35 @@ class RollingOutOfSampleEvaluationTests(unittest.TestCase):
         candles = [{"time": index} for index in range(20)]
         with self.assertRaisesRegex(ValueError, "folds"):
             main.rolling_out_of_sample_evaluation([], candles, folds=1)
+
+
+class BacktestRollingEndpointTests(unittest.IsolatedAsyncioTestCase):
+    async def test_backtest_endpoint_returns_five_rolling_oos_windows(self):
+        candles = []
+        for index in range(500):
+            price = 100.0 + index * 0.1
+            candles.append({
+                "time": 1_700_000_000_000 + index * 900_000,
+                "open": price,
+                "high": price + 1.0,
+                "low": price - 1.0,
+                "close": price + 0.1,
+                "volume": 100.0,
+            })
+        async def fake_candles(symbol, interval, limit=100):
+            self.assertEqual(symbol, "BTC-SWAP-USDT")
+            self.assertEqual(interval, "15m")
+            self.assertEqual(limit, 500)
+            return candles
+        with patch.object(main, "fetch_closed_candles", side_effect=fake_candles):
+            result = await main.backtest(
+                "BTC-SWAP-USDT", interval="15m", limit=500,
+                fee_bps=5.0, slippage_bps=2.0, include_funding=False
+            )
+        rolling = result["rolling_out_of_sample"]
+        self.assertEqual(result["mode"], "HISTORICAL_BACKTEST_ONLY")
+        self.assertEqual(rolling["status"], "ok")
+        self.assertEqual(rolling["folds_evaluated"], 5)
+        self.assertEqual(len(rolling["windows"]), 5)
+        self.assertGreater(rolling["aggregated_out_of_sample"]["trades"], 0)
+        self.assertEqual(rolling["parameter_optimization"].split(";")[0], "none")

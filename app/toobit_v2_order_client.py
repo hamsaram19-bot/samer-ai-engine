@@ -110,7 +110,7 @@ class ToobitV2OrderClient:
             raise ToobitV2OrderError("toobit_invalid_json_response") from None
         if not isinstance(payload, dict):
             raise ToobitV2OrderError("toobit_unexpected_response_shape")
-        if payload.get("code") not in (None, 0, "0", "SUCCESS"):
+        if payload.get("code") not in (None, 0, "0", "SUCCESS", 200, "200"):
             raise ToobitV2OrderError(
                 f"toobit_rejected_request:{_safe_text(payload.get('code'))}:"
                 f"{_safe_text(payload.get('msg'))}"

@@ -644,3 +644,28 @@ class PaperResumeSafetyTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class BacktestHoldoutMetricsTests(unittest.TestCase):
+    def test_summarize_backtest_trades_calculates_holdout_metrics(self):
+        trades = [
+            {"net_return_pct": 2.0},
+            {"net_return_pct": -1.0},
+            {"net_return_pct": 1.0},
+        ]
+        result = main.summarize_backtest_trades(trades)
+        self.assertEqual(result["trades"], 3)
+        self.assertEqual(result["wins"], 2)
+        self.assertEqual(result["losses"], 1)
+        self.assertEqual(result["win_rate_pct"], 66.67)
+        self.assertAlmostEqual(result["net_compounded_return_pct"], 1.97, places=2)
+        self.assertEqual(result["profit_factor"], 3.0)
+        self.assertGreater(result["max_drawdown_pct_closed_trade_path"], 0)
+
+    def test_summarize_backtest_trades_handles_empty_holdout(self):
+        result = main.summarize_backtest_trades([])
+        self.assertEqual(result["trades"], 0)
+        self.assertEqual(result["win_rate_pct"], 0.0)
+        self.assertEqual(result["net_compounded_return_pct"], 0.0)
+        self.assertIsNone(result["profit_factor"])

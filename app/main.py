@@ -21,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from app import persistence
 from app.position_sync import PositionSnapshotError, parse_futures_positions
 from app.internal_auth import internal_token_is_configured, valid_internal_bearer
+from app.toobit_v2_readonly import router as toobit_v2_readonly_router
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOBIT_BASE = "https://api.toobit.com"
@@ -30,6 +31,7 @@ logger = logging.getLogger("samer.toobit")
 
 app = FastAPI(title="SAMER OODA PRO", version="0.3.0", description="Mobile-first market intelligence and paper trading platform")
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
+app.include_router(toobit_v2_readonly_router)
 
 
 async def toobit_get(path: str) -> Any:

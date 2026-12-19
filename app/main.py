@@ -764,8 +764,15 @@ def parse_news_timestamp(value: str | None):
     return parsed.astimezone(timezone.utc)
 
 
+def keyword_match(text: str, keyword: str) -> bool:
+    """Match whole words/phrases so short acronyms do not match inside unrelated words."""
+    value = (text or "").lower()
+    pattern = r"(?<![a-z0-9])" + re.escape(keyword.lower()) + r"(?![a-z0-9])"
+    return re.search(pattern, value) is not None
+
+
 def classify_headline(text: str) -> list[str]:
-    value = text.lower()
+    value = (text or "").lower()
     tags = []
     groups = {
         "crypto": ("bitcoin", "ethereum", "crypto", "digital asset", "blockchain"),
@@ -776,7 +783,7 @@ def classify_headline(text: str) -> list[str]:
         "jobs_economy": ("employment", "unemployment", "payroll", "jobs", "gdp", "economic growth"),
     }
     for tag, words in groups.items():
-        if any(word in value for word in words):
+        if any(keyword_match(value, word) for word in words):
             tags.append(tag)
     return tags or ["general"]
 
@@ -813,7 +820,7 @@ def news_risk_for_symbol(symbol: str, now=None):
             ("rates" in tags) or ("jobs_economy" in tags) or ("central_banks" in tags)
         )
         text_value = (item.get("title", "") + " " + item.get("summary", "")).lower()
-        high_impact = any(term in text_value for term in high_impact_terms)
+        high_impact = any(keyword_match(text_value, term) for term in high_impact_terms)
         if matched_class and high_impact:
             relevant.append({
                 "title": item.get("title", "")[:240],

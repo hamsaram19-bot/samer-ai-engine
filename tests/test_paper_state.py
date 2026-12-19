@@ -689,11 +689,21 @@ class RollingOutOfSampleEvaluationTests(unittest.TestCase):
         self.assertEqual(result["windows"][1]["out_of_sample"]["trades"], 1)
         self.assertEqual(result["excluded_boundary_trades"], 1)
         self.assertEqual(result["aggregated_out_of_sample"]["trades"], 2)
+        stability = result["stability_summary"]
+        self.assertEqual(stability["active_folds"], 2)
+        self.assertEqual(stability["positive_folds"], 2)
+        self.assertEqual(stability["positive_fold_rate_pct"], 100.0)
+        self.assertEqual(stability["median_fold_return_pct"], 2.5)
+        self.assertEqual(stability["best_fold_return_pct"], 3.0)
+        self.assertEqual(stability["worst_fold_return_pct"], 2.0)
+        self.assertAlmostEqual(stability["fold_return_stddev_pct"], 0.5)
 
     def test_rolling_evaluation_handles_insufficient_candles(self):
         result = main.rolling_out_of_sample_evaluation([], [{"time": 1}] * 5)
         self.assertEqual(result["status"], "insufficient_candles")
         self.assertEqual(result["folds_evaluated"], 0)
+        self.assertEqual(result["stability_summary"]["active_folds"], 0)
+        self.assertIsNone(result["stability_summary"]["positive_fold_rate_pct"])
 
     def test_rolling_evaluation_rejects_invalid_fold_count(self):
         candles = [{"time": index} for index in range(20)]
@@ -750,6 +760,8 @@ class BacktestDashboardUiTests(unittest.TestCase):
         self.assertIn("sortino_ratio_per_trade", dashboard)
         self.assertIn("expectancy_pct_per_trade", dashboard)
         self.assertIn("max_consecutive_losses", dashboard)
+        self.assertIn("stability_summary", dashboard)
+        self.assertIn("positive_fold_rate_pct", dashboard)
         self.assertIn("'/api/backtest/'", dashboard)
         self.assertIn("encodeURIComponent(symbol)", dashboard)
 

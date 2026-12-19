@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 from fastapi import HTTPException
 
 from app import main
@@ -273,6 +274,47 @@ class MarketConfirmationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             main.validate_paper_snapshot(data)
 
+
+
+class MarketDataFreshnessTests(unittest.IsolatedAsyncioTestCase):
+    async def _fetch_with_payloads(self, depth, ratio):
+        async def fake_optional_get(path):
+            if "/depth?" in path:
+                return depth
+            if "fundingRate" in path:
+                return []
+            if "openInterest" in path:
+                return {"openInterestList": []}
+            if "globalLongShortAccountRatio" in path:
+                return ratio
+            if "/trades?" in path:
+                return []
+            raise AssertionError(f"Unexpected endpoint: {path}")
+
+        with patch.object(main, "optional_toobit_get", side_effect=fake_optional_get):
+            return await main.fetch_paper_market_confirmation("BTC-SWAP-USDT")
+
+    async def test_missing_exchange_timestamps_fail_closed(self):
+        depth = {"b": [["100", "12"]], "a": [["101", "8"]]}
+        ratio = [{"longAccount": "0.60", "longShortRatio": "1.5"}]
+        result = await self._fetch_with_payloads(depth, ratio)
+        self.assertIsNone(result["orderbook_imbalance"])
+        self.assertIsNone(result["long_account"])
+
+    async def test_fresh_timestamped_depth_and_ratio_are_accepted(self):
+        now_ms = int(main.datetime.now(main.timezone.utc).timestamp() * 1000)
+        depth = {"t": now_ms, "b": [["100", "12"]], "a": [["101", "8"]]}
+        ratio = [{"timeStamp": now_ms, "longAccount": "0.60", "longShortRatio": "1.5"}]
+        result = await self._fetch_with_payloads(depth, ratio)
+        self.assertAlmostEqual(result["orderbook_imbalance"], 0.2, places=5)
+        self.assertEqual(result["long_account"], 0.60)
+
+    async def test_non_finite_depth_quantities_are_ignored(self):
+        now_ms = int(main.datetime.now(main.timezone.utc).timestamp() * 1000)
+        depth = {"t": now_ms, "b": [["100", "nan"], ["99", "-5"]], "a": [["101", "8"]]}
+        ratio = []
+        result = await self._fetch_with_payloads(depth, ratio)
+        self.assertEqual(result["orderbook_imbalance"], -1.0)
 
 
 class PaperResumeSafetyTests(unittest.IsolatedAsyncioTestCase):

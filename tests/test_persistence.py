@@ -1,0 +1,48 @@
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from app import persistence
+
+
+class SQLitePersistenceTests(unittest.TestCase):
+    def test_round_trip_paper_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "samer.sqlite3")
+            with patch.dict(os.environ, {"SAMER_SQLITE_PATH": path}, clear=False):
+                payload = {"balance": 123.45, "positions": {}, "enabled": False}
+                persistence.save_paper_state(payload)
+                self.assertEqual(persistence.load_paper_state(), payload)
+
+    def test_no_database_configured_is_explicitly_disabled(self):
+        with patch.dict(os.environ, {"SAMER_SQLITE_PATH": ""}, clear=False):
+            self.assertFalse(persistence.sqlite_enabled())
+            self.assertIsNone(persistence.load_paper_state())
+
+    def test_push_subscriptions_are_deduplicated_and_removable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "samer.sqlite3")
+            subscription = {
+                "endpoint": "https://push.example.test/subscription/1",
+                "keys": {"p256dh": "A" * 24, "auth": "B" * 16},
+            }
+            with patch.dict(os.environ, {"SAMER_SQLITE_PATH": path}, clear=False):
+                self.assertEqual(persistence.save_push_subscription(subscription), 1)
+                self.assertEqual(persistence.save_push_subscription(subscription), 1)
+                self.assertEqual(persistence.list_push_subscriptions(), [subscription])
+                self.assertTrue(persistence.delete_push_subscription(subscription["endpoint"]))
+                self.assertEqual(persistence.list_push_subscriptions(), [])
+
+    def test_rejects_non_https_push_endpoint(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(os.environ, {"SAMER_SQLITE_PATH": os.path.join(directory, "db.sqlite3")}, clear=False):
+                with self.assertRaisesRegex(ValueError, "invalid_push_endpoint"):
+                    persistence.save_push_subscription({
+                        "endpoint": "http://example.test",
+                        "keys": {"p256dh": "A" * 24, "auth": "B" * 16},
+                    })
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -76,6 +76,19 @@ class PreparedOrder:
 LIVE_SUBMISSION_IMPLEMENTED = False
 TESTNET_CERTIFIED = False
 INDEPENDENT_KILL_SWITCH_CERTIFIED = False
+# Must remain false until account-level sizing, open-risk accounting and loss
+# limits are enforced in the exact live order path and independently reviewed.
+LIVE_RISK_GATE_CERTIFIED = False
+
+
+def live_release_gates_satisfied() -> bool:
+    """All release certifications must be present before any live mutation."""
+    return all((
+        LIVE_SUBMISSION_IMPLEMENTED,
+        TESTNET_CERTIFIED,
+        INDEPENDENT_KILL_SWITCH_CERTIFIED,
+        LIVE_RISK_GATE_CERTIFIED,
+    ))
 
 
 def _decimal(value: Any, field: str) -> Decimal:

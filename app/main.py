@@ -12,7 +12,6 @@ import hashlib
 from urllib.parse import urlencode
 import json
 import os
-import secrets
 import xml.etree.ElementTree as ET
 
 import httpx
@@ -21,6 +20,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from app import persistence
 from app.position_sync import PositionSnapshotError, parse_futures_positions
+from app.internal_auth import internal_token_is_configured, valid_internal_bearer
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOBIT_BASE = "https://api.toobit.com"
@@ -194,15 +194,9 @@ async def toobit_positions_readonly(
 ):
     """Authenticated, read-only view of the current Toobit USDT-M Futures positions."""
     internal_token = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
-    if not internal_token or len(internal_token) < 32 or not internal_token.isascii():
+    if not internal_token_is_configured(internal_token):
         raise HTTPException(status_code=503, detail="Private positions endpoint is not configured")
-
-    supplied_token = ""
-    if isinstance(authorization, str) and authorization.startswith("Bearer "):
-        supplied_token = authorization[7:]
-    if not supplied_token or not secrets.compare_digest(
-        supplied_token.encode("utf-8"), internal_token.encode("utf-8")
-    ):
+    if not valid_internal_bearer(internal_token, authorization):
         raise HTTPException(status_code=401, detail="Unauthorized")
 
     api_key_raw = os.getenv("TOOBIT_API_KEY", "")

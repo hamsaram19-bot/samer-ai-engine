@@ -471,6 +471,33 @@ class NewsKeywordMatchingTests(unittest.TestCase):
         finally:
             main.INTELLIGENCE_CACHE["news"] = old_cache
 
+    def test_eia_crude_inventory_headline_is_tagged_for_energy_markets(self):
+        tags = main.classify_headline("EIA reports crude oil inventories")
+        self.assertIn("oil_energy", tags)
+
+    def test_fresh_eia_crude_inventory_release_blocks_new_energy_entries(self):
+        old_cache = main.INTELLIGENCE_CACHE.get("news")
+        try:
+            now = main.datetime(2026, 12, 19, 12, 0, tzinfo=main.timezone.utc)
+            title = "EIA reports crude oil inventories"
+            main.INTELLIGENCE_CACHE["news"] = {"status": "connected", "items": [{
+                "title": title,
+                "published_ts": "2026-12-19T11:30:00+00:00",
+                "tags": main.classify_headline(title) + ["oil_energy"],
+                "source": "US Energy Information Administration",
+                "url": "https://www.eia.gov/"
+            }]}
+            result = main.news_risk_for_symbol("OIL-SWAP-USDT", now)
+            self.assertTrue(result["blocked"])
+            self.assertEqual(result["reason"], "FRESH_HIGH_IMPACT_NEWS")
+        finally:
+            main.INTELLIGENCE_CACHE["news"] = old_cache
+
+    def test_energy_agency_feeds_are_present_in_official_feed_registry(self):
+        feeds = {item["url"] for item in main.NEWS_FEEDS}
+        self.assertIn("https://www.eia.gov/rss/press_rss.xml", feeds)
+        self.assertIn("https://www.eia.gov/rss/todayinenergy.xml", feeds)
+
 
 class PublicRetryDelayTests(unittest.TestCase):
     def test_numeric_retry_after_is_honored(self):

@@ -84,7 +84,7 @@ def evaluate_order_risk(
     open_risk = _d(snapshot.portfolio_open_risk, "portfolio_open_risk")
     age = _d(snapshot.snapshot_age_seconds, "snapshot_age_seconds")
 
-    if qty <= 0 or entry <= 0 or stop <= 0 or lev <= 0 or equity <= 0:
+    if qty <= 0 or entry <= 0 or stop <= 0 or lev <= 0 or multiplier <= 0 or equity <= 0:
         raise RiskRejected("non_positive_order_or_account_value")
     if side_value == "BUY" and stop >= entry:
         raise RiskRejected("long_stop_must_be_below_entry")

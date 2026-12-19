@@ -2425,6 +2425,68 @@ async def paper_daily_report(report_date: str | None = Query(None, pattern=r"^\\
     }
 
 
+@app.get("/api/paper/daily-report/ai")
+async def paper_daily_report_ai(report_date: str | None = Query(None, pattern=r"^\\d{4}-\\d{2}-\\d{2}$")):
+    """Read-only Groq commentary over aggregate daily paper metrics; never places orders."""
+    api_key = os.getenv("GROQ_API_KEY", "").strip()
+    if not api_key:
+        raise HTTPException(status_code=503, detail="AI provider key is not configured")
+    report = await paper_daily_report(report_date)
+    safe_report = {
+        "report_date_utc": report["report_date_utc"],
+        "daily": report["daily"],
+        "account": report["account"],
+        "mode": report["mode"],
+        "live_trading_enabled": False,
+    }
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "You are a cautious paper-trading performance analyst. Analyze only the supplied "
+                "aggregate report. Do not invent trades, prices, causes, or missing metrics. "
+                "If the sample is small or there are no closed trades, explicitly say evidence is "
+                "insufficient. Distinguish realized PnL from open-position unrealized PnL. "
+                "Do not recommend real-money execution or leverage. Respond in Persian using "
+                "sections: خلاصه عملکرد، نکات مثبت، ریسک‌ها و محدودیت داده، اقدام آزمایشی بعدی. "
+                "State that this is not financial advice."
+            ),
+        },
+        {"role": "user", "content": json.dumps(safe_report, ensure_ascii=False, allow_nan=False)},
+    ]
+    model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile").strip()
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(25.0, connect=5.0)) as client:
+            response = await client.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                json={"model": model, "messages": messages, "temperature": 0.2, "max_tokens": 700},
+            )
+            response.raise_for_status()
+            payload = response.json()
+            content = payload["choices"][0]["message"]["content"]
+            if not isinstance(content, str) or not content.strip():
+                raise ValueError("empty_ai_response")
+    except httpx.HTTPStatusError as exc:
+        status_code = exc.response.status_code
+        error_excerpt = exc.response.text[:240].replace(api_key, "[redacted]")
+        logger.warning("Groq daily report failed status=%s provider_error=%s", status_code, error_excerpt)
+        raise HTTPException(status_code=502, detail="AI provider request failed") from exc
+    except (httpx.RequestError, ValueError, KeyError, IndexError, TypeError) as exc:
+        logger.warning("Groq daily report unavailable error=%s", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="AI provider response unavailable") from exc
+    return {
+        "status": "ok",
+        "mode": "READ_ONLY_PAPER_REPORT_COMMENTARY",
+        "provider": "Groq",
+        "model": model,
+        "report": safe_report,
+        "analysis_fa": content.strip(),
+        "live_trading_enabled": False,
+        "warning": "تحلیل صرفاً توضیحی و مبتنی بر آمار معاملات آزمایشی است؛ سفارش واقعی ثبت نمی‌کند.",
+    }
+
+
 @app.get("/api/intelligence/news/risk/{symbol}")
 async def news_risk_endpoint(symbol: str):
     if not re.fullmatch(r"[A-Za-z0-9_-]{3,40}", symbol):

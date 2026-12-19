@@ -26,7 +26,7 @@ from app.toobit_v2_readonly import router as toobit_v2_readonly_router
 from app.toobit_contracts_readonly import router as toobit_contracts_readonly_router
 from app.toobit_live_adapter import router as toobit_live_adapter_router
 from app.live_signal_bridge import LiveSignalPreflightError, prepare_live_signal
-from app.live_execution import LIVE_SUBMISSION_IMPLEMENTED, TESTNET_CERTIFIED, INDEPENDENT_KILL_SWITCH_CERTIFIED
+from app.live_execution import LIVE_SUBMISSION_IMPLEMENTED, TESTNET_CERTIFIED, INDEPENDENT_KILL_SWITCH_CERTIFIED, LIVE_RISK_GATE_CERTIFIED
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOBIT_BASE = "https://api.toobit.com"
@@ -2748,13 +2748,14 @@ def live_trading_readiness_report():
         "live_submission_implemented": bool(LIVE_SUBMISSION_IMPLEMENTED),
         "testnet_certified": bool(TESTNET_CERTIFIED),
         "independent_kill_switch_certified": bool(INDEPENDENT_KILL_SWITCH_CERTIFIED),
+        "live_risk_gate_certified": bool(LIVE_RISK_GATE_CERTIFIED),
     }
     blockers = []
     for key in ("exchange_api_key_present", "exchange_api_secret_present",
                 "internal_api_token_present", "persistent_order_storage_configured",
                 "live_order_router_registered", "live_order_reconciliation_registered",
                 "live_signal_account_sizing_wired", "kill_switch_storage_available",
-                "live_submission_implemented", "testnet_certified", "independent_kill_switch_certified"):
+                "live_submission_implemented", "testnet_certified", "independent_kill_switch_certified", "live_risk_gate_certified"):
         if not checks[key]:
             blockers.append({"code": key.upper(), "message": "پیش‌نیاز فنی این بخش هنوز برقرار نیست."})
     if not checks["live_submission_implemented"]:

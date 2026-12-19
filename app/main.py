@@ -21,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from app import persistence
 from app.position_sync import PositionSnapshotError, parse_futures_positions
 from app.internal_auth import internal_token_is_configured, valid_internal_bearer
+from app.live_kill_switch import DurableLiveKillSwitch, KillSwitchUnavailable, live_kill_switch_available
 from app.toobit_v2_readonly import router as toobit_v2_readonly_router
 from app.toobit_contracts_readonly import router as toobit_contracts_readonly_router
 
@@ -2653,6 +2654,33 @@ async def stop_paper_worker():
         PAPER_TASK=None
     paper_persist()
 
+def _require_internal_admin(authorization: str | None) -> None:
+    configured = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
+    if not valid_internal_bearer(configured, authorization):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+
+@app.get("/api/private/live/kill-switch")
+async def live_kill_switch_status(authorization: str | None = Header(default=None)):
+    _require_internal_admin(authorization)
+    try:
+        return {"status": "ok", **DurableLiveKillSwitch().status()}
+    except KillSwitchUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/private/live/kill-switch/stop")
+async def live_kill_switch_stop(
+    authorization: str | None = Header(default=None),
+    reason: str = Query(default="MANUAL_EMERGENCY_STOP", max_length=120),
+):
+    _require_internal_admin(authorization)
+    try:
+        return {"status": "stopped", **DurableLiveKillSwitch().stop(reason)}
+    except KillSwitchUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
 def live_trading_readiness_report():
     """Read-only preflight; intentionally cannot enable or submit live orders."""
     required_flags = {
@@ -2662,13 +2690,12 @@ def live_trading_readiness_report():
         "exchange_api_secret_present": bool(os.getenv("TOOBIT_API_SECRET", "").strip()),
         "paper_state_restored": PAPER.get("state_restored") is True,
         "paper_engine_enabled": PAPER.get("enabled") is True,
+        "independent_kill_switch_available": live_kill_switch_available(),
     }
-    # The private exchange execution adapter, testnet certification and
-    # independent live-order kill switch are deliberately not implemented.
+    # Exchange submission and end-to-end certification remain deliberately disabled.
     blockers = [
         {"code": "LIVE_EXECUTION_ADAPTER_NOT_IMPLEMENTED", "message": "اتصال خصوصی و آداپتور اجرای سفارش واقعی پیاده‌سازی و ممیزی نشده است."},
         {"code": "TESTNET_CERTIFICATION_MISSING", "message": "آزمون کامل چرخه سفارش در محیط آزمایشی صرافی تأیید نشده است."},
-        {"code": "INDEPENDENT_KILL_SWITCH_MISSING", "message": "کلید توقف مستقل و آزموده‌شده برای سفارش‌های واقعی وجود ندارد."},
     ]
     blockers.extend(
         {"code": key.upper(), "message": "پیش‌نیاز امنیتی تکمیل نشده است."}

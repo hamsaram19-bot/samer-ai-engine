@@ -1106,6 +1106,45 @@ def validate_paper_snapshot(saved):
             raise ValueError("snapshot_invalid_" + key)
     if not isinstance(saved["positions"], dict) or not isinstance(saved["trades"], list) or not isinstance(saved["events"], list):
         raise ValueError("snapshot_invalid_collections")
+    # Validate each open position before it can affect equity, sizing or risk locks.
+    # Older snapshots remain compatible because optional telemetry fields are not required.
+    position_numeric = ("entry_price", "quantity", "notional", "risk_amount",
+                        "stop_loss", "take_profit", "unrealized_pnl")
+    for key, position in saved["positions"].items():
+        if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{3,80}", key):
+            raise ValueError("snapshot_invalid_position_symbol")
+        if not isinstance(position, dict) or position.get("symbol") != key:
+            raise ValueError("snapshot_invalid_position")
+        side = position.get("side")
+        if side not in ("LONG", "SHORT"):
+            raise ValueError("snapshot_invalid_position_side")
+        values = {}
+        for field in position_numeric:
+            value = position.get(field)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise ValueError("snapshot_invalid_position_" + field)
+            values[field] = float(value)
+        for field in ("entry_price", "quantity", "notional", "risk_amount", "stop_loss", "take_profit"):
+            if values[field] <= 0:
+                raise ValueError("snapshot_nonpositive_position_" + field)
+        if side == "LONG" and not (values["stop_loss"] < values["entry_price"] < values["take_profit"]):
+            raise ValueError("snapshot_invalid_long_price_levels")
+        if side == "SHORT" and not (values["take_profit"] < values["entry_price"] < values["stop_loss"]):
+            raise ValueError("snapshot_invalid_short_price_levels")
+        for field in ("fee_bps", "entry_fee", "funding_pnl", "leverage_cap"):
+            if field in position:
+                value = position[field]
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                    raise ValueError("snapshot_invalid_position_" + field)
+                if field in ("fee_bps", "entry_fee") and value < 0:
+                    raise ValueError("snapshot_negative_position_" + field)
+                if field == "leverage_cap" and value <= 0:
+                    raise ValueError("snapshot_invalid_position_" + field)
+        if not isinstance(position.get("opened_at"), str) or parse_news_timestamp(position["opened_at"]) is None:
+            raise ValueError("snapshot_invalid_position_opened_at")
+        funding_ids = position.get("funding_applied_ids", [])
+        if not isinstance(funding_ids, list) or len(funding_ids) > 1000 or any(not isinstance(item, (str, int)) for item in funding_ids):
+            raise ValueError("snapshot_invalid_position_funding_ids")
     if not isinstance(saved["day"], str):
         raise ValueError("snapshot_invalid_day")
     if "scan_errors" in saved and not isinstance(saved["scan_errors"], list):
@@ -1221,7 +1260,15 @@ def paper_select_batch(candidates, cursor, limit):
 
 
 def paper_open(symbol,side,entry,atr,market_context=None):
-    if symbol in PAPER["positions"] or PAPER["locked"] or not PAPER["enabled"] or entry<=0 or atr<=0:return
+    # Reject malformed inputs before any balance or position mutation.
+    if (not isinstance(symbol, str) or not re.fullmatch(r"[A-Za-z0-9_-]{3,80}", symbol)
+            or side not in ("LONG", "SHORT")
+            or isinstance(entry, bool) or not isinstance(entry, (int, float))
+            or isinstance(atr, bool) or not isinstance(atr, (int, float))
+            or not math.isfinite(entry) or not math.isfinite(atr)
+            or entry <= 0 or atr <= 0):
+        return
+    if symbol in PAPER["positions"] or PAPER["locked"] or not PAPER["enabled"]:return
     entry=paper_execution_price(entry,side,True)
     distance=max(atr*1.5,entry*.001)
     used_risk=sum(float(p.get("risk_amount",0)) for p in PAPER["positions"].values())

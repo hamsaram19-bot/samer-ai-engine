@@ -94,6 +94,24 @@ class SQLiteOrderLedgerTests(unittest.TestCase):
             self.ledger.acknowledge("persist_002", "exchange-shared")
         self.assertIsNone(self.ledger.get("persist_002").exchange_order_id)
 
+    def test_concurrent_duplicate_registration_is_serialized_and_idempotent(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        intent = self.intent("persist_concurrent")
+
+        def register_once(_):
+            return SQLiteOrderLedger(self.database_path).register_submission(intent)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            records = list(pool.map(register_once, range(16)))
+
+        self.assertEqual(len(records), 16)
+        self.assertTrue(all(record.intent == intent for record in records))
+        self.assertEqual(
+            SQLiteOrderLedger(self.database_path).get("persist_concurrent").state,
+            OrderState.SUBMITTING,
+        )
+
     def test_terminal_state_remains_immutable_after_restart(self):
         self.ledger.register_submission(self.intent())
         self.ledger.apply_exchange_update(

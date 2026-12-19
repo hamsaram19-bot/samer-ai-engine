@@ -324,6 +324,34 @@ class MarketConfirmationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "snapshot_invalid_position_opened_at"):
             main.validate_paper_snapshot(data)
 
+    def test_closed_trade_and_event_share_fully_costed_net_pnl(self):
+        keys = ("positions", "trades", "events", "balance", "equity")
+        old = {key: main.PAPER[key] for key in keys}
+        try:
+            main.PAPER["positions"] = {
+                "BTC-SWAP-USDT": {
+                    "symbol": "BTC-SWAP-USDT", "side": "LONG",
+                    "entry_price": 100.0, "quantity": 1.0,
+                    "fee_bps": 5.0, "entry_fee": 0.05, "funding_pnl": 0.25,
+                }
+            }
+            main.PAPER["trades"] = []
+            main.PAPER["events"] = []
+            main.PAPER["balance"] = 10000.0
+            main.PAPER["equity"] = 10000.0
+            main.paper_close("BTC-SWAP-USDT", 110.0, "TEST_EXIT")
+            trade = main.PAPER["trades"][0]
+            event = next(item for item in main.PAPER["events"] if item["kind"] == "closed")
+            self.assertAlmostEqual(event["net_pnl"], trade["net_pnl"], places=6)
+            self.assertAlmostEqual(
+                trade["net_pnl"],
+                trade["gross_pnl"] - trade["fees"] + trade["funding_pnl"],
+                places=6,
+            )
+        finally:
+            for key, value in old.items():
+                main.PAPER[key] = value
+
 
 
 class PublicRetryDelayTests(unittest.TestCase):

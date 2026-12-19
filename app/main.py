@@ -12,13 +12,15 @@ import hashlib
 from urllib.parse import urlencode
 import json
 import os
+import secrets
 import xml.etree.ElementTree as ET
 
 import httpx
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from app import persistence
+from app.position_sync import PositionSnapshotError, parse_futures_positions
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOBIT_BASE = "https://api.toobit.com"
@@ -182,6 +184,98 @@ async def toobit_account_readonly():
         "account_fields_count": len(account_fields),
         "live_trading_enabled": False,
         "checked_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@app.get("/api/private/toobit/positions")
+async def toobit_positions_readonly(
+    response: Response,
+    authorization: str | None = Header(default=None),
+):
+    """Authenticated, read-only view of the current Toobit USDT-M Futures positions."""
+    internal_token = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
+    if not internal_token or len(internal_token) < 32 or not internal_token.isascii():
+        raise HTTPException(status_code=503, detail="Private positions endpoint is not configured")
+
+    supplied_token = ""
+    if isinstance(authorization, str) and authorization.startswith("Bearer "):
+        supplied_token = authorization[7:]
+    if not supplied_token or not secrets.compare_digest(
+        supplied_token.encode("utf-8"), internal_token.encode("utf-8")
+    ):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    api_key_raw = os.getenv("TOOBIT_API_KEY", "")
+    api_secret_raw = os.getenv("TOOBIT_API_SECRET", "")
+    api_key = "".join(ch for ch in api_key_raw if ch not in " \t\r\n\v\f")
+    api_secret = "".join(ch for ch in api_secret_raw if ch not in " \t\r\n\v\f")
+    if (
+        not api_key or not api_secret or not api_key.isascii()
+        or not all(33 <= ord(ch) <= 126 for ch in api_key)
+        or not api_secret.isascii()
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in api_secret)
+    ):
+        raise HTTPException(status_code=503, detail="Toobit API credentials are not configured correctly")
+
+    params = {
+        "timestamp": int(datetime.now(timezone.utc).timestamp() * 1000),
+        "recvWindow": 5000,
+    }
+    query = urlencode(params)
+    signature = hmac.new(
+        api_secret.encode("utf-8"), query.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+    signed_query = f"{query}&signature={signature}"
+
+    try:
+        async with httpx.AsyncClient(base_url=TOOBIT_BASE, timeout=TIMEOUT) as client:
+            upstream = await client.get(
+                f"/api/v1/futures/positions?{signed_query}",
+                headers={"X-BB-APIKEY": api_key},
+            )
+            if upstream.is_error:
+                logger.warning(
+                    "Toobit positions request failed status=%s",
+                    upstream.status_code,
+                )
+                raise HTTPException(status_code=502, detail="Toobit positions request failed")
+            payload = upstream.json()
+    except HTTPException:
+        raise
+    except (httpx.RequestError, ValueError) as exc:
+        logger.warning("Toobit positions request unavailable error=%s", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="Unable to reach or parse Toobit positions response") from exc
+
+    try:
+        positions = parse_futures_positions(payload)
+    except PositionSnapshotError as exc:
+        logger.warning("Toobit positions payload rejected reason=%s", str(exc))
+        raise HTTPException(status_code=502, detail="Toobit returned an unexpected positions payload") from exc
+
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    return {
+        "status": "connected",
+        "mode": "READ_ONLY_PRIVATE_POSITIONS",
+        "source": "Toobit signed GET /api/v1/futures/positions",
+        "units": "CONTRACTS",
+        "count": len(positions),
+        "positions": [
+            {
+                "symbol": item.symbol,
+                "side": item.side,
+                "contracts": str(item.contracts),
+                "available_contracts": str(item.available_contracts),
+                "average_price": str(item.average_price),
+                "mark_price": str(item.mark_price),
+                "unrealized_pnl": str(item.unrealized_pnl),
+                "leverage": str(item.leverage),
+                "margin_type": item.margin_type,
+            }
+            for item in positions
+        ],
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "live_trading_enabled": False,
     }
 
 

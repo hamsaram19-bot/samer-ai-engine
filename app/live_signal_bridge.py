@@ -111,6 +111,12 @@ def _prepare_order_intent_safely(**kwargs: Any):
         ) from None
 
 
+def _validate_exchange_minimum(quantity: Decimal, minimum: Decimal) -> None:
+    """Reject undersized orders with the exchange-minimum reason, never upscale."""
+    if quantity < minimum:
+        raise LiveSignalPreflightError("quantity_below_exchange_minimum")
+
+
 def _floor_step(value: Decimal, step: Decimal) -> Decimal:
     if not step.is_finite() or step <= 0:
         raise LiveSignalPreflightError("invalid_exchange_quantity_step")
@@ -249,8 +255,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     underlying_quantity = _floor_step(underlying_quantity, underlying_step)
     contract_quantity = underlying_quantity / multiplier
     exchange_minimum = _d(spec.get("min_qty_underlying"), "min_qty_underlying")
-    if underlying_quantity < exchange_minimum:
-        raise LiveSignalPreflightError("quantity_below_exchange_minimum")
+    _validate_exchange_minimum(underlying_quantity, exchange_minimum)
     if contract_quantity <= 0:
         raise LiveSignalPreflightError("sized_quantity_below_exchange_precision")
 

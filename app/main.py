@@ -470,7 +470,20 @@ async def open_interest(symbol: str):
     futures_symbol = toobit_futures_symbol(symbol)
     if not futures_symbol:
         return {"status": "unsupported_symbol", "symbol": symbol, "open_interest": None, "source": "Toobit USDT-M futures only"}
-    data = await toobit_get(f"/quote/v1/openInterest?symbol={futures_symbol}")
+    data = await optional_toobit_get(f"/quote/v1/openInterest?symbol={futures_symbol}")
+    if data is None:
+        # Open interest is optional market context: Toobit may not support every
+        # otherwise-tradable contract on this endpoint. Keep the rest of the
+        # market data and signal path available, while reporting the gap clearly.
+        return {
+            "status": "unavailable",
+            "reason": "open_interest_endpoint_unsupported_or_temporarily_unavailable",
+            "symbol": symbol,
+            "contract_symbol": futures_symbol,
+            "open_interest": None,
+            "source": "Toobit GET /quote/v1/openInterest",
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
     rows = data.get("openInterestList", []) if isinstance(data, dict) else []
     match = next((x for x in rows if x.get("symbol") == futures_symbol), None)
     return {"status": "connected" if match else "no_data", "symbol": symbol, "contract_symbol": futures_symbol, "open_interest": match,

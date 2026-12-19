@@ -34,8 +34,8 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 request.content,
                 b'{"category":"USDT","symbol":"BTC-SWAP-USDT","side":"BUY",'
-                b'"positionSide":"LONG","type":"MARKET","slTriggerBy":"MARK_PRICE","stopLoss":"64000",'
-                b'"newClientOrderId":"samer-test-2","quantity":"1"}',
+                b'"positionSide":"LONG","type":"MARKET","tpTriggerBy":"MARK_PRICE","takeProfit":"68000",'
+                b'"slTriggerBy":"MARK_PRICE","stopLoss":"64000","newClientOrderId":"samer-test-2","quantity":"1"}',
             )
             self.assertRegex(str(request.url), r"signature=[0-9a-f]{64}$")
             return httpx.Response(200, json={"code": 0, "orderId": "fake-123"})
@@ -47,7 +47,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             )
             result = await client.create_order({
                 "category": "USDT", "symbol": "BTC-SWAP-USDT", "side": "BUY",
-                "positionSide": "LONG", "type": "MARKET", "slTriggerBy": "MARK_PRICE", "stopLoss": "64000",
+                "positionSide": "LONG", "type": "MARKET", "tpTriggerBy": "MARK_PRICE", "takeProfit": "68000", "slTriggerBy": "MARK_PRICE", "stopLoss": "64000",
                 "newClientOrderId": "samer-test-2", "quantity": "1",
             })
             self.assertEqual(result["orderId"], "fake-123")
@@ -63,8 +63,8 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             )
             base = {
                 "category": "USDT", "symbol": "BTC-SWAP-USDT", "side": "BUY",
-                "positionSide": "LONG", "slTriggerBy": "MARK_PRICE",
-                "stopLoss": "64000", "newClientOrderId": "samer-test-5",
+                "positionSide": "LONG", "tpTriggerBy": "MARK_PRICE", "takeProfit": "68000",
+                "slTriggerBy": "MARK_PRICE", "stopLoss": "64000", "newClientOrderId": "samer-test-5",
                 "quantity": "1",
             }
             with self.assertRaisesRegex(ValueError, "invalid_order_type"):
@@ -84,7 +84,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             )
             base = {
                 "category": "USDT", "symbol": "BTC-SWAP-USDT", "side": "BUY",
-                "positionSide": "SHORT", "type": "MARKET",
+                "positionSide": "SHORT", "type": "MARKET", "tpTriggerBy": "MARK_PRICE", "takeProfit": "63000",
                 "slTriggerBy": "MARK_PRICE", "stopLoss": "64000",
                 "newClientOrderId": "samer-test-6", "quantity": "1",
             }

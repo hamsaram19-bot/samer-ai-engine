@@ -20,11 +20,18 @@ jobs:
               req = urllib.request.Request(base + path, headers={"Cache-Control": "no-cache"})
               with urllib.request.urlopen(req, timeout=15) as response:
                   return json.loads(response.read().decode())
+          def get_text(path):
+              req = urllib.request.Request(base + path, headers={"Cache-Control": "no-cache"})
+              with urllib.request.urlopen(req, timeout=15) as response:
+                  return response.read().decode("utf-8")
           deadline = time.time() + 210
           last = None
           while time.time() < deadline:
               try:
                   health = get("/health")
+                  dashboard = get_text("/")
+                  assert 'id="newsSources"' in dashboard, "per-feed source status panel missing"
+                  assert "دو فید EIA انرژی" in dashboard, "dashboard news coverage labels are stale"
                   status = get("/api/paper/status")
                   positions = get("/api/paper/positions").get("positions", [])
                   assert health.get("status") == "ok", health

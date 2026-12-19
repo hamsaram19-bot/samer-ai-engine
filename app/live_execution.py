@@ -228,7 +228,12 @@ class LocalOrderReconciliationBook:
         record.exchange_order_id = exchange_id
         if record.cancel_requested:
             record.state = OrderState.CANCEL_PENDING
-        elif record.state != OrderState.PARTIALLY_FILLED:
+        elif record.executed_quantity > 0:
+            # An acknowledgement can arrive after an UNKNOWN transition. The
+            # cumulative executed quantity is authoritative: do not regress a
+            # partially filled order to ACKNOWLEDGED.
+            record.state = OrderState.PARTIALLY_FILLED
+        else:
             record.state = OrderState.ACKNOWLEDGED
         return record
 

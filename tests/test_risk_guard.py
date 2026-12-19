@@ -108,6 +108,14 @@ class RiskGuardTests(unittest.TestCase):
                 stop_price="100", leverage="2", snapshot=snapshot(),
             )
 
+    def test_zero_contract_multiplier_is_rejected(self):
+        with self.assertRaisesRegex(RiskRejected, "non_positive_order_or_account_value"):
+            evaluate_order_risk(
+                side="BUY", quantity="1", entry_price="100",
+                stop_price="99", leverage="2", snapshot=snapshot(),
+                contract_multiplier="0",
+            )
+
     def test_invalid_inputs_rejected(self):
         with self.assertRaises(RiskRejected):
             evaluate_order_risk(

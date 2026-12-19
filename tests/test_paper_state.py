@@ -261,6 +261,16 @@ class MarketConfirmationTests(unittest.TestCase):
             main.PAPER["enabled"] = old_enabled
             main.PAPER["locked"] = old_locked
 
+    def test_status_reports_estimated_full_universe_rotation(self):
+        old_count = main.PAPER.get("universe_count", 0)
+        try:
+            main.PAPER["universe_count"] = 915
+            status = main.asyncio.run(main.paper_status())
+            self.assertEqual(status["rotation_batch_size"], 8)
+            self.assertEqual(status["rotation_estimated_minutes"], 115)
+        finally:
+            main.PAPER["universe_count"] = old_count
+
     def test_status_reports_portfolio_risk_cap_breach(self):
         old_positions = main.PAPER["positions"]
         old_equity = main.PAPER["equity"]

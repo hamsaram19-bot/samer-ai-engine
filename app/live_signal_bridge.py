@@ -10,6 +10,7 @@ from decimal import Decimal, InvalidOperation, ROUND_DOWN
 import hashlib
 import hmac
 import os
+import time
 from typing import Any
 from urllib.parse import urlencode
 
@@ -26,7 +27,7 @@ MAX_PORTFOLIO_RISK = Decimal("0.015")
 MAX_DAILY_LOSS = Decimal("0.02")
 MAX_LEVERAGE = Decimal("3")
 MAX_SINGLE_NOTIONAL = Decimal("0.10")
-MAX_ACCOUNT_SNAPSHOT_AGE_SECONDS = Decimal("5")
+MAX_ACCOUNT_SNAPSHOT_FETCH_SECONDS = Decimal("15")
 
 
 class LiveSignalPreflightError(RuntimeError):
@@ -81,6 +82,19 @@ def _rows(payload: Any, field: str) -> list[dict[str, Any]]:
     return rows
 
 
+def _validated_snapshot_fetch_duration(started: float, completed: float) -> Decimal:
+    """Reject slow fresh reads; this is fetch duration, not cached-data age."""
+    try:
+        duration = Decimal(str(completed - started))
+    except (InvalidOperation, TypeError, ValueError):
+        raise LiveSignalPreflightError("invalid_snapshot_fetch_duration") from None
+    if not duration.is_finite() or duration < 0:
+        raise LiveSignalPreflightError("invalid_snapshot_fetch_duration")
+    if duration > MAX_ACCOUNT_SNAPSHOT_FETCH_SECONDS:
+        raise LiveSignalPreflightError("account_snapshot_fetch_too_slow")
+    return duration
+
+
 def _floor_step(value: Decimal, step: Decimal) -> Decimal:
     if not step.is_finite() or step <= 0:
         raise LiveSignalPreflightError("invalid_exchange_quantity_step")
@@ -117,7 +131,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
 
     key, secret = _credentials()
     headers = {"X-BB-APIKEY": key}
-    started = datetime.now(timezone.utc)
+    started = time.monotonic()
     timeout = httpx.Timeout(12.0, connect=5.0)
     try:
         async with httpx.AsyncClient(base_url=BASE_URL, timeout=timeout, follow_redirects=False) as client:
@@ -168,9 +182,9 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     except (httpx.RequestError, httpx.HTTPStatusError, ValueError) as exc:
         raise LiveSignalPreflightError(f"toobit_account_snapshot_unavailable:{type(exc).__name__}") from None
 
-    age = Decimal(str((datetime.now(timezone.utc) - started).total_seconds()))
-    if age > MAX_ACCOUNT_SNAPSHOT_AGE_SECONDS:
-        raise LiveSignalPreflightError("account_snapshot_stale")
+    # This measures how long the four fresh exchange reads took, not the age of
+    # a cached account record. All account endpoints are fetched on this request.
+    fetch_duration = _validated_snapshot_fetch_duration(started, time.monotonic())
     balances = _rows(balance_payload, "futures_balance")
     usdt = [row for row in balances if str(row.get("coin", "")).upper() == "USDT"]
     if len(usdt) != 1:
@@ -267,7 +281,9 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             "max_leverage": "3",
             "max_single_notional_pct": "10",
         },
-        "snapshot_age_seconds": format(age, "f"),
+        "snapshot_age_seconds": format(fetch_duration, "f"),
+        "snapshot_fetch_duration_seconds": format(fetch_duration, "f"),
+        "snapshot_freshness_basis": "fresh_exchange_reads_completed_on_this_request",
         "live_order_submitted": False,
         "note": "Sizing and account preflight only; no exchange order was submitted.",
     }

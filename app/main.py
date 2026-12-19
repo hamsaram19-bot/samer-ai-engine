@@ -570,23 +570,50 @@ async def analysis_signal(
 
 def summarize_backtest_trades(trades):
     returns = [float(t.get("net_return_pct", 0.0)) for t in trades]
+    if not all(math.isfinite(value) for value in returns):
+        raise ValueError("backtest_trade_returns_must_be_finite")
     wins = [x for x in returns if x > 0]
     losses = [x for x in returns if x <= 0]
     equity = peak = 100.0
     max_drawdown = 0.0
+    max_consecutive_losses = consecutive_losses = 0
     for value in returns:
         equity *= 1.0 + value / 100.0
         peak = max(peak, equity)
         if peak > 0:
             max_drawdown = max(max_drawdown, (peak - equity) / peak * 100.0)
+        if value <= 0:
+            consecutive_losses += 1
+            max_consecutive_losses = max(max_consecutive_losses, consecutive_losses)
+        else:
+            consecutive_losses = 0
     gross_loss = abs(sum(losses))
+    mean_return = sum(returns) / len(returns) if returns else 0.0
+    variance = sum((value - mean_return) ** 2 for value in returns) / len(returns) if returns else 0.0
+    return_stddev = math.sqrt(variance)
+    downside_deviation = math.sqrt(
+        sum(min(value, 0.0) ** 2 for value in returns) / len(returns)
+    ) if returns else 0.0
+    # Ratios are per-trade, not annualized; trades have irregular holding periods.
+    sharpe_per_trade = mean_return / return_stddev if return_stddev > 0 else None
+    sortino_per_trade = mean_return / downside_deviation if downside_deviation > 0 else None
     return {
         "trades": len(returns),
         "wins": len(wins),
         "losses": len(losses),
         "win_rate_pct": round(len(wins) / len(returns) * 100.0, 2) if returns else 0.0,
         "net_compounded_return_pct": round(equity - 100.0, 4),
-        "average_net_return_pct": round(sum(returns) / len(returns), 4) if returns else 0.0,
+        "average_net_return_pct": round(mean_return, 4),
+        "average_win_pct": round(sum(wins) / len(wins), 4) if wins else 0.0,
+        "average_loss_pct": round(sum(losses) / len(losses), 4) if losses else 0.0,
+        "best_trade_pct": round(max(returns), 4) if returns else 0.0,
+        "worst_trade_pct": round(min(returns), 4) if returns else 0.0,
+        "return_stddev_pct_per_trade": round(return_stddev, 4),
+        "downside_deviation_pct_per_trade": round(downside_deviation, 4),
+        "sharpe_ratio_per_trade": round(sharpe_per_trade, 4) if sharpe_per_trade is not None else None,
+        "sortino_ratio_per_trade": round(sortino_per_trade, 4) if sortino_per_trade is not None else None,
+        "max_consecutive_losses": max_consecutive_losses,
+        "expectancy_pct_per_trade": round(mean_return, 4),
         "profit_factor": round(sum(wins) / gross_loss, 4) if gross_loss > 0 else None,
         "max_drawdown_pct_closed_trade_path": round(max_drawdown, 4),
     }

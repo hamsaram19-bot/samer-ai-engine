@@ -758,6 +758,49 @@ def rolling_out_of_sample_evaluation(trades, candles, initial_train_fraction=0.5
     }
 
 
+def chronological_holdout_evaluation(trades, candles, split_fraction=0.70, minimum_oos_trades=20):
+    """Split trades without allowing a position to straddle the in-sample/OOS boundary."""
+    if not isinstance(candles, list) or len(candles) < 2:
+        raise ValueError("holdout_requires_candles")
+    if (isinstance(split_fraction, bool) or not isinstance(split_fraction, (int, float))
+            or not math.isfinite(split_fraction) or not 0.5 <= split_fraction <= 0.9):
+        raise ValueError("split_fraction_must_be_between_0.5_and_0.9")
+    if isinstance(minimum_oos_trades, bool) or not isinstance(minimum_oos_trades, int) or minimum_oos_trades < 1:
+        raise ValueError("minimum_oos_trades_must_be_positive")
+    split_index = min(len(candles) - 1, max(1, int((len(candles) - 1) * split_fraction)))
+    split_time = candles[split_index]["time"]
+    in_sample = [
+        trade for trade in trades
+        if trade.get("entry_time", float("inf")) < split_time
+        and trade.get("exit_time", float("inf")) < split_time
+    ]
+    out_of_sample = [
+        trade for trade in trades
+        if trade.get("entry_time", float("inf")) >= split_time
+        and trade.get("exit_time", float("inf")) <= candles[-1]["time"]
+    ]
+    crossing = [
+        trade for trade in trades
+        if trade.get("entry_time", float("inf")) < split_time
+        and trade.get("exit_time", float("-inf")) >= split_time
+    ]
+    oos_summary = summarize_backtest_trades(out_of_sample)
+    sample_status = "adequate_for_screening_only" if oos_summary["trades"] >= minimum_oos_trades else "insufficient_sample"
+    return {
+        "method": "chronological_70_30_holdout_fixed_strategy",
+        "split_time_ms": split_time,
+        "split_time_utc": datetime.fromtimestamp(split_time / 1000, tz=timezone.utc).isoformat(),
+        "parameter_optimization": "none; fixed rules used in both periods",
+        "minimum_oos_trades_for_screening": minimum_oos_trades,
+        "sample_status": sample_status,
+        "in_sample": summarize_backtest_trades(in_sample),
+        "out_of_sample": oos_summary,
+        "excluded_boundary_trades": len(crossing),
+        "warning": ("Holdout sample is below the minimum screening threshold; do not infer strategy quality from this small sample. "
+                    "Even an adequate sample is historical screening, not proof of future profitability."),
+    }
+
+
 @app.get("/api/backtest/{symbol}")
 async def backtest(
     symbol: str,
@@ -881,19 +924,8 @@ async def backtest(
             max_drawdown = max(max_drawdown, (peak - equity) / peak * 100)
 
     coverage_pct = round(len(candles) / limit * 100, 2)
-    # Chronological 70/30 holdout; fixed parameters, no optimization on holdout.
-    split_time = candles[int((len(candles) - 1) * 0.70)]["time"]
-    in_sample_trades = [t for t in trades if t["entry_time"] < split_time]
-    out_of_sample_trades = [t for t in trades if t["entry_time"] >= split_time]
-    chronological_holdout = {
-        "method": "chronological_70_30_holdout_fixed_strategy",
-        "split_time_ms": split_time,
-        "split_time_utc": datetime.fromtimestamp(split_time / 1000, tz=timezone.utc).isoformat(),
-        "parameter_optimization": "none; fixed EMA/RSI/ATR rules used in both periods",
-        "in_sample": summarize_backtest_trades(in_sample_trades),
-        "out_of_sample": summarize_backtest_trades(out_of_sample_trades),
-        "warning": "A single chronological holdout is not a full rolling walk-forward optimization. Historical results are sample-dependent, not a prediction.",
-    }
+    # Chronological holdout excludes any trade whose exit crosses the split.
+    chronological_holdout = chronological_holdout_evaluation(trades, candles)
     return {
         "status": "ok" if len(candles) == limit else "partial",
         "mode": "HISTORICAL_BACKTEST_ONLY",
@@ -1023,13 +1055,13 @@ def evaluate_strategy_variant(candles, strategy_id, fee_bps=5.0, slippage_bps=2.
     equity = 100.0
     for trade in trades:
         equity *= 1 + trade["net_return_pct"] / 100.0
-    split_time = candles[int((len(candles) - 1) * 0.70)]["time"]
-    oos_trades = [t for t in trades if t["entry_time"] >= split_time]
+    holdout = chronological_holdout_evaluation(trades, candles)
     return {
         "strategy_id": strategy_id,
         "trades": len(trades),
         "metrics": {**metrics, "net_total_return_pct": round(equity - 100.0, 3)},
-        "holdout": summarize_backtest_trades(oos_trades),
+        "holdout": holdout["out_of_sample"],
+        "holdout_evaluation": holdout,
         "rolling_out_of_sample": rolling_out_of_sample_evaluation(trades, candles),
     }
 

@@ -122,12 +122,25 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
                 client.get(_signed_path("/api/v1/futures/positions", secret), headers=headers),
                 client.get("/api/v1/exchangeInfo"),
             )
-            for response in (balance_response, pnl_response, positions_response, exchange_response):
-                response.raise_for_status()
+            named_responses = (
+                ("futures_balance", balance_response),
+                ("futures_today_pnl", pnl_response),
+                ("futures_positions", positions_response),
+                ("futures_exchange_info", exchange_response),
+            )
+            for endpoint, response in named_responses:
+                if response.is_error:
+                    # Log only the endpoint label and HTTP status. Never include
+                    # request URLs, signed query strings, API headers, or secrets.
+                    raise LiveSignalPreflightError(
+                        f"toobit_account_snapshot_http_error:{endpoint}:status={response.status_code}"
+                    )
             balance_payload = balance_response.json()
             pnl_payload = pnl_response.json()
             positions_payload = positions_response.json()
             exchange_payload = exchange_response.json()
+    except LiveSignalPreflightError:
+        raise
     except (httpx.RequestError, httpx.HTTPStatusError, ValueError) as exc:
         raise LiveSignalPreflightError(f"toobit_account_snapshot_unavailable:{type(exc).__name__}") from None
 

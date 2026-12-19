@@ -906,6 +906,154 @@ async def backtest(
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
 
+
+
+def evaluate_strategy_variant(candles, strategy_id, fee_bps=5.0, slippage_bps=2.0, funding_events=None, include_funding=True):
+    """Fixed-rule strategy variant; next-open fills and identical conservative execution assumptions."""
+    configs = {
+        "ema_rsi_9_21": {"fast": 9, "slow": 21, "rsi": True, "mode": "trend"},
+        "ema_cross_12_26": {"fast": 12, "slow": 26, "rsi": False, "mode": "trend"},
+        "ema_rsi_20_50": {"fast": 20, "slow": 50, "rsi": True, "mode": "trend"},
+        "rsi_reversion": {"fast": 20, "slow": 50, "rsi": True, "mode": "reversion"},
+    }
+    if strategy_id not in configs:
+        raise ValueError("unsupported_strategy")
+    cfg = configs[strategy_id]
+    funding_events = funding_events or []
+    closes = [float(c["close"]) for c in candles]
+    trades = []
+    fee_rate = float(fee_bps) / 10000.0
+    slippage_rate = float(slippage_bps) / 10000.0
+    start = max(60, cfg["slow"] + 15)
+    i = start
+    while i < len(candles) - 21:
+        hist_closes = closes[max(0, i - 59):i + 1]
+        fast = ema(hist_closes, cfg["fast"])
+        slow = ema(hist_closes, cfg["slow"])
+        momentum = rsi(closes[:i + 1], 14)
+        if cfg["mode"] == "reversion":
+            side = ("LONG" if momentum <= 30 and fast > slow else
+                    "SHORT" if momentum >= 70 and fast < slow else None)
+        elif cfg["rsi"]:
+            side = ("LONG" if fast > slow and momentum >= 55 else
+                    "SHORT" if fast < slow and momentum <= 45 else None)
+        else:
+            side = "LONG" if fast > slow else ("SHORT" if fast < slow else None)
+        if side is None:
+            i += 1
+            continue
+        true_ranges = []
+        for j in range(max(1, i - 13), i + 1):
+            prev_close = closes[j - 1]
+            c = candles[j]
+            true_ranges.append(max(float(c["high"]) - float(c["low"]),
+                                   abs(float(c["high"]) - prev_close),
+                                   abs(float(c["low"]) - prev_close)))
+        atr = sum(true_ranges) / max(1, len(true_ranges))
+        entry_index = i + 1
+        entry = float(candles[entry_index]["open"])
+        risk = max(atr * 1.5, entry * 0.001)
+        stop = entry - risk if side == "LONG" else entry + risk
+        target = entry + risk * 2 if side == "LONG" else entry - risk * 2
+        exit_index = min(entry_index + 20, len(candles) - 1)
+        exit_price = float(candles[exit_index]["close"])
+        exit_reason = "MAX_HOLD"
+        for j in range(entry_index, exit_index + 1):
+            c = candles[j]
+            hit_stop = float(c["low"]) <= stop if side == "LONG" else float(c["high"]) >= stop
+            hit_target = float(c["high"]) >= target if side == "LONG" else float(c["low"]) <= target
+            if hit_stop:
+                exit_price, exit_index, exit_reason = stop, j, "STOP_LOSS"
+                break
+            if hit_target:
+                exit_price, exit_index, exit_reason = target, j, "TAKE_PROFIT"
+                break
+        entry_fill = entry * (1 + slippage_rate if side == "LONG" else 1 - slippage_rate)
+        exit_fill = exit_price * (1 - slippage_rate if side == "LONG" else 1 + slippage_rate)
+        direction = 1 if side == "LONG" else -1
+        gross_pct = (exit_fill - entry_fill) / entry_fill * direction * 100.0
+        fees_pct = fee_rate * (entry_fill + exit_fill) / entry_fill * 100.0
+        applicable = [x["rate"] for x in funding_events
+                      if candles[entry_index]["time"] < x["time"] <= candles[exit_index]["time"]]
+        funding_pct = funding_pnl_pct(side, applicable) if include_funding else 0.0
+        trades.append({
+            "side": side, "entry_time": candles[entry_index]["time"],
+            "exit_time": candles[exit_index]["time"], "net_return_pct": round(gross_pct - fees_pct + funding_pct, 4),
+            "exit_reason": exit_reason, "fees_pct": round(fees_pct, 5),
+            "funding_pnl_pct": round(funding_pct, 5),
+        })
+        i = exit_index + 1
+    metrics = summarize_backtest_trades(trades)
+    equity = 100.0
+    for trade in trades:
+        equity *= 1 + trade["net_return_pct"] / 100.0
+    split_time = candles[int((len(candles) - 1) * 0.70)]["time"]
+    oos_trades = [t for t in trades if t["entry_time"] >= split_time]
+    return {
+        "strategy_id": strategy_id,
+        "trades": len(trades),
+        "metrics": {**metrics, "net_total_return_pct": round(equity - 100.0, 3)},
+        "holdout": summarize_backtest_trades(oos_trades),
+        "rolling_out_of_sample": rolling_out_of_sample_evaluation(trades, candles),
+    }
+
+
+@app.get("/api/backtest/compare/{symbol}")
+async def compare_backtest_strategies(
+    symbol: str,
+    interval: str = Query("15m", pattern="^(1m|3m|5m|15m|30m|1h|2h|4h|6h|8h|12h|1d)$"),
+    limit: int = Query(500, ge=100, le=5000),
+    fee_bps: float = Query(5.0, ge=0, le=50),
+    slippage_bps: float = Query(2.0, ge=0, le=50),
+    include_funding: bool = Query(True),
+):
+    """Compare fixed strategies on the same candles and execution costs; never places orders."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{3,40}", symbol):
+        raise HTTPException(status_code=400, detail="Invalid futures symbol")
+    candles = await fetch_closed_candles(symbol, interval, limit=limit)
+    if len(candles) < 100:
+        raise HTTPException(status_code=502, detail=f"Not enough closed candles: {len(candles)}")
+    funding_events = []
+    funding_status = "disabled" if not include_funding else "unavailable"
+    if include_funding:
+        payload = await optional_toobit_get(f"/api/v1/futures/historyFundingRate?symbol={symbol}&limit=1000")
+        rows = payload if isinstance(payload, list) else []
+        for row in rows:
+            try:
+                if row.get("symbol") == symbol:
+                    stamp, rate = int(row.get("settleTime")), float(row.get("settleRate"))
+                    if stamp > 0 and math.isfinite(rate):
+                        funding_events.append({"time": stamp, "rate": rate})
+            except (AttributeError, TypeError, ValueError, OverflowError):
+                continue
+        funding_events.sort(key=lambda x: x["time"])
+        if funding_events:
+            funding_status = "available_partial_possible"
+    strategy_ids = ("ema_rsi_9_21", "ema_cross_12_26", "ema_rsi_20_50", "rsi_reversion")
+    results = [evaluate_strategy_variant(candles, strategy_id, fee_bps, slippage_bps,
+                                         funding_events, include_funding)
+               for strategy_id in strategy_ids]
+    # Rank by chronological holdout return, then lower holdout drawdown. This is a report order,
+    # not a strategy recommendation or a parameter optimization.
+    results.sort(key=lambda x: (
+        x["holdout"]["net_compounded_return_pct"],
+        -(x["holdout"]["max_drawdown_pct_closed_trade_path"] or 0.0)
+    ), reverse=True)
+    return {
+        "status": "ok" if len(candles) == limit else "partial",
+        "mode": "HISTORICAL_BACKTEST_COMPARISON_ONLY",
+        "symbol": symbol, "interval": interval,
+        "candles_used": len(candles), "candles_requested": limit,
+        "cost_assumptions": {"fee_per_side_bps": fee_bps, "slippage_per_side_bps": slippage_bps,
+                             "funding_requested": include_funding, "funding_status": funding_status,
+                             "funding_events_available": len(funding_events)},
+        "ranking_basis": "chronological 70/30 holdout net compounded return; tie-breaker lower closed-trade-path drawdown",
+        "strategies": results,
+        "warning": "مقایسه صرفاً تاریخی است؛ رتبه‌بندی روی بخش Holdout به معنی تضمین یا انتخاب قطعی نیست. پارامترها ثابت‌اند، داده و هزینه‌ها برای همه یکسان است و هیچ سفارش واقعی ثبت نمی‌شود.",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
 INTELLIGENCE_CACHE = {"news": None, "whales": None, "sentiment": None, "updated_at": None}
 INTELLIGENCE_TASK = None
 

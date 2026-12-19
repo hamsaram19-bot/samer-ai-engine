@@ -799,3 +799,47 @@ class BacktestRiskMetricTests(unittest.TestCase):
     def test_summary_rejects_non_finite_trade_returns(self):
         with self.assertRaisesRegex(ValueError, "finite"):
             main.summarize_backtest_trades([{"net_return_pct": float("nan")}])
+
+
+class StrategyComparisonTests(unittest.TestCase):
+    def make_candles(self, count=240):
+        candles = []
+        for i in range(count):
+            close = 100 + 0.12 * i + 2.0 * math.sin(i / 7.0)
+            candles.append({
+                "time": i * 900000,
+                "open": close - 0.05,
+                "high": close + 0.8,
+                "low": close - 0.8,
+                "close": close,
+                "volume": 1000 + (i % 11) * 10,
+            })
+        return candles
+
+    def test_strategy_variants_share_execution_contract(self):
+        candles = self.make_candles()
+        for strategy_id in ("ema_rsi_9_21", "ema_cross_12_26", "ema_rsi_20_50", "rsi_reversion"):
+            result = main.evaluate_strategy_variant(candles, strategy_id, 5, 2, [], False)
+            self.assertEqual(result["strategy_id"], strategy_id)
+            self.assertIn("net_total_return_pct", result["metrics"])
+            self.assertIn("net_compounded_return_pct", result["holdout"])
+            self.assertIn("stability_summary", result["rolling_out_of_sample"])
+
+    def test_unknown_strategy_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "unsupported_strategy"):
+            main.evaluate_strategy_variant(self.make_candles(), "made_up")
+
+    async def test_comparison_endpoint_fetches_one_shared_candle_series(self):
+        candles = self.make_candles(240)
+        with patch.object(main, "fetch_closed_candles", return_value=candles) as fetch, \
+             patch.object(main, "optional_toobit_get", return_value=None):
+            result = await main.compare_backtest_strategies(
+                "BTC-SWAP-USDT", interval="15m", limit=240,
+                fee_bps=5.0, slippage_bps=2.0, include_funding=False
+            )
+        fetch.assert_awaited_once()
+        self.assertEqual(result["mode"], "HISTORICAL_BACKTEST_COMPARISON_ONLY")
+        self.assertEqual(len(result["strategies"]), 4)
+        self.assertEqual(result["cost_assumptions"]["fee_per_side_bps"], 5.0)
+        self.assertEqual(result["cost_assumptions"]["slippage_per_side_bps"], 2.0)
+

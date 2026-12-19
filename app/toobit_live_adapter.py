@@ -17,7 +17,9 @@ import httpx
 from fastapi import APIRouter, Body, Header, HTTPException, Response
 
 from app.internal_auth import internal_token_is_configured, valid_internal_bearer
-from app.live_execution import (\n    ContractFilters, PreparedOrder, prepare_order_intent, LIVE_SUBMISSION_IMPLEMENTED,\n)
+from app.live_execution import (
+    ContractFilters, PreparedOrder, prepare_order_intent, LIVE_SUBMISSION_IMPLEMENTED,
+)
 from app.order_ledger import SQLiteOrderLedger
 from app.position_sync import PositionSnapshotError, parse_futures_positions
 from app.toobit_contracts_readonly import parse_contract_spec

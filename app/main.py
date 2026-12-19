@@ -1490,6 +1490,94 @@ async def stop_intelligence_worker():
         INTELLIGENCE_TASK = None
 
 
+def groq_configuration_status():
+    return {
+        "configured": bool(os.getenv("GROQ_API_KEY", "").strip()),
+        "provider": "Groq",
+        "model": os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
+        "mode": "READ_ONLY_MARKET_COMMENTARY",
+        "live_trading_enabled": False,
+    }
+
+
+def build_groq_market_prompt(signal_data: dict) -> list[dict]:
+    # Only compact, server-generated market facts are sent; no credentials or user secrets.
+    safe = {
+        "symbol": signal_data.get("symbol"),
+        "interval": signal_data.get("interval"),
+        "signal": signal_data.get("signal"),
+        "score": signal_data.get("score"),
+        "indicators": signal_data.get("indicators", {}),
+        "reasons": signal_data.get("reasons", []),
+        "candles_used": signal_data.get("candles_used"),
+        "generated_at": signal_data.get("generated_at"),
+    }
+    return [
+        {
+            "role": "system",
+            "content": (
+                "You are a cautious market research assistant. Explain only the supplied data. "
+                "Do not invent prices, events, or indicators. Do not change the supplied signal. "
+                "State uncertainty, conflicting evidence, and missing data. Never recommend "
+                "leverage or real-money execution. Respond in Persian with concise sections: "
+                "خلاصه، شواهد، ریسک‌ها، نتیجه آزمایشی. Explicitly say this is not financial advice."
+            ),
+        },
+        {"role": "user", "content": json.dumps(safe, ensure_ascii=False, allow_nan=False)},
+    ]
+
+
+@app.get("/api/intelligence/ai/status")
+async def groq_status():
+    return groq_configuration_status()
+
+
+@app.get("/api/intelligence/ai/brief/{symbol}")
+async def groq_market_brief(
+    symbol: str,
+    interval: str = Query("15m", pattern="^(5m|15m|30m|1h|4h)$"),
+):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{3,40}", symbol):
+        raise HTTPException(status_code=400, detail="Invalid futures symbol")
+    api_key = os.getenv("GROQ_API_KEY", "").strip()
+    if not api_key:
+        raise HTTPException(status_code=503, detail="AI provider key is not configured")
+    signal_data = await analysis_signal(symbol, interval)
+    messages = build_groq_market_prompt(signal_data)
+    model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile").strip()
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(25.0, connect=5.0)) as client:
+            response = await client.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                json={"model": model, "messages": messages, "temperature": 0.2, "max_tokens": 700},
+            )
+            response.raise_for_status()
+            payload = response.json()
+            content = payload["choices"][0]["message"]["content"]
+            if not isinstance(content, str) or not content.strip():
+                raise ValueError("empty_ai_response")
+    except httpx.HTTPStatusError as exc:
+        status_code = exc.response.status_code
+        logger.warning("Groq request failed status=%s", status_code)
+        raise HTTPException(status_code=502, detail="AI provider request failed") from exc
+    except (httpx.RequestError, ValueError, KeyError, IndexError, TypeError) as exc:
+        logger.warning("Groq response unavailable error=%s", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="AI provider response unavailable") from exc
+    return {
+        "status": "ok",
+        "mode": "READ_ONLY_MARKET_COMMENTARY",
+        "provider": "Groq",
+        "model": model,
+        "symbol": symbol,
+        "interval": interval,
+        "source_signal": signal_data,
+        "analysis_fa": content.strip(),
+        "live_trading_enabled": False,
+        "warning": "توضیح هوش مصنوعی صرفاً پژوهشی است و سفارش واقعی ثبت نمی‌کند.",
+    }
+
+
 @app.get("/api/intelligence/overview")
 async def intelligence():
     news, whales, sentiment = await asyncio.gather(intelligence_news(), intelligence_whales(), intelligence_sentiment())

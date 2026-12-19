@@ -64,6 +64,29 @@ class PaperSnapshotValidationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             main.validate_paper_snapshot(data)
 
+    def test_snapshot_rejects_invalid_round_robin_cursor_symbol(self):
+        data = valid_snapshot()
+        data["scan_after_symbol"] = "../invalid"
+        with self.assertRaisesRegex(ValueError, "snapshot_invalid_scan_after_symbol"):
+            main.validate_paper_snapshot(data)
+
+    def test_paper_open_rejects_non_finite_or_invalid_order_inputs(self):
+        old = {key: main.PAPER[key] for key in ("positions", "balance", "enabled", "locked", "equity")}
+        try:
+            main.PAPER["positions"] = {}
+            main.PAPER["balance"] = 10000.0
+            main.PAPER["equity"] = 10000.0
+            main.PAPER["enabled"] = True
+            main.PAPER["locked"] = False
+            main.paper_open("BTC-SWAP-USDT", "LONG", float("nan"), 1.0)
+            main.paper_open("BTC-SWAP-USDT", "LONG", 100.0, float("inf"))
+            main.paper_open("BTC-SWAP-USDT", "BUY", 100.0, 1.0)
+            self.assertEqual(main.PAPER["positions"], {})
+            self.assertEqual(main.PAPER["balance"], 10000.0)
+        finally:
+            for key, value in old.items():
+                main.PAPER[key] = value
+
     def test_slippage_is_adverse_for_long_and_short(self):
         reference = 100.0
         self.assertGreater(main.paper_execution_price(reference, "LONG", True), reference)

@@ -27,6 +27,13 @@ class ContractFilters:
     min_qty: Decimal
     max_qty: Decimal
     min_notional: Decimal = Decimal("0")
+    # Toobit USDT-M quantity rules: LOT_SIZE values are underlying-asset units,
+    # while order quantity is contracts. Keep legacy fields for local-only callers.
+    contract_multiplier: Decimal = Decimal("1")
+    min_qty_underlying: Decimal | None = None
+    max_qty_underlying: Decimal | None = None
+    step_size_underlying: Decimal | None = None
+    quantity_precision: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -100,9 +107,27 @@ def prepare_order_intent(
         raise InvalidOrderIntent("invalid_client_order_id")
 
     qty = _decimal(quantity, "quantity")
-    qty = _floor_step(qty, filters.step_size)
-    if qty < filters.min_qty or qty > filters.max_qty:
-        raise InvalidOrderIntent("quantity_outside_exchange_filters")
+    if filters.quantity_precision is not None:
+        precision_step = _decimal(filters.quantity_precision, "quantity_precision")
+        qty = _floor_step(qty, precision_step)
+        multiplier = _decimal(filters.contract_multiplier, "contract_multiplier")
+        underlying_qty = qty * multiplier
+        min_underlying = _decimal(filters.min_qty_underlying, "min_qty_underlying")
+        max_underlying = _decimal(filters.max_qty_underlying, "max_qty_underlying")
+        underlying_step = _decimal(filters.step_size_underlying, "step_size_underlying")
+        if (
+            qty <= 0
+            or underlying_qty < min_underlying
+            or underlying_qty > max_underlying
+            or underlying_qty / underlying_step != (underlying_qty / underlying_step).to_integral_value()
+        ):
+            raise InvalidOrderIntent("quantity_outside_exchange_filters")
+    else:
+        # Legacy local-only filter mode. Live Toobit preparation must use the
+        # complete exchangeInfo-backed rules above.
+        qty = _floor_step(qty, filters.step_size)
+        if qty < filters.min_qty or qty > filters.max_qty:
+            raise InvalidOrderIntent("quantity_outside_exchange_filters")
 
     normalized_price: Decimal | None = None
     if normalized_type == "LIMIT":
@@ -116,8 +141,9 @@ def prepare_order_intent(
     reference = normalized_price
     if normalized_type == "MARKET":
         reference = _decimal(market_reference_price, "market_reference_price")
-    if reference is not None and qty * reference < filters.min_notional:
-        raise InvalidOrderIntent("notional_below_exchange_minimum")
+    # MIN_NOTIONAL applies to Toobit's valueQuantity orders. This adapter
+    # expresses quantity in contracts, so do not compare contractQty*price
+    # directly against MIN_NOTIONAL. Contract notional is qty*multiplier*price.
 
     return PreparedOrder(
         symbol=normalized_symbol,

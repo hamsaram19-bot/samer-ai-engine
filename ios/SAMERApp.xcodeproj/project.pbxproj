@@ -1,0 +1,27 @@
+// !$*UTF8*$!
+{
+  archiveVersion = 1;
+  classes = {};
+  objectVersion = 56;
+  objects = {
+    A10000000000000000000001 /* SAMERApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SAMERApp.swift; sourceTree = "<group>"; };
+    A10000000000000000000002 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+    A10000000000000000000003 /* SAMERApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SAMERApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+    B10000000000000000000001 /* SAMERApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000001; };
+    B10000000000000000000002 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000002; };
+    C10000000000000000000001 /* Sources */ = {isa = PBXGroup; children = (A10000000000000000000001, A10000000000000000000002, ); path = SAMERApp; sourceTree = "<group>"; };
+    C10000000000000000000002 /* Products */ = {isa = PBXGroup; children = (A10000000000000000000003, ); name = Products; sourceTree = "<group>"; };
+    C10000000000000000000003 = {isa = PBXGroup; children = (C10000000000000000000001, C10000000000000000000002, ); sourceTree = "<group>"; };
+    D10000000000000000000001 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (B10000000000000000000001, B10000000000000000000002, ); runOnlyForDeploymentPostprocessing = 0; };
+    E10000000000000000000001 /* SAMERApp */ = {isa = PBXNativeTarget; buildConfigurationList = F10000000000000000000001; buildPhases = (D10000000000000000000001, ); buildRules = (); dependencies = (); name = SAMERApp; productName = SAMERApp; productReference = A10000000000000000000003; productType = "com.apple.product-type.application"; };
+    F10000000000000000000002 /* Project configuration list */ = {isa = XCConfigurationList; buildConfigurations = (G10000000000000000000001, G10000000000000000000002, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+    F10000000000000000000001 /* Target configuration list */ = {isa = XCConfigurationList; buildConfigurations = (G10000000000000000000003, G10000000000000000000004, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+    G10000000000000000000001 /* Debug project */ = {isa = XCBuildConfiguration; buildSettings = {IPHONEOS_DEPLOYMENT_TARGET = 16.4; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; }; name = Debug; };
+    G10000000000000000000002 /* Release project */ = {isa = XCBuildConfiguration; buildSettings = {IPHONEOS_DEPLOYMENT_TARGET = 16.4; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; }; name = Release; };
+    G10000000000000000000003 /* Debug target */ = {isa = XCBuildConfiguration; buildSettings = {CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_CFBundleDisplayName = "SAMER AI"; INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.finance"; IPHONEOS_DEPLOYMENT_TARGET = 16.4; PRODUCT_BUNDLE_IDENTIFIER = com.samer.ooda; PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Debug; };
+    G10000000000000000000004 /* Release target */ = {isa = XCBuildConfiguration; buildSettings = {CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_CFBundleDisplayName = "SAMER AI"; INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.finance"; IPHONEOS_DEPLOYMENT_TARGET = 16.4; PRODUCT_BUNDLE_IDENTIFIER = com.samer.ooda; PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Release; };
+  };
+  rootObject = F10000000000000000000000;
+  F10000000000000000000000 = {isa = PBXProject; attributes = {LastUpgradeCheck = 1600; }; buildConfigurationList = F10000000000000000000002; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base, ); mainGroup = C10000000000000000000003; productRefGroup = C10000000000000000000002; projectDirPath = ""; projectRoot = ""; targets = (E10000000000000000000001, ); };
+  };
+}

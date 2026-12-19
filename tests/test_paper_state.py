@@ -725,7 +725,8 @@ class BacktestHoldoutMetricsTests(unittest.TestCase):
         self.assertEqual(result["wins"], 2)
         self.assertEqual(result["losses"], 1)
         self.assertEqual(result["win_rate_pct"], 66.67)
-        self.assertAlmostEqual(result["net_compounded_return_pct"], 1.9898, places=3)
+        self.assertAlmostEqual(result["net_compounded_return_pct"], 0.1999, places=3)
+        self.assertEqual(result["position_notional_pct"], 10.0)
         self.assertEqual(result["profit_factor"], 3.0)
         self.assertGreater(result["max_drawdown_pct_closed_trade_path"], 0)
 
@@ -759,10 +760,10 @@ class RollingOutOfSampleEvaluationTests(unittest.TestCase):
         self.assertEqual(stability["active_folds"], 2)
         self.assertEqual(stability["positive_folds"], 2)
         self.assertEqual(stability["positive_fold_rate_pct"], 100.0)
-        self.assertEqual(stability["median_fold_return_pct"], 2.5)
-        self.assertEqual(stability["best_fold_return_pct"], 3.0)
-        self.assertEqual(stability["worst_fold_return_pct"], 2.0)
-        self.assertAlmostEqual(stability["fold_return_stddev_pct"], 0.5)
+        self.assertEqual(stability["median_fold_return_pct"], 0.25)
+        self.assertEqual(stability["best_fold_return_pct"], 0.3)
+        self.assertEqual(stability["worst_fold_return_pct"], 0.2)
+        self.assertAlmostEqual(stability["fold_return_stddev_pct"], 0.05)
 
     def test_rolling_evaluation_handles_insufficient_candles(self):
         result = main.rolling_out_of_sample_evaluation([], [{"time": 1}] * 5)
@@ -1036,7 +1037,7 @@ class ChronologicalHoldoutBoundaryTests(unittest.TestCase):
         self.assertEqual(result["in_sample"]["trades"], 1)
         self.assertEqual(result["out_of_sample"]["trades"], 2)
         self.assertEqual(result["excluded_boundary_trades"], 1)
-        self.assertEqual(result["out_of_sample"]["net_compounded_return_pct"], 0.98)
+        self.assertAlmostEqual(result["out_of_sample"]["net_compounded_return_pct"], 0.0998, places=4)
         self.assertEqual(result["sample_status"], "insufficient_sample")
 
     def test_holdout_marks_large_enough_sample_as_screening_only(self):

@@ -41,6 +41,27 @@ class SQLiteOrderLedgerTests(unittest.TestCase):
     def reopen(self):
         return SQLiteOrderLedger(self.database_path)
 
+    def test_connections_are_closed_after_ledger_operations(self):
+        import sqlite3
+
+        opened = []
+        original_connect = self.ledger._connect
+
+        def tracked_connect():
+            connection = original_connect()
+            opened.append(connection)
+            return connection
+
+        self.ledger._connect = tracked_connect
+        self.ledger.register_submission(self.intent())
+        self.ledger.acknowledge("persist_001", "exchange-persist-1")
+        self.ledger.get("persist_001")
+
+        self.assertGreaterEqual(len(opened), 3)
+        for connection in opened:
+            with self.assertRaises(sqlite3.ProgrammingError):
+                connection.execute("SELECT 1")
+
     def test_state_survives_reopen(self):
         self.ledger.register_submission(self.intent())
         self.ledger.acknowledge("persist_001", "exchange-persist-1")

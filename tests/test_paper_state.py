@@ -726,6 +726,12 @@ class BacktestRollingEndpointTests(unittest.IsolatedAsyncioTestCase):
             )
         rolling = result["rolling_out_of_sample"]
         self.assertEqual(result["mode"], "HISTORICAL_BACKTEST_ONLY")
+        self.assertIn("expectancy_pct_per_trade", result["metrics"])
+        self.assertIn("average_win_pct", result["metrics"])
+        self.assertIn("average_loss_pct", result["metrics"])
+        self.assertIn("max_consecutive_losses", result["metrics"])
+        self.assertIn("sharpe_ratio_per_trade", result["metrics"])
+        self.assertIn("sortino_ratio_per_trade", result["metrics"])
         self.assertEqual(rolling["status"], "ok")
         self.assertEqual(rolling["folds_evaluated"], 5)
         self.assertEqual(len(rolling["windows"]), 5)

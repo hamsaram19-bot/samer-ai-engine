@@ -138,12 +138,9 @@ def prepare_order_intent(
     elif price is not None:
         raise InvalidOrderIntent("market_order_must_not_include_limit_price")
 
-    reference = normalized_price
-    if normalized_type == "MARKET":
-        reference = _decimal(market_reference_price, "market_reference_price")
-    # MIN_NOTIONAL applies to Toobit's valueQuantity orders. This adapter
-    # expresses quantity in contracts, so do not compare contractQty*price
-    # directly against MIN_NOTIONAL. Contract notional is qty*multiplier*price.
+    # For quantity-based MARKET orders Toobit does not require a client-side
+    # reference price. Risk sizing must use a separate fresh mark/price snapshot.
+    # MIN_NOTIONAL applies to valueQuantity orders, not this contract-quantity path.
 
     return PreparedOrder(
         symbol=normalized_symbol,

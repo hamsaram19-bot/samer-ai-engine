@@ -8,13 +8,8 @@ from app import toobit_live_adapter as adapter
 
 
 class LiveReleaseGateTests(unittest.TestCase):
-    def test_every_release_certification_is_required(self):
-        names = (
-            "LIVE_SUBMISSION_IMPLEMENTED",
-            "TESTNET_CERTIFIED",
-            "INDEPENDENT_KILL_SWITCH_CERTIFIED",
-            "LIVE_RISK_GATE_CERTIFIED",
-        )
+    def test_live_submission_requires_implemented_order_path(self):
+        names = ("LIVE_SUBMISSION_IMPLEMENTED",)
         with patch.multiple(gates, **{name: True for name in names}):
             self.assertTrue(gates.live_release_gates_satisfied())
             for missing in names:

@@ -45,3 +45,8 @@ Open `/` for the responsive Persian dashboard and `/health` for liveness. Useful
 ## Verification
 
 GitHub Actions runs automated unit tests, production smoke checks, a production watchdog and a free paper-state backup. Production checks verify paper-only mode, restored state, worker freshness, unique open-position symbols and risk-lock consistency.
+
+
+### Dashboard historical backtest
+
+The mobile dashboard includes a historical backtest panel. Select a Toobit contract and candle interval, then run a 500/1,000/2,000 closed-candle simulation. The panel displays total metrics, chronological 70/30 holdout, five expanding-window rolling out-of-sample folds, boundary-trade exclusions, and recent simulated trades. Fees (5 bps per side) and adverse slippage (2 bps per side) are included by default; historical funding is included where the public feed provides it. Results are educational only, do not model historical order-book execution impact, and never submit live orders.

@@ -2720,16 +2720,18 @@ def live_trading_readiness_report():
             route.path == "/api/private/toobit/order/{client_order_id}" and "GET" in (route.methods or set())
             for route in app.routes
         ),
+        "live_signal_account_sizing_wired": callable(prepare_live_signal),
     }
     blockers = []
     for key in ("exchange_api_key_present", "exchange_api_secret_present",
                 "internal_api_token_present", "persistent_order_storage_configured",
-                "live_order_router_registered", "live_order_reconciliation_registered"):
+                "live_order_router_registered", "live_order_reconciliation_registered",
+                "live_signal_account_sizing_wired"):
         if not checks[key]:
             blockers.append({"code": key.upper(), "message": "پیش‌نیاز فنی این بخش هنوز برقرار نیست."})
     blockers.append({
-        "code": "AUTOMATED_STRATEGY_NOT_CONNECTED_TO_LIVE_EXECUTION",
-        "message": "انتخاب و رتبه‌بندی سیگنال‌های موتور استراتژی هنوز به مسیر سفارش زنده متصل و تأیید نشده است."
+        "code": "LIVE_ORDER_SUBMISSION_NOT_ENABLED",
+        "message": "سیگنال‌های تأییدشده به پیش‌بررسی موجودی و محاسبه حجم زنده وصل شده‌اند؛ ارسال سفارش زنده هنوز عمداً غیرفعال است."
     })
     return {
         "status": "BLOCKED" if blockers else "ORDER_API_READY_STRATEGY_PENDING",

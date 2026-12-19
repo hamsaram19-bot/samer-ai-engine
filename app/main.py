@@ -15,6 +15,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from app import persistence
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOBIT_BASE = "https://api.toobit.com"
@@ -1683,6 +1684,7 @@ async def dashboard():
 PAPER={"enabled":True,"initial_balance":10000.0,"balance":10000.0,"equity":10000.0,"positions":{},"trades":[],"events":[],"day":datetime.now(timezone.utc).date().isoformat(),"day_start":10000.0,"locked":False,"last_scan":None,"last_error":None,"scanned":0,"scan_skipped":0,"scan_errors":[],"scan_quality":"unknown","scan_cursor":0,"scan_after_symbol":"","universe_count":0,"signals_considered":0,"signals_rejected":0,"confirmation_errors":0,"news_blocked":0,"flow_confirmed":0,"funding_settlements":0,"funding_pnl":0.0,"oi_history":{}}
 PAPER_TASK=None
 PAPER_STATE_PATH=os.getenv("SAMER_STATE_PATH","").strip()
+PAPER_SQLITE_PATH=os.getenv("SAMER_SQLITE_PATH","").strip()
 PAPER_SNAPSHOT_URL="https://raw.githubusercontent.com/hamsaram19-bot/samer-ai-engine/paper-state/runtime/paper_state.json"
 PAPER_STATE_KEYS=("enabled","initial_balance","balance","equity","positions","trades","events","day","day_start","locked","last_scan","last_error","scanned","scan_skipped","scan_errors","scan_quality","scan_cursor","scan_after_symbol","universe_count","signals_considered","signals_rejected","confirmation_errors","news_blocked","flow_confirmed","funding_settlements","funding_pnl","oi_history")
 
@@ -1690,8 +1692,10 @@ def paper_state_payload():
     return {k:PAPER[k] for k in PAPER_STATE_KEYS}
 
 def paper_persist():
-    if not PAPER_STATE_PATH:return
+    if not PAPER_STATE_PATH and not PAPER_SQLITE_PATH:return
     try:
+        if PAPER_SQLITE_PATH:
+            persistence.save_paper_state(paper_state_payload())
         path=Path(PAPER_STATE_PATH)
         path.parent.mkdir(parents=True,exist_ok=True)
         temp=path.with_suffix(path.suffix+".tmp")
@@ -1809,15 +1813,30 @@ def validate_paper_snapshot(saved):
 async def paper_restore():
     restored = False
     saved = None
+    if PAPER_SQLITE_PATH:
+        try:
+            saved = persistence.load_paper_state()
+            if saved is not None:
+                PAPER.update(validate_paper_snapshot(saved))
+                restored = True
+                PAPER["storage_backend"] = "SQLITE_PERSISTENT_VOLUME"
+        except Exception as exc:
+            logger.error("SQLite paper-state restore unavailable or invalid: %s", type(exc).__name__)
     try:
+        if restored:
+            raise RuntimeError("sqlite_state_already_restored")
         async with httpx.AsyncClient(timeout=8.0) as client:
             response = await client.get(PAPER_SNAPSHOT_URL, headers={"Cache-Control": "no-cache"})
             response.raise_for_status()
             saved = validate_paper_snapshot(response.json())
             PAPER.update(saved)
             restored = True
+            PAPER["storage_backend"] = "GITHUB_ACTIONS_FREE_SNAPSHOT"
+            if PAPER_SQLITE_PATH:
+                persistence.save_paper_state(paper_state_payload())
     except Exception as exc:
-        logger.warning("GitHub paper snapshot restore unavailable or invalid: %s (%s)", type(exc).__name__, str(exc)[:120])
+        if not restored:
+            logger.warning("GitHub paper snapshot restore unavailable or invalid: %s (%s)", type(exc).__name__, str(exc)[:120])
     if not restored and PAPER_STATE_PATH:
         try:
             path = Path(PAPER_STATE_PATH)
@@ -1854,6 +1873,13 @@ def paper_event(kind,message,**details):
     PAPER["events"].insert(0,{"time":datetime.now(timezone.utc).isoformat(),"kind":kind,"message":message,**details})
     PAPER["events"]=PAPER["events"][:200]
     paper_persist()
+    if kind in ("opened", "closed", "risk_lock") and persistence.push_is_configured():
+        try:
+            asyncio.get_running_loop().create_task(
+                persistence.send_web_push({"title":"SAMER AI · هشدار معاملاتی آزمایشی","body":str(message)[:180],"tag":"samer-"+kind})
+            )
+        except RuntimeError:
+            logger.debug("Push delivery skipped outside an active event loop")
 
 def paper_equity():
     PAPER["equity"]=round(PAPER["balance"]+sum(p.get("unrealized_pnl",0) for p in PAPER["positions"].values()),8)
@@ -2420,6 +2446,38 @@ async def live_trading_readiness():
     return live_trading_readiness_report()
 
 
+@app.get("/api/push/config")
+async def push_config():
+    enabled = persistence.push_is_configured()
+    return {
+        "enabled": enabled,
+        "public_key": os.getenv("VAPID_PUBLIC_KEY", "").strip() if enabled else None,
+        "requires_home_screen_install_on_ios": True,
+        "reason": None if enabled else "برای اعلان پوش، دیتابیس SQLite روی Volume و کلیدهای VAPID لازم است.",
+    }
+
+
+@app.put("/api/push/subscriptions")
+async def push_subscribe(subscription: dict[str, Any]):
+    if not persistence.push_is_configured():
+        raise HTTPException(status_code=503, detail="Web push is not configured; persistent storage and VAPID keys are required.")
+    try:
+        count = persistence.save_push_subscription(subscription)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"saved": True, "subscription_count": count}
+
+
+@app.delete("/api/push/subscriptions")
+async def push_unsubscribe(payload: dict[str, Any]):
+    endpoint = payload.get("endpoint")
+    if not isinstance(endpoint, str) or not endpoint.startswith("https://") or len(endpoint) > 2048:
+        raise HTTPException(status_code=422, detail="invalid_push_endpoint")
+    return {"removed": persistence.delete_push_subscription(endpoint)}
+
+
 @app.get("/api/paper/status")
 async def paper_status():
     paper_equity()
@@ -2443,7 +2501,7 @@ async def paper_status():
             "simulated_slippage_bps":PAPER_SLIPPAGE_BPS,"last_error":PAPER["last_error"],"risk_per_trade_pct":PAPER_RISK_PCT,
             "daily_loss_limit_pct":PAPER_DAILY_LOSS_PCT,"portfolio_open_risk_cap_pct":PAPER_MAX_PORTFOLIO_RISK_PCT,"open_risk_amount":open_risk_amount,"portfolio_open_risk_cap_amount":portfolio_risk_cap_amount,"portfolio_risk_over_cap":portfolio_risk_over_cap,"new_entries_blocked_by_portfolio_risk":portfolio_risk_over_cap,"daily_locked":PAPER["locked"],
             "max_leverage":PAPER_MAX_LEVERAGE,
-            "state_storage":"GITHUB_ACTIONS_FREE_SNAPSHOT" if PAPER.get("state_restored") else ("LOCAL_VOLUME_FILE" if PAPER_STATE_PATH else "GITHUB_ACTIONS_FREE_SNAPSHOT_PENDING"),
+            "state_storage":("SQLITE_PERSISTENT_VOLUME" if PAPER_SQLITE_PATH else (PAPER.get("storage_backend") or ("LOCAL_VOLUME_FILE" if PAPER_STATE_PATH else "GITHUB_ACTIONS_FREE_SNAPSHOT_PENDING"))),
             "snapshot_restored":PAPER.get("state_restored",False),
             "state_restore_required":not PAPER.get("state_restored",False),
             "warning":"Paper only; 2 bps adverse slippage and 5 bps fees per side are modeled. Available historical Funding settlements are applied once to open paper positions; gaps in the public history feed remain possible. Funding is also an entry input; historical order-book execution impact is not modeled. A 1.5% aggregate open-risk cap is active. No live orders."}

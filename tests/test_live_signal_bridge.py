@@ -53,7 +53,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
     def test_exchange_minimum_rejects_unrepresentable_contract_step(self):
         with self.assertRaisesRegex(LiveSignalPreflightError, "minimum_quantity_not_representable"):
             _minimum_compliant_quantity(
-                Decimal("2"), Decimal("1"), Decimal("0.3"),
+                Decimal("2"), Decimal("1.21"), Decimal("0.3"),
                 Decimal("1"), Decimal("0.2"),
             )
 

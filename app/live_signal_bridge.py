@@ -45,9 +45,14 @@ def _d(value: Any, field: str, *, allow_negative: bool = False) -> Decimal:
     return result
 
 
+def _clean_credential(value: str) -> str:
+    """Remove ASCII whitespace only; preserve every credential character."""
+    return "".join(ch for ch in value if ch not in " \t\r\n\v\f")
+
+
 def _credentials() -> tuple[str, str]:
-    key = "".join(ch for ch in os.getenv("TOOBIT_API_KEY", "") if ch not in " \t\r\n\v\f")
-    secret = "".join(ch for ch in os.getenv("TOOBIT_API_SECRET", "") if ch not in " \t\r\n\v\f")
+    key = _clean_credential(os.getenv("TOOBIT_API_KEY", ""))
+    secret = _clean_credential(os.getenv("TOOBIT_API_SECRET", ""))
     if not key or not secret or not key.isascii() or not secret.isascii():
         raise LiveSignalPreflightError("toobit_credentials_unavailable")
     if any(ord(ch) < 33 or ord(ch) > 126 for ch in key) or any(ord(ch) < 32 or ord(ch) == 127 for ch in secret):
@@ -175,8 +180,10 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     available_margin = _d(balance.get("availableBalance"), "available_balance")
     unrealized = _d(balance.get("crossUnRealizedPnl", "0"), "cross_unrealized_pnl", allow_negative=True)
     equity = wallet_balance + unrealized
-    if equity <= 0 or available_margin <= 0:
-        raise LiveSignalPreflightError("insufficient_futures_equity_or_available_margin")
+    if equity <= 0:
+        raise LiveSignalPreflightError("non_positive_futures_equity")
+    if available_margin <= 0:
+        raise LiveSignalPreflightError("no_available_futures_margin")
 
     if not isinstance(pnl_payload, dict):
         raise LiveSignalPreflightError("invalid_today_pnl_response")

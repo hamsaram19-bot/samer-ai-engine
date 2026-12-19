@@ -8,6 +8,7 @@ from app.live_signal_bridge import (
     _floor_step,
     _prepare_order_intent_safely,
     _validated_snapshot_fetch_duration,
+    _validate_exchange_minimum,
     prepare_live_signal,
 )
 
@@ -24,6 +25,13 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
             _floor_step(Decimal("1.239"), Decimal("0.01")),
             Decimal("1.23"),
         )
+
+    def test_exchange_minimum_rejects_without_upscaling(self):
+        with self.assertRaisesRegex(LiveSignalPreflightError, "quantity_below_exchange_minimum"):
+            _validate_exchange_minimum(Decimal("0"), Decimal("1"))
+
+    def test_exchange_minimum_accepts_exact_minimum(self):
+        _validate_exchange_minimum(Decimal("1"), Decimal("1"))
 
     def test_floor_step_rejects_non_positive_step(self):
         with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_exchange_quantity_step"):

@@ -1,4 +1,4 @@
-const CACHE_NAME = "samer-ooda-shell-v3";
+const CACHE_NAME = "samer-ooda-shell-v4";
 const SHELL = ["/", "/static/manifest.webmanifest", "/static/icon.svg"];
 self.addEventListener("install", event => {
   event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));

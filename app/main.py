@@ -343,6 +343,7 @@ def candle_sequence_quality(candles, interval_ms: int, now_ms: int):
     times = [int(item["time"]) for item in candles]
     if any(right <= left for left, right in zip(times, times[1:])):
         raise ValueError("candles_must_be_strictly_chronological")
+    misaligned_candle_count = sum(stamp % interval_ms != 0 for stamp in times)
     gaps = []
     for left, right in zip(times, times[1:]):
         delta = right - left
@@ -351,12 +352,16 @@ def candle_sequence_quality(candles, interval_ms: int, now_ms: int):
         elif delta > interval_ms:
             gaps.append({"after_ms": left, "before_ms": right, "missing_intervals": delta // interval_ms - 1})
     last_closed_ms = times[-1] + interval_ms if times else None
+    future_candle = last_closed_ms is not None and last_closed_ms > now_ms
     age_ms = max(0, now_ms - last_closed_ms) if last_closed_ms is not None else None
     stale = age_ms is None or age_ms > interval_ms * 2
-    return {"status": "degraded" if gaps or stale else "ok", "candles": len(times),
-            "gap_count": len(gaps), "gaps": gaps[:50], "last_closed_candle_end_ms": last_closed_ms,
+    degraded = bool(gaps or stale or misaligned_candle_count or future_candle)
+    return {"status": "degraded" if degraded else "ok", "candles": len(times),
+            "gap_count": len(gaps), "gaps": gaps[:50],
+            "misaligned_candle_count": misaligned_candle_count, "future_candle": future_candle,
+            "last_closed_candle_end_ms": last_closed_ms,
             "last_closed_candle_age_ms": age_ms, "stale": stale, "interval_ms": interval_ms,
-            "note": "Continuity and freshness checks only; they do not prove source completeness."}
+            "note": "Continuity, interval alignment, and freshness checks only; they do not prove source completeness."}
 
 async def fetch_closed_candles(symbol: str, interval: str, limit: int = 100):
     interval_ms = {

@@ -50,6 +50,16 @@ class CandleSequenceQualityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "interval_ms"):
             main.candle_sequence_quality([], 0, 1)
 
+    def test_off_grid_candle_timestamps_are_degraded(self):
+        result = main.candle_sequence_quality([{"time": 1500}, {"time": 2500}], 1000, 4000)
+        self.assertEqual(result["status"], "degraded")
+        self.assertEqual(result["misaligned_candle_count"], 2)
+
+    def test_not_yet_closed_candle_is_degraded(self):
+        result = main.candle_sequence_quality([{"time": 1000}, {"time": 2000}], 1000, 2500)
+        self.assertTrue(result["future_candle"])
+        self.assertEqual(result["status"], "degraded")
+
 class PaperSnapshotValidationTests(unittest.TestCase):
     def test_valid_snapshot_is_accepted(self):
         self.assertEqual(main.validate_paper_snapshot(valid_snapshot())["balance"], 9990.0)

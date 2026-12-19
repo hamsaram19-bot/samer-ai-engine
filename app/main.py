@@ -738,7 +738,7 @@ NEWS_FEEDS = [
     {"name": "Federal Reserve", "url": "https://www.federalreserve.gov/feeds/press_all.xml", "category": "central_bank"},
     {"name": "European Central Bank", "url": "https://www.ecb.europa.eu/rss/press.html", "category": "central_bank"},
     {"name": "Bank of England", "url": "https://www.bankofengland.co.uk/rss/news", "category": "central_bank"},
-    {"name": "Bank of Japan", "url": "https://www.boj.or.jp/en/rss/whatsnew.xml", "category": "central_bank"},
+    {"name": "Bank for International Settlements", "url": "https://www.bis.org/doclist/all_pressrels.rss", "category": "central_bank"},
     {"name": "Bureau of Labor Statistics", "url": "https://www.bls.gov/feed/bls_latest.rss", "category": "economic_data"},
 ]
 
@@ -769,7 +769,7 @@ def classify_headline(text: str) -> list[str]:
     groups = {
         "crypto": ("bitcoin", "ethereum", "crypto", "digital asset", "blockchain"),
         "rates": ("interest rate", "federal funds", "monetary policy", "rate decision", "inflation", "cpi"),
-        "central_banks": ("central bank", "bank of england", "bank of japan", "bank of canada", "monetary policy committee", "fomc", "boj", "boe"),
+        "central_banks": ("central bank", "bank of england", "bank of japan", "bank of canada", "bank for international settlements", "bis", "monetary policy committee", "fomc", "boj", "boe"),
         "oil_energy": ("oil", "crude", "petroleum", "natural gas", "energy"),
         "gold_metals": ("gold", "silver", "precious metal"),
         "jobs_economy": ("employment", "unemployment", "payroll", "jobs", "gdp", "economic growth"),

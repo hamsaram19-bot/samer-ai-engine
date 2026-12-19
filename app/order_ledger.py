@@ -6,6 +6,7 @@ database implicitly and contains no network or credential handling.
 """
 from __future__ import annotations
 
+from contextlib import closing
 from datetime import datetime, timezone
 from decimal import Decimal
 import sqlite3
@@ -29,7 +30,7 @@ class SQLiteOrderLedger:
         if database_path == ":memory:":
             raise ValueError("file_backed_database_required")
         self.database_path = database_path
-        with self._connect() as connection:
+        with closing(self._connect()) as connection:
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS samer_order_ledger (
@@ -95,7 +96,7 @@ class SQLiteOrderLedger:
     def register_submission(self, intent: PreparedOrder) -> OrderRecord:
         original_quantity = Decimal(intent.quantity)
         now = self._now()
-        with self._connect() as connection:
+        with closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 row = connection.execute(
@@ -129,7 +130,7 @@ class SQLiteOrderLedger:
         return self.get(intent.client_order_id)
 
     def get(self, client_order_id: str) -> OrderRecord:
-        with self._connect() as connection:
+        with closing(self._connect()) as connection:
             row = connection.execute(
                 "SELECT * FROM samer_order_ledger WHERE client_order_id = ?",
                 (client_order_id,),
@@ -139,7 +140,7 @@ class SQLiteOrderLedger:
         return self._from_row(row)
 
     def _transition(self, client_order_id: str, operation: str, *args: Any, **kwargs: Any) -> OrderRecord:
-        with self._connect() as connection:
+        with closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 row = connection.execute(

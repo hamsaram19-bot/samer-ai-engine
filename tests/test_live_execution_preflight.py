@@ -103,16 +103,55 @@ class ToobitExecutionPreflightTests(unittest.TestCase):
                 client_order_id="samer_006", filters=FILTERS,
             )
 
-    def test_rejects_below_minimum_notional(self):
-        with self.assertRaisesRegex(InvalidOrderIntent, "notional_below_exchange_minimum"):
+    def test_quantity_order_does_not_apply_value_quantity_min_notional(self):
+        order = prepare_order_intent(
+            symbol="BTCUSDT", side="BUY", order_type="LIMIT",
+            quantity="0.01", price="100", client_order_id="samer_007",
+            filters=ContractFilters(
+                tick_size=Decimal("0.1"), step_size=Decimal("0.001"),
+                min_qty=Decimal("0.001"), max_qty=Decimal("100"),
+                min_notional=Decimal("5000"),
+            ),
+        )
+        self.assertEqual(order.quantity, "0.01")
+
+    def test_toobit_contract_quantity_converts_to_underlying_lot_size(self):
+        filters = ContractFilters(
+            tick_size=Decimal("0.1"),
+            step_size=Decimal("0.001"),
+            min_qty=Decimal("0.001"),
+            max_qty=Decimal("100"),
+            contract_multiplier=Decimal("0.01"),
+            min_qty_underlying=Decimal("0.001"),
+            max_qty_underlying=Decimal("100"),
+            step_size_underlying=Decimal("0.001"),
+            quantity_precision=Decimal("0.1"),
+        )
+        order = prepare_order_intent(
+            symbol="ETHUSDT", side="BUY", order_type="LIMIT",
+            quantity="0.19", price="2000", client_order_id="toobit_qty_01",
+            filters=filters,
+        )
+        self.assertEqual(order.quantity, "0.1")
+        self.assertEqual(Decimal(order.quantity) * filters.contract_multiplier, Decimal("0.001"))
+
+    def test_toobit_contract_quantity_rejects_underlying_step_mismatch(self):
+        filters = ContractFilters(
+            tick_size=Decimal("0.1"),
+            step_size=Decimal("0.001"),
+            min_qty=Decimal("0.001"),
+            max_qty=Decimal("100"),
+            contract_multiplier=Decimal("0.01"),
+            min_qty_underlying=Decimal("0.001"),
+            max_qty_underlying=Decimal("100"),
+            step_size_underlying=Decimal("0.001"),
+            quantity_precision=Decimal("0.1"),
+        )
+        with self.assertRaisesRegex(InvalidOrderIntent, "quantity_outside_exchange_filters"):
             prepare_order_intent(
-                symbol="BTCUSDT", side="BUY", order_type="LIMIT",
-                quantity="0.01", price="100", client_order_id="samer_007",
-                filters=ContractFilters(
-                    tick_size=Decimal("0.1"), step_size=Decimal("0.001"),
-                    min_qty=Decimal("0.001"), max_qty=Decimal("100"),
-                    min_notional=Decimal("5"),
-                ),
+                symbol="ETHUSDT", side="BUY", order_type="LIMIT",
+                quantity="0.25", price="2000", client_order_id="toobit_qty_02",
+                filters=filters,
             )
 
 

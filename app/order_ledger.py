@@ -7,6 +7,7 @@ database implicitly and contains no network or credential handling.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from decimal import Decimal
 import sqlite3
 from typing import Any
 
@@ -80,8 +81,8 @@ class SQLiteOrderLedger:
         )
         return OrderRecord(
             intent=intent,
-            original_quantity=__import__("decimal").Decimal(row["original_quantity"]),
-            executed_quantity=__import__("decimal").Decimal(row["executed_quantity"]),
+            original_quantity=Decimal(row["original_quantity"]),
+            executed_quantity=Decimal(row["executed_quantity"]),
             state=OrderState(row["state"]),
             exchange_order_id=row["exchange_order_id"],
             cancel_requested=bool(row["cancel_requested"]),
@@ -92,8 +93,6 @@ class SQLiteOrderLedger:
         return record.intent == intent
 
     def register_submission(self, intent: PreparedOrder) -> OrderRecord:
-        from decimal import Decimal
-
         original_quantity = Decimal(intent.quantity)
         now = self._now()
         with self._connect() as connection:
@@ -151,7 +150,7 @@ class SQLiteOrderLedger:
                     raise OrderLifecycleError("unknown_client_order_id")
                 record = self._from_row(row)
                 book = LocalOrderReconciliationBook()
-                book._orders[client_order_id] = record
+                book.restore_record(record)
                 updated = getattr(book, operation)(client_order_id, *args, **kwargs)
                 connection.execute(
                     """

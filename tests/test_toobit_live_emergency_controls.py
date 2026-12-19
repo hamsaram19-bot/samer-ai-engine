@@ -132,15 +132,15 @@ class LiveEmergencyControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raised.exception.status_code, 422)
 
 
-class DurableEmergencyStopRouteTests(unittest.TestCase):
-    def test_authenticated_stop_route_persists_blocked_state(self):
+class DurableEmergencyStopRouteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_authenticated_stop_route_persists_blocked_state(self):
         with tempfile.TemporaryDirectory() as temp:
             path = os.path.join(temp, "samer.sqlite3")
             with (
                 patch.object(adapter, "_authorize"),
                 patch.object(adapter, "_db_path", return_value=path),
             ):
-                result = adapter.stop_toobit_live_execution(Response(), None)
+                result = await adapter.stop_toobit_live_execution(Response(), None)
 
             self.assertEqual(result["status"], "stopped")
             self.assertTrue(result["live_execution_blocked"])

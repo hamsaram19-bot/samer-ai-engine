@@ -21,7 +21,7 @@ Mobile-first Persian market-intelligence and automated paper-trading platform.
 - Market confirmation checks order-book freshness, funding, positioning, open-interest trend, trade flow and fresh news risk. Missing critical data blocks new entries.
 - Per-trade risk target 0.5%, daily loss lock 2%, portfolio open-risk cap 1.5%, maximum simulated leverage 3x.
 - Simulated adverse slippage and trading fees; historical funding is applied where settlement data is available.
-- Eight new symbols are scanned per 60-second cycle, while open positions are monitored each cycle. With roughly 915 contracts, a full new-symbol rotation takes about 115 minutes.
+- Eight new symbols are scanned per 60-second cycle using a stable symbol-based round-robin cursor; liquidity is ranked within each selected batch. Open positions are monitored each cycle. With roughly 915 contracts, a full new-symbol rotation takes about 115 minutes under a stable universe.
 - Thin-history, stale or malformed market data is skipped rather than traded.
 
 ## Important limitations

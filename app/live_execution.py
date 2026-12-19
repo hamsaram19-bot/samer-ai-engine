@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
 import re
-from typing import Any
+from typing import Any, Mapping
 
 
 class LiveExecutionBlocked(RuntimeError):
@@ -34,6 +34,27 @@ class ContractFilters:
     max_qty_underlying: Decimal | None = None
     step_size_underlying: Decimal | None = None
     quantity_precision: Decimal | None = None
+
+    @classmethod
+    def from_toobit_spec(cls, spec: Mapping[str, Any]) -> "ContractFilters":
+        """Build exact filters from /api/market/contracts/{symbol} output."""
+        try:
+            if spec.get("quantity_unit") != "contracts" or spec.get("lot_size_unit") != "underlying_asset":
+                raise ValueError("unexpected_quantity_units")
+            return cls(
+                tick_size=Decimal(str(spec["tick_size_price"])),
+                step_size=Decimal(str(spec["step_size_underlying"])),
+                min_qty=Decimal(str(spec["min_qty_underlying"])),
+                max_qty=Decimal(str(spec["max_qty_underlying"])),
+                min_notional=Decimal(str(spec.get("min_notional_usdt", "0"))),
+                contract_multiplier=Decimal(str(spec["contract_multiplier"])),
+                min_qty_underlying=Decimal(str(spec["min_qty_underlying"])),
+                max_qty_underlying=Decimal(str(spec["max_qty_underlying"])),
+                step_size_underlying=Decimal(str(spec["step_size_underlying"])),
+                quantity_precision=Decimal(str(spec["quantity_precision_step"])),
+            )
+        except (KeyError, TypeError, ValueError, InvalidOperation):
+            raise InvalidOrderIntent("invalid_toobit_contract_spec") from None
 
 
 @dataclass(frozen=True)

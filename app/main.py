@@ -136,12 +136,12 @@ async def toobit_account_readonly():
     try:
         async with httpx.AsyncClient(base_url=TOOBIT_BASE, timeout=TIMEOUT) as client:
             response = await client.get(
-                f"/api/v1/account?{signed_query}",
+                f"/api/v1/futures/balance?{signed_query}",
                 headers={"X-BB-APIKEY": api_key},
             )
             if response.status_code in (401, 403):
                 logger.warning("Toobit account authorization rejected status=%s", response.status_code)
-                raise HTTPException(status_code=502, detail="Toobit rejected the read-only API credentials or permissions")
+                raise HTTPException(status_code=502, detail="Toobit rejected the futures account API credentials or contract permissions")
             if response.is_error:
                 # Log only the exchange error code/message; never log request URLs,
                 # API keys, signatures, or account data.
@@ -176,8 +176,8 @@ async def toobit_account_readonly():
     account_fields = sorted(payload.keys()) if isinstance(payload, dict) else []
     return {
         "status": "connected",
-        "source": "Toobit authenticated GET /api/v1/account",
-        "mode": "READ_ONLY",
+        "source": "Toobit authenticated GET /api/v1/futures/balance",
+        "mode": "CONTRACTS_READ_ONLY",
         "account_readable": True,
         "account_fields_count": len(account_fields),
         "live_trading_enabled": False,

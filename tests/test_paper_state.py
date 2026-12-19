@@ -355,6 +355,22 @@ class MarketConfirmationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "snapshot_invalid_long_price_levels"):
             main.validate_paper_snapshot(data)
 
+    def test_snapshot_rejects_position_notional_mismatch(self):
+        data = valid_snapshot()
+        position = self._valid_open_position("LONG")
+        position["quantity"] = 10.0
+        data["positions"] = {"BTC-SWAP-USDT": position}
+        with self.assertRaisesRegex(ValueError, "snapshot_position_notional_mismatch"):
+            main.validate_paper_snapshot(data)
+
+    def test_snapshot_rejects_risk_exceeding_position_notional(self):
+        data = valid_snapshot()
+        position = self._valid_open_position("LONG")
+        position["risk_amount"] = 101.1
+        data["positions"] = {"BTC-SWAP-USDT": position}
+        with self.assertRaisesRegex(ValueError, "snapshot_position_risk_exceeds_notional"):
+            main.validate_paper_snapshot(data)
+
     def test_snapshot_rejects_position_key_symbol_mismatch(self):
         data = valid_snapshot()
         data["positions"] = {"ETH-SWAP-USDT": self._valid_open_position()}

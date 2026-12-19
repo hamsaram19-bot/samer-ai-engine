@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import hashlib
+import logging
 import hmac
 import os
 import re
@@ -17,6 +18,7 @@ from app.internal_auth import internal_token_is_configured, valid_internal_beare
 
 TOOBIT_BASE = "https://api.toobit.com"
 router = APIRouter()
+logger = logging.getLogger("samer.toobit.readonly")
 SYMBOL_RE = re.compile(r"^[A-Z0-9]+-SWAP-USDT$")
 
 

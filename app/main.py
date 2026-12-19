@@ -1732,7 +1732,7 @@ async def paper_restore():
             PAPER.update(saved)
             restored = True
     except Exception as exc:
-        logger.warning("GitHub paper snapshot restore unavailable or invalid: %s", type(exc).__name__)
+        logger.warning("GitHub paper snapshot restore unavailable or invalid: %s (%s)", type(exc).__name__, str(exc)[:120])
     if not restored and PAPER_STATE_PATH:
         try:
             path = Path(PAPER_STATE_PATH)

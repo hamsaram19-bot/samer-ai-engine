@@ -890,3 +890,39 @@ class StrategyComparisonTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('id="strategyCompareResults"', dashboard)
         self.assertIn('/api/backtest/compare/', dashboard)
         self.assertIn('HISTORICAL_BACKTEST_COMPARISON_ONLY', dashboard)
+
+
+class SymbolRiskMonitorTests(unittest.TestCase):
+    def test_symbol_metrics_separate_closed_results_from_open_exposure(self):
+        trades = [
+            {"symbol": "BTC-SWAP-USDT", "net_pnl": 12.0, "fees": 1.0, "funding_pnl": -0.5},
+            {"symbol": "BTC-SWAP-USDT", "net_pnl": -4.0, "fees": 0.8, "funding_pnl": 0.1},
+            {"symbol": "ETH-SWAP-USDT", "net_pnl": 3.0},
+            {"symbol": "BAD", "net_pnl": float("nan")},
+        ]
+        positions = {
+            "BTC-SWAP-USDT": {"risk_amount": 20.0, "notional": 500.0, "unrealized_pnl": -2.0},
+            "SOL-SWAP-USDT": {"risk_amount": 10.0, "notional": 200.0, "unrealized_pnl": 1.0},
+        }
+        rows = {row["symbol"]: row for row in main.summarize_symbol_risk(trades, positions, 1000.0)}
+        self.assertEqual(rows["BTC-SWAP-USDT"]["closed_trades"], 2)
+        self.assertEqual(rows["BTC-SWAP-USDT"]["wins"], 1)
+        self.assertEqual(rows["BTC-SWAP-USDT"]["losses"], 1)
+        self.assertAlmostEqual(rows["BTC-SWAP-USDT"]["realized_net_pnl"], 8.0)
+        self.assertAlmostEqual(rows["BTC-SWAP-USDT"]["open_risk_pct_equity"], 2.0)
+        self.assertAlmostEqual(rows["BTC-SWAP-USDT"]["unrealized_pnl"], -2.0)
+        self.assertEqual(rows["SOL-SWAP-USDT"]["closed_trades"], 0)
+        self.assertEqual(rows["SOL-SWAP-USDT"]["open_positions"], 1)
+        self.assertNotIn("BAD", rows)
+
+    def test_symbol_risk_monitor_handles_malformed_numbers(self):
+        rows = main.summarize_symbol_risk(
+            [{"symbol": "BTC-SWAP-USDT", "net_pnl": "bad", "fees": float("inf")}],
+            {"BTC-SWAP-USDT": {"risk_amount": float("nan"), "notional": "bad", "unrealized_pnl": float("inf")}},
+            float("nan"),
+        )
+        self.assertEqual(rows[0]["closed_trades"], 0)
+        self.assertEqual(rows[0]["open_risk_amount"], 0.0)
+        self.assertEqual(rows[0]["open_notional"], 0.0)
+        self.assertEqual(rows[0]["unrealized_pnl"], 0.0)
+        self.assertIsNone(rows[0]["open_risk_pct_equity"])

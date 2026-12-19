@@ -248,8 +248,11 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     underlying_step = _d(spec.get("step_size_underlying"), "step_size_underlying")
     underlying_quantity = _floor_step(underlying_quantity, underlying_step)
     contract_quantity = underlying_quantity / multiplier
+    exchange_minimum = _d(spec.get("min_qty_underlying"), "min_qty_underlying")
+    if underlying_quantity < exchange_minimum:
+        raise LiveSignalPreflightError("quantity_below_exchange_minimum")
     if contract_quantity <= 0:
-        raise LiveSignalPreflightError("sized_quantity_below_exchange_minimum")
+        raise LiveSignalPreflightError("sized_quantity_below_exchange_precision")
 
     side_order = "BUY" if side == "LONG" else "SELL"
     intent = _prepare_order_intent_safely(

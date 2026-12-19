@@ -34,11 +34,15 @@ jobs:
                   assert status.get("state_restore_required") is False, status
                   assert status.get("worker_running") is True, status
                   assert status.get("worker_stale") is False, status
+                  assert isinstance(status.get("scan_skipped_insufficient_history", 0), int), status
+                  news = get("/api/intelligence/news")
+                  assert news.get("feeds_total") == 5, news
+                  assert isinstance(news.get("feeds_connected"), int), news
                   symbols = [p.get("symbol") for p in positions]
                   canonical = [s.replace("TBV_", "") for s in symbols if isinstance(s, str)]
                   assert len(canonical) == len(set(canonical)), symbols
                   get("/api/paper/state")
-                  print("PASS: health, snapshot restore, paper worker, no live orders, alias dedup, state export")
+                  print("PASS: health, snapshot restore, paper worker, no live orders, alias dedup, state export, scan-skip metric, five official news feeds; connected=", news.get("feeds_connected"))
                   break
               except Exception as exc:
                   last = exc

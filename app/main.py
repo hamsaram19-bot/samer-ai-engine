@@ -340,7 +340,15 @@ def candle_sequence_quality(candles, interval_ms: int, now_ms: int):
         raise ValueError("interval_ms_must_be_positive_integer")
     if not isinstance(now_ms, int) or isinstance(now_ms, bool) or now_ms < 0:
         raise ValueError("now_ms_must_be_nonnegative_integer")
-    times = [int(item["time"]) for item in candles]
+    times = []
+    for item in candles:
+        if not isinstance(item, dict):
+            raise ValueError("invalid_candle")
+        stamp = item.get("time")
+        if (isinstance(stamp, bool) or not isinstance(stamp, (int, float))
+                or not math.isfinite(stamp) or not float(stamp).is_integer()):
+            raise ValueError("invalid_candle_timestamp")
+        times.append(int(stamp))
     if any(right <= left for left, right in zip(times, times[1:])):
         raise ValueError("candles_must_be_strictly_chronological")
     misaligned_candle_count = sum(stamp % interval_ms != 0 for stamp in times)

@@ -50,6 +50,22 @@ class CandleSequenceQualityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "interval_ms"):
             main.candle_sequence_quality([], 0, 1)
 
+    def test_boolean_candle_timestamp_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "invalid_candle_timestamp"):
+            main.candle_sequence_quality([{"time": True}], 1000, 3000)
+
+    def test_non_finite_candle_timestamp_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "invalid_candle_timestamp"):
+            main.candle_sequence_quality([{"time": float("nan")}], 1000, 3000)
+
+    def test_fractional_candle_timestamp_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "invalid_candle_timestamp"):
+            main.candle_sequence_quality([{"time": 1000.5}], 1000, 3000)
+
+    def test_non_object_candle_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "invalid_candle"):
+            main.candle_sequence_quality([None], 1000, 3000)
+
     def test_off_grid_candle_timestamps_are_degraded(self):
         result = main.candle_sequence_quality([{"time": 1500}, {"time": 2500}], 1000, 4000)
         self.assertEqual(result["status"], "degraded")

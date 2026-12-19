@@ -130,10 +130,29 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             )
             for endpoint, response in named_responses:
                 if response.is_error:
-                    # Log only the endpoint label and HTTP status. Never include
-                    # request URLs, signed query strings, API headers, or secrets.
+                    # Only allowlisted exchange error metadata is logged. Never include
+                    # request URLs, signed query strings, API headers, or response bodies.
+                    exchange_code = "unknown"
+                    exchange_message = "unavailable"
+                    try:
+                        error_payload = response.json()
+                        if isinstance(error_payload, dict):
+                            raw_code = error_payload.get("code")
+                            raw_message = error_payload.get("msg")
+                            if raw_code is not None:
+                                exchange_code = __import__("re").sub(
+                                    r"[^A-Za-z0-9_.-]", "", str(raw_code)
+                                )[:32] or "unknown"
+                            if raw_message is not None:
+                                exchange_message = __import__("re").sub(
+                                    r"[^A-Za-z0-9 _.-]", "", str(raw_message)
+                                )[:100] or "unavailable"
+                    except ValueError:
+                        pass
                     raise LiveSignalPreflightError(
-                        f"toobit_account_snapshot_http_error:{endpoint}:status={response.status_code}"
+                        f"toobit_account_snapshot_http_error:{endpoint}:"
+                        f"status={response.status_code}:code={exchange_code}:"
+                        f"message={exchange_message}"
                     )
             balance_payload = balance_response.json()
             pnl_payload = pnl_response.json()

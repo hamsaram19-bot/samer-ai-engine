@@ -115,7 +115,7 @@ class SQLiteOrderLedgerTests(unittest.TestCase):
         finally:
             connection.close()
 
-        with self.assertRaisesRegex(OrderLifecycleError, "exchange_order_id_conflict"):
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "simulated_storage_failure"):
             self.ledger.apply_exchange_update(
                 "persist_001", status="PARTIALLY_FILLED", executed_quantity="0.4"
             )

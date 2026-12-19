@@ -275,6 +275,55 @@ class MarketConfirmationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             main.validate_paper_snapshot(data)
 
+    def _valid_open_position(self, side="LONG"):
+        entry = 100.0
+        return {
+            "symbol": "BTC-SWAP-USDT", "side": side,
+            "entry_price": entry, "quantity": 1.0, "notional": 100.0,
+            "risk_amount": 1.0,
+            "stop_loss": 99.0 if side == "LONG" else 101.0,
+            "take_profit": 102.0 if side == "LONG" else 98.0,
+            "unrealized_pnl": 0.0,
+            "opened_at": "2026-12-19T00:00:00+00:00",
+            "funding_applied_ids": [],
+        }
+
+    def test_valid_long_and_short_positions_are_accepted(self):
+        for side in ("LONG", "SHORT"):
+            data = valid_snapshot()
+            data["positions"] = {"BTC-SWAP-USDT": self._valid_open_position(side)}
+            self.assertIn("BTC-SWAP-USDT", main.validate_paper_snapshot(data)["positions"])
+
+    def test_snapshot_rejects_non_finite_open_position_quantity(self):
+        data = valid_snapshot()
+        position = self._valid_open_position()
+        position["quantity"] = float("nan")
+        data["positions"] = {"BTC-SWAP-USDT": position}
+        with self.assertRaisesRegex(ValueError, "snapshot_invalid_position_quantity"):
+            main.validate_paper_snapshot(data)
+
+    def test_snapshot_rejects_inverted_long_stop_and_target(self):
+        data = valid_snapshot()
+        position = self._valid_open_position("LONG")
+        position["stop_loss"] = 101.0
+        data["positions"] = {"BTC-SWAP-USDT": position}
+        with self.assertRaisesRegex(ValueError, "snapshot_invalid_long_price_levels"):
+            main.validate_paper_snapshot(data)
+
+    def test_snapshot_rejects_position_key_symbol_mismatch(self):
+        data = valid_snapshot()
+        data["positions"] = {"ETH-SWAP-USDT": self._valid_open_position()}
+        with self.assertRaisesRegex(ValueError, "snapshot_invalid_position"):
+            main.validate_paper_snapshot(data)
+
+    def test_snapshot_rejects_invalid_position_open_timestamp(self):
+        data = valid_snapshot()
+        position = self._valid_open_position()
+        position["opened_at"] = "not-a-date"
+        data["positions"] = {"BTC-SWAP-USDT": position}
+        with self.assertRaisesRegex(ValueError, "snapshot_invalid_position_opened_at"):
+            main.validate_paper_snapshot(data)
+
 
 
 class PublicRetryDelayTests(unittest.TestCase):

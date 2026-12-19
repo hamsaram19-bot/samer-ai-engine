@@ -1086,8 +1086,13 @@ class LiveTradingReadinessGateTests(unittest.TestCase):
                 "exchange_api_key_present", "exchange_api_secret_present",
                 "internal_api_token_present", "persistent_order_storage_configured",
                 "live_order_router_registered", "live_order_reconciliation_registered",
-                "live_signal_account_sizing_wired",
+                "live_signal_account_sizing_wired", "kill_switch_storage_available",
+                "kill_switch_stopped", "live_submission_implemented",
+                "independent_kill_switch_certified",
             })
+            self.assertTrue(result["checks"]["kill_switch_stopped"])
+            self.assertFalse(result["checks"]["live_submission_implemented"])
+            self.assertFalse(result["checks"]["independent_kill_switch_certified"])
         finally:
             for key, value in old.items():
                 if value is None:

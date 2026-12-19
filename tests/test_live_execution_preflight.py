@@ -50,11 +50,10 @@ class ToobitExecutionPreflightTests(unittest.TestCase):
         self.assertEqual(order.quantity, "0.012")
         self.assertEqual(order.price, "100.2")
 
-    def test_market_order_requires_a_reference_price_for_min_notional(self):
+    def test_market_quantity_order_needs_no_client_reference_price(self):
         order = prepare_order_intent(
             symbol="ETHUSDT", side="SELL", order_type="MARKET",
-            quantity="0.01", market_reference_price="2000",
-            client_order_id="samer_002", filters=FILTERS,
+            quantity="0.01", client_order_id="samer_002", filters=FILTERS,
         )
         self.assertEqual(order.price, None)
         self.assertEqual(order.quantity, "0.01")

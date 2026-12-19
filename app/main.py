@@ -1659,9 +1659,19 @@ def validate_paper_snapshot(saved):
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
                 raise ValueError("snapshot_invalid_position_" + field)
             values[field] = float(value)
-        for field in ("entry_price", "quantity", "notional", "risk_amount", "stop_loss", "take_profit"):
+        for field in ("entry_price", "quantity", "notional", "stop_loss", "take_profit"):
             if values[field] <= 0:
                 raise ValueError("snapshot_nonpositive_position_" + field)
+        if values["risk_amount"] < 0:
+            raise ValueError("snapshot_negative_position_risk_amount")
+        # Older snapshots may contain a zero risk_amount even though the
+        # entry, stop and quantity are valid. Reconstruct the conservative
+        # stop-distance risk rather than rejecting the entire saved portfolio.
+        if values["risk_amount"] == 0:
+            values["risk_amount"] = abs(values["entry_price"] - values["stop_loss"]) * values["quantity"]
+            if values["risk_amount"] <= 0:
+                raise ValueError("snapshot_unrecoverable_position_risk_amount")
+            position["risk_amount"] = values["risk_amount"]
         # Position sizing and the portfolio leverage cap both rely on notional.
         # Reject internally inconsistent snapshots before they can understate exposure.
         expected_notional = values["entry_price"] * values["quantity"]

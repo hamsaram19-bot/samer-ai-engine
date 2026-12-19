@@ -22,13 +22,13 @@ class SQLiteOrderLedgerTests(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
-    def intent(self, client_order_id="persist_001"):
+    def intent(self, client_order_id="persist_001", price="100"):
         return prepare_order_intent(
             symbol="BTCUSDT",
             side="BUY",
             order_type="LIMIT",
             quantity="1",
-            price="100",
+            price=price,
             client_order_id=client_order_id,
             filters=ContractFilters(
                 tick_size=Decimal("0.1"),
@@ -57,7 +57,7 @@ class SQLiteOrderLedgerTests(unittest.TestCase):
         second = self.reopen().register_submission(self.intent())
         self.assertEqual(first.intent, second.intent)
         with self.assertRaisesRegex(OrderLifecycleError, "client_order_id_conflict"):
-            self.ledger.register_submission(self.intent("persist_002"))
+            self.ledger.register_submission(self.intent("persist_001", price="101"))
 
     def test_cancel_intent_and_unknown_state_survive_restart_and_reconcile(self):
         self.ledger.register_submission(self.intent())

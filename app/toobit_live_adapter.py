@@ -221,6 +221,14 @@ async def submit_toobit_live_order(
     if intent.get("category", "USDT") != "USDT":
         raise HTTPException(status_code=422, detail="usdtm_category_required")
     stop_price = _positive(intent.get("stopLoss"), "stopLoss")
+    take_profit_price = _positive(intent.get("takeProfit"), "takeProfit")
+    tp_trigger_by = str(intent.get("tpTriggerBy", "")).upper()
+    if tp_trigger_by not in {"MARK_PRICE", "CONTRACT_PRICE"}:
+        raise HTTPException(status_code=422, detail="invalid_tpTriggerBy")
+    if position_side == "LONG" and not stop_price < take_profit_price:
+        raise HTTPException(status_code=422, detail="long_tp_must_be_above_sl")
+    if position_side == "SHORT" and not take_profit_price < stop_price:
+        raise HTTPException(status_code=422, detail="short_tp_must_be_below_sl")
     trigger_by = str(intent.get("slTriggerBy", "")).upper()
     if trigger_by not in {"MARK_PRICE", "CONTRACT_PRICE"}:
         raise HTTPException(status_code=422, detail="invalid_slTriggerBy")

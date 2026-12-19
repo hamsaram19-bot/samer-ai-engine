@@ -13,7 +13,7 @@ from app.live_signal_bridge import (
 class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
     def test_credential_cleanup_preserves_valid_key_characters(self):
         self.assertEqual(
-            _clean_credential("  tRnfV-123\\t\\r\\n\\v\\f "),
+            _clean_credential("  tRnfV-123\t\r\n\v\f "),
             "tRnfV-123",
         )
 

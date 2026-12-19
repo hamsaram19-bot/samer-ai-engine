@@ -445,6 +445,34 @@ class MarketDataFreshnessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["orderbook_imbalance"], -1.0)
 
 
+class ClosedCandleValidationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_malformed_historical_ohlcv_rows_are_excluded(self):
+        now_ms = int(main.datetime.now(main.timezone.utc).timestamp() * 1000)
+        base = now_ms - 4 * 900_000
+        rows = [
+            [base, "100", "105", "99", "103", "12"],
+            [base + 900_000, "100", "98", "99", "101", "12"],
+            [base + 1_800_000, "100", "105", "99", "nan", "12"],
+        ]
+        async def fake_toobit_get(path):
+            return rows
+        with patch.object(main, "toobit_get", side_effect=fake_toobit_get):
+            candles = await main.fetch_closed_candles("BTC-SWAP-USDT", "15m", limit=1)
+        self.assertEqual(len(candles), 1)
+        self.assertEqual(candles[0]["close"], 103.0)
+        self.assertEqual(candles[0]["high"], 105.0)
+
+    async def test_negative_volume_historical_row_is_excluded(self):
+        now_ms = int(main.datetime.now(main.timezone.utc).timestamp() * 1000)
+        base = now_ms - 4 * 900_000
+        rows = [[base, "100", "105", "99", "103", "-1"]]
+        async def fake_toobit_get(path):
+            return rows
+        with patch.object(main, "toobit_get", side_effect=fake_toobit_get):
+            candles = await main.fetch_closed_candles("BTC-SWAP-USDT", "15m", limit=1)
+        self.assertEqual(candles, [])
+
+
 class PaperResumeSafetyTests(unittest.IsolatedAsyncioTestCase):
     async def test_resume_fails_closed_without_restored_snapshot(self):
         old = main.PAPER.get("state_restored")

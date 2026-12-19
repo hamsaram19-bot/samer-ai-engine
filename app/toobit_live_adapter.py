@@ -19,7 +19,7 @@ from fastapi import APIRouter, Body, Header, HTTPException, Response
 
 from app.internal_auth import internal_token_is_configured, valid_internal_bearer
 from app.live_execution import (
-    ContractFilters, PreparedOrder, prepare_order_intent, LIVE_SUBMISSION_IMPLEMENTED,
+    ContractFilters, PreparedOrder, prepare_order_intent, live_release_gates_satisfied,
 )
 from app.order_ledger import SQLiteOrderLedger
 from app.position_sync import PositionSnapshotError, parse_futures_positions
@@ -224,8 +224,8 @@ async def submit_toobit_live_order(
 ):
     """Submit one explicit Toobit opening order and reconcile its native attached SL."""
     _authorize(authorization)
-    if live_execution_must_be_blocked() or not LIVE_SUBMISSION_IMPLEMENTED:
-        raise HTTPException(status_code=503, detail="Live execution is fail-closed and not enabled")
+    if live_execution_must_be_blocked() or not live_release_gates_satisfied():
+        raise HTTPException(status_code=503, detail="Live execution release gates are not fully certified")
     symbol = str(intent.get("symbol", "")).strip().upper()
     side = str(intent.get("side", "")).strip().upper()
     position_side = str(intent.get("positionSide", "")).strip().upper()

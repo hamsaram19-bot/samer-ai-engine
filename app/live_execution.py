@@ -71,11 +71,17 @@ class PreparedOrder:
     client_order_id: str
 
 
-# These are source-code safety constants, not environment-controlled flags.
-# They must remain false until a separately reviewed execution release.
+# This source-controlled capability flag describes implementation status; it
+# is not an exchange certification and cannot be changed through environment
+# variables. Keep it false until the exact live route enforces account sizing,
+# current open-risk/daily-loss limits, exchange filters, order reconciliation,
+# and effective position protection.
 LIVE_SUBMISSION_IMPLEMENTED = False
-TESTNET_CERTIFIED = False
-INDEPENDENT_KILL_SWITCH_CERTIFIED = False
+
+
+def live_release_gates_satisfied() -> bool:
+    """Only the actual implementation state gates live order submission."""
+    return LIVE_SUBMISSION_IMPLEMENTED
 
 
 def _decimal(value: Any, field: str) -> Decimal:

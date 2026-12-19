@@ -9,8 +9,6 @@ from app.live_execution import (
     OrderLifecycleError,
     OrderState,
     LIVE_SUBMISSION_IMPLEMENTED,
-    TESTNET_CERTIFIED,
-    INDEPENDENT_KILL_SWITCH_CERTIFIED,
     ToobitExecutionAdapter,
     normalize_futures_symbol,
     prepare_order_intent,
@@ -350,8 +348,6 @@ class ToobitExecutionPreflightTests(unittest.TestCase):
 
     def test_live_capabilities_are_not_enabled_by_environment_or_credentials(self):
         self.assertFalse(LIVE_SUBMISSION_IMPLEMENTED)
-        self.assertFalse(TESTNET_CERTIFIED)
-        self.assertFalse(INDEPENDENT_KILL_SWITCH_CERTIFIED)
 
     def test_submit_and_cancel_always_fail_closed(self):
         import asyncio

@@ -55,7 +55,7 @@ The mobile dashboard includes a historical backtest panel. Select a Toobit contr
 - Private Toobit V2 order submission, reconciliation, cancellation, kill-switch stop and emergency position-close routes are registered. They require internal bearer authorization and exchange credentials.
 - The order adapter includes exchange-filter validation, durable order-state tracking, duplicate-position/open-order checks and native attached TP/SL verification. These code paths are not equivalent to a certified live release.
 - Source-code release gates keep live submission disabled. The readiness endpoint reports the gates explicitly; environment flags or dummy credentials cannot override the source constants.
-- Testnet certification and independent exchange-side kill-switch certification are not complete. The local durable stop is fail-closed, but it is not an independent exchange-side control.
+- Toobit confirms that it does not offer a dedicated external API testnet. The application therefore does not require an unavailable testnet certification or a fictional exchange-side kill-switch certification. Its local durable kill switch remains an operational stop control; live submission stays disabled until account-level risk sizing, order lifecycle, and effective protection are implemented and verified in the actual order path.
 - No transfer or withdrawal routes are implemented. Do not enable live trading until a separately reviewed release has passed end-to-end execution, partial-fill, timeout/reconciliation, protection and emergency-stop verification.
 
 

@@ -1827,7 +1827,10 @@ def paper_close(symbol,price,reason):
     gross=(fill_price-p["entry_price"])*p["quantity"]*direction
     fee=abs(fill_price*p["quantity"])*p["fee_bps"]/10000
     net=gross-fee
-    PAPER["balance"]=round(PAPER["balance"]+net,8)
+    # Entry fees were deducted when the position opened and funding cashflows
+    # were credited when each settlement was applied. Do not book either again
+    # at close; only realize gross price PnL less the exit fee here.
+    PAPER["balance"]=round(PAPER["balance"]+gross-fee,8)
     trade={**p,"exit_price":round(fill_price,10),"reference_exit_price":round(price,10),"slippage_bps":PAPER_SLIPPAGE_BPS,"exit_time":datetime.now(timezone.utc).isoformat(),"exit_reason":reason,"gross_pnl":round(gross,6),"exit_fee":round(fee,6),"fees":round(float(p.get("entry_fee",0))+fee,6),"net_pnl":round(gross-float(p.get("entry_fee",0))-fee+float(p.get("funding_pnl",0)),6)}
     PAPER["trades"].insert(0,trade); PAPER["trades"]=PAPER["trades"][:500]
     # The event ledger must report the same fully-costed result as the trade record.

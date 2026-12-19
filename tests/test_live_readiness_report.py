@@ -1,0 +1,37 @@
+import os
+import unittest
+from unittest.mock import patch
+
+from app import main
+
+
+class LiveReadinessReportTests(unittest.TestCase):
+    def test_report_exposes_fail_closed_execution_gates(self):
+        switch = patch.object(main, "DurableLiveKillSwitch")
+        mocked_switch = switch.start()
+        self.addCleanup(switch.stop)
+        mocked_switch.return_value.status.return_value = {"stopped": True, "reason": "INITIAL_FAIL_CLOSED"}
+
+        with patch.dict(os.environ, {
+            "TOOBIT_API_KEY": "configured-key",
+            "TOOBIT_API_SECRET": "configured-secret",
+            "SAMER_INTERNAL_API_TOKEN": "configured-internal-token",
+            "SAMER_SQLITE_PATH": "/tmp/samer-readiness-test.sqlite3",
+        }, clear=False):
+            report = main.live_trading_readiness_report()
+
+        self.assertFalse(report["ready_for_live_trading"])
+        self.assertFalse(report["live_trading_enabled"])
+        self.assertTrue(report["checks"]["kill_switch_storage_available"])
+        self.assertTrue(report["checks"]["kill_switch_stopped"])
+        self.assertFalse(report["checks"]["live_submission_implemented"])
+        self.assertFalse(report["checks"]["independent_kill_switch_certified"])
+        blocker_codes = {item["code"] for item in report["blockers"]}
+        self.assertIn("LIVE_KILL_SWITCH_STOPPED", blocker_codes)
+        self.assertIn("LIVE_SUBMISSION_IMPLEMENTED", blocker_codes)
+        self.assertIn("INDEPENDENT_KILL_SWITCH_CERTIFIED", blocker_codes)
+        self.assertIn("LIVE_EXECUTION_RELEASE_NOT_CERTIFIED", blocker_codes)
+
+
+if __name__ == "__main__":
+    unittest.main()

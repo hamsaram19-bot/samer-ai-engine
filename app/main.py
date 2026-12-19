@@ -36,7 +36,8 @@ app = FastAPI(title="SAMER OODA PRO", version="0.3.0", description="Mobile-first
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 app.include_router(toobit_v2_readonly_router)
 app.include_router(toobit_contracts_readonly_router)
-app.include_router(toobit_live_adapter_router)
+if not any(getattr(route, "path", None) == "/api/private/toobit/order" for route in app.routes):
+    app.include_router(toobit_live_adapter_router)
 
 
 async def toobit_get(path: str) -> Any:

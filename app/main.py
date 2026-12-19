@@ -334,6 +334,30 @@ def rsi(values: list[float], period: int = 14) -> float:
     return 100 - (100 / (1 + rs))
 
 
+def candle_sequence_quality(candles, interval_ms: int, now_ms: int):
+    """Measure timestamp continuity and freshness for normalized candles."""
+    if not isinstance(interval_ms, int) or isinstance(interval_ms, bool) or interval_ms <= 0:
+        raise ValueError("interval_ms_must_be_positive_integer")
+    if not isinstance(now_ms, int) or isinstance(now_ms, bool) or now_ms < 0:
+        raise ValueError("now_ms_must_be_nonnegative_integer")
+    times = [int(item["time"]) for item in candles]
+    if any(right <= left for left, right in zip(times, times[1:])):
+        raise ValueError("candles_must_be_strictly_chronological")
+    gaps = []
+    for left, right in zip(times, times[1:]):
+        delta = right - left
+        if delta % interval_ms != 0:
+            gaps.append({"after_ms": left, "before_ms": right, "misaligned": True})
+        elif delta > interval_ms:
+            gaps.append({"after_ms": left, "before_ms": right, "missing_intervals": delta // interval_ms - 1})
+    last_closed_ms = times[-1] + interval_ms if times else None
+    age_ms = max(0, now_ms - last_closed_ms) if last_closed_ms is not None else None
+    stale = age_ms is None or age_ms > interval_ms * 2
+    return {"status": "degraded" if gaps or stale else "ok", "candles": len(times),
+            "gap_count": len(gaps), "gaps": gaps[:50], "last_closed_candle_end_ms": last_closed_ms,
+            "last_closed_candle_age_ms": age_ms, "stale": stale, "interval_ms": interval_ms,
+            "note": "Continuity and freshness checks only; they do not prove source completeness."}
+
 async def fetch_closed_candles(symbol: str, interval: str, limit: int = 100):
     interval_ms = {
         "1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000,
@@ -924,10 +948,15 @@ async def backtest(
             max_drawdown = max(max_drawdown, (peak - equity) / peak * 100)
 
     coverage_pct = round(len(candles) / limit * 100, 2)
+    interval_ms = {"1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000,
+                   "30m": 1_800_000, "1h": 3_600_000, "2h": 7_200_000,
+                   "4h": 14_400_000, "6h": 21_600_000, "8h": 28_800_000,
+                   "12h": 43_200_000, "1d": 86_400_000}[interval]
+    candle_quality = candle_sequence_quality(candles, interval_ms, int(datetime.now(timezone.utc).timestamp() * 1000))
     # Chronological holdout excludes any trade whose exit crosses the split.
     chronological_holdout = chronological_holdout_evaluation(trades, candles)
     return {
-        "status": "ok" if len(candles) == limit else "partial",
+        "status": "ok" if len(candles) == limit and candle_quality["status"] == "ok" else "partial",
         "mode": "HISTORICAL_BACKTEST_ONLY",
         "symbol": symbol,
         "interval": interval,
@@ -935,6 +964,7 @@ async def backtest(
         "candles_requested": limit,
         "missing_candles": max(0, limit - len(candles)),
         "data_completeness_pct": coverage_pct,
+        "candle_quality": candle_quality,
         "first_candle_time": candles[0]["time"],
         "last_candle_time": candles[-1]["time"],
         "coverage_start_utc": datetime.fromtimestamp(candles[0]["time"] / 1000, tz=timezone.utc).isoformat(),

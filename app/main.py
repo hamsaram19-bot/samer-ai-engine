@@ -2266,6 +2266,17 @@ async def paper_scan_once():
             scan_skipped+=1
             logger.info("Skipping contract with insufficient closed candle history symbol=%s received=%s required=60", symbol, len(candles))
             continue
+        sequence_quality = candle_sequence_quality(candles, 900_000, now_ms)
+        if sequence_quality["status"] != "ok":
+            scan_errors.append({
+                "symbol": symbol,
+                "error": "CANDLE_SEQUENCE_QUALITY_DEGRADED",
+                "gap_count": sequence_quality["gap_count"],
+                "misaligned_candle_count": sequence_quality["misaligned_candle_count"],
+                "stale": sequence_quality["stale"],
+                "future_candle": sequence_quality["future_candle"],
+            })
+            continue
         last=candles[-1]
         values=[last.get(k) for k in ("open","high","low","close","volume")]
         if any(not isinstance(v,(int,float)) or not math.isfinite(v) for v in values):

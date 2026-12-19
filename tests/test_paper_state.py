@@ -60,6 +60,18 @@ class CandleSequenceQualityTests(unittest.TestCase):
         self.assertTrue(result["future_candle"])
         self.assertEqual(result["status"], "degraded")
 
+    def test_multiple_missing_intervals_are_counted(self):
+        result = main.candle_sequence_quality(
+            [{"time": 1000}, {"time": 5000}], 1000, 6000
+        )
+        self.assertEqual(result["gap_count"], 1)
+        self.assertEqual(result["gaps"][0]["missing_intervals"], 3)
+
+    def test_empty_series_is_stale_and_degraded(self):
+        result = main.candle_sequence_quality([], 1000, 5000)
+        self.assertEqual(result["status"], "degraded")
+        self.assertTrue(result["stale"])
+
 class PaperSnapshotValidationTests(unittest.TestCase):
     def test_valid_snapshot_is_accepted(self):
         self.assertEqual(main.validate_paper_snapshot(valid_snapshot())["balance"], 9990.0)

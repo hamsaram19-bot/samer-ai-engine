@@ -846,6 +846,13 @@ class StrategyComparisonTests(unittest.IsolatedAsyncioTestCase):
 
 
 
+    def test_dashboard_displays_oos_stability_for_each_strategy(self):
+        from pathlib import Path
+        dashboard = Path("static/index.html").read_text(encoding="utf-8")
+        self.assertIn("پنجره‌های مثبت", dashboard)
+        self.assertIn("میانه بازده پنجره", dashboard)
+        self.assertIn("data.candles_used/data.candles_requested*100", dashboard)
+
     def test_dashboard_exposes_strategy_comparison_controls(self):
         from pathlib import Path
         dashboard = Path("static/index.html").read_text(encoding="utf-8")

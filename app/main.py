@@ -81,7 +81,10 @@ async def toobit_account_readonly():
     if not api_key or not api_secret:
         raise HTTPException(status_code=503, detail="Toobit API credentials are not configured")
 
-    params = {"timestamp": int(datetime.now(timezone.utc).timestamp() * 1000)}
+    params = {
+        "timestamp": int(datetime.now(timezone.utc).timestamp() * 1000),
+        "recvWindow": 5000,
+    }
     query = urlencode(params)
     signature = hmac.new(
         api_secret.encode("utf-8"), query.encode("utf-8"), hashlib.sha256
@@ -97,13 +100,28 @@ async def toobit_account_readonly():
             if response.status_code in (401, 403):
                 logger.warning("Toobit account authorization rejected status=%s", response.status_code)
                 raise HTTPException(status_code=502, detail="Toobit rejected the read-only API credentials or permissions")
-            response.raise_for_status()
+            if response.is_error:
+                # Log only the exchange error code/message; never log request URLs,
+                # API keys, signatures, or account data.
+                try:
+                    error_payload = response.json()
+                    error_code = error_payload.get("code") if isinstance(error_payload, dict) else None
+                    error_message = error_payload.get("msg") if isinstance(error_payload, dict) else None
+                except ValueError:
+                    error_code, error_message = None, None
+                logger.warning(
+                    "Toobit account endpoint failed status=%s code=%s message=%s",
+                    response.status_code, error_code, str(error_message or "")[:160]
+                )
+                raise HTTPException(
+                    status_code=502,
+                    detail={"message": "Toobit account endpoint returned an error",
+                            "exchange_code": error_code,
+                            "exchange_message": str(error_message or "")[:160]},
+                )
             payload = response.json()
     except HTTPException:
         raise
-    except httpx.HTTPStatusError as exc:
-        logger.warning("Toobit account endpoint failed status=%s", exc.response.status_code)
-        raise HTTPException(status_code=502, detail="Toobit account endpoint returned an error") from exc
     except (httpx.RequestError, ValueError) as exc:
         logger.warning("Toobit account request failed error=%s", type(exc).__name__)
         raise HTTPException(status_code=502, detail="Unable to reach or parse Toobit account response") from exc

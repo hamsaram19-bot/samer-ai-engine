@@ -81,6 +81,26 @@ async def toobit_account_readonly():
     if not api_key or not api_secret:
         raise HTTPException(status_code=503, detail="Toobit API credentials are not configured")
 
+    # Validate header-safe API key bytes without ever logging or returning credentials.
+    api_key_ascii = api_key.isascii()
+    api_key_header_safe = api_key_ascii and all(33 <= ord(ch) <= 126 for ch in api_key)
+    api_secret_ascii = api_secret.isascii()
+    api_secret_has_control = any(ord(ch) < 32 or ord(ch) == 127 for ch in api_secret)
+    if not api_key_header_safe or not api_secret_ascii or api_secret_has_control:
+        logger.error(
+            "Toobit credential format check failed key_ascii=%s key_header_safe=%s secret_ascii=%s secret_has_control=%s",
+            api_key_ascii, api_key_header_safe, api_secret_ascii, api_secret_has_control
+        )
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "message": "Toobit credential format is invalid",
+                "api_key_header_safe": api_key_header_safe,
+                "api_secret_ascii": api_secret_ascii,
+                "api_secret_has_control": api_secret_has_control
+            }
+        )
+
     params = {
         "timestamp": int(datetime.now(timezone.utc).timestamp() * 1000),
         "recvWindow": 5000,

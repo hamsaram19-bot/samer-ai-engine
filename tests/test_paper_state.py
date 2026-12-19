@@ -994,3 +994,43 @@ class ChronologicalHoldoutBoundaryTests(unittest.TestCase):
             main.chronological_holdout_evaluation([], candles, split_fraction=0.2)
         with self.assertRaisesRegex(ValueError, "minimum_oos_trades"):
             main.chronological_holdout_evaluation([], candles, minimum_oos_trades=0)
+
+
+class LiveTradingReadinessGateTests(unittest.TestCase):
+    def test_live_readiness_is_always_blocked_and_never_enables_orders(self):
+        old = {key: main.PAPER.get(key) for key in ("state_restored", "enabled")}
+        try:
+            main.PAPER["state_restored"] = True
+            main.PAPER["enabled"] = True
+            with patch.dict(main.os.environ, {
+                "SAMER_ENABLE_LIVE_TRADING": "true",
+                "SAMER_LIVE_RISK_ACK": "I_ACCEPT_LIVE_TRADING_RISK",
+                "TOOBIT_API_KEY": "test-key",
+                "TOOBIT_API_SECRET": "test-secret",
+            }, clear=True):
+                result = main.live_trading_readiness_report()
+            self.assertEqual(result["status"], "BLOCKED")
+            self.assertFalse(result["ready_for_live_trading"])
+            self.assertFalse(result["live_trading_enabled"])
+            self.assertFalse(result["live_orders_supported"])
+            self.assertFalse(result["secrets_returned"])
+            codes = {item["code"] for item in result["blockers"]}
+            self.assertIn("LIVE_EXECUTION_ADAPTER_NOT_IMPLEMENTED", codes)
+            self.assertIn("TESTNET_CERTIFICATION_MISSING", codes)
+            self.assertIn("INDEPENDENT_KILL_SWITCH_MISSING", codes)
+        finally:
+            for key, value in old.items():
+                if value is None:
+                    main.PAPER.pop(key, None)
+                else:
+                    main.PAPER[key] = value
+
+    def test_live_readiness_does_not_disclose_credentials(self):
+        with patch.dict(main.os.environ, {
+            "TOOBIT_API_KEY": "never-return-this-key",
+            "TOOBIT_API_SECRET": "never-return-this-secret",
+        }, clear=True):
+            result = main.live_trading_readiness_report()
+        serialized = json.dumps(result)
+        self.assertNotIn("never-return-this-key", serialized)
+        self.assertNotIn("never-return-this-secret", serialized)

@@ -1,6 +1,8 @@
 name: SAMER supplementary safety watch
 
 on:
+  pull_request:
+    types: [opened, synchronize, reopened]
   schedule:
     - cron: "*/30 * * * *"
   workflow_dispatch:

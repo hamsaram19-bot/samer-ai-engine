@@ -52,6 +52,10 @@ class FuturesPositionParserTests(unittest.TestCase):
                 with self.assertRaises(PositionSnapshotError):
                     parse_futures_positions([row(**changes)])
 
+    def test_rejects_non_finite_unrealized_pnl(self):
+        with self.assertRaisesRegex(PositionSnapshotError, "invalid_unrealizedPnL"):
+            parse_futures_positions([row(unrealizedPnL="NaN")])
+
     def test_rejects_invalid_margin_type(self):
         with self.assertRaisesRegex(PositionSnapshotError, "invalid_margin_type"):
             parse_futures_positions([row(marginType="UNKNOWN")])

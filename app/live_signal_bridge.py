@@ -299,6 +299,8 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         filters=filters,
         market_reference_price=entry,
     )
+    if Decimal(intent.quantity) != contract_quantity:
+        raise LiveSignalPreflightError("sized_quantity_not_aligned_to_exchange_precision")
     notional = underlying_quantity * entry
     risk_amount = underlying_quantity * distance
     required_margin = notional / MAX_LEVERAGE

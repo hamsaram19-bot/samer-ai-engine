@@ -2457,6 +2457,91 @@ def finite_report_number(value, default=0.0):
     return number if math.isfinite(number) else float(default)
 
 
+def summarize_paper_period(trades, start, end):
+    """Aggregate finite closed-trade results over a UTC half-open interval."""
+    selected = []
+    by_day = {}
+    for trade in trades if isinstance(trades, list) else []:
+        if not isinstance(trade, dict):
+            continue
+        try:
+            stamp = datetime.fromisoformat(str(trade.get("exit_time")).replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            stamp = stamp.astimezone(timezone.utc)
+        except (TypeError, ValueError):
+            continue
+        if not start <= stamp < end:
+            continue
+        raw = trade.get("net_pnl", 0.0)
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            continue
+        pnl = finite_report_number(raw, default=float("nan"))
+        if not math.isfinite(pnl):
+            continue
+        selected.append((stamp, pnl, finite_report_number(trade.get("fees", 0.0)),
+                         finite_report_number(trade.get("funding_pnl", 0.0))))
+        key = stamp.date().isoformat()
+        day = by_day.setdefault(key, {"closed_trades": 0, "wins": 0, "losses": 0,
+            "realized_net_pnl": 0.0, "fees_paid": 0.0, "funding_pnl": 0.0})
+        day["closed_trades"] += 1
+        day["wins"] += int(pnl > 0)
+        day["losses"] += int(pnl < 0)
+        day["realized_net_pnl"] += pnl
+        day["fees_paid"] += finite_report_number(trade.get("fees", 0.0))
+        day["funding_pnl"] += finite_report_number(trade.get("funding_pnl", 0.0))
+    values = [item[1] for item in selected]
+    wins = sum(value > 0 for value in values)
+    losses = sum(value < 0 for value in values)
+    fees = sum(item[2] for item in selected)
+    funding = sum(item[3] for item in selected)
+    count = len(values)
+    daily = []
+    for key in sorted(by_day):
+        item = by_day[key]
+        item["realized_net_pnl"] = round(item["realized_net_pnl"], 6)
+        item["fees_paid"] = round(item["fees_paid"], 6)
+        item["funding_pnl"] = round(item["funding_pnl"], 6)
+        item["win_rate_pct"] = round(item["wins"] / item["closed_trades"] * 100, 2)
+        daily.append({"date_utc": key, **item})
+    return {
+        "closed_trades": count, "wins": wins, "losses": losses,
+        "win_rate_pct": round(wins / count * 100, 2) if count else 0.0,
+        "realized_net_pnl": round(sum(values), 6),
+        "fees_paid": round(fees, 6), "funding_pnl": round(funding, 6),
+        "average_net_pnl_per_trade": round(sum(values) / count, 6) if count else 0.0,
+        "daily_breakdown": daily,
+    }
+
+
+@app.get("/api/paper/weekly-report")
+async def paper_weekly_report(report_date: str | None = Query(None, pattern=r"^\\d{4}-\\d{2}-\\d{2}$")):
+    """Read-only rolling seven-day UTC paper performance report."""
+    try:
+        end_day = date.fromisoformat(report_date) if report_date else datetime.now(timezone.utc).date()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid report date") from exc
+    if end_day > datetime.now(timezone.utc).date():
+        raise HTTPException(status_code=400, detail="Future report dates are not available")
+    end = datetime.combine(end_day + timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc)
+    start = end - timedelta(days=7)
+    paper_equity()
+    summary = summarize_paper_period(PAPER.get("trades", []), start, end)
+    return {
+        "status": "ok", "mode": "AUTOMATED_PAPER_ONLY",
+        "period": {"start": start.isoformat(), "end_exclusive": end.isoformat(), "days": 7},
+        "summary": summary,
+        "account": {
+            "balance": round(finite_report_number(PAPER.get("balance", 0.0)), 6),
+            "equity": round(finite_report_number(PAPER.get("equity", 0.0)), 6),
+            "open_positions": len(PAPER.get("positions", {})),
+            "daily_loss_locked": bool(PAPER.get("locked", False)),
+        },
+        "live_trading_enabled": False,
+        "warning": "گزارش بر اساس معاملات آزمایشی بسته‌شده و تاریخچه نگهداری‌شده است؛ سود تحقق‌نیافته موقعیت‌های باز در سود تحقق‌یافته محاسبه نمی‌شود.",
+    }
+
+
 @app.get("/api/paper/daily-report")
 async def paper_daily_report(report_date: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$")):
     """Read-only UTC daily paper performance report; never places or changes orders."""

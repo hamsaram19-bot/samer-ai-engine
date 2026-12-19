@@ -731,3 +731,19 @@ class BacktestRollingEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(rolling["windows"]), 5)
         self.assertGreater(rolling["aggregated_out_of_sample"]["trades"], 0)
         self.assertEqual(rolling["parameter_optimization"].split(";")[0], "none")
+
+
+class BacktestDashboardUiTests(unittest.TestCase):
+    def test_dashboard_exposes_historical_backtest_controls_and_results(self):
+        dashboard = (main.ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="runBacktest"', dashboard)
+        self.assertIn('id="backtestSummary"', dashboard)
+        self.assertIn('id="backtestFolds"', dashboard)
+        self.assertIn("rolling_out_of_sample", dashboard)
+        self.assertIn("HISTORICAL_BACKTEST_ONLY", dashboard)
+        self.assertIn("encodeURIComponent(symbol)", dashboard)
+
+    def test_backtest_ui_keeps_real_orders_out_of_scope(self):
+        dashboard = (main.ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("هیچ سفارش واقعی ارسال نمی‌شود", dashboard)
+        self.assertIn("fee_bps=5&slippage_bps=2&include_funding=true", dashboard)

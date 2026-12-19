@@ -87,3 +87,11 @@ def live_execution_must_be_blocked() -> bool:
         return bool(DurableLiveKillSwitch().status()["stopped"])
     except KillSwitchUnavailable:
         return True
+
+
+def live_kill_switch_available() -> bool:
+    try:
+        DurableLiveKillSwitch().status()
+        return True
+    except KillSwitchUnavailable:
+        return False

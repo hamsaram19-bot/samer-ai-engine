@@ -6,7 +6,7 @@ and exchange contract data. It never submits, cancels, or amends exchange orders
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from decimal import Decimal, InvalidOperation, ROUND_DOWN
+from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_DOWN
 import hashlib
 import hmac
 import os
@@ -121,6 +121,32 @@ def _floor_step(value: Decimal, step: Decimal) -> Decimal:
     if not step.is_finite() or step <= 0:
         raise LiveSignalPreflightError("invalid_exchange_quantity_step")
     return (value / step).to_integral_value(rounding=ROUND_DOWN) * step
+
+
+def _ceil_step(value: Decimal, step: Decimal) -> Decimal:
+    if not step.is_finite() or step <= 0:
+        raise LiveSignalPreflightError("invalid_exchange_quantity_step")
+    return (value / step).to_integral_value(rounding=ROUND_CEILING) * step
+
+
+def _minimum_compliant_quantity(
+    max_underlying: Decimal,
+    minimum_underlying: Decimal,
+    underlying_step: Decimal,
+    contract_multiplier: Decimal,
+    contract_precision: Decimal,
+) -> tuple[Decimal, Decimal]:
+    """Use Toobit's minimum only when it fits inside the independently sized cap."""
+    if min(max_underlying, minimum_underlying, underlying_step, contract_multiplier, contract_precision) <= 0:
+        raise LiveSignalPreflightError("invalid_exchange_quantity_step")
+    min_step_quantity = _ceil_step(minimum_underlying, underlying_step)
+    contracts = _ceil_step(min_step_quantity / contract_multiplier, contract_precision)
+    underlying = contracts * contract_multiplier
+    if underlying / underlying_step != (underlying / underlying_step).to_integral_value():
+        raise LiveSignalPreflightError("minimum_quantity_not_representable")
+    if underlying > max_underlying:
+        raise LiveSignalPreflightError("quantity_below_exchange_minimum")
+    return underlying, contracts
 
 
 async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
@@ -242,20 +268,24 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     risk_budget = equity * RISK_PER_TRADE
     notional_budget = equity * MAX_SINGLE_NOTIONAL
     leverage_budget = min(available_margin, equity) * MAX_LEVERAGE
-    underlying_quantity = min(
+    max_underlying_quantity = min(
         risk_budget / distance,
         notional_budget / entry,
         leverage_budget / entry,
+        _d(spec.get("max_qty_underlying"), "max_qty_underlying"),
     )
-    contract_quantity = underlying_quantity / multiplier
     precision = _d(spec.get("quantity_precision_step"), "quantity_precision_step")
-    contract_quantity = _floor_step(contract_quantity, precision)
-    underlying_quantity = contract_quantity * multiplier
     underlying_step = _d(spec.get("step_size_underlying"), "step_size_underlying")
-    underlying_quantity = _floor_step(underlying_quantity, underlying_step)
-    contract_quantity = underlying_quantity / multiplier
     exchange_minimum = _d(spec.get("min_qty_underlying"), "min_qty_underlying")
-    _validate_exchange_minimum(underlying_quantity, exchange_minimum)
+    contract_quantity = _floor_step(max_underlying_quantity / multiplier, precision)
+    underlying_quantity = _floor_step(contract_quantity * multiplier, underlying_step)
+    contract_quantity = underlying_quantity / multiplier
+    if underlying_quantity < exchange_minimum:
+        # Round up to the exact exchange minimum only if it still fits every
+        # independently calculated risk, notional and available-margin ceiling.
+        underlying_quantity, contract_quantity = _minimum_compliant_quantity(
+            max_underlying_quantity, exchange_minimum, underlying_step, multiplier, precision
+        )
     if contract_quantity <= 0:
         raise LiveSignalPreflightError("sized_quantity_below_exchange_precision")
 
@@ -269,6 +299,8 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         filters=filters,
         market_reference_price=entry,
     )
+    if Decimal(intent.quantity) != contract_quantity:
+        raise LiveSignalPreflightError("sized_quantity_not_aligned_to_exchange_precision")
     notional = underlying_quantity * entry
     risk_amount = underlying_quantity * distance
     required_margin = notional / MAX_LEVERAGE

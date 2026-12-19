@@ -1080,7 +1080,7 @@ class LiveTradingReadinessGateTests(unittest.TestCase):
             codes = {item["code"] for item in result["blockers"]}
             self.assertIn("LIVE_EXECUTION_ADAPTER_NOT_IMPLEMENTED", codes)
             self.assertIn("TESTNET_CERTIFICATION_MISSING", codes)
-            self.assertIn("INDEPENDENT_KILL_SWITCH_MISSING", codes)
+            self.assertIn("INDEPENDENT_KILL_SWITCH_AVAILABLE", codes)
         finally:
             for key, value in old.items():
                 if value is None:
@@ -1116,7 +1116,7 @@ class LiveExecutionRouteInventoryTests(unittest.TestCase):
             for route in main.app.routes
             if hasattr(route, "methods") and "POST" in (route.methods or set())
         }
-        self.assertEqual(post_routes, {"/api/paper/pause", "/api/paper/resume"})
+        self.assertEqual(post_routes, {"/api/paper/pause", "/api/paper/resume", "/api/private/live/kill-switch/stop"})
 
     def test_no_exchange_order_or_withdrawal_routes_are_registered(self):
         forbidden_terms = ("order", "withdraw", "transfer", "execution")

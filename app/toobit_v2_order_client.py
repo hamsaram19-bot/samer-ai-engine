@@ -1,0 +1,223 @@
+"""Fail-closed Toobit Futures V2 order transport.
+
+The client is not wired into the production app. Mutating methods require an
+explicit constructor opt-in and never retry, because retrying a timed-out
+create/cancel request can produce ambiguous exchange state. Use only a mocked
+transport in automated tests until the complete lifecycle is certified.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import re
+import time
+from typing import Any, Mapping
+from urllib.parse import urlencode
+
+import httpx
+
+
+BASE_URL = "https://api.toobit.com"
+ORDER_PATH = "/api/v2/futures/order"
+OPEN_ORDERS_PATH = "/api/v2/futures/open-orders"
+DEFAULT_RECV_WINDOW = 5000
+
+
+class ToobitV2OrderError(RuntimeError):
+    """Sanitized transport, authentication, or exchange response error."""
+
+
+class LiveMutationDisabled(ToobitV2OrderError):
+    """Raised when an exchange mutation has not been explicitly enabled."""
+
+
+def _safe_text(value: Any, limit: int = 180) -> str:
+    return re.sub(r"[\r\n\t]+", " ", str(value or ""))[:limit]
+
+
+class ToobitV2OrderClient:
+    """Authenticated V2 order client; mutations are disabled by default.
+
+    http_client is injectable for deterministic tests. Do not pass an
+    unmocked client with mutations_enabled=True until a reviewed release.
+    """
+
+    def __init__(
+        self,
+        api_key: str,
+        api_secret: str,
+        *,
+        http_client: httpx.AsyncClient | None = None,
+        mutations_enabled: bool = False,
+        recv_window: int = DEFAULT_RECV_WINDOW,
+        timeout: float = 8.0,
+    ) -> None:
+        if not api_key or not api_secret:
+            raise ValueError("toobit_credentials_required")
+        if not api_key.isascii() or not api_secret.isascii():
+            raise ValueError("toobit_credentials_must_be_ascii")
+        if any(ord(ch) < 33 or ord(ch) > 126 for ch in api_key):
+            raise ValueError("invalid_api_key_header")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in api_secret):
+            raise ValueError("invalid_api_secret")
+        if isinstance(recv_window, bool) or not 1000 <= int(recv_window) <= 60000:
+            raise ValueError("invalid_recv_window")
+        self._api_key = api_key
+        self._api_secret = api_secret.encode("utf-8")
+        self._mutations_enabled = bool(mutations_enabled)
+        self._recv_window = int(recv_window)
+        self._owns_client = http_client is None
+        self._http = http_client or httpx.AsyncClient(
+            base_url=BASE_URL,
+            timeout=httpx.Timeout(timeout, connect=min(timeout, 4.0)),
+            follow_redirects=False,
+        )
+
+    async def aclose(self) -> None:
+        if self._owns_client:
+            await self._http.aclose()
+
+    def _signed_query(self, params: Mapping[str, Any] | None = None) -> str:
+        values = dict(params or {})
+        values["timestamp"] = int(time.time() * 1000)
+        values["recvWindow"] = self._recv_window
+        query = urlencode(values)
+        signature = hmac.new(
+            self._api_secret, query.encode("utf-8"), hashlib.sha256
+        ).hexdigest()
+        return f"{query}&signature={signature}"
+
+    def _headers(self) -> dict[str, str]:
+        return {"X-BB-APIKEY": self._api_key, "Content-Type": "application/json"}
+
+    @staticmethod
+    def _decode(response: httpx.Response) -> dict[str, Any]:
+        if response.is_error:
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = {}
+            code = payload.get("code") if isinstance(payload, dict) else None
+            message = payload.get("msg") if isinstance(payload, dict) else None
+            raise ToobitV2OrderError(
+                f"toobit_http_{response.status_code}:"
+                f"{_safe_text(code)}:{_safe_text(message)}"
+            )
+        try:
+            payload = response.json()
+        except ValueError:
+            raise ToobitV2OrderError("toobit_invalid_json_response") from None
+        if not isinstance(payload, dict):
+            raise ToobitV2OrderError("toobit_unexpected_response_shape")
+        if payload.get("code") not in (None, 0, "0", "SUCCESS"):
+            raise ToobitV2OrderError(
+                f"toobit_rejected_request:{_safe_text(payload.get('code'))}:"
+                f"{_safe_text(payload.get('msg'))}"
+            )
+        return payload
+
+    async def get_order(
+        self, *, symbol: str, orig_client_order_id: str
+    ) -> dict[str, Any]:
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", str(symbol).upper()):
+            raise ValueError("invalid_futures_symbol")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", str(orig_client_order_id)):
+            raise ValueError("invalid_client_order_id")
+        query = self._signed_query({
+            "symbol": str(symbol).upper(),
+            "origClientOrderId": str(orig_client_order_id),
+        })
+        try:
+            response = await self._http.get(
+                f"{ORDER_PATH}?{query}", headers=self._headers()
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_transport_error:{type(exc).__name__}"
+            ) from None
+        return self._decode(response)
+
+    async def list_open_orders(self, *, symbol: str) -> dict[str, Any]:
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", str(symbol).upper()):
+            raise ValueError("invalid_futures_symbol")
+        query = self._signed_query({"symbol": str(symbol).upper()})
+        try:
+            response = await self._http.get(
+                f"{OPEN_ORDERS_PATH}?{query}", headers=self._headers()
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_transport_error:{type(exc).__name__}"
+            ) from None
+        return self._decode(response)
+
+    async def create_order(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        if not self._mutations_enabled:
+            raise LiveMutationDisabled("live_order_submission_disabled")
+        if not isinstance(body, Mapping):
+            raise ValueError("order_body_required")
+        if body.get("category") != "USDT":
+            raise ValueError("usdtm_order_category_required")
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", str(body.get("symbol", ""))):
+            raise ValueError("invalid_futures_symbol")
+        if body.get("side") not in {"BUY", "SELL"}:
+            raise ValueError("invalid_order_side")
+        if body.get("positionSide") not in {"LONG", "SHORT"}:
+            raise ValueError("explicit_position_side_required")
+        if (body.get("side"), body.get("positionSide")) not in {("BUY", "LONG"), ("SELL", "SHORT")}:
+            raise ValueError("opening_side_position_mismatch")
+        if body.get("slTriggerBy") not in {"MARK_PRICE", "CONTRACT_PRICE"}:
+            raise ValueError("attached_stop_loss_required")
+        try:
+            if float(body.get("stopLoss", 0)) <= 0 or float(body.get("quantity", 0)) <= 0:
+                raise ValueError("positive_quantity_and_stop_required")
+        except (TypeError, ValueError):
+            raise ValueError("positive_quantity_and_stop_required") from None
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", str(body.get("newClientOrderId", ""))):
+            raise ValueError("client_order_id_required")
+        raw_body = json.dumps(dict(body), separators=(",", ":"), ensure_ascii=False)
+        params = {
+            "timestamp": int(time.time() * 1000),
+            "recvWindow": self._recv_window,
+        }
+        query = urlencode(params)
+        signature = hmac.new(
+            self._api_secret, (query + raw_body).encode("utf-8"), hashlib.sha256
+        ).hexdigest()
+        try:
+            # No automatic retry: a timeout can mean the exchange accepted the order.
+            response = await self._http.post(
+                f"{ORDER_PATH}?{query}&signature={signature}",
+                content=raw_body.encode("utf-8"),
+                headers=self._headers(),
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_submission_state_unknown:{type(exc).__name__}"
+            ) from None
+        return self._decode(response)
+
+    async def cancel_order(
+        self, *, symbol: str, orig_client_order_id: str
+    ) -> dict[str, Any]:
+        if not self._mutations_enabled:
+            raise LiveMutationDisabled("live_order_cancellation_disabled")
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", str(symbol).upper()):
+            raise ValueError("invalid_futures_symbol")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", str(orig_client_order_id)):
+            raise ValueError("invalid_client_order_id")
+        query = self._signed_query({
+            "symbol": str(symbol).upper(),
+            "origClientOrderId": str(orig_client_order_id),
+        })
+        try:
+            # No automatic retry: reconcile with get_order after any ambiguous result.
+            response = await self._http.delete(
+                f"{ORDER_PATH}?{query}", headers=self._headers()
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_cancel_state_unknown:{type(exc).__name__}"
+            ) from None
+        return self._decode(response)

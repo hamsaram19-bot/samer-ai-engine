@@ -26,6 +26,7 @@ from app.toobit_v2_readonly import router as toobit_v2_readonly_router
 from app.toobit_contracts_readonly import router as toobit_contracts_readonly_router
 from app.toobit_live_adapter import router as toobit_live_adapter_router
 from app.live_signal_bridge import LiveSignalPreflightError, prepare_live_signal
+from app.live_execution import LIVE_SUBMISSION_IMPLEMENTED, INDEPENDENT_KILL_SWITCH_CERTIFIED
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOBIT_BASE = "https://api.toobit.com"
@@ -2705,7 +2706,15 @@ async def live_kill_switch_stop(
 
 
 def live_trading_readiness_report():
-    """Report deployed Toobit order-route wiring without claiming strategy readiness."""
+    """Report concrete execution gates; never infer live readiness from route presence."""
+    try:
+        kill_switch_state = DurableLiveKillSwitch().status()
+        kill_switch_available = True
+        kill_switch_stopped = bool(kill_switch_state["stopped"])
+    except KillSwitchUnavailable:
+        kill_switch_available = False
+        kill_switch_stopped = True
+
     checks = {
         "exchange_api_key_present": bool(os.getenv("TOOBIT_API_KEY", "").strip()),
         "exchange_api_secret_present": bool(os.getenv("TOOBIT_API_SECRET", "").strip()),
@@ -2721,20 +2730,35 @@ def live_trading_readiness_report():
             for route in app.routes
         ),
         "live_signal_account_sizing_wired": callable(prepare_live_signal),
+        "kill_switch_storage_available": kill_switch_available,
+        "kill_switch_stopped": kill_switch_stopped,
+        "live_submission_implemented": bool(LIVE_SUBMISSION_IMPLEMENTED),
+        "independent_kill_switch_certified": bool(INDEPENDENT_KILL_SWITCH_CERTIFIED),
     }
     blockers = []
     for key in ("exchange_api_key_present", "exchange_api_secret_present",
                 "internal_api_token_present", "persistent_order_storage_configured",
                 "live_order_router_registered", "live_order_reconciliation_registered",
-                "live_signal_account_sizing_wired"):
+                "live_signal_account_sizing_wired", "kill_switch_storage_available",
+                "live_submission_implemented", "independent_kill_switch_certified"):
         if not checks[key]:
             blockers.append({"code": key.upper(), "message": "پیش‌نیاز فنی این بخش هنوز برقرار نیست."})
+    if not checks["live_submission_implemented"]:
+        blockers.append({
+            "code": "LIVE_ORDER_SUBMISSION_NOT_ENABLED",
+            "message": "ارسال سفارش زنده هنوز فعال نشده است."
+        })
+    if checks["kill_switch_stopped"]:
+        blockers.append({
+            "code": "LIVE_KILL_SWITCH_STOPPED",
+            "message": "کلید توقف اضطراری فعال است؛ اجرای زنده متوقف می‌ماند."
+        })
     blockers.append({
-        "code": "LIVE_ORDER_SUBMISSION_NOT_ENABLED",
-        "message": "سیگنال‌های تأییدشده به پیش‌بررسی موجودی و محاسبه حجم زنده وصل شده‌اند؛ ارسال سفارش زنده هنوز عمداً غیرفعال است."
+        "code": "LIVE_EXECUTION_RELEASE_NOT_CERTIFIED",
+        "message": "اتصال کامل سفارش، تطبیق و حفاظت باید در انتشار مستقل تأیید شود."
     })
     return {
-        "status": "BLOCKED" if blockers else "ORDER_API_READY_STRATEGY_PENDING",
+        "status": "BLOCKED",
         "mode": "TOOBIT_V2_EXECUTION_PREFLIGHT",
         "ready_for_live_trading": False,
         "live_trading_enabled": False,
@@ -2745,7 +2769,7 @@ def live_trading_readiness_report():
         "blockers": blockers,
         "secrets_returned": False,
         "testnet_required": False,
-        "note": "این گزارش فقط اتصال فنی و مسیر سفارش را می‌سنجد؛ هیچ سفارش واقعی ارسال نمی‌کند."
+        "note": "این گزارش فقط وضعیت فنی را می‌سنجد؛ هیچ سفارش واقعی ارسال نمی‌کند."
     }
 
 @app.get("/api/live/readiness")

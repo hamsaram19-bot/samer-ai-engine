@@ -2743,6 +2743,11 @@ def live_trading_readiness_report():
                 "live_submission_implemented", "independent_kill_switch_certified"):
         if not checks[key]:
             blockers.append({"code": key.upper(), "message": "پیش‌نیاز فنی این بخش هنوز برقرار نیست."})
+    if not checks["live_submission_implemented"]:
+        blockers.append({
+            "code": "LIVE_ORDER_SUBMISSION_NOT_ENABLED",
+            "message": "ارسال سفارش زنده هنوز فعال نشده است."
+        })
     if checks["kill_switch_stopped"]:
         blockers.append({
             "code": "LIVE_KILL_SWITCH_STOPPED",

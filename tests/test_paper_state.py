@@ -1031,6 +1031,6 @@ class LiveTradingReadinessGateTests(unittest.TestCase):
             "TOOBIT_API_SECRET": "never-return-this-secret",
         }, clear=True):
             result = main.live_trading_readiness_report()
-        serialized = json.dumps(result)
+        serialized = main.json.dumps(result)
         self.assertNotIn("never-return-this-key", serialized)
         self.assertNotIn("never-return-this-secret", serialized)

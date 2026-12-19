@@ -3,7 +3,7 @@
 Mobile-first Persian market-intelligence and automated paper-trading platform.
 
 ## Safety state
-- Automated simulation only; live exchange orders are not implemented or enabled.
+- Automated strategy remains paper-only. A private Toobit V2 order-lifecycle adapter is present, but source-level release gates keep live submission disabled.
 - Withdrawals are not implemented.
 - Public market-data adapters do not require exchange API credentials.
 - The optional `GROQ_API_KEY` is used only for the configured AI features; never commit secrets.
@@ -52,11 +52,11 @@ GitHub Actions runs automated unit tests, production smoke checks, a production 
 The mobile dashboard includes a historical backtest panel. Select a Toobit contract and candle interval, then run a 500/1,000/2,000 closed-candle simulation. The panel displays total metrics, chronological 70/30 holdout, five expanding-window rolling out-of-sample folds, boundary-trade exclusions, and recent simulated trades. Fees (5 bps per side) and adverse slippage (2 bps per side) are included by default; historical funding is included where the public feed provides it. Results are educational only, do not model historical order-book execution impact, and never submit live orders.
 
 ## Execution-surface security audit
-- The application exposes no exchange order-placement, order-cancellation, transfer, or withdrawal API routes.
-- The only registered POST routes are the paper simulator pause/resume controls.
-- Automated route-inventory tests fail if a mutating exchange execution or withdrawal route is introduced.
-- The live-readiness endpoint is permanently fail-closed in application code; environment flags and dummy credentials cannot enable live orders.
-- This is an application-level control, not an independent exchange-side kill switch. Live trading remains blocked and must not be enabled without separately reviewed testnet certification and exchange-side controls.
+- Private Toobit V2 order submission, reconciliation, cancellation, kill-switch stop and emergency position-close routes are registered. They require internal bearer authorization and exchange credentials.
+- The order adapter includes exchange-filter validation, durable order-state tracking, duplicate-position/open-order checks and native attached TP/SL verification. These code paths are not equivalent to a certified live release.
+- Source-code release gates keep live submission disabled. The readiness endpoint reports the gates explicitly; environment flags or dummy credentials cannot override the source constants.
+- Testnet certification and independent exchange-side kill-switch certification are not complete. The local durable stop is fail-closed, but it is not an independent exchange-side control.
+- No transfer or withdrawal routes are implemented. Do not enable live trading until a separately reviewed release has passed end-to-end execution, partial-fill, timeout/reconciliation, protection and emergency-stop verification.
 
 
 ## Installable mobile web app and offline behavior

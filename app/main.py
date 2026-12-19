@@ -633,6 +633,11 @@ def rolling_out_of_sample_evaluation(trades, candles, initial_train_fraction=0.5
             "folds_evaluated": 0,
             "windows": [],
             "aggregated_out_of_sample": summarize_backtest_trades([]),
+            "stability_summary": {
+                "active_folds": 0, "positive_folds": 0, "positive_fold_rate_pct": None,
+                "median_fold_return_pct": None, "best_fold_return_pct": None,
+                "worst_fold_return_pct": None, "fold_return_stddev_pct": None,
+            },
             "excluded_boundary_trades": 0,
         }
     if isinstance(folds, bool) or not isinstance(folds, int) or folds < 2 or folds > 10:
@@ -677,6 +682,32 @@ def rolling_out_of_sample_evaluation(trades, candles, initial_train_fraction=0.5
             "excluded_boundary_trades": len(crossing),
         })
     aggregate.sort(key=lambda trade: trade.get("entry_time", 0))
+    fold_returns = [
+        float(window["out_of_sample"]["net_compounded_return_pct"])
+        for window in windows
+        if window["out_of_sample"]["trades"] > 0
+    ]
+    fold_mean = sum(fold_returns) / len(fold_returns) if fold_returns else None
+    fold_stddev = (
+        math.sqrt(sum((value - fold_mean) ** 2 for value in fold_returns) / len(fold_returns))
+        if fold_returns else None
+    )
+    stability_summary = {
+        "active_folds": len(fold_returns),
+        "positive_folds": sum(value > 0 for value in fold_returns),
+        "positive_fold_rate_pct": round(
+            sum(value > 0 for value in fold_returns) / len(fold_returns) * 100.0, 2
+        ) if fold_returns else None,
+        "median_fold_return_pct": round(
+            sorted(fold_returns)[len(fold_returns) // 2]
+            if len(fold_returns) % 2 else
+            (sorted(fold_returns)[len(fold_returns) // 2 - 1] + sorted(fold_returns)[len(fold_returns) // 2]) / 2,
+            4
+        ) if fold_returns else None,
+        "best_fold_return_pct": round(max(fold_returns), 4) if fold_returns else None,
+        "worst_fold_return_pct": round(min(fold_returns), 4) if fold_returns else None,
+        "fold_return_stddev_pct": round(fold_stddev, 4) if fold_stddev is not None else None,
+    }
     return {
         "method": "expanding_window_rolling_out_of_sample_fixed_strategy",
         "status": "ok" if windows else "insufficient_windows",
@@ -686,6 +717,7 @@ def rolling_out_of_sample_evaluation(trades, candles, initial_train_fraction=0.5
         "parameter_optimization": "none; fixed EMA/RSI/ATR rules used in every window",
         "windows": windows,
         "aggregated_out_of_sample": summarize_backtest_trades(aggregate),
+        "stability_summary": stability_summary,
         "excluded_boundary_trades": excluded_boundary,
         "warning": "Fixed-parameter rolling out-of-sample evaluation, not parameter optimization. Trades crossing a test-window boundary are excluded to avoid using future-window exits.",
     }

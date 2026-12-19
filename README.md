@@ -57,3 +57,9 @@ The mobile dashboard includes a historical backtest panel. Select a Toobit contr
 - Automated route-inventory tests fail if a mutating exchange execution or withdrawal route is introduced.
 - The live-readiness endpoint is permanently fail-closed in application code; environment flags and dummy credentials cannot enable live orders.
 - This is an application-level control, not an independent exchange-side kill switch. Live trading remains blocked and must not be enabled without separately reviewed testnet certification and exchange-side controls.
+
+
+## Installable mobile web app and offline behavior
+- The dashboard registers a root-scoped service worker and can be added to a compatible mobile home screen using the web app manifest.
+- The service worker caches only the application shell and same-origin static assets. API, market data, paper account state, health and live-readiness responses are never cached; offline mode therefore does not display stale prices or trading state as current.
+- Offline use is limited to opening the cached dashboard shell. Market intelligence, charts, paper trading and alerts still require connectivity. This is a PWA, not a native iOS application, and it does not provide native push notifications.

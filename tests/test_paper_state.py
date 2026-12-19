@@ -830,6 +830,26 @@ class StrategyComparisonTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "unsupported_strategy"):
             main.evaluate_strategy_variant(self.make_candles(), "made_up")
 
+    def test_funding_coverage_reports_window_overlap_without_claiming_completeness(self):
+        candles = self.make_candles(120)
+        events = [
+            {"time": candles[0]["time"] - 1, "rate": 0.001, "period": "8H"},
+            {"time": candles[20]["time"], "rate": 0.001, "period": "8H"},
+            {"time": candles[40]["time"], "rate": -0.001, "period": "8H"},
+            {"time": candles[-1]["time"] + 1, "rate": 0.001, "period": "8H"},
+        ]
+        summary = main.funding_coverage_summary(candles, events, True)
+        self.assertEqual(summary["status"], "available_partial_possible")
+        self.assertEqual(summary["coverage_completeness"], "unverified")
+        self.assertEqual(summary["events_inside_candle_window"], 2)
+        self.assertEqual(summary["settlement_period_counts_in_window"], {"8H": 2})
+        self.assertEqual(summary["history_request_limit"], 1000)
+
+    def test_funding_coverage_disabled_and_unavailable_states(self):
+        candles = self.make_candles(120)
+        self.assertEqual(main.funding_coverage_summary(candles, [], False)["status"], "disabled")
+        self.assertEqual(main.funding_coverage_summary(candles, [], True)["status"], "unavailable")
+
     async def test_comparison_endpoint_fetches_one_shared_candle_series(self):
         candles = self.make_candles(240)
         with patch.object(main, "fetch_closed_candles", return_value=candles) as fetch, \

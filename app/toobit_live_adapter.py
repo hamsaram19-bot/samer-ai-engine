@@ -27,7 +27,7 @@ from app.toobit_tpsl_lifecycle import (
     ProtectionVerificationError, verify_effective_stop_loss, verify_effective_take_profit,
 )
 from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
-from app.live_kill_switch import live_execution_must_be_blocked
+from app.live_kill_switch import DurableLiveKillSwitch, live_execution_must_be_blocked
 
 router = APIRouter()
 BASE_URL = "https://api.toobit.com"
@@ -374,3 +374,95 @@ async def reconcile_toobit_live_order(
         await client.aclose()
     response.headers["Cache-Control"] = "no-store"
     return {"client_order_id": client_order_id, "symbol": record.intent.symbol, **result}
+
+
+@router.delete("/api/private/toobit/order/{client_order_id}")
+async def cancel_toobit_live_order(
+    client_order_id: str,
+    response: Response,
+    authorization: str | None = Header(default=None),
+):
+    """Cancel one known live order; ambiguous outcomes are reconciled, never retried."""
+    _authorize(authorization)
+    if live_execution_must_be_blocked() or not LIVE_SUBMISSION_IMPLEMENTED:
+        raise HTTPException(status_code=503, detail="Live execution is fail-closed and not enabled")
+
+    key, secret = _credentials()
+    path = _db_path()
+    ledger = SQLiteOrderLedger(path)
+    record = ledger.get(client_order_id)
+    if record.state.value in {"FILLED", "CANCELED", "REJECTED"}:
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            "client_order_id": client_order_id,
+            "order_state": record.state.value,
+            "cancel_requested": False,
+            "terminal": True,
+        }
+
+    client = ToobitV2OrderClient(key, secret, mutations_enabled=True)
+    try:
+        # Resolve prior timeouts or in-flight cancellation before another mutation.
+        if record.state.value in {"SUBMITTING", "UNKNOWN", "CANCEL_PENDING"}:
+            try:
+                await _reconcile(client, ledger, path, client_order_id, record.intent.symbol)
+            except HTTPException as exc:
+                raise HTTPException(
+                    status_code=409,
+                    detail="order_state_unresolved; do_not_repeat_cancel",
+                ) from exc
+            record = ledger.get(client_order_id)
+            if record.state.value in {"SUBMITTING", "UNKNOWN", "CANCEL_PENDING"}:
+                raise HTTPException(
+                    status_code=409,
+                    detail="order_state_unresolved; do_not_repeat_cancel",
+                )
+
+        if record.state.value not in {"ACKNOWLEDGED", "PARTIALLY_FILLED"}:
+            raise HTTPException(status_code=409, detail="order_not_cancelable_in_current_state")
+
+        ledger.request_cancel(client_order_id)
+        try:
+            await client.cancel_order(
+                symbol=record.intent.symbol,
+                orig_client_order_id=client_order_id,
+            )
+        except ToobitV2OrderError:
+            # A timeout may mean the exchange accepted the cancellation.
+            # Persist ambiguity and query the exchange; never resend DELETE.
+            ledger.mark_unknown(client_order_id)
+
+        try:
+            result = await _reconcile(
+                client, ledger, path, client_order_id, record.intent.symbol
+            )
+        except HTTPException as exc:
+            raise HTTPException(
+                status_code=409,
+                detail="cancel_state_unknown; reconcile_before_any_further_action",
+            ) from exc
+
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            "client_order_id": client_order_id,
+            "symbol": record.intent.symbol,
+            "cancel_requested": True,
+            **result,
+        }
+    finally:
+        await client.aclose()
+
+
+@router.post("/api/private/toobit/kill-switch/stop")
+async def stop_toobit_live_execution(
+    response: Response,
+    authorization: str | None = Header(default=None),
+):
+    """Durably stop future live mutations; stopping remains available when trading is disabled."""
+    _authorize(authorization)
+    try:
+        state = DurableLiveKillSwitch(_db_path()).stop("OPERATOR_EMERGENCY_STOP")
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Emergency stop storage unavailable") from exc
+    response.headers["Cache-Control"] = "no-store"
+    return {"status": "stopped", "live_execution_blocked": True, **state}

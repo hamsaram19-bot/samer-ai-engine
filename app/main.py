@@ -750,6 +750,8 @@ NEWS_FEEDS = [
     {"name": "Bank of England", "url": "https://www.bankofengland.co.uk/rss/news", "category": "central_bank"},
     {"name": "Bank for International Settlements", "url": "https://www.bis.org/doclist/all_pressrels.rss", "category": "central_bank"},
     {"name": "Bureau of Labor Statistics", "url": "https://www.bls.gov/feed/bls_latest.rss", "category": "economic_data"},
+    {"name": "US Energy Information Administration - Press Releases", "url": "https://www.eia.gov/rss/press_rss.xml", "category": "energy_agency"},
+    {"name": "US Energy Information Administration - Today in Energy", "url": "https://www.eia.gov/rss/todayinenergy.xml", "category": "energy_agency"},
 ]
 
 
@@ -789,6 +791,7 @@ def classify_headline(text: str) -> list[str]:
         "central_banks": ("central bank", "bank of england", "bank of japan", "bank of canada", "bank for international settlements", "bis", "monetary policy committee", "fomc", "boj", "boe"),
         "oil_energy": ("oil", "crude", "petroleum", "natural gas", "energy"),
         "gold_metals": ("gold", "silver", "precious metal"),
+        "oil_energy": ("oil", "crude", "petroleum", "natural gas", "energy", "gasoline", "diesel"),
         "jobs_economy": ("employment", "unemployment", "payroll", "jobs", "gdp", "economic growth"),
     }
     for tag, words in groups.items():
@@ -812,7 +815,9 @@ def news_risk_for_symbol(symbol: str, now=None):
         "complementary deposit facility", "policy board", "payroll", "unemployment",
         "employment report", "nonfarm", "gdp", "sanction", "tariff",
         "emergency", "default", "bank failure", "financial stability",
-        "war", "military", "crisis", "market halt"
+        "war", "military", "crisis", "market halt",
+        "crude oil inventories", "weekly petroleum status report",
+        "natural gas storage", "energy outlook", "oil production forecast"
     )
     for item in cache.get("items", []):
         published = parse_news_timestamp(item.get("published_ts") or item.get("published"))
@@ -881,7 +886,11 @@ async def fetch_rss_feed(feed: dict) -> dict:
                     "title": title, "url": link, "published": published,
                     "published_ts": parse_news_timestamp(published).isoformat() if parse_news_timestamp(published) else None,
                     "summary": summary, "source": feed["name"],
-                    "tags": list(set(classify_headline(title + " " + summary) + (["central_banks"] if feed.get("category") == "central_bank" else []))),
+                    "tags": list(set(
+                        classify_headline(title + " " + summary)
+                        + (["central_banks"] if feed.get("category") == "central_bank" else [])
+                        + (["oil_energy"] if feed.get("category") == "energy_agency" else [])
+                    )),
                 })
         return {"source": feed["name"], "status": "connected", "count": len(items), "items": items}
     except Exception as exc:

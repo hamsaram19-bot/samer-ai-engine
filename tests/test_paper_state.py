@@ -1078,7 +1078,7 @@ class LiveTradingReadinessGateTests(unittest.TestCase):
             self.assertTrue(result["live_orders_supported"])
             self.assertFalse(result["secrets_returned"])
             codes = {item["code"] for item in result["blockers"]}
-            self.assertIn("AUTOMATED_STRATEGY_NOT_CONNECTED_TO_LIVE_EXECUTION", codes)
+            self.assertIn("LIVE_ORDER_SUBMISSION_NOT_ENABLED", codes)
             self.assertNotIn("TESTNET_CERTIFICATION_MISSING", codes)
             self.assertNotIn("INDEPENDENT_KILL_SWITCH_AVAILABLE", codes)
             self.assertFalse(result["testnet_required"])
@@ -1086,6 +1086,7 @@ class LiveTradingReadinessGateTests(unittest.TestCase):
                 "exchange_api_key_present", "exchange_api_secret_present",
                 "internal_api_token_present", "persistent_order_storage_configured",
                 "live_order_router_registered", "live_order_reconciliation_registered",
+                "live_signal_account_sizing_wired",
             })
         finally:
             for key, value in old.items():

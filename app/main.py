@@ -2786,7 +2786,7 @@ def live_trading_readiness_report():
         "checks": checks,
         "blockers": blockers,
         "secrets_returned": False,
-        "testnet_required": False,
+        "testnet_required": True,
         "note": "این گزارش فقط وضعیت فنی را می‌سنجد؛ هیچ سفارش واقعی ارسال نمی‌کند."
     }
 

@@ -269,8 +269,8 @@ async def submit_toobit_live_order(
         quantity=sized["quantity_contracts"], price=price,
         client_order_id=cid, filters=filters,
     )
-    if Decimal(str(intent.get("quantity"))) != Decimal(prepared.quantity):
-        raise HTTPException(status_code=422, detail="quantity_not_aligned_to_exchange_precision")
+    if Decimal(str(sized["quantity_contracts"])) != Decimal(prepared.quantity):
+        raise HTTPException(status_code=422, detail="sized_quantity_not_aligned_to_exchange_precision")
     if price is not None and Decimal(str(price)) != Decimal(str(prepared.price)):
         raise HTTPException(status_code=422, detail="price_not_aligned_to_exchange_tick")
     tick = filters.tick_size

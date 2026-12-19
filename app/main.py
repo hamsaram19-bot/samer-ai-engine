@@ -653,14 +653,14 @@ async def analysis_signal(
     funding = next((x for x in funding_rows if x.get("symbol") == futures_symbol), None) if futures_symbol else None
     if isinstance(oi_data, dict):
         oi_rows = oi_data.get("openInterestList", [])
-        if not oi_rows and oi_data.get("symbol") == symbol and oi_data.get("size") is not None:
+        if not oi_rows and oi_data.get("symbol") == futures_symbol and oi_data.get("size") is not None:
             oi_rows = [oi_data]
         if not oi_rows and isinstance(oi_data.get("data"), dict):
             nested_oi = oi_data["data"]
-            oi_rows = [nested_oi] if nested_oi.get("symbol") == symbol else []
+            oi_rows = [nested_oi] if nested_oi.get("symbol") == futures_symbol else []
     else:
         oi_rows = []
-    open_interest_item = next((x for x in oi_rows if x.get("symbol") == symbol), None)
+    open_interest_item = next((x for x in oi_rows if x.get("symbol") == futures_symbol), None) if futures_symbol else None
     ratio_rows = ratio_data if isinstance(ratio_data, list) else ratio_data.get("data", []) if isinstance(ratio_data, dict) else []
     latest_ratio = ratio_rows[-1] if ratio_rows else None
 

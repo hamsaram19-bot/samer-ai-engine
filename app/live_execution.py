@@ -225,7 +225,7 @@ class LocalOrderReconciliationBook:
         if record.exchange_order_id and record.exchange_order_id != exchange_id:
             raise OrderLifecycleError("exchange_order_id_conflict")
         record.exchange_order_id = exchange_id
-        if record.state != OrderState.PARTIALLY_FILLED:
+        if record.state not in {OrderState.PARTIALLY_FILLED, OrderState.CANCEL_PENDING}:
             record.state = OrderState.ACKNOWLEDGED
         return record
 
@@ -269,7 +269,10 @@ class LocalOrderReconciliationBook:
         elif normalized == "PARTIALLY_FILLED":
             if not (Decimal("0") < executed < record.original_quantity):
                 raise OrderLifecycleError("invalid_partial_fill_quantity")
-            record.state = OrderState.PARTIALLY_FILLED
+            # A fill can race with an outstanding cancel request. Preserve the
+            # pending-cancel state until the exchange confirms CANCELED or FILLED.
+            if record.state != OrderState.CANCEL_PENDING:
+                record.state = OrderState.PARTIALLY_FILLED
         elif normalized == "FILLED":
             if executed != record.original_quantity:
                 raise OrderLifecycleError("filled_quantity_mismatch")

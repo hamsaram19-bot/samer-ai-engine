@@ -156,6 +156,29 @@ class ToobitExecutionPreflightTests(unittest.TestCase):
         with self.assertRaisesRegex(OrderLifecycleError, "executed_quantity_exceeds_original"):
             book.apply_exchange_update("ledger_001", status="FILLED", executed_quantity="1.1")
 
+    def test_acknowledgement_does_not_clear_pending_cancel(self):
+        book = LocalOrderReconciliationBook()
+        book.register_submission(self._intent())
+        book.acknowledge("ledger_001", "exchange-1")
+        book.request_cancel("ledger_001")
+        book.acknowledge("ledger_001", "exchange-1")
+        self.assertEqual(book.get("ledger_001").state, OrderState.CANCEL_PENDING)
+
+    def test_partial_fill_racing_with_cancel_preserves_pending_cancel(self):
+        book = LocalOrderReconciliationBook()
+        book.register_submission(self._intent())
+        book.acknowledge("ledger_001", "exchange-1")
+        book.request_cancel("ledger_001")
+        updated = book.apply_exchange_update(
+            "ledger_001", status="PARTIALLY_FILLED", executed_quantity="0.25"
+        )
+        self.assertEqual(updated.state, OrderState.CANCEL_PENDING)
+        self.assertEqual(updated.executed_quantity, Decimal("0.25"))
+        canceled = book.apply_exchange_update(
+            "ledger_001", status="CANCELED", executed_quantity="0.25"
+        )
+        self.assertEqual(canceled.state, OrderState.CANCELED)
+
     def test_cancel_race_allows_final_canceled_quantity_to_include_partial_fill(self):
         book = LocalOrderReconciliationBook()
         book.register_submission(self._intent())

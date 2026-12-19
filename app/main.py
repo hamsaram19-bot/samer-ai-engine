@@ -2515,7 +2515,7 @@ def summarize_paper_period(trades, start, end):
 
 
 @app.get("/api/paper/weekly-report")
-async def paper_weekly_report(report_date: str | None = Query(None, pattern=r"^\\d{4}-\\d{2}-\\d{2}$")):
+async def paper_weekly_report(report_date: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$")):
     """Read-only rolling seven-day UTC paper performance report."""
     try:
         end_day = date.fromisoformat(report_date) if report_date else datetime.now(timezone.utc).date()

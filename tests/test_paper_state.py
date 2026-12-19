@@ -1034,3 +1034,13 @@ class LiveTradingReadinessGateTests(unittest.TestCase):
         serialized = main.json.dumps(result)
         self.assertNotIn("never-return-this-key", serialized)
         self.assertNotIn("never-return-this-secret", serialized)
+
+
+class LiveReadinessDashboardTests(unittest.TestCase):
+    def test_dashboard_exposes_read_only_live_readiness_and_blockers(self):
+        dashboard = (main.ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="liveReadinessPanel"', dashboard)
+        self.assertIn('id="liveReadinessRefresh"', dashboard)
+        self.assertIn("/api/live/readiness", dashboard)
+        self.assertIn("live_trading_enabled!==false", dashboard)
+        self.assertIn("سفارش واقعی غیرفعال", dashboard)

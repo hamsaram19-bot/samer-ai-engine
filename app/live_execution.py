@@ -277,8 +277,11 @@ class LocalOrderReconciliationBook:
                 raise OrderLifecycleError("invalid_partial_fill_quantity")
             # A fill can race with an outstanding cancel request. Preserve the
             # pending-cancel state until the exchange confirms CANCELED or FILLED.
-            if not record.cancel_requested:
-                record.state = OrderState.PARTIALLY_FILLED
+            record.state = (
+                OrderState.CANCEL_PENDING
+                if record.cancel_requested
+                else OrderState.PARTIALLY_FILLED
+            )
         elif normalized == "FILLED":
             if executed != record.original_quantity:
                 raise OrderLifecycleError("filled_quantity_mismatch")

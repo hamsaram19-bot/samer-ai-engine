@@ -179,6 +179,32 @@ class ToobitExecutionPreflightTests(unittest.TestCase):
         )
         self.assertEqual(canceled.state, OrderState.CANCELED)
 
+
+    def test_cancel_intent_survives_unknown_then_new_exchange_update(self):
+        book = LocalOrderReconciliationBook()
+        book.register_submission(self._intent())
+        book.acknowledge("ledger_001", "exchange-1")
+        book.request_cancel("ledger_001")
+        book.mark_unknown("ledger_001")
+        self.assertEqual(book.get("ledger_001").state, OrderState.UNKNOWN)
+        updated = book.apply_exchange_update(
+            "ledger_001", status="NEW", executed_quantity="0"
+        )
+        self.assertEqual(updated.state, OrderState.CANCEL_PENDING)
+        self.assertTrue(updated.cancel_requested)
+
+    def test_cancel_intent_survives_unknown_then_partial_fill(self):
+        book = LocalOrderReconciliationBook()
+        book.register_submission(self._intent())
+        book.acknowledge("ledger_001", "exchange-1")
+        book.request_cancel("ledger_001")
+        book.mark_unknown("ledger_001")
+        updated = book.apply_exchange_update(
+            "ledger_001", status="PARTIALLY_FILLED", executed_quantity="0.2"
+        )
+        self.assertEqual(updated.state, OrderState.CANCEL_PENDING)
+        self.assertEqual(updated.executed_quantity, Decimal("0.2"))
+
     def test_cancel_race_allows_final_canceled_quantity_to_include_partial_fill(self):
         book = LocalOrderReconciliationBook()
         book.register_submission(self._intent())

@@ -399,10 +399,13 @@ class MarketConfirmationTests(unittest.TestCase):
             }
             main.PAPER["trades"] = []
             main.PAPER["events"] = []
-            main.PAPER["balance"] = 10000.0
-            main.PAPER["equity"] = 10000.0
+            # Simulate the account after the entry fee and funding cashflow
+            # have already been booked, as happens during normal paper execution.
+            main.PAPER["balance"] = 10000.0 - 0.05 + 0.25
+            main.PAPER["equity"] = main.PAPER["balance"]
             main.paper_close("BTC-SWAP-USDT", 110.0, "TEST_EXIT")
             trade = main.PAPER["trades"][0]
+            self.assertAlmostEqual(main.PAPER["balance"], 10000.0 + trade["net_pnl"], places=6)
             event = next(item for item in main.PAPER["events"] if item["kind"] == "closed")
             self.assertAlmostEqual(event["net_pnl"], trade["net_pnl"], places=6)
             self.assertAlmostEqual(

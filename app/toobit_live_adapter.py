@@ -17,14 +17,14 @@ import httpx
 from fastapi import APIRouter, Body, Header, HTTPException, Response
 
 from app.internal_auth import internal_token_is_configured, valid_internal_bearer
-from app.live_execution import ContractFilters, PreparedOrder, prepare_order_intent
+from app.live_execution import (\n    ContractFilters, PreparedOrder, prepare_order_intent, LIVE_SUBMISSION_IMPLEMENTED,\n)
 from app.order_ledger import SQLiteOrderLedger
 from app.position_sync import PositionSnapshotError, parse_futures_positions
 from app.toobit_contracts_readonly import parse_contract_spec
 from app.toobit_tpsl_lifecycle import (
     ProtectionVerificationError, verify_effective_stop_loss, verify_effective_take_profit,
 )
-from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
+from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError\nfrom app.live_kill_switch import live_execution_must_be_blocked
 
 router = APIRouter()
 BASE_URL = "https://api.toobit.com"
@@ -84,13 +84,22 @@ def _save_meta(path: str, cid: str, position_side: str, stop_price: str, trigger
     _meta_db(path)
     with closing(sqlite3.connect(path, timeout=10)) as db:
         db.execute(
-            """INSERT INTO samer_live_order_protection
+            """INSERT OR IGNORE INTO samer_live_order_protection
                (client_order_id, position_side, stop_price, trigger_by, close_side,
                 take_profit_price, tp_trigger_by, created_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
             (cid, position_side, stop_price, trigger_by, close_side,
              take_profit_price, tp_trigger_by, datetime.now(timezone.utc).isoformat()),
         )
+        existing = db.execute(
+            """SELECT position_side, stop_price, trigger_by, close_side,
+                      take_profit_price, tp_trigger_by
+               FROM samer_live_order_protection WHERE client_order_id=?""",
+            (cid,),
+        ).fetchone()
+        expected = (position_side, stop_price, trigger_by, close_side, take_profit_price, tp_trigger_by)
+        if existing is None or tuple(map(str, existing)) != expected:
+            raise HTTPException(status_code=409, detail="client_order_id_protection_conflict")
         db.commit()
 
 
@@ -211,6 +220,8 @@ async def submit_toobit_live_order(
 ):
     """Submit one explicit Toobit opening order and reconcile its native attached SL."""
     _authorize(authorization)
+    if live_execution_must_be_blocked() or not LIVE_SUBMISSION_IMPLEMENTED:
+        raise HTTPException(status_code=503, detail="Live execution is fail-closed and not enabled")
     symbol = str(intent.get("symbol", "")).strip().upper()
     side = str(intent.get("side", "")).strip().upper()
     position_side = str(intent.get("positionSide", "")).strip().upper()

@@ -41,6 +41,19 @@ def _number(row: dict[str, Any], key: str, *, allow_zero: bool = True) -> Decima
     return result
 
 
+def _signed_number(row: dict[str, Any], key: str) -> Decimal:
+    value = row.get(key, "0")
+    if isinstance(value, bool) or value is None:
+        raise PositionSnapshotError(f"invalid_{key}")
+    try:
+        result = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        raise PositionSnapshotError(f"invalid_{key}") from None
+    if not result.is_finite():
+        raise PositionSnapshotError(f"invalid_{key}")
+    return result
+
+
 def parse_futures_positions(payload: Any) -> tuple[FuturesPosition, ...]:
     """Parse GET /api/v1/futures/positions response without guessing units."""
     if not isinstance(payload, list):
@@ -77,7 +90,7 @@ def parse_futures_positions(payload: Any) -> tuple[FuturesPosition, ...]:
             available_contracts=available,
             average_price=_number(row, "avgPrice", allow_zero=False),
             mark_price=_number(row, "markPrice", allow_zero=False),
-            unrealized_pnl=Decimal(str(row.get("unrealizedPnL", "0"))),
+            unrealized_pnl=_signed_number(row, "unrealizedPnL"),
             leverage=_number(row, "leverage", allow_zero=False),
             margin_type=margin_type,
         ))

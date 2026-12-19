@@ -1091,11 +1091,11 @@ async def dashboard():
 
 
 # Automated paper engine. State is restored from the free GitHub snapshot on startup; no live order API is called.
-PAPER={"enabled":True,"initial_balance":10000.0,"balance":10000.0,"equity":10000.0,"positions":{},"trades":[],"events":[],"day":datetime.now(timezone.utc).date().isoformat(),"day_start":10000.0,"locked":False,"last_scan":None,"last_error":None,"scanned":0,"scan_skipped":0,"scan_errors":[],"scan_quality":"unknown","scan_cursor":0,"universe_count":0,"signals_considered":0,"signals_rejected":0,"confirmation_errors":0,"news_blocked":0,"flow_confirmed":0,"funding_settlements":0,"funding_pnl":0.0,"oi_history":{}}
+PAPER={"enabled":True,"initial_balance":10000.0,"balance":10000.0,"equity":10000.0,"positions":{},"trades":[],"events":[],"day":datetime.now(timezone.utc).date().isoformat(),"day_start":10000.0,"locked":False,"last_scan":None,"last_error":None,"scanned":0,"scan_skipped":0,"scan_errors":[],"scan_quality":"unknown","scan_cursor":0,"scan_after_symbol":"","universe_count":0,"signals_considered":0,"signals_rejected":0,"confirmation_errors":0,"news_blocked":0,"flow_confirmed":0,"funding_settlements":0,"funding_pnl":0.0,"oi_history":{}}
 PAPER_TASK=None
 PAPER_STATE_PATH=os.getenv("SAMER_STATE_PATH","").strip()
 PAPER_SNAPSHOT_URL="https://raw.githubusercontent.com/hamsaram19-bot/samer-ai-engine/paper-state/runtime/paper_state.json"
-PAPER_STATE_KEYS=("enabled","initial_balance","balance","equity","positions","trades","events","day","day_start","locked","last_scan","last_error","scanned","scan_skipped","scan_errors","scan_quality","scan_cursor","universe_count","signals_considered","signals_rejected","confirmation_errors","news_blocked","flow_confirmed","funding_settlements","funding_pnl","oi_history")
+PAPER_STATE_KEYS=("enabled","initial_balance","balance","equity","positions","trades","events","day","day_start","locked","last_scan","last_error","scanned","scan_skipped","scan_errors","scan_quality","scan_cursor","scan_after_symbol","universe_count","signals_considered","signals_rejected","confirmation_errors","news_blocked","flow_confirmed","funding_settlements","funding_pnl","oi_history")
 
 def paper_state_payload():
     return {k:PAPER[k] for k in PAPER_STATE_KEYS}
@@ -1172,6 +1172,11 @@ def validate_paper_snapshot(saved):
         raise ValueError("snapshot_invalid_scan_errors")
     if "scan_quality" in saved and saved["scan_quality"] not in ("unknown", "ok", "degraded"):
         raise ValueError("snapshot_invalid_scan_quality")
+    if "scan_after_symbol" in saved and (
+            not isinstance(saved["scan_after_symbol"], str)
+            or len(saved["scan_after_symbol"]) > 80
+            or (saved["scan_after_symbol"] and not re.fullmatch(r"[A-Za-z0-9_-]{3,80}", saved["scan_after_symbol"]))):
+        raise ValueError("snapshot_invalid_scan_after_symbol")
     for key in ("scan_cursor", "universe_count", "signals_considered", "signals_rejected", "confirmation_errors", "news_blocked", "flow_confirmed", "funding_settlements", "scan_skipped"):
         if key in saved and (isinstance(saved[key], bool) or not isinstance(saved[key], int) or saved[key] < 0):
             raise ValueError("snapshot_invalid_" + key)
@@ -1279,6 +1284,20 @@ def paper_select_batch(candidates, cursor, limit):
     selected = candidates[start:start + count]
     next_cursor = 0 if start + count >= len(candidates) else start + count
     return selected, next_cursor
+
+def paper_select_batch_after_symbol(candidates, last_symbol, limit):
+    """Stable symbol round-robin; rank liquidity inside each selected batch."""
+    if not candidates:
+        return [], str(last_symbol or "")
+    ordered = sorted(candidates, key=lambda item: str(item[1]))
+    cursor_symbol = str(last_symbol or "")
+    start = next((i for i, item in enumerate(ordered) if str(item[1]) > cursor_symbol), 0)
+    count = min(max(1, int(limit)), len(ordered))
+    selected = ordered[start:start + count]
+    if len(selected) < count:
+        selected.extend(ordered[:count - len(selected)])
+    next_symbol = str(selected[-1][1])
+    return paper_rank_candidates(selected), next_symbol
 
 
 def paper_open(symbol,side,entry,atr,market_context=None):
@@ -1625,10 +1644,11 @@ async def paper_scan_once():
     free_candidates=[
         x for x in ranked if x[1] not in PAPER["positions"] and x[1] not in closed_this_scan
     ]
-    scan_batch, next_cursor = paper_select_batch(
-        free_candidates, PAPER.get("scan_cursor", 0), PAPER_SCAN_LIMIT
+    scan_batch, next_symbol = paper_select_batch_after_symbol(
+        free_candidates, PAPER.get("scan_after_symbol", ""), PAPER_SCAN_LIMIT
     )
-    PAPER["scan_cursor"] = next_cursor
+    PAPER["scan_after_symbol"] = next_symbol
+    PAPER["scan_cursor"] = (PAPER.get("scan_cursor", 0) + len(scan_batch)) % max(1, len(free_candidates))
     candidates=active_candidates+scan_batch
     results=await asyncio.gather(*(fetch_closed_candles(s,"15m",limit=80) for _,s,_ in candidates),return_exceptions=True)
     scan_errors=[]
@@ -1759,7 +1779,7 @@ async def paper_status():
             "scanned_last_cycle":PAPER["scanned"],"scan_skipped_insufficient_history":PAPER.get("scan_skipped",0),"last_scan":last_scan,"last_scan_age_seconds":scan_age,
             "worker_running":worker_running,"worker_stale":scan_age is None or scan_age > 180,
             "scan_quality":PAPER.get("scan_quality","unknown"),"scan_errors":PAPER.get("scan_errors",[]),
-            "universe_count":PAPER.get("universe_count",0),"scan_cursor":PAPER.get("scan_cursor",0),
+            "universe_count":PAPER.get("universe_count",0),"scan_cursor":PAPER.get("scan_cursor",0),"scan_after_symbol":PAPER.get("scan_after_symbol",""),
             "rotation_batch_size":PAPER_SCAN_LIMIT,"signals_considered":PAPER.get("signals_considered",0),"signals_rejected":PAPER.get("signals_rejected",0),"confirmation_errors":PAPER.get("confirmation_errors",0),"news_blocked":PAPER.get("news_blocked",0),"flow_confirmed":PAPER.get("flow_confirmed",0),"funding_settlements":PAPER.get("funding_settlements",0),"funding_pnl":PAPER.get("funding_pnl",0.0),"oi_history_symbols":len(PAPER.get("oi_history",{})),"oi_history_samples":sum(len(v) for v in PAPER.get("oi_history",{}).values()),
             "simulated_slippage_bps":PAPER_SLIPPAGE_BPS,"last_error":PAPER["last_error"],"risk_per_trade_pct":PAPER_RISK_PCT,
             "daily_loss_limit_pct":PAPER_DAILY_LOSS_PCT,"portfolio_open_risk_cap_pct":PAPER_MAX_PORTFOLIO_RISK_PCT,"open_risk_amount":open_risk_amount,"portfolio_open_risk_cap_amount":portfolio_risk_cap_amount,"portfolio_risk_over_cap":portfolio_risk_over_cap,"new_entries_blocked_by_portfolio_risk":portfolio_risk_over_cap,"daily_locked":PAPER["locked"],

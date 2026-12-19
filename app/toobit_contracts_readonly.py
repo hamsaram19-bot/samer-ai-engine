@@ -42,6 +42,8 @@ def parse_contract_spec(payload: object, symbol: str) -> dict[str, object]:
     status = str(row.get("status") or "").upper()
     if status not in {"TRADING", "ONLINE", "API_TRADE_FORBIDDEN", "OPEN_FORBIDDEN", "CLOSE_FORBIDDEN", "OFFLINE"}:
         raise ContractSpecError("invalid_contract_status")
+    if row.get("inverse") is not False:
+        raise ContractSpecError("unsupported_inverse_contract")
     multiplier = _positive_decimal(row.get("contractMultiplier"), "contract_multiplier")
     precision = _positive_decimal(row.get("minTradePrecision"), "min_trade_precision")
     filters = row.get("filters")

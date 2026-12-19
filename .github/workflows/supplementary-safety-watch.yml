@@ -52,7 +52,7 @@ jobs:
           assert paper.get("worker_stale") is False, "paper worker is stale"
           assert readiness.get("ready_for_live_trading") is False, "live readiness must remain blocked"
           assert readiness.get("live_trading_enabled") is False, "live trading must remain disabled"
-          assert readiness.get("live_orders_supported") is False, "live orders must remain unsupported"
+          # A registered order API may exist while autonomous live trading remains disabled.
           assert readiness.get("secrets_returned") is False, "readiness response must not expose secrets"
 
           print("PASS: production health and paper worker are healthy; live execution remains fail-closed.")

@@ -1,0 +1,234 @@
+"""Read-only live-signal account sizing preflight for Toobit USDT-M Futures.
+
+This module connects approved strategy signals to current authenticated account
+and exchange contract data. It never submits, cancels, or amends exchange orders.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, ROUND_DOWN
+import hashlib
+import hmac
+import os
+from typing import Any
+from urllib.parse import urlencode
+
+import httpx
+
+from app.live_execution import ContractFilters, prepare_order_intent
+from app.position_sync import parse_futures_positions
+from app.toobit_contracts_readonly import parse_contract_spec
+
+
+BASE_URL = "https://api.toobit.com"
+RISK_PER_TRADE = Decimal("0.005")
+MAX_PORTFOLIO_RISK = Decimal("0.015")
+MAX_DAILY_LOSS = Decimal("0.02")
+MAX_LEVERAGE = Decimal("3")
+MAX_SINGLE_NOTIONAL = Decimal("0.10")
+MAX_ACCOUNT_SNAPSHOT_AGE_SECONDS = Decimal("5")
+
+
+class LiveSignalPreflightError(RuntimeError):
+    """A live signal cannot be sized from verified current exchange data."""
+
+
+def _d(value: Any, field: str, *, allow_negative: bool = False) -> Decimal:
+    if isinstance(value, bool) or value is None:
+        raise LiveSignalPreflightError(f"invalid_{field}")
+    try:
+        result = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        raise LiveSignalPreflightError(f"invalid_{field}") from None
+    if not result.is_finite() or (not allow_negative and result < 0):
+        raise LiveSignalPreflightError(f"invalid_{field}")
+    return result
+
+
+def _credentials() -> tuple[str, str]:
+    key = "".join(ch for ch in os.getenv("TOOBIT_API_KEY", "") if ch not in " \\t\\r\\n\\v\\f")
+    secret = "".join(ch for ch in os.getenv("TOOBIT_API_SECRET", "") if ch not in " \\t\\r\\n\\v\\f")
+    if not key or not secret or not key.isascii() or not secret.isascii():
+        raise LiveSignalPreflightError("toobit_credentials_unavailable")
+    if any(ord(ch) < 33 or ord(ch) > 126 for ch in key) or any(ord(ch) < 32 or ord(ch) == 127 for ch in secret):
+        raise LiveSignalPreflightError("toobit_credentials_invalid")
+    return key, secret
+
+
+def _signed_path(path: str, secret: str, params: dict[str, Any] | None = None) -> str:
+    values = dict(params or {})
+    values["timestamp"] = int(datetime.now(timezone.utc).timestamp() * 1000)
+    values["recvWindow"] = 5000
+    query = urlencode(values)
+    signature = hmac.new(secret.encode("utf-8"), query.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{path}?{query}&signature={signature}"
+
+
+def _rows(payload: Any, field: str) -> list[dict[str, Any]]:
+    if isinstance(payload, list):
+        rows = payload
+    elif isinstance(payload, dict) and isinstance(payload.get("data"), list):
+        rows = payload["data"]
+    else:
+        raise LiveSignalPreflightError(f"invalid_{field}_response")
+    if any(not isinstance(row, dict) for row in rows):
+        raise LiveSignalPreflightError(f"invalid_{field}_row")
+    return rows
+
+
+def _floor_step(value: Decimal, step: Decimal) -> Decimal:
+    if not step.is_finite() or step <= 0:
+        raise LiveSignalPreflightError("invalid_exchange_quantity_step")
+    return (value / step).to_integral_value(rounding=ROUND_DOWN) * step
+
+
+async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
+    """Fetch live account/equity, daily PnL, positions and exchange filters, then size.
+
+    A successful result is a preflight only. The caller must not interpret it as
+    an exchange order acknowledgement or proof of effective TP/SL protection.
+    """
+    if not isinstance(signal, dict):
+        raise LiveSignalPreflightError("invalid_signal")
+    symbol = str(signal.get("symbol") or "").strip().upper()
+    if symbol.startswith("TBV_"):
+        symbol = symbol[4:]
+    if symbol.endswith("USDT") and "-SWAP-" not in symbol:
+        symbol = f"{symbol[:-4]}-SWAP-USDT"
+    if not __import__("re").fullmatch(r"[A-Z0-9]+-SWAP-USDT", symbol):
+        raise LiveSignalPreflightError("invalid_futures_symbol")
+    side = str(signal.get("side") or "").strip().upper()
+    if side not in {"LONG", "SHORT"}:
+        raise LiveSignalPreflightError("invalid_signal_side")
+    entry = _d(signal.get("entry_price"), "entry_price")
+    atr = _d(signal.get("atr"), "atr")
+    if entry <= 0 or atr <= 0:
+        raise LiveSignalPreflightError("non_positive_signal_price_or_atr")
+    distance = max(atr * Decimal("1.5"), entry * Decimal("0.001"))
+    stop = entry - distance if side == "LONG" else entry + distance
+    target = entry + distance * 2 if side == "LONG" else entry - distance * 2
+    if stop <= 0 or target <= 0:
+        raise LiveSignalPreflightError("invalid_signal_protection_prices")
+
+    key, secret = _credentials()
+    headers = {"X-BB-APIKEY": key}
+    started = datetime.now(timezone.utc)
+    timeout = httpx.Timeout(12.0, connect=5.0)
+    try:
+        async with httpx.AsyncClient(base_url=BASE_URL, timeout=timeout, follow_redirects=False) as client:
+            balance_response, pnl_response, positions_response, exchange_response = await __import__("asyncio").gather(
+                client.get(_signed_path("/api/v1/futures/balance", secret), headers=headers),
+                client.get(_signed_path("/api/v1/futures/todayPnl", secret), headers=headers),
+                client.get(_signed_path("/api/v1/futures/positions", secret), headers=headers),
+                client.get("/api/v1/exchangeInfo"),
+            )
+            for response in (balance_response, pnl_response, positions_response, exchange_response):
+                response.raise_for_status()
+            balance_payload = balance_response.json()
+            pnl_payload = pnl_response.json()
+            positions_payload = positions_response.json()
+            exchange_payload = exchange_response.json()
+    except (httpx.RequestError, httpx.HTTPStatusError, ValueError) as exc:
+        raise LiveSignalPreflightError(f"toobit_account_snapshot_unavailable:{type(exc).__name__}") from None
+
+    age = Decimal(str((datetime.now(timezone.utc) - started).total_seconds()))
+    if age > MAX_ACCOUNT_SNAPSHOT_AGE_SECONDS:
+        raise LiveSignalPreflightError("account_snapshot_stale")
+    balances = _rows(balance_payload, "futures_balance")
+    usdt = [row for row in balances if str(row.get("coin", "")).upper() == "USDT"]
+    if len(usdt) != 1:
+        raise LiveSignalPreflightError("usdt_futures_balance_missing_or_ambiguous")
+    balance = usdt[0]
+    wallet_balance = _d(balance.get("balance"), "wallet_balance")
+    available_margin = _d(balance.get("availableBalance"), "available_balance")
+    unrealized = _d(balance.get("crossUnRealizedPnl", "0"), "cross_unrealized_pnl", allow_negative=True)
+    equity = wallet_balance + unrealized
+    if equity <= 0 or available_margin <= 0:
+        raise LiveSignalPreflightError("insufficient_futures_equity_or_available_margin")
+
+    if not isinstance(pnl_payload, dict):
+        raise LiveSignalPreflightError("invalid_today_pnl_response")
+    pnl_data = pnl_payload.get("data", pnl_payload)
+    if not isinstance(pnl_data, dict) or pnl_data.get("dayProfit") is None:
+        raise LiveSignalPreflightError("today_realized_pnl_unavailable")
+    daily_pnl = _d(pnl_data["dayProfit"], "today_realized_pnl", allow_negative=True)
+    if daily_pnl <= -(equity * MAX_DAILY_LOSS):
+        raise LiveSignalPreflightError("daily_loss_limit_reached")
+
+    positions = parse_futures_positions(positions_payload)
+    if any(position.contracts > 0 for position in positions):
+        # Existing position stop distances cannot safely be inferred from position
+        # records alone; don't invent portfolio open-risk from the paper account.
+        raise LiveSignalPreflightError("existing_live_position_requires_risk_reconciliation")
+
+    spec = parse_contract_spec(exchange_payload, symbol)
+    filters = ContractFilters.from_toobit_spec(spec)
+    multiplier = _d(spec.get("contract_multiplier"), "contract_multiplier")
+    risk_budget = equity * RISK_PER_TRADE
+    notional_budget = equity * MAX_SINGLE_NOTIONAL
+    leverage_budget = min(available_margin, equity) * MAX_LEVERAGE
+    underlying_quantity = min(
+        risk_budget / distance,
+        notional_budget / entry,
+        leverage_budget / entry,
+    )
+    contract_quantity = underlying_quantity / multiplier
+    precision = _d(spec.get("quantity_precision_step"), "quantity_precision_step")
+    contract_quantity = _floor_step(contract_quantity, precision)
+    underlying_quantity = contract_quantity * multiplier
+    underlying_step = _d(spec.get("step_size_underlying"), "step_size_underlying")
+    underlying_quantity = _floor_step(underlying_quantity, underlying_step)
+    contract_quantity = underlying_quantity / multiplier
+    if contract_quantity <= 0:
+        raise LiveSignalPreflightError("sized_quantity_below_exchange_minimum")
+
+    side_order = "BUY" if side == "LONG" else "SELL"
+    intent = prepare_order_intent(
+        symbol=symbol,
+        side=side_order,
+        order_type="MARKET",
+        quantity=format(contract_quantity, "f"),
+        client_order_id="SAMER-PREFLIGHT",
+        filters=filters,
+        market_reference_price=entry,
+    )
+    notional = underlying_quantity * entry
+    risk_amount = underlying_quantity * distance
+    required_margin = notional / MAX_LEVERAGE
+    if underlying_quantity < _d(spec.get("min_qty_underlying"), "min_qty_underlying"):
+        raise LiveSignalPreflightError("quantity_below_exchange_minimum")
+    if underlying_quantity > _d(spec.get("max_qty_underlying"), "max_qty_underlying"):
+        raise LiveSignalPreflightError("quantity_above_exchange_maximum")
+    if notional > notional_budget or risk_amount > risk_budget or required_margin > available_margin:
+        raise LiveSignalPreflightError("sized_order_exceeds_approved_risk_limits")
+
+    return {
+        "status": "PREPARED",
+        "mode": "READ_ONLY_LIVE_SIGNAL_PREFLIGHT",
+        "exchange": "TOOBIT",
+        "symbol": symbol,
+        "side": side,
+        "order_side": side_order,
+        "position_side": side,
+        "entry_reference": format(entry, "f"),
+        "stop_loss": format(stop, "f"),
+        "take_profit": format(target, "f"),
+        "quantity_contracts": intent.quantity,
+        "contract_multiplier": format(multiplier, "f"),
+        "equity_usdt": format(equity, "f"),
+        "available_margin_usdt": format(available_margin, "f"),
+        "daily_pnl_usdt": format(daily_pnl, "f"),
+        "risk_amount_usdt": format(risk_amount, "f"),
+        "notional_usdt": format(notional, "f"),
+        "required_margin_at_3x_usdt": format(required_margin, "f"),
+        "risk_limits": {
+            "per_trade_pct": "0.5",
+            "daily_loss_pct": "2",
+            "portfolio_open_risk_pct": "1.5",
+            "max_leverage": "3",
+            "max_single_notional_pct": "10",
+        },
+        "snapshot_age_seconds": format(age, "f"),
+        "live_order_submitted": False,
+        "note": "Sizing and account preflight only; no exchange order was submitted.",
+    }

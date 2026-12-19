@@ -128,7 +128,6 @@ async def toobit_open_tpsl_readonly(
 async def verify_toobit_effective_stop_readonly(
     symbol: str,
     response: Response,
-    client_order_id: str = Query(..., min_length=1, max_length=36, pattern=r"^[A-Za-z0-9_-]+$"),
     position_side: str = Query(..., pattern=r"^(LONG|SHORT)$"),
     close_side: str = Query(..., pattern=r"^(BUY|SELL)$"),
     quantity: str = Query(..., min_length=1, max_length=40),
@@ -162,7 +161,6 @@ async def verify_toobit_effective_stop_readonly(
         verified = await verify_effective_stop_loss_from_exchange(
             client,
             symbol=normalized,
-            client_order_id=client_order_id,
             position_side=position_side,
             close_side=close_side,
             quantity=quantity,

@@ -148,6 +148,24 @@ class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
                 },
             )
 
+    def test_one_leg_amendment_rejects_collision_with_other_leg(self):
+        _save_verified_protection_ids(
+            self.db_path, "entry-123", stop=self.stop,
+            take_profit=self.take_profit, protected_quantity=Decimal("0.4"),
+        )
+        with self.assertRaisesRegex(
+            ProtectionVerificationError, "identity_collision"
+        ):
+            _replace_one_verified_protection_id(
+                self.db_path, "entry-123", leg="STOP_LOSS",
+                expected_order_id="sl-101",
+                expected_client_order_id="sl-client-101",
+                replacement={
+                    "order_id": "tp-202",
+                    "stop_client_order_id": "new-stop-client",
+                },
+            )
+
     def test_amended_ids_reject_stale_expected_identity(self):
         _save_verified_protection_ids(
             self.db_path, "entry-123", stop=self.stop,

@@ -24,6 +24,10 @@ def _trigger_by(row: dict[str, Any]) -> str:
     return str(row.get("triggerBy") or "CONTRACT_PRICE").upper()
 
 
+def _supported_trigger_by(row: dict[str, Any]) -> bool:
+    return _trigger_by(row) in {"MARK_PRICE", "CONTRACT_PRICE"}
+
+
 def _d(value: Any) -> Decimal:
     result = Decimal(str(value))
     if not result.is_finite():

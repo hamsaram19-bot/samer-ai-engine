@@ -357,6 +357,21 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     except (ContractSpecError, InvalidOrderIntent, ValueError):
         raise LiveSignalPreflightError("signal_contract_spec_unverified") from None
     multiplier = _d(spec.get("contract_multiplier"), "contract_multiplier")
+    tick_size = _d(spec.get("tick_size_price"), "tick_size_price")
+    # Align protective triggers to Toobit's exact price tick without widening
+    # the stop beyond the strategy's risk distance. Stops round toward entry;
+    # take-profit triggers round away from entry.
+    if side == "LONG":
+        stop = _ceil_step(stop, tick_size)
+        target = _ceil_step(target, tick_size)
+        if stop >= entry or target <= entry:
+            raise LiveSignalPreflightError("protective_prices_invalid_after_tick_alignment")
+    else:
+        stop = _floor_step(stop, tick_size)
+        target = _floor_step(target, tick_size)
+        if stop <= entry or target >= entry:
+            raise LiveSignalPreflightError("protective_prices_invalid_after_tick_alignment")
+    distance = abs(entry - stop)
     risk_budget = equity * RISK_PER_TRADE
     portfolio_risk_remaining = equity * MAX_PORTFOLIO_RISK - existing_open_risk
     if portfolio_risk_remaining <= 0:

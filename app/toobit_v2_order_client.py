@@ -222,16 +222,17 @@ class ToobitV2OrderClient:
             raise ValueError("invalid_leverage") from None
         if not target.is_finite() or target <= 0 or target > Decimal("3"):
             raise ValueError("leverage_must_be_between_0_and_3")
-        # Toobit documents the V1 leverage setter as a signed POST with
-        # symbol/leverage query parameters. Use the same V1 family as the
-        # accountLeverage read endpoint to avoid mixed-version auth ambiguity.
+        # Current Toobit USDT-M documentation specifies the V2 leverage
+        # mutation route and the explicit USDT category. Keep the V1 readback
+        # endpoint for compatibility, but use the documented V2 write route.
         query = self._signed_query({
             "symbol": normalized,
             "leverage": str(int(target)),
+            "category": "USDT",
         })
         try:
             response = await self._http.post(
-                f"/api/v1/futures/leverage?{query}",
+                f"/api/v2/futures/leverage?{query}",
                 headers=self._headers(),
             )
         except httpx.RequestError as exc:

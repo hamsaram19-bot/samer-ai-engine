@@ -15,8 +15,16 @@ class ManualLeverageTests(unittest.TestCase):
                     adapter._require_openable_contract({"status": status, "can_open": False})
                 self.assertEqual(raised.exception.status_code, 409)
 
-    def test_close_forbidden_contract_can_still_be_opened(self):
-        adapter._require_openable_contract({"status": "CLOSE_FORBIDDEN", "can_open": True})
+    def test_close_forbidden_contract_is_rejected_for_protected_entry(self):
+        with self.assertRaises(HTTPException) as raised:
+            adapter._require_openable_contract({
+                "status": "CLOSE_FORBIDDEN", "can_open": True, "can_close": False
+            })
+        self.assertEqual(raised.exception.status_code, 409)
+
+    def test_missing_close_permission_fails_closed(self):
+        with self.assertRaises(HTTPException):
+            adapter._require_openable_contract({"status": "TRADING", "can_open": True})
 
     def test_owner_selected_leverage_is_not_capped_in_application(self):
         self.assertEqual(

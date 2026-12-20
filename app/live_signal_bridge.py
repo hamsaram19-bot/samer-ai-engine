@@ -405,13 +405,13 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         _ceil_step(exchange_min_notional / entry, underlying_step)
         if exchange_min_notional > 0 else exchange_minimum,
     )
-    contract_quantity = _floor_step(max_underlying_quantity / multiplier, precision)
-    underlying_quantity = _floor_step(contract_quantity * multiplier, underlying_step)
-    contract_quantity = underlying_quantity / multiplier
-    if underlying_quantity < minimum_for_filters:
-        underlying_quantity, contract_quantity = _minimum_compliant_quantity(
-            max_underlying_quantity, minimum_for_filters, underlying_step, multiplier, precision
-        )
+    # User-selected execution size is the smallest quantity Toobit accepts
+    # for this symbol after LOT_SIZE, contract multiplier, precision and
+    # minimum-notional rules. Never scale up to the strategy's risk-budget max.
+    underlying_quantity, contract_quantity = _minimum_compliant_quantity(
+        _d(spec.get("max_qty_underlying"), "max_qty_underlying"),
+        minimum_for_filters, underlying_step, multiplier, precision
+    )
     if contract_quantity <= 0:
         raise LiveSignalPreflightError("sized_quantity_below_exchange_precision")
 

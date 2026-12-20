@@ -1325,6 +1325,7 @@ async def sync_toobit_live_order_protection(
             algo_payload = await client.list_open_algo_orders(
                 symbol=record.intent.symbol,
             )
+            leg_status["STOP_LOSS"] = "CHECKING_OR_AMENDING"
             stop_verified, algo_payload = await _sync_one_fixed_protection_leg(
                 client, path=path, client_order_id=client_order_id,
                 symbol=record.intent.symbol, meta=meta, quantity=quantity,
@@ -1332,6 +1333,7 @@ async def sync_toobit_live_order_protection(
                 leg="STOP_LOSS",
             )
             leg_status["STOP_LOSS"] = "VERIFIED"
+            leg_status["TAKE_PROFIT"] = "CHECKING_OR_AMENDING"
             tp_verified, algo_payload = await _sync_one_fixed_protection_leg(
                 client, path=path, client_order_id=client_order_id,
                 symbol=record.intent.symbol, meta=meta, quantity=quantity,

@@ -293,13 +293,6 @@ async def _sync_one_fixed_protection_leg(
         raise ProtectionVerificationError("position_changed_before_protection_verification")
 
     if configured_quantity not in (Decimal("0"), quantity):
-        fresh_position = await client.get_positions(symbol=symbol, side=meta["position_side"])
-        fresh_available = verify_position_available_for_full_protection(
-            fresh_position, symbol=symbol,
-            position_side=meta["position_side"], quantity=quantity,
-        )
-        if fresh_available != available_quantity:
-            raise ProtectionVerificationError("position_changed_before_protection_amendment")
         # Amend only the exact persisted ID. Toobit replaces the old ID, so
         # persist the new identity immediately before attempting the other leg.
         amended = await client.amend_fixed_tpsl_order(

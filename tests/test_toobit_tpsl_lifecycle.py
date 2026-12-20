@@ -35,6 +35,13 @@ class EffectiveStopLossTests(unittest.TestCase):
             trigger_by="MARK_PRICE",
         )
 
+    def test_omitted_trigger_by_uses_toobit_contract_price_default(self):
+        self.payload["data"][0].pop("triggerBy")
+        expected = {**self.expected, "trigger_by": "CONTRACT_PRICE"}
+        result = verify_effective_stop_loss(self.payload, **expected)
+        self.assertEqual(result["verified"], "true")
+        self.assertEqual(result["trigger_by"], "CONTRACT_PRICE")
+
     def test_exact_active_stop_is_verified_with_its_own_exchange_ids(self):
         result = verify_effective_stop_loss(self.payload, **self.expected)
         self.assertEqual(result["verified"], "true")
@@ -107,6 +114,13 @@ class EffectiveTakeProfitTests(unittest.TestCase):
         )
         self.assertEqual(result["verified"], "true")
         self.assertEqual(result["full_position_close"], "true")
+
+    def test_omitted_trigger_by_uses_toobit_contract_price_default(self):
+        self.payload["data"][0].pop("triggerBy")
+        expected = {**self.expected, "trigger_by": "CONTRACT_PRICE"}
+        result = verify_effective_take_profit(self.payload, **expected)
+        self.assertEqual(result["verified"], "true")
+        self.assertEqual(result["trigger_by"], "CONTRACT_PRICE")
 
     def test_exact_active_take_profit_is_verified(self):
         result = verify_effective_take_profit(self.payload, **self.expected)

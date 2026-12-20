@@ -310,6 +310,13 @@ async def submit_toobit_live_order(
     signal = intent.get("signal")
     if not isinstance(signal, dict):
         raise HTTPException(status_code=422, detail="strategy_signal_required_for_account_sizing")
+    if (
+        str(signal.get("symbol", "")).strip().upper() != symbol
+        or str(signal.get("side", "")).strip().upper() != position_side
+    ):
+        raise HTTPException(status_code=422, detail="strategy_signal_order_identity_mismatch")
+    _positive(signal.get("entry_price"), "entry_price")
+    _positive(signal.get("atr"), "atr")
     key, secret = _credentials()
     await _ensure_symbol_leverage_at_most_3x(symbol, key, secret)
     try:

@@ -242,14 +242,15 @@ class ToobitV2OrderClient:
         normalized = str(symbol).upper()
         if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
             raise ValueError("invalid_futures_symbol")
-        # Use only the required TP/SL selector and symbol. Toobit documents
-        # category=USDT as the default for USDT-M and limit=20 by default.
-        # Toobit documents symbol as optional on this endpoint. Query the
-        # complete USDT-M TP/SL set first; the caller filters locally. This
-        # isolates the exchange's -1130 rejection of the symbol filter while
-        # preserving the mandatory TP/SL family selector.
+        # Send every documented USDT-M selector explicitly. Although the
+        # API documents category as optional/default-USDT and limit as optional,
+        # explicit values avoid relying on account/product inference at the
+        # exchange gateway. Keep symbol omitted so this is a complete TP/SL
+        # snapshot and filter locally; no trading mutation is performed.
         query = self._signed_query({
             "stopCategory": "STOP_PROFIT_LOSS",
+            "category": "USDT",
+            "limit": 1000,
         })
         try:
             response = await self._http.get(

@@ -11,6 +11,14 @@ class FakeToobitClient:
         self.payload = payload
         self.calls = []
 
+    async def get_positions(self, *, symbol, side):
+        return {"code": 200, "data": [{
+            "symbol": symbol,
+            "side": side,
+            "position": "0.01",
+            "available": "0.01",
+        }]}
+
     async def list_open_algo_orders(self, *, symbol):
         self.calls.append(symbol)
         return self.payload

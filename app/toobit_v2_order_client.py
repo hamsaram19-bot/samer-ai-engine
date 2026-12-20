@@ -153,8 +153,8 @@ class ToobitV2OrderClient:
     async def list_open_orders(self, *, symbol: str) -> dict[str, Any]:
         if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", str(symbol).upper()):
             raise ValueError("invalid_futures_symbol")
-        # The open-orders endpoint infers USDT-M from the contract symbol.
-        # Toobit rejects category=USDT here with -1130.
+        # category is optional on this endpoint and defaults to USDT-M.
+        # Omit it and sign only the parameters actually sent.
         query = self._signed_query({
             "symbol": str(symbol).upper(),
         })

@@ -10,6 +10,7 @@ from app.live_signal_bridge import (
     _minimum_compliant_quantity,
     _prepare_order_intent_safely,
     _validated_snapshot_fetch_duration,
+    _validate_symbol_leverage,
     _validate_exchange_minimum,
     prepare_live_signal,
 )
@@ -92,6 +93,26 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                 client_order_id="SAMER-PREFLIGHT",
                 filters=None,
             )
+
+    def test_symbol_leverage_accepts_toobit_setting_at_three_x(self):
+        self.assertEqual(
+            _validate_symbol_leverage(
+                [{"symbolId": "BTC-SWAP-USDT", "leverage": "3"}],
+                "BTC-SWAP-USDT",
+            ),
+            Decimal("3"),
+        )
+
+    def test_symbol_leverage_rejects_setting_above_three_x(self):
+        with self.assertRaisesRegex(LiveSignalPreflightError, "symbol_leverage_above_3x"):
+            _validate_symbol_leverage(
+                [{"symbolId": "BTC-SWAP-USDT", "leverage": "10"}],
+                "BTC-SWAP-USDT",
+            )
+
+    def test_symbol_leverage_rejects_missing_or_ambiguous_setting(self):
+        with self.assertRaisesRegex(LiveSignalPreflightError, "symbol_leverage_setting_missing_or_ambiguous"):
+            _validate_symbol_leverage([], "BTC-SWAP-USDT")
 
     def test_snapshot_fetch_duration_accepts_fresh_exchange_reads(self):
         self.assertEqual(_validated_snapshot_fetch_duration(10.0, 18.5), Decimal("8.5"))

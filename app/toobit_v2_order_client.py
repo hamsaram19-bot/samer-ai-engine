@@ -273,32 +273,56 @@ class ToobitV2OrderClient:
             # failures. Both calls are signed read-only USER_DATA requests.
             if ":-1130:" not in str(exc):
                 raise
-        fallback_query = self._signed_query({
-            "symbol": normalized,
-            "type": "STOP_PROFIT_LOSS",
-            "category": "USDT",
-            "limit": 1000,
-        })
-        try:
-            fallback_response = await self._http.get(
-                f"/api/v1/futures/openOrders?{fallback_query}",
-                headers=self._headers(),
+        all_rows: list[dict[str, Any]] = []
+        cursor: str | None = None
+        seen_cursors: set[str] = set()
+        page_size = 1000
+        for _ in range(1000):
+            fallback_params: dict[str, Any] = {
+                "symbol": normalized,
+                "type": "STOP_PROFIT_LOSS",
+                "category": "USDT",
+                "limit": page_size,
+            }
+            if cursor is not None:
+                fallback_params["orderId"] = cursor
+            fallback_query = self._signed_query(fallback_params)
+            try:
+                fallback_response = await self._http.get(
+                    f"/api/v1/futures/openOrders?{fallback_query}",
+                    headers=self._headers(),
+                )
+            except httpx.RequestError as exc:
+                raise ToobitV2OrderError(
+                    f"toobit_v1_tpsl_fallback_transport:{type(exc).__name__}"
+                ) from None
+            if fallback_response.is_error:
+                return self._decode(fallback_response)
+            try:
+                fallback_payload = fallback_response.json()
+            except ValueError:
+                raise ToobitV2OrderError("toobit_v1_tpsl_fallback_invalid_json") from None
+            rows = fallback_payload if isinstance(fallback_payload, list) else (
+                fallback_payload.get("data") if isinstance(fallback_payload, dict) else None
             )
-        except httpx.RequestError as exc:
-            raise ToobitV2OrderError(
-                f"toobit_v1_tpsl_fallback_transport:{type(exc).__name__}"
-            ) from None
-        if fallback_response.is_error:
-            return self._decode(fallback_response)
-        try:
-            fallback_payload = fallback_response.json()
-        except ValueError:
-            raise ToobitV2OrderError("toobit_v1_tpsl_fallback_invalid_json") from None
-        rows = fallback_payload if isinstance(fallback_payload, list) else (
-            fallback_payload.get("data") if isinstance(fallback_payload, dict) else None
-        )
-        if not isinstance(rows, list):
-            raise ToobitV2OrderError("toobit_v1_tpsl_fallback_unexpected_shape")
+            if not isinstance(rows, list):
+                raise ToobitV2OrderError("toobit_v1_tpsl_fallback_unexpected_shape")
+            if any(not isinstance(row, dict) for row in rows):
+                raise ToobitV2OrderError("toobit_v1_tpsl_fallback_invalid_row")
+            if not rows:
+                break
+            all_rows.extend(rows)
+            try:
+                next_cursor = str(min(int(row["orderId"]) for row in rows))
+            except (KeyError, TypeError, ValueError):
+                raise ToobitV2OrderError("toobit_v1_tpsl_fallback_invalid_cursor") from None
+            if next_cursor in seen_cursors or next_cursor == cursor:
+                raise ToobitV2OrderError("toobit_v1_tpsl_fallback_cursor_stalled")
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+        else:
+            raise ToobitV2OrderError("toobit_v1_tpsl_fallback_page_limit_exceeded")
+
         normalized_rows = []
         for row in rows:
             if not isinstance(row, dict):

@@ -142,10 +142,13 @@ def _validate_exchange_minimum(quantity: Decimal, minimum: Decimal) -> None:
 
 
 def _require_openable_contract(spec: dict[str, Any]) -> None:
-    """Only permit new positions when Toobit explicitly allows opening."""
-    if spec.get("can_open") is not True:
+    """Require both entry and exit permission for a protected live position."""
+    # CLOSE_FORBIDDEN contracts may accept entries but cannot reliably execute
+    # attached TP/SL exits. Never open a new position unless both permissions
+    # are explicitly true in the fresh exchange contract snapshot.
+    if spec.get("can_open") is not True or spec.get("can_close") is not True:
         status = str(spec.get("status") or "UNKNOWN").upper()
-        raise LiveSignalPreflightError(f"toobit_contract_not_openable:{status}")
+        raise LiveSignalPreflightError(f"toobit_contract_not_fully_tradable:{status}")
 
 
 def _floor_step(value: Decimal, step: Decimal) -> Decimal:

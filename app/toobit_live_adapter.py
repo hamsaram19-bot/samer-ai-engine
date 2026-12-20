@@ -378,7 +378,21 @@ async def protect_existing_positions_from_stored_intents(
                         and str(order.get("status", "")).upper() == "ORDER_NEW"
                         and str(order.get("stopOrderType", "")).upper() in {"STOP_LOSS", "TAKE_PROFIT"}
                     ]
-                    if active_for_side:
+                    existing_sl = [
+                        order for order in active_for_side
+                        if str(order.get("stopOrderType", "")).upper() == "STOP_LOSS"
+                    ]
+                    existing_tp = [
+                        order for order in active_for_side
+                        if str(order.get("stopOrderType", "")).upper() == "TAKE_PROFIT"
+                    ]
+                    if len(existing_sl) > 1 or len(existing_tp) > 1:
+                        results.append({
+                            "symbol": position.symbol, "side": position.side,
+                            "status": "SKIPPED", "reason": "duplicate_existing_protection",
+                        })
+                        continue
+                    if existing_sl:
                         try:
                             verify_effective_stop_loss(
                                 before, symbol=position.symbol,
@@ -387,6 +401,14 @@ async def protect_existing_positions_from_stored_intents(
                                 trigger_by=trigger_by,
                                 available_quantity=position.available_contracts,
                             )
+                        except ProtectionVerificationError:
+                            results.append({
+                                "symbol": position.symbol, "side": position.side,
+                                "status": "SKIPPED", "reason": "existing_stop_loss_conflict",
+                            })
+                            continue
+                    if existing_tp:
+                        try:
                             verify_effective_take_profit(
                                 before, symbol=position.symbol,
                                 position_side=position.side, close_side=close_side,
@@ -394,17 +416,21 @@ async def protect_existing_positions_from_stored_intents(
                                 trigger_by=tp_trigger_by,
                                 available_quantity=position.available_contracts,
                             )
-                            results.append({
-                                "symbol": position.symbol, "side": position.side,
-                                "status": "ALREADY_VERIFIED",
-                                "stop_loss": str(stop_price),
-                                "take_profit": str(take_profit_price),
-                            })
                         except ProtectionVerificationError:
                             results.append({
                                 "symbol": position.symbol, "side": position.side,
-                                "status": "SKIPPED", "reason": "existing_protection_conflict",
+                                "status": "SKIPPED", "reason": "existing_take_profit_conflict",
                             })
+                            continue
+                    stop_to_apply = None if existing_sl else str(stop_price)
+                    target_to_apply = None if existing_tp else str(take_profit_price)
+                    if stop_to_apply is None and target_to_apply is None:
+                        results.append({
+                            "symbol": position.symbol, "side": position.side,
+                            "status": "ALREADY_VERIFIED",
+                            "stop_loss": str(stop_price),
+                            "take_profit": str(take_profit_price),
+                        })
                         continue
                 except ToobitV2OrderError as exc:
                     results.append({

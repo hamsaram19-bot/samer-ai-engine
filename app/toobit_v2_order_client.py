@@ -378,8 +378,25 @@ class ToobitV2OrderClient:
         elif body.get("price") is not None:
             raise ValueError("market_order_must_omit_price")
 
-        # This strategy deliberately leaves TP/SL out of the request because
-        # position protection is controlled manually by the account owner.
+        # Validate attached protection when supplied. The live adapter requires
+        # both legs; the transport preserves the documented V2 fields verbatim.
+        tp = body.get("takeProfit")
+        sl = body.get("stopLoss")
+        if (tp is None) != (sl is None):
+            raise ValueError("take_profit_and_stop_loss_must_be_provided_together")
+        if tp is not None:
+            if not positive_decimal(tp) or not positive_decimal(sl):
+                raise ValueError("invalid_attached_protection_price")
+            for field in ("tpTriggerBy", "slTriggerBy"):
+                if body.get(field, "MARK_PRICE") not in {"CONTRACT_PRICE", "MARK_PRICE"}:
+                    raise ValueError("invalid_attached_protection_trigger")
+            for field in ("tpOrderType", "slOrderType"):
+                if body.get(field, "MARKET") not in {"MARKET", "LIMIT"}:
+                    raise ValueError("invalid_attached_protection_order_type")
+            if body.get("tpOrderType", "MARKET") == "LIMIT" and not positive_decimal(body.get("tpLimitPrice")):
+                raise ValueError("tp_limit_price_required")
+            if body.get("slOrderType", "MARKET") == "LIMIT" and not positive_decimal(body.get("slLimitPrice")):
+                raise ValueError("sl_limit_price_required")
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", str(body.get("newClientOrderId", ""))):
             raise ValueError("client_order_id_required")
         # Toobit V2 regular orders use a compact JSON business body.
@@ -388,11 +405,6 @@ class ToobitV2OrderClient:
         # bytes (no separator), per the official V2 signing specification.
         wire_body = dict(body)
         wire_body.pop("category", None)  # USDT-M is the documented default.
-        for unsupported in (
-            "takeProfit", "tpTriggerBy", "tpOrderType", "tpLimitPrice",
-            "stopLoss", "slTriggerBy", "slOrderType", "slLimitPrice",
-        ):
-            wire_body.pop(unsupported, None)
         compact_body = json.dumps(wire_body, separators=(",", ":"), ensure_ascii=True)
         # Send the complete order identity and execution fields in both
         # the signed query and compact JSON body. Production responses showed

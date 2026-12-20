@@ -132,6 +132,17 @@ class LiveEmergencyControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raised.exception.status_code, 422)
 
 
+class StoredProtectionRecoveryRouteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stored_protection_recovery_requires_explicit_confirmation(self):
+        with patch.object(adapter, "_authorize"):
+            with self.assertRaises(HTTPException) as raised:
+                await adapter.protect_existing_positions_from_stored_intents(
+                    Response(), confirm=False, authorization=None
+                )
+        self.assertEqual(raised.exception.status_code, 400)
+        self.assertEqual(raised.exception.detail, "explicit_protection_confirmation_required")
+
+
 class DurableEmergencyStopRouteTests(unittest.IsolatedAsyncioTestCase):
     async def test_authenticated_stop_route_persists_blocked_state(self):
         with tempfile.TemporaryDirectory() as temp:

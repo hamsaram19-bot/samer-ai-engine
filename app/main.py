@@ -2860,11 +2860,18 @@ async def paper_scan_once():
                         Response(), live_intent, f"Bearer {internal_token}"
                     )
                     if live_result.get("live_order_submitted"):
-                        logger.info(
-                            "Toobit live strategy order submitted symbol=%s side=%s client_order_id=%s protected=%s",
-                            futures_symbol, side, live_result.get("client_order_id"),
-                            live_result.get("protected"),
-                        )
+                        if live_result.get("protection_status") == "VERIFIED" and live_result.get("protected") is True:
+                            logger.info(
+                                "Toobit live strategy order submitted and TP/SL verified symbol=%s side=%s client_order_id=%s stop=%s target=%s",
+                                futures_symbol, side, live_result.get("client_order_id"),
+                                live_result.get("stop_loss"), live_result.get("take_profit"),
+                            )
+                        else:
+                            logger.error(
+                                "LIVE POSITION PROTECTION REQUIRES ATTENTION symbol=%s side=%s client_order_id=%s protection_status=%s entry_quality_status=%s",
+                                futures_symbol, side, live_result.get("client_order_id"),
+                                live_result.get("protection_status"), live_result.get("entry_quality_status"),
+                            )
                 except HTTPException as exc:
                     logger.warning(
                         "Toobit live strategy order blocked symbol=%s status=%s reason=%s",

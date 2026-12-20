@@ -382,34 +382,34 @@ class ToobitV2OrderClient:
         # position protection is controlled manually by the account owner.
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", str(body.get("newClientOrderId", ""))):
             raise ValueError("client_order_id_required")
-        # Toobit V2 places shared parameters (including category) in the URL
-        # query and business fields in the compact JSON body. Sign exactly the
-        # query string followed by the raw body, with no separator.
-        wire_body = dict(body)
-        wire_body.pop("category")
+        # The single-order endpoint accepts the signed business parameters
+        # as application/x-www-form-urlencoded. The JSON-body signing format
+        # is explicitly documented for batch-orders; sending JSON to this
+        # single-order route produced -1004 Missing required parameter symbol
+        # in production even though symbol was present in the JSON bytes.
+        wire_params = dict(body)
+        wire_params.pop("category", None)
         for unsupported in (
             "takeProfit", "tpTriggerBy", "tpOrderType", "tpLimitPrice",
             "stopLoss", "slTriggerBy", "slOrderType", "slLimitPrice",
         ):
-            wire_body.pop(unsupported, None)
-        raw_body = json.dumps(wire_body, separators=(",", ":"), ensure_ascii=False)
-        # The single-order V2 endpoint defaults to USDT-M. Keep the optional
-        # category parameter off the signed query: Toobit's official single-
-        # order examples sign only timestamp/recvWindow plus the raw JSON body.
-        params = {
-            "timestamp": int(time.time() * 1000),
-            "recvWindow": self._recv_window,
-        }
-        query = urlencode(params)
+            wire_params.pop(unsupported, None)
+        wire_params["timestamp"] = int(time.time() * 1000)
+        wire_params["recvWindow"] = self._recv_window
+        unsigned = urlencode(wire_params)
         signature = hmac.new(
-            self._api_secret, (query + raw_body).encode("utf-8"), hashlib.sha256
+            self._api_secret, unsigned.encode("utf-8"), hashlib.sha256
         ).hexdigest()
+        signed_form = f"{unsigned}&signature={signature}"
         try:
             # No automatic retry: a timeout can mean the exchange accepted the order.
             response = await self._http.post(
-                f"{ORDER_PATH}?{query}&signature={signature}",
-                content=raw_body.encode("utf-8"),
-                headers=self._headers(),
+                ORDER_PATH,
+                content=signed_form.encode("ascii"),
+                headers={
+                    "X-BB-APIKEY": self._api_key,
+                    "Content-Type": "application/x-www-form-urlencoded",
+                },
             )
         except httpx.RequestError as exc:
             raise ToobitV2OrderError(

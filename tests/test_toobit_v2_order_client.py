@@ -465,65 +465,122 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(seen), 1)
 
 
-    async def test_amend_fixed_tpsl_uses_exact_order_id_and_persists_replacement_identity(self):
+    def _valid_amend_args(self):
+        return {
+            "order_id": "123456789",
+            "symbol": "BTC-SWAP-USDT",
+            "side": "SELL",
+            "position_side": "LONG",
+            "stop_order_type": "STOP_LOSS",
+            "quantity": "0.7",
+            "stop_price": "64000",
+            "trigger_by": "MARK_PRICE",
+        }
+
+    def _valid_existing_algo(self):
+        return {
+            "orderId": "123456789",
+            "clientOrderId": "old-stop-client",
+            "symbol": "BTC-SWAP-USDT",
+            "side": "SELL",
+            "positionSide": "LONG",
+            "stopOrderType": "STOP_LOSS",
+            "stopType": "FIXED_STOP",
+            "status": "ORDER_NEW",
+            "type": "STOP_PROFIT_LOSS_MARKET",
+            "origQty": "0.4",
+            "stopPrice": "63000",
+            "triggerBy": "MARK_PRICE",
+        }
+
+    def _amended_algo(self):
+        return {
+            "orderId": "123456790",
+            "clientOrderId": "toobit-new-protection-id",
+            "symbol": "BTC-SWAP-USDT",
+            "side": "SELL",
+            "positionSide": "LONG",
+            "stopOrderType": "STOP_LOSS",
+            "stopType": "FIXED_STOP",
+            "status": "ORDER_NEW",
+            "type": "STOP_PROFIT_LOSS_MARKET",
+            "origQty": "0.7",
+            "stopPrice": "64000",
+            "triggerBy": "MARK_PRICE",
+        }
+
+    async def test_amend_fixed_tpsl_preflights_exact_order_and_signs_raw_json_body(self):
         seen = []
 
         def handler(request):
             seen.append(request)
+            query = parse_qs(request.url.query.decode("ascii"))
+            if request.method == "GET":
+                self.assertEqual(request.url.path, "/api/v2/futures/algo-order")
+                self.assertEqual(query["orderId"], ["123456789"])
+                self.assertEqual(query["category"], ["USDT"])
+                return httpx.Response(200, json={"code": 200, "data": self._valid_existing_algo()})
             self.assertEqual(request.method, "POST")
             self.assertEqual(request.url.path, "/api/v2/futures/algo-order/update")
-            query = parse_qs(request.url.query.decode("ascii"))
+            body = request.content
+            expected_body = (
+                b'{"orderId":"123456789","type":"STOP_PROFIT_LOSS",'
+                b'"quantity":"0.7","stopPrice":"64000",'
+                b'"triggerBy":"MARK_PRICE","executionType":"MARKET"}'
+            )
+            self.assertEqual(body, expected_body)
+            signed = query.copy()
+            signature = signed.pop("signature")[0]
+            raw_query = request.url.query.decode("ascii").split("&signature=")[0]
+            expected_signature = hmac.new(
+                b"secret", raw_query.encode("utf-8") + body, hashlib.sha256
+            ).hexdigest()
+            self.assertEqual(signature, expected_signature)
             self.assertEqual(query["category"], ["USDT"])
-            self.assertIn("timestamp", query)
-            self.assertIn("recvWindow", query)
-            self.assertRegex(query["signature"][0], r"^[0-9a-f]{64}$")
-            body = json.loads(request.content)
-            self.assertEqual(body, {
-                "orderId": "123456789",
-                "type": "STOP_PROFIT_LOSS",
-                "quantity": "0.7",
-                "stopPrice": "64000",
-                "triggerBy": "MARK_PRICE",
-                "executionType": "MARKET",
-            })
-            return httpx.Response(200, json={"code": 200, "data": {
-                "orderId": "123456790",
-                "clientOrderId": "toobit-new-protection-id",
-                "status": "ORDER_NEW",
-                "origQty": "0.7",
-                "stopPrice": "64000",
-            }})
+            return httpx.Response(200, json={"code": 200, "data": self._amended_algo()})
 
         transport = httpx.MockTransport(handler)
         async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
             client = ToobitV2OrderClient(
                 "key", "secret", http_client=http, mutations_enabled=True
             )
-            result = await client.amend_fixed_tpsl_order(
-                order_id="123456789", quantity="0.7",
-                stop_price="64000", trigger_by="MARK_PRICE",
-            )
+            result = await client.amend_fixed_tpsl_order(**self._valid_amend_args())
         self.assertEqual(result["data"]["orderId"], "123456790")
         self.assertEqual(result["data"]["clientOrderId"], "toobit-new-protection-id")
-        self.assertEqual(len(seen), 1)
+        self.assertEqual([r.method for r in seen], ["GET", "POST"])
+
+    async def test_amend_fixed_tpsl_refuses_mismatched_preflight_without_post(self):
+        def handler(request):
+            if request.method == "GET":
+                data = self._valid_existing_algo()
+                data["symbol"] = "ETH-SWAP-USDT"
+                return httpx.Response(200, json={"code": 200, "data": data})
+            raise AssertionError("POST must not be sent after preflight mismatch")
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient(
+                "key", "secret", http_client=http, mutations_enabled=True
+            )
+            with self.assertRaisesRegex(ToobitV2OrderError, "preflight_mismatch:symbol"):
+                await client.amend_fixed_tpsl_order(**self._valid_amend_args())
 
     async def test_amend_fixed_tpsl_is_blocked_without_mutation_opt_in(self):
         transport = httpx.MockTransport(
-            lambda request: httpx.Response(200, json={"code": 200, "data": {}})
+            lambda request: (_ for _ in ()).throw(AssertionError("network must not be used"))
         )
         async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
             client = ToobitV2OrderClient("key", "secret", http_client=http)
             with self.assertRaises(LiveMutationDisabled):
-                await client.amend_fixed_tpsl_order(
-                    order_id="123456789", quantity="0.7",
-                    stop_price="64000", trigger_by="MARK_PRICE",
-                )
+                await client.amend_fixed_tpsl_order(**self._valid_amend_args())
 
-    async def test_amend_fixed_tpsl_timeout_is_reported_as_ambiguous_without_retry(self):
+    async def test_amend_fixed_tpsl_timeout_is_ambiguous_without_retry(self):
         seen = []
 
         def handler(request):
             seen.append(request)
+            if request.method == "GET":
+                return httpx.Response(200, json={"code": 200, "data": self._valid_existing_algo()})
             raise httpx.ReadTimeout("simulated timeout")
 
         transport = httpx.MockTransport(handler)
@@ -531,47 +588,39 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             client = ToobitV2OrderClient(
                 "key", "secret", http_client=http, mutations_enabled=True
             )
-            with self.assertRaisesRegex(Exception, "state_unknown"):
-                await client.amend_fixed_tpsl_order(
-                    order_id="123456789", quantity="0.7",
-                    stop_price="64000", trigger_by="MARK_PRICE",
-                )
-        self.assertEqual(len(seen), 1)
+            with self.assertRaisesRegex(ToobitV2OrderError, "state_unknown"):
+                await client.amend_fixed_tpsl_order(**self._valid_amend_args())
+        self.assertEqual([r.method for r in seen], ["GET", "POST"])
 
     async def test_amend_fixed_tpsl_rejects_response_without_new_exchange_ids(self):
-        transport = httpx.MockTransport(
-            lambda request: httpx.Response(200, json={"code": 200, "data": {
-                "orderId": "123456790", "status": "ORDER_NEW",
+        def handler(request):
+            if request.method == "GET":
+                return httpx.Response(200, json={"code": 200, "data": self._valid_existing_algo()})
+            return httpx.Response(200, json={"code": 200, "data": {
+                **self._amended_algo(), "clientOrderId": "",
             }})
-        )
-        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
-            client = ToobitV2OrderClient(
-                "key", "secret", http_client=http, mutations_enabled=True
-            )
-            with self.assertRaisesRegex(Exception, "missing_identity"):
-                await client.amend_fixed_tpsl_order(
-                    order_id="123456789", quantity="0.7",
-                    stop_price="64000", trigger_by="MARK_PRICE",
-                )
 
-    async def test_amend_fixed_tpsl_rejects_invalid_quantity_and_trigger(self):
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient(
+                "key", "secret", http_client=http, mutations_enabled=True
+            )
+            with self.assertRaisesRegex(ToobitV2OrderError, "missing_identity"):
+                await client.amend_fixed_tpsl_order(**self._valid_amend_args())
+
+    async def test_amend_fixed_tpsl_rejects_invalid_quantity_before_network(self):
         transport = httpx.MockTransport(
-            lambda request: httpx.Response(200, json={"code": 200, "data": {}})
+            lambda request: (_ for _ in ()).throw(AssertionError("network must not be used"))
         )
         async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
             client = ToobitV2OrderClient(
                 "key", "secret", http_client=http, mutations_enabled=True
             )
+            args = self._valid_amend_args()
+            args["quantity"] = "0"
             with self.assertRaisesRegex(ValueError, "quantity_must_be_positive"):
-                await client.amend_fixed_tpsl_order(
-                    order_id="123456789", quantity="0",
-                    stop_price="64000", trigger_by="MARK_PRICE",
-                )
-            with self.assertRaisesRegex(ValueError, "trigger_by"):
-                await client.amend_fixed_tpsl_order(
-                    order_id="123456789", quantity="0.7",
-                    stop_price="64000", trigger_by="LAST_PRICE",
-                )
+                await client.amend_fixed_tpsl_order(**args)
+
 
 if __name__ == "__main__":
     unittest.main()

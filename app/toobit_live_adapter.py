@@ -495,10 +495,22 @@ async def submit_toobit_live_order(
             ):
                 raise HTTPException(status_code=409, detail="existing_opening_order_on_symbol_side")
             record = ledger.register_submission(prepared)
+            stop_loss = str(sized["stop_loss"])
+            take_profit = str(sized["take_profit"])
+            trigger_by = "MARK_PRICE"
+            close_side = "SELL" if position_side == "LONG" else "BUY"
+            _save_meta(
+                path, cid, position_side, stop_loss, trigger_by,
+                close_side, take_profit, trigger_by,
+            )
             body = {
                 "category": "USDT", "symbol": prepared.symbol, "side": prepared.side,
                 "positionSide": position_side, "type": prepared.order_type,
                 "newClientOrderId": cid, "quantity": prepared.quantity,
+                "takeProfit": take_profit, "tpTriggerBy": trigger_by,
+                "tpOrderType": "MARKET",
+                "stopLoss": stop_loss, "slTriggerBy": trigger_by,
+                "slOrderType": "MARKET",
             }
             if prepared.price is not None:
                 body["price"] = prepared.price
@@ -539,7 +551,48 @@ async def submit_toobit_live_order(
                 "symbol": symbol,
                 "position_side": position_side,
                 "live_order_submitted": True,
+                "stop_loss": stop_loss,
+                "take_profit": take_profit,
+                "protection_trigger_by": trigger_by,
+                "protection_execution": "MARKET",
             })
+            executed_quantity = Decimal(str(result.get("executed_quantity", "0")))
+            if executed_quantity <= 0:
+                result["protection_status"] = "WAITING_FOR_ENTRY_FILL"
+            else:
+                # The attached orders are created by Toobit from the entry request.
+                # Verify both are effective on the exchange; never infer protection
+                # from an accepted entry response alone and never resubmit the entry.
+                protection_error = "effective_attached_protection_not_yet_visible"
+                for attempt in range(4):
+                    try:
+                        algo_payload = await client.list_open_algo_orders(symbol=symbol)
+                        stop_verified = verify_effective_stop_loss(
+                            algo_payload, symbol=symbol,
+                            position_side=position_side, close_side=close_side,
+                            quantity=executed_quantity, stop_price=stop_loss,
+                            trigger_by=trigger_by,
+                        )
+                        tp_verified = verify_effective_take_profit(
+                            algo_payload, symbol=symbol,
+                            position_side=position_side, close_side=close_side,
+                            quantity=executed_quantity, take_profit_price=take_profit,
+                            trigger_by=trigger_by,
+                        )
+                        result["protection_status"] = "VERIFIED"
+                        result["stop_loss_order_id"] = stop_verified["order_id"]
+                        result["take_profit_order_id"] = tp_verified["order_id"]
+                        result["protected_quantity"] = str(executed_quantity)
+                        break
+                    except (ProtectionVerificationError, ToobitV2OrderError) as exc:
+                        protection_error = str(exc)[:120]
+                        if attempt < 3:
+                            await asyncio.sleep(0.25)
+                else:
+                    result["protection_status"] = "PENDING_EXCHANGE_CONFIRMATION"
+                    result["protection_error"] = protection_error
+                    result["protected_quantity"] = "0"
+                    response.status_code = 202
             response.headers["Cache-Control"] = "no-store"
             return result
         except HTTPException:

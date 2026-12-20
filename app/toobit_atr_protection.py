@@ -1,6 +1,7 @@
 """Apply fresh ATR-based TP/SL to uncovered live Toobit positions only."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import sqlite3
@@ -24,6 +25,33 @@ from app.toobit_tpsl_lifecycle import (
 from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
 
 router = APIRouter()
+
+
+def protection_repair_worker_enabled() -> bool:
+    return os.getenv("SAMER_TOOBIT_PROTECTION_REPAIR_ENABLED", "").strip().lower() in {"1", "true", "yes"}
+
+
+async def protection_repair_background_worker() -> None:
+    """Opt-in, fail-closed periodic TP/SL repair; disabled unless its dedicated flag is true."""
+    while True:
+        await asyncio.sleep(60)
+        if not protection_repair_worker_enabled():
+            continue
+        token = os.getenv("SAMER_INTERNAL_API_TOKEN", "").strip()
+        if not token:
+            logger.error("Automatic Toobit protection repair skipped: internal authorization is not configured")
+            continue
+        try:
+            result = await protect_uncovered_positions_from_atr(
+                response=Response(), confirm=True, authorization=f"Bearer {token}"
+            )
+            logger.info("Automatic Toobit protection repair completed processed=%s verified=%s skipped=%s",
+                        result.get("processed"), result.get("verified"), result.get("skipped"))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.error("Automatic Toobit protection repair cycle failed error=%s", type(exc).__name__)
+
 
 
 _PROTECTION_LEASE_NAME = "toobit_atr_protection_repair"

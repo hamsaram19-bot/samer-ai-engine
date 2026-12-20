@@ -168,14 +168,21 @@ def _get_meta(path: str, cid: str) -> dict[str, str]:
     with closing(sqlite3.connect(path, timeout=10)) as db:
         row = db.execute(
             """SELECT position_side, stop_price, trigger_by, close_side,
-                      take_profit_price, tp_trigger_by
+                      take_profit_price, tp_trigger_by, stop_loss_order_id,
+                      stop_loss_client_order_id, take_profit_order_id,
+                      take_profit_client_order_id, protected_quantity
                FROM samer_live_order_protection WHERE client_order_id=?""",
             (cid,),
         ).fetchone()
     if row is None or row[4] is None or row[5] is None:
         raise HTTPException(status_code=404, detail="Complete TP/SL protection record not found")
-    return dict(zip(("position_side", "stop_price", "trigger_by", "close_side",
-                     "take_profit_price", "tp_trigger_by"), map(str, row)))
+    keys = (
+        "position_side", "stop_price", "trigger_by", "close_side",
+        "take_profit_price", "tp_trigger_by", "stop_loss_order_id",
+        "stop_loss_client_order_id", "take_profit_order_id",
+        "take_profit_client_order_id", "protected_quantity",
+    )
+    return {key: (str(value) if value is not None else "") for key, value in zip(keys, row)}
 
 
 def _signed_v1_query(secret: str, params: dict[str, Any]) -> str:

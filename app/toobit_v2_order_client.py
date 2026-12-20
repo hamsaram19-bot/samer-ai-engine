@@ -243,17 +243,11 @@ class ToobitV2OrderClient:
         if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
             raise ValueError("invalid_futures_symbol")
 
-        # TP/SL orders are NOT returned by the regular V1 openOrders endpoint.
-        # Toobit documents GET /api/v2/futures/open-algo-orders with
-        # stopCategory=STOP_PROFIT_LOSS for effective, untriggered TP/SL orders.
-        # Keep the query to the two documented filters. The exchange returned
-        # -1130 for the expanded query (limit/category); both are optional and
-        # category defaults to USDT for this USDT-M client.
-        params: dict[str, Any] = {
-            "symbol": normalized,
-            "stopCategory": "STOP_PROFIT_LOSS",
-        }
-        query = self._signed_query(params)
+        # Toobit documents symbol as optional on this endpoint. The filtered
+        # request has returned -1130 in production, so request the documented
+        # TP/SL category only and filter the returned rows locally. This avoids
+        # passing the rejected symbol parameter while preserving symbol safety.
+        query = self._signed_query({"stopCategory": "STOP_PROFIT_LOSS"})
         try:
             response = await self._http.get(
                 f"/api/v2/futures/open-algo-orders?{query}",
@@ -267,14 +261,20 @@ class ToobitV2OrderClient:
         rows = payload.get("data")
         if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
             raise ToobitV2OrderError("toobit_v2_tpsl_read_unexpected_shape")
-        for row in rows:
-            if str(row.get("symbol", "")).upper() != normalized:
-                raise ToobitV2OrderError("toobit_v2_tpsl_read_symbol_mismatch")
+
+        # Do not silently report incomplete coverage if the endpoint's default
+        # page is saturated; callers must not treat a truncated list as audited.
         if len(rows) >= 1000:
-            # Do not silently report an incomplete coverage audit. The caller
-            # must page this unusually large result before treating it as final.
             raise ToobitV2OrderError("toobit_v2_tpsl_read_page_limit_reached")
-        return {"code": 200, "data": rows, "source": "V2_OPEN_ALGO_ORDERS"}
+        matching_rows = [
+            row for row in rows
+            if str(row.get("symbol", "")).upper() == normalized
+        ]
+        return {
+            "code": 200,
+            "data": matching_rows,
+            "source": "V2_OPEN_ALGO_ORDERS",
+        }
 
     async def set_trading_stop(
         self,

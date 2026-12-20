@@ -36,6 +36,7 @@ pair(heading('بازار زنده توبیت')).forEach(n=>panels[1].appendChild
 pair(heading('تحلیل توضیحی هوش مصنوعی')).forEach(n=>panels[2].appendChild(n));
 pair(heading('ارزیابی تاریخی استراتژی')).forEach(n=>panels[2].appendChild(n));
 pair(heading('پوزیشن‌های واقعی حساب توبیت')).forEach(n=>panels[3].appendChild(n));
+pair(heading('گزارش عملکرد واقعی حساب توبیت')).forEach(n=>panels[3].appendChild(n));
 pair(heading('موتور معاملات زنده توبیت')).forEach(n=>panels[3].appendChild(n));
 ['خبرهای اقتصادی','شاخص احساسات','انتقال‌های بزرگ','تحلیل مشتقات','بخش‌های هوشمندی','هشدارهای داشبورد'].forEach(t=>pair(heading(t)).forEach(n=>panels[4].appendChild(n)));
 const footer=kids.find(n=>n.tagName==='FOOTER'),top=kids.find(n=>n.classList&&n.classList.contains('top'));
@@ -265,7 +266,7 @@ function renderLivePortfolio(data){
 }
 async function refreshLivePortfolioWithToken(token){
  const state=document.getElementById('livePortfolioState');
- if(!token){state.textContent='ابتدا اتصال امن پوزیشن‌ها را انجام دهید.';return;}
+ if(!token){['portfolioEquity','portfolioAvailable','portfolioGross','portfolioNet','portfolioLeverage','portfolioMarginUse','portfolioUpnl'].forEach(id=>{const el=document.getElementById(id);if(el)el.textContent='نامشخص';});document.getElementById('livePortfolioRows').innerHTML='<tr><td colspan="6">برای مشاهده داده زنده، اتصال امن لازم است.</td></tr>';state.textContent='ابتدا اتصال امن پوزیشن‌ها را انجام دهید؛ داده قبلی پاک شد.';return;}
  try{
   const response=await fetch('/api/private/toobit/portfolio',{cache:'no-store',headers:{Authorization:'Bearer '+token,'Cache-Control':'no-cache'}});
   const data=await response.json();

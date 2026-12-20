@@ -30,7 +30,7 @@ def build_live_portfolio_analytics(
 ) -> dict[str, Any]:
     """Summarize exchange-wide exposure; never infer stop risk or mutate orders."""
     wallet = _d(usdt_balance.get("balance"), "wallet_balance")
-    available = _d(usdt_balance.get("availableBalance"), "available_margin")
+    available = _d(usdt_balance.get("availableBalance"), "available_margin", signed=True)
     position_margin = _d(usdt_balance.get("positionMargin"), "position_margin")
     order_margin = _d(usdt_balance.get("orderMargin"), "order_margin")
     cross_upnl = _d(usdt_balance.get("crossUnRealizedPnl"), "cross_unrealized_pnl", signed=True)

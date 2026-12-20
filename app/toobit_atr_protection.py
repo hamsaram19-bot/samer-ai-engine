@@ -27,7 +27,7 @@ router = APIRouter()
 
 
 _PROTECTION_LEASE_NAME = "toobit_atr_protection_repair"
-_PROTECTION_LEASE_SECONDS = 3600
+_PROTECTION_LEASE_SECONDS = 900
 
 
 def _protection_db_connect() -> sqlite3.Connection:
@@ -67,6 +67,19 @@ def _acquire_protection_lease(owner: str) -> bool:
         if db.in_transaction:
             db.execute("ROLLBACK")
         raise
+    finally:
+        db.close()
+
+
+def _renew_protection_lease(owner: str) -> bool:
+    db = _protection_db_connect()
+    try:
+        with db:
+            cursor = db.execute(
+                "UPDATE samer_protection_leases SET expires_at=? WHERE lease_name=? AND owner=?",
+                (time.time() + _PROTECTION_LEASE_SECONDS, _PROTECTION_LEASE_NAME, owner),
+            )
+            return cursor.rowcount == 1
     finally:
         db.close()
 
@@ -242,6 +255,9 @@ async def protect_uncovered_positions_from_atr(
             positions = await get_live_open_positions_readonly()
             for position in positions:
                 symbol, side = position.symbol, position.side
+                intent_key = None
+                if not _renew_protection_lease(lease_owner):
+                    raise HTTPException(status_code=409, detail="protection_repair_lease_lost")
                 result = {"symbol": symbol, "side": side}
                 if position.contracts <= 0 or position.available_contracts != position.contracts:
                     results.append({**result, "status": "SKIPPED", "reason": "position_not_fully_available"})
@@ -386,7 +402,7 @@ async def protect_uncovered_positions_from_atr(
                     })
                 except (ValueError, ArithmeticError, ToobitV2OrderError, ProtectionVerificationError, HTTPException) as exc:
                     reason = str(getattr(exc, "detail", None) or str(exc))[:140]
-                    if "intent_key" in locals() and intent_key.startswith(f"{symbol}|{side}|"):
+                    if intent_key is not None:
                         try:
                             _finish_protection_intent(intent_key, "AMBIGUOUS", reason)
                         except (OSError, sqlite3.Error, RuntimeError):
@@ -394,7 +410,7 @@ async def protect_uncovered_positions_from_atr(
                     results.append({
                         **result, "status": "SKIPPED",
                         "reason": reason,
-                        "intent_state": "MANUAL_RECONCILIATION_REQUIRED" if "intent_key" in locals() and intent_key.startswith(f"{symbol}|{side}|") else None,
+                        "intent_state": "MANUAL_RECONCILIATION_REQUIRED" if intent_key is not None else None,
                     })
         response.headers["Cache-Control"] = "no-store"
         status_counts: dict[str, int] = {}
@@ -416,11 +432,13 @@ async def protect_uncovered_positions_from_atr(
             "results": results,
         }
     finally:
-        await client.aclose()
         try:
-            _release_protection_lease(lease_owner)
-        except (OSError, sqlite3.Error, RuntimeError):
-            logger.exception("Could not release persistent TP/SL repair lease")
+            await client.aclose()
+        finally:
+            try:
+                _release_protection_lease(lease_owner)
+            except (OSError, sqlite3.Error, RuntimeError):
+                logger.exception("Could not release persistent TP/SL repair lease")
 
 
 @router.get("/api/private/toobit/protection-audit")

@@ -314,14 +314,14 @@ class ToobitV2OrderClient:
                 "SELL" if position_side == "LONG" else "BUY"
             ):
                 raise ToobitV2OrderError("toobit_v2_tpsl_read_side_mismatch")
-            normalized = dict(row)
-            normalized["positionSide"] = position_side
-            normalized["side"] = side
-            normalized["stopOrderType"] = stop_type
-            normalized["type"] = "STOP_PROFIT_LOSS"
-            normalized["triggerBy"] = str(row.get("triggerBy", "")).upper()
-            normalized["status"] = str(row.get("status", "")).upper()
-            normalized_rows.append(normalized)
+            normalized_row = dict(row)
+            normalized_row["positionSide"] = position_side
+            normalized_row["side"] = side
+            normalized_row["stopOrderType"] = stop_type
+            normalized_row["type"] = "STOP_PROFIT_LOSS"
+            normalized_row["triggerBy"] = str(row.get("triggerBy", "")).upper()
+            normalized_row["status"] = str(row.get("status", "")).upper()
+            normalized_rows.append(normalized_row)
         return {
             "code": 200,
             "data": normalized_rows,

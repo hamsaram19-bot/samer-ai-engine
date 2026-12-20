@@ -118,9 +118,13 @@ def verify_effective_stop_loss(
         reason = "effective_stop_loss_missing" if not matches else "effective_stop_loss_ambiguous"
         raise ProtectionVerificationError(reason)
     row = matches[0]
+    order_id = str(row.get("orderId") or "").strip()
+    client_order_id = str(row.get("clientOrderId") or "").strip()
+    if not order_id or not client_order_id:
+        raise ProtectionVerificationError("effective_stop_loss_missing_exchange_identity")
     return {
-        "order_id": str(row.get("orderId", "")),
-        "stop_client_order_id": str(row.get("clientOrderId", "")),
+        "order_id": order_id,
+        "stop_client_order_id": client_order_id,
         "symbol": symbol.upper(),
         "position_side": position_side.upper(),
         "close_side": close_side.upper(),
@@ -233,9 +237,13 @@ def verify_effective_take_profit(
         reason = "effective_take_profit_missing" if not matches else "effective_take_profit_ambiguous"
         raise ProtectionVerificationError(reason)
     row = matches[0]
+    order_id = str(row.get("orderId") or "").strip()
+    client_order_id = str(row.get("clientOrderId") or "").strip()
+    if not order_id or not client_order_id:
+        raise ProtectionVerificationError("effective_take_profit_missing_exchange_identity")
     return {
-        "order_id": str(row.get("orderId", "")),
-        "take_profit_client_order_id": str(row.get("clientOrderId", "")),
+        "order_id": order_id,
+        "take_profit_client_order_id": client_order_id,
         "symbol": symbol.upper(),
         "position_side": position_side.upper(),
         "close_side": close_side.upper(),

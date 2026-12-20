@@ -299,24 +299,9 @@ class ToobitV2OrderClient:
         elif body.get("price") is not None:
             raise ValueError("market_order_must_omit_price")
 
-        if body.get("tpTriggerBy") not in {"MARK_PRICE", "CONTRACT_PRICE"}:
-            raise ValueError("attached_take_profit_required")
-        if not positive_decimal(body.get("takeProfit")):
-            raise ValueError("positive_take_profit_required")
-        tp_order_type = body.get("tpOrderType", "MARKET")
-        if tp_order_type not in {"MARKET", "LIMIT"}:
-            raise ValueError("invalid_tp_order_type")
-        if tp_order_type == "LIMIT" and not positive_decimal(body.get("tpLimitPrice")):
-            raise ValueError("tp_limit_price_required")
-        if body.get("slTriggerBy") not in {"MARK_PRICE", "CONTRACT_PRICE"}:
-            raise ValueError("attached_stop_loss_required")
-        if not positive_decimal(body.get("stopLoss")):
-            raise ValueError("positive_stop_loss_required")
-        sl_order_type = body.get("slOrderType", "MARKET")
-        if sl_order_type not in {"MARKET", "LIMIT"}:
-            raise ValueError("invalid_sl_order_type")
-        if sl_order_type == "LIMIT" and not positive_decimal(body.get("slLimitPrice")):
-            raise ValueError("sl_limit_price_required")
+        # V2 regular-order creation does not accept attached TP/SL fields.
+        # Position protection is a separate exchange operation; keep this
+        # order payload limited to the documented regular-order schema.
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", str(body.get("newClientOrderId", ""))):
             raise ValueError("client_order_id_required")
         # Toobit V2 places shared parameters (including category) in the URL

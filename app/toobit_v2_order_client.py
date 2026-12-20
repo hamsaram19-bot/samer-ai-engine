@@ -133,6 +133,7 @@ class ToobitV2OrderClient:
         query = self._signed_query({
             "symbol": str(symbol).upper(),
             "origClientOrderId": str(orig_client_order_id),
+            "category": "USDT",
         })
         try:
             response = await self._http.get(
@@ -147,7 +148,10 @@ class ToobitV2OrderClient:
     async def list_open_orders(self, *, symbol: str) -> dict[str, Any]:
         if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", str(symbol).upper()):
             raise ValueError("invalid_futures_symbol")
-        query = self._signed_query({"symbol": str(symbol).upper()})
+        # Be explicit about the USDT-M account category on signed account
+        # reads; this keeps the pre-submit duplicate-order check on the same
+        # contract category as the subsequent order submission.
+        query = self._signed_query({"symbol": str(symbol).upper(), "category": "USDT"})
         try:
             response = await self._http.get(
                 f"{OPEN_ORDERS_PATH}?{query}", headers=self._headers()

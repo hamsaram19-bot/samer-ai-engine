@@ -14,14 +14,14 @@ class ProtectionVerificationError(ValueError):
     """The exchange response does not prove the required TP/SL protection is active."""
 
 
-def _decimal(value: Any) -> Decimal:
+def _decimal(value: Any, *, allow_zero: bool = False) -> Decimal:
     if isinstance(value, bool) or value is None:
         raise ProtectionVerificationError("invalid_protection_numeric_field")
     try:
         result = Decimal(str(value))
     except (InvalidOperation, ValueError, TypeError):
         raise ProtectionVerificationError("invalid_protection_numeric_field") from None
-    if not result.is_finite() or result <= 0:
+    if not result.is_finite() or result < 0 or (not allow_zero and result == 0):
         raise ProtectionVerificationError("invalid_protection_numeric_field")
     return result
 
@@ -35,8 +35,14 @@ def verify_effective_stop_loss(
     quantity: Any,
     stop_price: Any,
     trigger_by: str,
+    available_quantity: Any | None = None,
 ) -> dict[str, str]:
-    """Verify one unique active Toobit stop matching the requested protection."""
+    """Verify one unique active Toobit stop matching the requested protection.
+
+    Toobit represents a full-position close stop with origQty=0. Accept that
+    exchange-native form only when the position's entire quantity is available
+    to close; otherwise it cannot prove full protection of the current position.
+    """
     if not isinstance(payload, Mapping) or payload.get("code") not in (None, 0, "0", "SUCCESS", 200, "200"):
         raise ProtectionVerificationError("unexpected_tpsl_response")
     rows = payload.get("data")
@@ -56,7 +62,14 @@ def verify_effective_stop_loss(
             and str(row.get("positionSide", "")).upper() == position_side.upper()
             and str(row.get("side", "")).upper() == close_side.upper()
             and str(row.get("triggerBy", "")).upper() == trigger_by.upper()
-            and _decimal(row.get("origQty")) == expected_qty
+            and (
+                _decimal(row.get("origQty"), allow_zero=True) == expected_qty
+                or (
+                    _decimal(row.get("origQty"), allow_zero=True) == 0
+                    and available_quantity is not None
+                    and _decimal(available_quantity) == expected_qty
+                )
+            )
             and _decimal(row.get("stopPrice")) == expected_stop
         ):
             matches.append(row)
@@ -71,6 +84,7 @@ def verify_effective_stop_loss(
         "position_side": position_side.upper(),
         "close_side": close_side.upper(),
         "quantity": str(expected_qty),
+        "full_position_close": str(_decimal(row.get("origQty"), allow_zero=True) == 0).lower(),
         "stop_price": str(expected_stop),
         "trigger_by": trigger_by.upper(),
         "status": "ORDER_NEW",

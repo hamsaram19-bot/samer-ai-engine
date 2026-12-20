@@ -396,14 +396,21 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     precision = _d(spec.get("quantity_precision_step"), "quantity_precision_step")
     underlying_step = _d(spec.get("step_size_underlying"), "step_size_underlying")
     exchange_minimum = _d(spec.get("min_qty_underlying"), "min_qty_underlying")
+    exchange_min_notional = _d(spec.get("min_notional_usdt", "0"), "min_notional_usdt")
+    # Convert both Toobit minimum filters into one underlying-quantity floor.
+    # Round upward to the LOT_SIZE step, then to contract precision; never
+    # increase beyond the already-computed risk/notional/margin ceiling.
+    minimum_for_filters = max(
+        exchange_minimum,
+        _ceil_step(exchange_min_notional / entry, underlying_step)
+        if exchange_min_notional > 0 else exchange_minimum,
+    )
     contract_quantity = _floor_step(max_underlying_quantity / multiplier, precision)
     underlying_quantity = _floor_step(contract_quantity * multiplier, underlying_step)
     contract_quantity = underlying_quantity / multiplier
-    if underlying_quantity < exchange_minimum:
-        # Round up to the exact exchange minimum only if it still fits every
-        # independently calculated risk, notional and available-margin ceiling.
+    if underlying_quantity < minimum_for_filters:
         underlying_quantity, contract_quantity = _minimum_compliant_quantity(
-            max_underlying_quantity, exchange_minimum, underlying_step, multiplier, precision
+            max_underlying_quantity, minimum_for_filters, underlying_step, multiplier, precision
         )
     if contract_quantity <= 0:
         raise LiveSignalPreflightError("sized_quantity_below_exchange_precision")
@@ -427,6 +434,8 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         raise LiveSignalPreflightError("quantity_below_exchange_minimum")
     if underlying_quantity > _d(spec.get("max_qty_underlying"), "max_qty_underlying"):
         raise LiveSignalPreflightError("quantity_above_exchange_maximum")
+    if notional < exchange_min_notional:
+        raise LiveSignalPreflightError("notional_below_exchange_minimum")
     if notional > notional_budget or risk_amount > risk_budget or required_margin > available_margin:
         raise LiveSignalPreflightError("sized_order_exceeds_approved_risk_limits")
 

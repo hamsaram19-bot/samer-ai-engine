@@ -42,7 +42,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             seen.append(request)
             self.assertEqual(request.method, "POST")
             self.assertEqual(request.url.path, "/api/v1/futures/leverage")
-            self.assertEqual(str(request.url.query), "")
+            self.assertEqual(request.url.query, b"")
             form = parse_qs(request.content.decode("ascii"))
             self.assertEqual(form["symbol"], ["BTC-SWAP-USDT"])
             self.assertEqual(form["leverage"], ["3"])

@@ -101,6 +101,12 @@ def toobit_futures_symbol(symbol: str) -> str | None:
         normalized = f"{normalized[:-4]}-SWAP-USDT"
     return normalized if re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized) else None
 
+def live_candidate_is_selected(symbol: str, selected_symbol: str | None) -> bool:
+    """Only the exact, preflight-approved USDT-M candidate may reach live execution."""
+    if not selected_symbol:
+        return False
+    return toobit_futures_symbol(symbol) == selected_symbol
+
 
 @app.get("/api/account/toobit")
 async def toobit_account_readonly():
@@ -2699,7 +2705,7 @@ async def paper_scan_once():
 
     rejected_signals = 0
     for symbol,side,price,atr in pending_entries:
-        if live_execution_enabled and toobit_futures_symbol(symbol) != live_selected_symbol:
+        if live_execution_enabled and not live_candidate_is_selected(symbol, live_selected_symbol):
             continue
         market_context = contexts.get(symbol)
         if market_context is None:

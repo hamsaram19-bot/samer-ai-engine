@@ -222,20 +222,16 @@ class ToobitV2OrderClient:
             raise ValueError("invalid_leverage") from None
         if not target.is_finite() or target <= 0 or target > Decimal("3"):
             raise ValueError("leverage_must_be_between_0_and_3")
-        body = {"symbol": normalized, "leverage": format(target.normalize(), "f"), "category": "USDT"}
-        raw_body = json.dumps(body, separators=(",", ":"), ensure_ascii=False)
-        params = {
-            "timestamp": int(time.time() * 1000),
-            "recvWindow": self._recv_window,
-        }
-        query = urlencode(params)
-        signature = hmac.new(
-            self._api_secret, (query + raw_body).encode("utf-8"), hashlib.sha256
-        ).hexdigest()
+        # Toobit documents the V1 leverage setter as a signed POST with
+        # symbol/leverage query parameters. Use the same V1 family as the
+        # accountLeverage read endpoint to avoid mixed-version auth ambiguity.
+        query = self._signed_query({
+            "symbol": normalized,
+            "leverage": str(int(target)),
+        })
         try:
             response = await self._http.post(
-                f"/api/v2/futures/leverage?{query}&signature={signature}",
-                content=raw_body.encode("utf-8"),
+                f"/api/v1/futures/leverage?{query}",
                 headers=self._headers(),
             )
         except httpx.RequestError as exc:

@@ -279,13 +279,20 @@ async def protect_existing_positions_from_stored_intents(
     try:
         async with _SUBMIT_LOCK:
             for position in positions:
-                candidates = [
-                    item for item in intents
-                    if str(item["symbol"]).upper() == position.symbol
-                    and str(item["position_side"]).upper() == position.side
-                    and str(item["state"]).upper() in {"FILLED", "PARTIALLY_FILLED", "CANCELED"}
-                    and Decimal(str(item["executed_quantity"])) == position.contracts
-                ]
+                candidates = []
+                for item in intents:
+                    try:
+                        executed = Decimal(str(item["executed_quantity"]))
+                    except (KeyError, InvalidOperation, TypeError, ValueError):
+                        continue
+                    if (
+                        str(item.get("symbol", "")).upper() == position.symbol
+                        and str(item.get("position_side", "")).upper() == position.side
+                        and str(item.get("state", "")).upper() in {"FILLED", "PARTIALLY_FILLED", "CANCELED"}
+                        and executed.is_finite()
+                        and executed == position.contracts
+                    ):
+                        candidates.append(item)
                 if len(candidates) != 1:
                     results.append({
                         "symbol": position.symbol, "side": position.side,
@@ -294,8 +301,24 @@ async def protect_existing_positions_from_stored_intents(
                     })
                     continue
                 intent_row = candidates[0]
-                stop_price = Decimal(str(intent_row["stop_price"]))
-                take_profit_price = Decimal(str(intent_row["take_profit_price"]))
+                try:
+                    stop_price = Decimal(str(intent_row["stop_price"]))
+                    take_profit_price = Decimal(str(intent_row["take_profit_price"]))
+                except (KeyError, InvalidOperation, TypeError, ValueError):
+                    results.append({
+                        "symbol": position.symbol, "side": position.side,
+                        "status": "SKIPPED", "reason": "stored_protection_price_invalid",
+                    })
+                    continue
+                if (
+                    not stop_price.is_finite() or stop_price <= 0
+                    or not take_profit_price.is_finite() or take_profit_price <= 0
+                ):
+                    results.append({
+                        "symbol": position.symbol, "side": position.side,
+                        "status": "SKIPPED", "reason": "stored_protection_price_invalid",
+                    })
+                    continue
                 trigger_by = str(intent_row["trigger_by"]).upper()
                 tp_trigger_by = str(intent_row["tp_trigger_by"]).upper()
                 close_side = str(intent_row["close_side"]).upper()

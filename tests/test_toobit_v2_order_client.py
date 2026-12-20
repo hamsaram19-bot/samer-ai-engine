@@ -1,3 +1,6 @@
+import hashlib
+import hmac
+import json
 import re
 import unittest
 from urllib.parse import parse_qs
@@ -108,19 +111,26 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             seen.append(request)
             self.assertEqual(request.method, "POST")
             self.assertEqual(request.url.path, "/api/v2/futures/order")
-            self.assertEqual(request.url.query, b"")
             self.assertEqual(request.headers["X-BB-APIKEY"], "key")
-            self.assertEqual(request.headers["Content-Type"], "application/x-www-form-urlencoded")
-            form = parse_qs(request.content.decode("ascii"))
-            self.assertEqual(form["symbol"], ["BTC-SWAP-USDT"])
-            self.assertEqual(form["side"], ["BUY"])
-            self.assertEqual(form["positionSide"], ["LONG"])
-            self.assertEqual(form["type"], ["MARKET"])
-            self.assertEqual(form["newClientOrderId"], ["samer-test-2"])
-            self.assertEqual(form["quantity"], ["1"])
-            self.assertIn("timestamp", form)
-            self.assertIn("recvWindow", form)
-            self.assertRegex(form["signature"][0], r"^[0-9a-f]{64}$")
+            self.assertEqual(request.headers["Content-Type"], "application/json")
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertIn("timestamp", query)
+            self.assertEqual(query["recvWindow"], ["5000"])
+            self.assertRegex(query["signature"][0], r"^[0-9a-f]{64}$")
+            payload = json.loads(request.content)
+            self.assertEqual(payload["symbol"], "BTC-SWAP-USDT")
+            self.assertEqual(payload["side"], "BUY")
+            self.assertEqual(payload["positionSide"], "LONG")
+            self.assertEqual(payload["type"], "MARKET")
+            self.assertEqual(payload["newClientOrderId"], "samer-test-2")
+            self.assertEqual(payload["quantity"], "1")
+            self.assertNotIn("category", payload)
+            unsigned_query = f"timestamp={query['timestamp'][0]}&recvWindow=5000"
+            expected = hmac.new(
+                b"secret", (unsigned_query + request.content.decode("utf-8")).encode("utf-8"),
+                hashlib.sha256,
+            ).hexdigest()
+            self.assertEqual(query["signature"][0], expected)
             return httpx.Response(200, json={"code": 0, "orderId": "fake-123"})
 
         transport = httpx.MockTransport(handler)

@@ -335,12 +335,24 @@ async def submit_toobit_live_order(
             try:
                 submitted = await client.create_order(body)
                 data = _order_data(submitted)
-            except ToobitV2OrderError:
+            except ToobitV2OrderError as submit_exc:
+                # A failed write can still have reached the exchange. Persist
+                # UNKNOWN and perform read-only reconciliation; never retry the
+                # order. Preserve sanitized exchange diagnostics so production
+                # logs identify whether submission or lookup failed.
                 ledger.mark_unknown(cid)
                 try:
                     data = _order_data(await client.get_order(symbol=symbol, orig_client_order_id=cid))
-                except ToobitV2OrderError:
-                    raise HTTPException(status_code=409, detail="submission_state_unknown; do_not_resubmit")
+                except ToobitV2OrderError as lookup_exc:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(
+                            "submission_state_unknown; "
+                            f"submit={str(submit_exc)[:120]}; "
+                            f"lookup={str(lookup_exc)[:180]}; "
+                            "do_not_resubmit"
+                        ),
+                    ) from lookup_exc
             exchange_id = str(data.get("orderId") or "")
             if exchange_id:
                 ledger.acknowledge(cid, exchange_id)

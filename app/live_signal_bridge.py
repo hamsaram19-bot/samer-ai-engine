@@ -291,12 +291,9 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     precision = _d(spec.get("quantity_precision_step"), "quantity_precision_step")
     underlying_step = _d(spec.get("step_size_underlying"), "step_size_underlying")
     exchange_minimum = _d(spec.get("min_qty_underlying"), "min_qty_underlying")
-    exchange_min_notional = _d(spec.get("min_notional_usdt", "0"), "min_notional_usdt")
-    minimum_for_filters = max(
-        exchange_minimum,
-        _ceil_step(exchange_min_notional / entry, underlying_step)
-        if exchange_min_notional > 0 else exchange_minimum,
-    )
+    # This route sends contract quantity, not valueQuantity. Toobit MIN_NOTIONAL
+    # applies to valueQuantity; quantity-based orders use LOT_SIZE filters.
+    minimum_for_filters = exchange_minimum
     # Exactly the smallest contract quantity satisfying Toobit's live filters.
     # Do not silently upscale to a strategy risk budget or exceed exchange max.
     underlying_quantity, contract_quantity = _minimum_compliant_quantity(

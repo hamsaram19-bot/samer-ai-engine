@@ -1473,7 +1473,7 @@ NEWS_FEEDS = [
 ]
 
 CRYPTO_NEWS_FEEDS = [
-    {"name": "CoinDesk", "url": "https://www.coindesk.com/arc/outboundfeeds/rss/?outputType=xml", "category": "crypto_news"},
+    {"name": "CoinDesk", "url": "https://feeds.feedburner.com/CoinDesk", "category": "crypto_news"},
     {"name": "Cointelegraph", "url": "https://cointelegraph.com/rss", "category": "crypto_news"},
     {"name": "Decrypt", "url": "https://decrypt.co/feed", "category": "crypto_news"},
     {"name": "The Block", "url": "https://www.theblock.co/rss.xml", "category": "crypto_news"},
@@ -1638,7 +1638,13 @@ async def fetch_rss_feed(feed: dict) -> dict:
 
 async def collect_intelligence_news():
     all_feeds = NEWS_FEEDS + CRYPTO_NEWS_FEEDS
-    results = await asyncio.gather(*(fetch_rss_feed(feed) for feed in all_feeds))
+    # Limit concurrent publisher requests so the 12-source refresh does not
+    # trigger avoidable 429 responses during worker startup or periodic refresh.
+    semaphore = asyncio.Semaphore(3)
+    async def limited_fetch(feed):
+        async with semaphore:
+            return await fetch_rss_feed(feed)
+    results = await asyncio.gather(*(limited_fetch(feed) for feed in all_feeds))
     items = [item for result in results for item in result["items"]]
     items.sort(key=lambda x: parse_news_timestamp(x.get("published_ts") or x.get("published")) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
     connected = sum(1 for result in results if result["status"] == "connected")

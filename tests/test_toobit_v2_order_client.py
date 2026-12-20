@@ -57,15 +57,16 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(len(seen), 1)
 
-    async def test_list_open_algo_orders_sends_explicit_usdt_tpsl_filters(self):
+    async def test_list_open_algo_orders_uses_signed_v1_open_orders_primary(self):
         seen = []
 
         def handler(request):
             seen.append(request)
             self.assertEqual(request.method, "GET")
-            self.assertEqual(request.url.path, "/api/v2/futures/open-algo-orders")
+            self.assertEqual(request.url.path, "/api/v1/futures/openOrders")
             query = parse_qs(request.url.query.decode("ascii"))
-            self.assertEqual(query["stopCategory"], ["STOP_PROFIT_LOSS"])
+            self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
+            self.assertEqual(query["type"], ["STOP_PROFIT_LOSS"])
             self.assertEqual(query["category"], ["USDT"])
             self.assertEqual(query["limit"], ["1000"])
             self.assertIn("timestamp", query)
@@ -81,11 +82,11 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             client = ToobitV2OrderClient("key", "secret", http_client=http)
             result = await client.list_open_algo_orders(symbol="BTC-SWAP-USDT")
         self.assertEqual(result, {
-            "code": 200, "data": [], "source": "V2_OPEN_ALGO_ORDERS"
+            "code": 200, "data": [], "source": "V1_OPEN_ORDERS"
         })
         self.assertEqual(len(seen), 1)
 
-    async def test_list_open_algo_orders_falls_back_to_v1_for_v2_invalid_parameter(self):
+    async def test_list_open_algo_orders_uses_paginated_v1_primary(self):
         seen = []
 
         def handler(request):
@@ -93,11 +94,6 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             query = parse_qs(request.url.query.decode("ascii"))
             self.assertIn("timestamp", query)
             self.assertIn("signature", query)
-            if request.url.path == "/api/v2/futures/open-algo-orders":
-                self.assertEqual(query["stopCategory"], ["STOP_PROFIT_LOSS"])
-                return httpx.Response(400, json={
-                    "code": -1130, "msg": "Data sent for paramter is not valid."
-                })
             self.assertEqual(request.url.path, "/api/v1/futures/openOrders")
             self.assertEqual(query["type"], ["STOP_PROFIT_LOSS"])
             self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
@@ -134,13 +130,13 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             client = ToobitV2OrderClient("key", "secret", http_client=http)
             result = await client.list_open_algo_orders(symbol="BTC-SWAP-USDT")
         self.assertEqual(result["code"], 200)
-        self.assertEqual(result["source"], "V1_OPEN_ORDERS_FALLBACK")
+        self.assertEqual(result["source"], "V1_OPEN_ORDERS")
         self.assertEqual(len(result["data"]), 3)
         self.assertEqual(result["data"][0]["positionSide"], "LONG")
         self.assertEqual(result["data"][0]["side"], "SELL")
         self.assertEqual(result["data"][0]["stopOrderType"], "TAKE_PROFIT")
         self.assertEqual(result["data"][0]["origQty"], "0")
-        self.assertEqual(len(seen), 4)
+        self.assertEqual(len(seen), 3)
 
     async def test_set_trading_stop_uses_documented_v1_endpoint_and_signed_query(self):
         seen = []

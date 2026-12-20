@@ -10,6 +10,7 @@ from app.order_ledger import SQLiteOrderLedger
 from app.toobit_live_adapter import (
     _get_meta,
     _save_meta,
+    _set_protection_amendment_state,
     _save_verified_protection_ids,
     _replace_verified_protection_ids,
     _replace_one_verified_protection_id,
@@ -36,6 +37,39 @@ class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
             "take_profit_client_order_id": "tp-client-202",
         }
 
+    def test_amendment_intent_is_durably_recorded_before_exchange_write(self):
+        _save_verified_protection_ids(
+            self.db_path, "entry-123", stop=self.stop,
+            take_profit=self.take_profit, protected_quantity=Decimal("0.4"),
+        )
+        _set_protection_amendment_state(
+            self.db_path, "entry-123", state="STOP_LOSS_AMENDMENT_IN_FLIGHT",
+            order_id="sl-101", client_order_id="sl-client-101",
+            symbol="BTC-SWAP-USDT", side="SELL", position_side="LONG",
+            leg="STOP_LOSS", quantity="0.7", stop_price="90", trigger_by="MARK_PRICE",
+        )
+        meta = _get_meta(self.db_path, "entry-123")
+        self.assertEqual(meta["amendment_state"], "STOP_LOSS_AMENDMENT_IN_FLIGHT")
+        self.assertEqual(meta["amendment_status"], "SUBMISSION_UNKNOWN")
+        self.assertTrue(meta["amendment_started_at"])
+        self.assertEqual(meta["amendment_order_id"], "sl-101")
+        self.assertEqual(meta["amendment_client_order_id"], "sl-client-101")
+        self.assertEqual(meta["amendment_symbol"], "BTC-SWAP-USDT")
+        self.assertEqual(meta["amendment_side"], "SELL")
+        self.assertEqual(meta["amendment_position_side"], "LONG")
+        self.assertEqual(meta["amendment_leg"], "STOP_LOSS")
+        self.assertEqual(meta["amendment_quantity"], "0.7")
+        self.assertEqual(meta["amendment_stop_price"], "90")
+        self.assertEqual(meta["amendment_trigger_by"], "MARK_PRICE")
+
+    def test_amendment_intent_rejects_non_positive_quantity(self):
+        with self.assertRaisesRegex(ProtectionVerificationError, "invalid_protection_amendment_intent"):
+            _set_protection_amendment_state(
+                self.db_path, "entry-123", state="STOP_LOSS_AMENDMENT_IN_FLIGHT",
+                order_id="sl-101", client_order_id="sl-client-101",
+                symbol="BTC-SWAP-USDT", side="SELL", position_side="LONG",
+                leg="STOP_LOSS", quantity="0", stop_price="90", trigger_by="MARK_PRICE",
+            )
     def tearDown(self):
         self.temp.cleanup()
 

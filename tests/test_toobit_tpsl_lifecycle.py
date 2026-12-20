@@ -95,6 +95,16 @@ class EffectiveStopLossTests(unittest.TestCase):
         with self.assertRaisesRegex(ProtectionVerificationError, "effective_stop_loss_missing"):
             verify_effective_stop_loss(self.payload, **self.expected)
 
+    def test_stop_without_exchange_order_id_fails_closed(self):
+        self.payload["data"][0].pop("orderId")
+        with self.assertRaisesRegex(ProtectionVerificationError, "missing_exchange_identity"):
+            verify_effective_stop_loss(self.payload, **self.expected)
+
+    def test_stop_without_exchange_client_order_id_fails_closed(self):
+        self.payload["data"][0].pop("clientOrderId")
+        with self.assertRaisesRegex(ProtectionVerificationError, "missing_exchange_identity"):
+            verify_effective_stop_loss(self.payload, **self.expected)
+
     def test_quantity_or_trigger_mismatch_fails(self):
         self.payload["data"][0]["origQty"] = "0.02"
         with self.assertRaisesRegex(ProtectionVerificationError, "effective_stop_loss_missing"):
@@ -177,6 +187,16 @@ class EffectiveTakeProfitTests(unittest.TestCase):
     def test_missing_or_wrong_quantity_take_profit_fails(self):
         self.payload["data"][0]["origQty"] = "0.02"
         with self.assertRaisesRegex(ProtectionVerificationError, "effective_take_profit_missing"):
+            verify_effective_take_profit(self.payload, **self.expected)
+
+    def test_take_profit_without_exchange_order_id_fails_closed(self):
+        self.payload["data"][0].pop("orderId")
+        with self.assertRaisesRegex(ProtectionVerificationError, "missing_exchange_identity"):
+            verify_effective_take_profit(self.payload, **self.expected)
+
+    def test_take_profit_without_exchange_client_order_id_fails_closed(self):
+        self.payload["data"][0].pop("clientOrderId")
+        with self.assertRaisesRegex(ProtectionVerificationError, "missing_exchange_identity"):
             verify_effective_take_profit(self.payload, **self.expected)
 
     def test_exact_quantity_is_not_full_protection_when_available_is_reduced(self):

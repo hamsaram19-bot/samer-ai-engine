@@ -24,7 +24,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                     symbol="BTC-SWAP-USDT", orig_client_order_id="samer-test-1"
                 )
 
-    async def test_list_open_orders_omits_rejected_category_parameter(self):
+    async def test_list_open_orders_omits_optional_category_defaulting_to_usdt(self):
         seen = []
 
         def handler(request):

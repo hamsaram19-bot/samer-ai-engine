@@ -57,6 +57,32 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(len(seen), 1)
 
+    async def test_list_open_algo_orders_sends_explicit_usdt_tpsl_filters(self):
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(request.url.path, "/api/v2/futures/open-algo-orders")
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertEqual(query["stopCategory"], ["STOP_PROFIT_LOSS"])
+            self.assertEqual(query["category"], ["USDT"])
+            self.assertEqual(query["limit"], ["1000"])
+            self.assertIn("timestamp", query)
+            self.assertIn("recvWindow", query)
+            self.assertRegex(query["signature"][0], r"^[0-9a-f]{64}$")
+            unsigned = request.url.query.decode("ascii").split("&signature=", 1)[0]
+            expected = hmac.new(b"secret", unsigned.encode("ascii"), hashlib.sha256).hexdigest()
+            self.assertEqual(query["signature"][0], expected)
+            return httpx.Response(200, json={"code": 200, "data": []})
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client.list_open_algo_orders(symbol="BTC-SWAP-USDT")
+        self.assertEqual(result, {"code": 200, "data": []})
+        self.assertEqual(len(seen), 1)
+
     async def test_get_symbol_leverage_accepts_toobit_v1_array_response(self):
         transport = httpx.MockTransport(
             lambda request: httpx.Response(200, json=[

@@ -5,6 +5,7 @@ import asyncio
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
+import logging
 import hmac
 import os
 import re
@@ -33,6 +34,7 @@ from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
 from app.live_kill_switch import DurableLiveKillSwitch, live_execution_must_be_blocked
 
 router = APIRouter()
+logger = logging.getLogger("samer.toobit.live")
 BASE_URL = "https://api.toobit.com"
 _SUBMIT_LOCK = asyncio.Lock()
 

@@ -8,6 +8,7 @@ from app.toobit_live_adapter import (
     _save_meta,
     _save_verified_protection_ids,
     _replace_verified_protection_ids,
+    _replace_one_verified_protection_id,
 )
 from app.toobit_tpsl_lifecycle import ProtectionVerificationError
 
@@ -108,6 +109,43 @@ class VerifiedProtectionMetadataTests(unittest.TestCase):
         self.assertEqual(meta["stop_loss_order_id"], "sl-301")
         self.assertEqual(meta["take_profit_order_id"], "tp-402")
         self.assertEqual(meta["protected_quantity"], "0.7")
+
+    def test_each_amended_leg_identity_can_be_persisted_before_the_other_leg(self):
+        _save_verified_protection_ids(
+            self.db_path, "entry-123", stop=self.stop,
+            take_profit=self.take_profit, protected_quantity=Decimal("0.4"),
+        )
+        _replace_one_verified_protection_id(
+            self.db_path, "entry-123", leg="STOP_LOSS",
+            expected_order_id="sl-101",
+            expected_client_order_id="sl-client-101",
+            replacement={
+                "order_id": "sl-301",
+                "stop_client_order_id": "sl-client-301",
+            },
+        )
+        meta = _get_meta(self.db_path, "entry-123")
+        self.assertEqual(meta["stop_loss_order_id"], "sl-301")
+        self.assertEqual(meta["take_profit_order_id"], "tp-202")
+        self.assertEqual(meta["protected_quantity"], "0.4")
+
+    def test_one_leg_amendment_compare_and_swap_rejects_stale_id(self):
+        _save_verified_protection_ids(
+            self.db_path, "entry-123", stop=self.stop,
+            take_profit=self.take_profit, protected_quantity=Decimal("0.4"),
+        )
+        with self.assertRaisesRegex(
+            ProtectionVerificationError, "identity_stale"
+        ):
+            _replace_one_verified_protection_id(
+                self.db_path, "entry-123", leg="TAKE_PROFIT",
+                expected_order_id="wrong-tp",
+                expected_client_order_id="tp-client-202",
+                replacement={
+                    "order_id": "tp-402",
+                    "take_profit_client_order_id": "tp-client-402",
+                },
+            )
 
     def test_amended_ids_reject_stale_expected_identity(self):
         _save_verified_protection_ids(

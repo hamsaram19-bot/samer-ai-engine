@@ -176,7 +176,7 @@ def verify_effective_take_profit(
             and str(row.get("symbol", "")).upper() == symbol.upper()
             and str(row.get("positionSide", "")).upper() == position_side.upper()
             and str(row.get("side", "")).upper() == close_side.upper()
-            and str(row.get("triggerBy", "")).upper() == trigger_by.upper()
+            and _trigger_by(row) == trigger_by.upper()
             and (
                 _decimal(row.get("origQty"), allow_zero=True) == expected_qty
                 or (

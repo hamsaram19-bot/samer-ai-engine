@@ -19,6 +19,11 @@ from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
 router = APIRouter()
 
 
+def _trigger_by(row: dict[str, Any]) -> str:
+    """Read an algo trigger type, applying Toobit documented default."""
+    return str(row.get("triggerBy") or "CONTRACT_PRICE").upper()
+
+
 def _d(value: Any) -> Decimal:
     result = Decimal(str(value))
     if not result.is_finite():
@@ -127,7 +132,7 @@ async def protect_uncovered_positions_from_atr(
                     tp_trigger_existing = None
                     if existing_sl:
                         sl_price_existing = _d(existing_sl[0].get("stopPrice"))
-                        sl_trigger_existing = str(existing_sl[0].get("triggerBy") or "CONTRACT_PRICE").upper()
+                        sl_trigger_existing = _trigger_by(existing_sl[0])
                         if sl_trigger_existing not in {"MARK_PRICE", "CONTRACT_PRICE"}:
                             raise ValueError("existing_stop_loss_trigger_invalid")
                         verify_effective_stop_loss(
@@ -142,7 +147,7 @@ async def protect_uncovered_positions_from_atr(
                             raise ValueError("existing_stop_loss_not_safe_vs_mark")
                     if existing_tp:
                         tp_price_existing = _d(existing_tp[0].get("stopPrice"))
-                        tp_trigger_existing = str(existing_tp[0].get("triggerBy") or "CONTRACT_PRICE").upper()
+                        tp_trigger_existing = _trigger_by(existing_tp[0])
                         if tp_trigger_existing not in {"MARK_PRICE", "CONTRACT_PRICE"}:
                             raise ValueError("existing_take_profit_trigger_invalid")
                         verify_effective_take_profit(

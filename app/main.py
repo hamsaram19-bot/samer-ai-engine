@@ -2509,48 +2509,51 @@ async def paper_scan_once():
     PAPER["universe_count"] = len(ranked)
     prices = {symbol: price for _, symbol, price in ranked}
     closed_this_scan = set()
-    # Apply public historical funding settlements to open paper positions before
-    # stop/target checks, so positions closed in this scan still receive due payments.
-    open_symbols = list(PAPER["positions"])
-    funding_symbols = [toobit_futures_symbol(symbol) for symbol in open_symbols]
-    funding_results = await asyncio.gather(
-        *(optional_toobit_get(f"/api/v1/futures/historyFundingRate?symbol={futures_symbol}&limit=1000") if futures_symbol else asyncio.sleep(0, result=None) for futures_symbol in funding_symbols),
-        return_exceptions=True
-    )
-    now_funding_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-    for symbol, rows in zip(open_symbols, funding_results):
-        if isinstance(rows, list) and symbol in PAPER["positions"]:
-            apply_paper_funding(PAPER["positions"][symbol], rows, now_funding_ms)
-    # Close any legacy duplicate alias position once at the canonical market
-    # price so it cannot remain unmanaged after alias deduplication.
-    for symbol in list(PAPER["positions"]):
-        canonical = symbol.replace("TBV_", "")
-        if canonical != symbol and canonical in PAPER["positions"] and canonical in prices:
-            paper_close(symbol, prices[canonical], "DUPLICATE_ALIAS_CLEANUP")
-            closed_this_scan.add(symbol)
-    for s,p in list(PAPER["positions"].items()):
-        if s not in prices:continue
-        price=prices[s]; direction=1 if p["side"]=="LONG" else -1
-        estimated_exit=paper_execution_price(price,p["side"],False)
-        estimated_exit_fee=abs(estimated_exit*p["quantity"])*float(p.get("fee_bps",5.0))/10000
-        p["unrealized_pnl"]=round((estimated_exit-p["entry_price"])*p["quantity"]*direction-estimated_exit_fee,8)
-        stop=price<=p["stop_loss"] if p["side"]=="LONG" else price>=p["stop_loss"]
-        target=price>=p["take_profit"] if p["side"]=="LONG" else price<=p["take_profit"]
-        if stop:
-            paper_close(s,p["stop_loss"],"STOP_LOSS"); closed_this_scan.add(s)
-        elif target:
-            paper_close(s,p["take_profit"],"TAKE_PROFIT"); closed_this_scan.add(s)
-    paper_equity()
-    if PAPER["locked"]:
-        PAPER["last_scan"]=datetime.now(timezone.utc).isoformat();return
+    if not live_execution_enabled:
+        # Apply public historical funding settlements to open paper positions.
+        open_symbols = list(PAPER["positions"])
+        funding_symbols = [toobit_futures_symbol(symbol) for symbol in open_symbols]
+        funding_results = await asyncio.gather(
+            *(optional_toobit_get(f"/api/v1/futures/historyFundingRate?symbol={futures_symbol}&limit=1000") if futures_symbol else asyncio.sleep(0, result=None) for futures_symbol in funding_symbols),
+            return_exceptions=True
+        )
+        now_funding_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        for symbol, rows in zip(open_symbols, funding_results):
+            if isinstance(rows, list) and symbol in PAPER["positions"]:
+                apply_paper_funding(PAPER["positions"][symbol], rows, now_funding_ms)
+        # Close duplicate paper aliases before evaluating their positions.
+        for symbol in list(PAPER["positions"]):
+            canonical = symbol.replace("TBV_", "")
+            if canonical != symbol and canonical in PAPER["positions"] and canonical in prices:
+                paper_close(symbol, prices[canonical], "DUPLICATE_ALIAS_CLEANUP")
+                closed_this_scan.add(symbol)
+        for s,p in list(PAPER["positions"].items()):
+            if s not in prices:continue
+            price=prices[s]; direction=1 if p["side"]=="LONG" else -1
+            estimated_exit=paper_execution_price(price,p["side"],False)
+            estimated_exit_fee=abs(estimated_exit*p["quantity"])*float(p.get("fee_bps",5.0))/10000
+            p["unrealized_pnl"]=round((estimated_exit-p["entry_price"])*p["quantity"]*direction-estimated_exit_fee,8)
+            stop=price<=p["stop_loss"] if p["side"]=="LONG" else price>=p["stop_loss"]
+            target=price>=p["take_profit"] if p["side"]=="LONG" else price<=p["take_profit"]
+            if stop:
+                paper_close(s,p["stop_loss"],"STOP_LOSS"); closed_this_scan.add(s)
+            elif target:
+                paper_close(s,p["take_profit"],"TAKE_PROFIT"); closed_this_scan.add(s)
+        paper_equity()
+        if PAPER["locked"]:
+            PAPER["last_scan"]=datetime.now(timezone.utc).isoformat();return
     # Include open positions in candle analysis so confirmed reversals can close them.
-    active_candidates=[(next((q for q,sym,px in ranked if sym==symbol),0.0),symbol,prices[symbol])
-                       for symbol in list(PAPER["positions"]) if symbol in prices and symbol not in closed_this_scan]
+    active_candidates=[] if live_execution_enabled else [
+        (next((q for q,sym,px in ranked if sym==symbol),0.0),symbol,prices[symbol])
+        for symbol in list(PAPER["positions"]) if symbol in prices and symbol not in closed_this_scan
+    ]
     # Liquidity-ranked rotation prioritizes contracts with more executable
     # volume while still moving through the full universe over successive cycles.
     # Open positions are always checked first.
     free_candidates=[
-        x for x in ranked if x[1] not in PAPER["positions"] and x[1] not in closed_this_scan
+        x for x in ranked
+        if (live_execution_enabled or x[1] not in PAPER["positions"])
+        and x[1] not in closed_this_scan
     ]
     scan_batch, next_symbol = paper_select_batch_after_symbol(
         free_candidates, PAPER.get("scan_after_symbol", ""), PAPER_SCAN_LIMIT
@@ -2600,7 +2603,7 @@ async def paper_scan_once():
         market_candidates.append((symbol, price))
         closes=[c["close"] for c in candles]; fast=ema(closes[-60:],9); slow=ema(closes[-60:],21); momentum=rsi(closes,14)
         side="LONG" if fast>slow and closes[-1]>fast and momentum>=55 else ("SHORT" if fast<slow and closes[-1]<fast and momentum<=45 else None)
-        current=PAPER["positions"].get(symbol)
+        current=None if live_execution_enabled else PAPER["positions"].get(symbol)
         if current and side and side!=current["side"]:
             paper_close(symbol,price,"TREND_REVERSAL");continue
         if current or not side:continue
@@ -2705,7 +2708,8 @@ async def paper_scan_once():
                 )
             except LiveSignalPreflightError as exc:
                 logger.warning("Toobit live signal preflight blocked symbol=%s reason=%s", symbol, str(exc)[:160])
-        paper_open(symbol,side,price,atr,market_context)
+        if not live_execution_enabled:
+            paper_open(symbol,side,price,atr,market_context)
     PAPER["signals_considered"] = len(pending_entries)
     PAPER["signals_rejected"] = rejected_signals
     PAPER["confirmation_errors"] = confirmation_errors

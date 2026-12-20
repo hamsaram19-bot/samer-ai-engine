@@ -115,7 +115,7 @@ async def toobit_open_tpsl_readonly(
         "mode": "READ_ONLY_TPSL_AUDIT",
         "source": (
             "Toobit V1 GET /api/v1/futures/openOrders"
-            if payload.get("source") == "V1_OPEN_ORDERS_FALLBACK"
+            if payload.get("source") in {"V1_OPEN_ORDERS", "V1_OPEN_ORDERS_FALLBACK"}
             else "Toobit V2 GET /api/v2/futures/open-algo-orders"
         ),
         "symbol": normalized,
@@ -186,7 +186,7 @@ async def verify_toobit_effective_stop_readonly(
         "mode": "READ_ONLY_EFFECTIVE_STOP_VERIFICATION",
         "source": (
             "Toobit V1 GET /api/v1/futures/openOrders"
-            if exchange_source == "V1_OPEN_ORDERS_FALLBACK"
+            if exchange_source in {"V1_OPEN_ORDERS", "V1_OPEN_ORDERS_FALLBACK"}
             else "Toobit V2 signed GET /api/v2/futures/open-algo-orders"
         ),
         **verified,

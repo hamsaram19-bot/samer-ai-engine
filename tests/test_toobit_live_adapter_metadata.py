@@ -212,6 +212,11 @@ class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
                 }}
             async def list_open_algo_orders(self, *, symbol):
                 return {"code": 200, "data": [new_row], "source": "TEST"}
+            async def get_positions(self, *, symbol, side):
+                return {"code": 200, "data": [{
+                    "symbol": symbol, "side": side,
+                    "position": "0.7", "available": "0.7",
+                }]}
         client = FakeClient()
         meta = {
             "stop_loss_order_id": "sl-101",

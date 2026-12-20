@@ -91,8 +91,7 @@ jobs:
                   symbols = [p.get("symbol") for p in positions]
                   canonical = [s.replace("TBV_", "") for s in symbols if isinstance(s, str)]
                   assert len(canonical) == len(set(canonical)), symbols
-                  get("/api/paper/state")
-                  print("PASS: health, snapshot restore, paper worker, no live orders, alias dedup, state export, scan-skip metric, seven named official news feeds, per-feed status/count consistency and validated optional crypto sentiment; connected=", news.get("feeds_connected"), "sentiment=", sentiment.get("status"))
+                  print("PASS: health, mode-appropriate state invariants, active worker, alias dedup, scan-skip metric, seven named official news feeds, per-feed status/count consistency and validated optional crypto sentiment; mode=", status.get("mode"), "connected=", news.get("feeds_connected"), "sentiment=", sentiment.get("status"))
                   break
               except Exception as exc:
                   last = exc

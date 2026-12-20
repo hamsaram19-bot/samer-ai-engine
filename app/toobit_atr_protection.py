@@ -165,3 +165,70 @@ async def protect_uncovered_positions_from_atr(
         return {"status": "completed_with_exchange_readback", "processed": len(results), "verified": sum(r["status"] == "VERIFIED" for r in results), "skipped": sum(r["status"] != "VERIFIED" for r in results), "results": results}
     finally:
         await client.aclose()
+
+
+@router.get("/api/private/toobit/protection-audit")
+async def audit_live_position_protection(
+    authorization: str | None = Header(default=None),
+):
+    """Read-only exchange audit: report active SL and TP coverage per live position."""
+    import logging
+    _authorize(authorization)
+    positions = await get_live_open_positions_readonly()
+    key = __import__("os").getenv("TOOBIT_LIVE_API_KEY", "")
+    secret = __import__("os").getenv("TOOBIT_LIVE_API_SECRET", "")
+    client = ToobitV2OrderClient(key, secret, mutations_enabled=False)
+    results: list[dict[str, Any]] = []
+    try:
+        by_symbol: dict[str, dict[str, Any]] = {}
+        for position in positions:
+            symbol, side = position.symbol, position.side
+            if symbol not in by_symbol:
+                payload = await client.list_open_algo_orders(symbol=symbol)
+                if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+                    raise ProtectionVerificationError("unexpected_open_algo_orders")
+                by_symbol[symbol] = payload
+            payload = by_symbol[symbol]
+            close_side = "SELL" if side == "LONG" else "BUY"
+            rows = [
+                row for row in payload["data"]
+                if isinstance(row, dict)
+                and str(row.get("symbol", "")).upper() == symbol.upper()
+                and str(row.get("positionSide", "")).upper() == side.upper()
+                and str(row.get("side", "")).upper() == close_side
+                and str(row.get("status", "")).upper() == "ORDER_NEW"
+                and str(row.get("triggerBy", "")).upper() == "MARK_PRICE"
+                and str(row.get("stopOrderType", "")).upper() in {"STOP_LOSS", "TAKE_PROFIT"}
+            ]
+            sl = [row for row in rows if str(row.get("stopOrderType", "")).upper() == "STOP_LOSS"]
+            tp = [row for row in rows if str(row.get("stopOrderType", "")).upper() == "TAKE_PROFIT"]
+            qty = position.contracts
+            available = position.available_contracts
+            def covers_full(row: dict[str, Any]) -> bool:
+                try:
+                    orig = _d(row.get("origQty"))
+                    return orig == qty or (orig == 0 and available == qty)
+                except (ValueError, ArithmeticError, TypeError):
+                    return False
+            sl_full = [row for row in sl if covers_full(row)]
+            tp_full = [row for row in tp if covers_full(row)]
+            results.append({
+                "symbol": symbol, "side": side,
+                "contracts": str(qty), "available_contracts": str(available),
+                "stop_loss_active": len(sl_full) == 1,
+                "take_profit_active": len(tp_full) == 1,
+                "stop_loss_price": str(sl_full[0].get("stopPrice")) if len(sl_full) == 1 else None,
+                "take_profit_price": str(tp_full[0].get("stopPrice")) if len(tp_full) == 1 else None,
+                "status": "FULLY_PROTECTED" if len(sl_full) == 1 and len(tp_full) == 1 else "UNPROTECTED_OR_AMBIGUOUS",
+            })
+        summary = {
+            "status": "read_only_exchange_audit",
+            "positions": len(results),
+            "fully_protected": sum(r["status"] == "FULLY_PROTECTED" for r in results),
+            "needs_attention": sum(r["status"] != "FULLY_PROTECTED" for r in results),
+            "results": results,
+        }
+        logging.getLogger("samer.toobit.protection").info("TOOBIT_PROTECTION_AUDIT %s", summary)
+        return summary
+    finally:
+        await client.aclose()

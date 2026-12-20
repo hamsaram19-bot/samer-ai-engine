@@ -314,10 +314,12 @@ class ToobitV2OrderClient:
         ):
             wire_body.pop(unsupported, None)
         raw_body = json.dumps(wire_body, separators=(",", ":"), ensure_ascii=False)
+        # The single-order V2 endpoint defaults to USDT-M. Keep the optional
+        # category parameter off the signed query: Toobit's official single-
+        # order examples sign only timestamp/recvWindow plus the raw JSON body.
         params = {
             "timestamp": int(time.time() * 1000),
             "recvWindow": self._recv_window,
-            "category": "USDT",
         }
         query = urlencode(params)
         signature = hmac.new(

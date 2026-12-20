@@ -149,6 +149,100 @@ async def get_live_open_positions_readonly() -> tuple:
     return await _positions(key, secret)
 
 
+@router.get("/api/private/toobit/reports")
+async def read_live_toobit_reports(
+    response: Response,
+    days: int = 30,
+    limit: int = 500,
+    authorization: str | None = Header(default=None),
+):
+    """Read-only account-wide closed-position report directly from Toobit."""
+    _authorize(authorization)
+    if days not in (1, 7, 30, 90) or limit < 1 or limit > 1000:
+        raise HTTPException(status_code=422, detail="days must be 1, 7, 30 or 90 and limit 1..1000")
+    key, secret = _credentials()
+    now = datetime.now(timezone.utc)
+    start_ms = int((now.timestamp() - days * 86400) * 1000)
+    end_ms = int(now.timestamp() * 1000)
+    params = {
+        "startTime": start_ms,
+        "endTime": end_ms,
+        "limit": limit,
+        "timestamp": int(now.timestamp() * 1000),
+        "recvWindow": 5000,
+    }
+    query = _signed_v1_query(secret, params)
+    try:
+        async with httpx.AsyncClient(base_url=BASE_URL, timeout=httpx.Timeout(15.0, connect=5.0)) as http:
+            result = await http.get(
+                f"/api/v1/futures/historyPositions?{query}",
+                headers={"X-BB-APIKEY": key},
+            )
+            result.raise_for_status()
+            payload = result.json()
+    except (httpx.RequestError, httpx.HTTPStatusError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail="Unable to fetch Toobit closed-position history") from exc
+
+    rows = payload if isinstance(payload, list) else (
+        payload.get("data", []) if isinstance(payload, dict) and isinstance(payload.get("data"), list) else None
+    )
+    if rows is None or any(not isinstance(row, dict) for row in rows):
+        raise HTTPException(status_code=502, detail="Unexpected Toobit history-position response")
+
+    def dec(value: Any) -> Decimal:
+        try:
+            number = Decimal(str(value))
+            return number if number.is_finite() else Decimal("0")
+        except (InvalidOperation, TypeError, ValueError):
+            return Decimal("0")
+
+    closed = [row for row in rows if str(row.get("status", "")).upper() == "CLOSED"]
+    pnl_values = [dec(row.get("realizedPnL")) for row in closed]
+    total_pnl = sum(pnl_values, Decimal("0"))
+    wins = sum(1 for value in pnl_values if value > 0)
+    losses = sum(1 for value in pnl_values if value < 0)
+    fees = sum((dec(row.get("openFee")) + dec(row.get("closeFee")) for row in closed), Decimal("0"))
+    safe_rows = []
+    for row in closed:
+        safe_rows.append({
+            "id": str(row.get("id", "")),
+            "symbol": str(row.get("symbol", "")),
+            "side": str(row.get("side", "")),
+            "status": "CLOSED",
+            "open_time": row.get("openTime"),
+            "close_time": row.get("closeTime"),
+            "open_avg_price": row.get("openAvgPrice"),
+            "close_avg_price": row.get("closeAvgPrice"),
+            "quantity": row.get("position"),
+            "closed_quantity": row.get("closeTotalQty"),
+            "leverage": row.get("leverage"),
+            "realized_pnl_usdt": str(row.get("realizedPnL", "0")),
+            "realized_pnl_without_fee_usdt": row.get("realizedPnlWithoutFee"),
+            "open_fee": row.get("openFee"),
+            "close_fee": row.get("closeFee"),
+            "margin_type": row.get("marginType"),
+        })
+    response.headers["Cache-Control"] = "no-store"
+    return {
+        "status": "connected",
+        "mode": "TOOBIT_ACCOUNT_WIDE_CLOSED_POSITIONS",
+        "source": "Toobit authenticated GET /api/v1/futures/historyPositions",
+        "scope": "تمام معاملات حساب توبیت؛ انتساب اختصاصی به ربات از این endpoint قابل اثبات نیست.",
+        "period_days": days,
+        "limit": limit,
+        "returned_closed_positions": len(safe_rows),
+        "win_count": wins,
+        "loss_count": losses,
+        "breakeven_count": len(closed) - wins - losses,
+        "win_rate_pct": str((Decimal(wins) * 100 / Decimal(len(closed))).quantize(Decimal("0.01"))) if closed else None,
+        "realized_pnl_usdt": str(total_pnl),
+        "reported_open_and_close_fees_usdt": str(fees),
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "positions": safe_rows,
+        "note": "آمار از تاریخچه پوزیشن‌های بسته‌شده صرافی است؛ محدود به رکوردهای برگشتی و بازه درخواستی. سود تحقق‌یافته از فیلد رسمی realizedPnL صرافی جمع شده و کارمزدها جداگانه گزارش شده‌اند.",
+    }
+
+
 @router.get("/api/private/toobit/portfolio")
 async def read_live_portfolio_analytics(
     response: Response,

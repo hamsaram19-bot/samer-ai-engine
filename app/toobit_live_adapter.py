@@ -163,6 +163,44 @@ def _save_verified_protection_ids(
         db.commit()
 
 
+def _replace_one_verified_protection_id(
+    path: str, cid: str, *, leg: str,
+    expected_order_id: str, expected_client_order_id: str,
+    replacement: dict[str, Any],
+) -> None:
+    """Persist one amended leg immediately; keep common protected qty unchanged."""
+    normalized_leg = str(leg).upper()
+    if normalized_leg == "STOP_LOSS":
+        order_column, client_column = "stop_loss_order_id", "stop_loss_client_order_id"
+        new_order = str(replacement.get("order_id") or "").strip()
+        new_client = str(replacement.get("stop_client_order_id") or "").strip()
+    elif normalized_leg == "TAKE_PROFIT":
+        order_column, client_column = "take_profit_order_id", "take_profit_client_order_id"
+        new_order = str(replacement.get("order_id") or "").strip()
+        new_client = str(replacement.get("take_profit_client_order_id") or "").strip()
+    else:
+        raise ProtectionVerificationError("invalid_protection_amendment_leg")
+    if not all((expected_order_id, expected_client_order_id, new_order, new_client)):
+        raise ProtectionVerificationError("protection_amendment_identity_incomplete")
+    if new_order == expected_order_id or new_client == expected_client_order_id:
+        raise ProtectionVerificationError("protection_amendment_identity_not_replaced")
+    _meta_db(path)
+    with closing(sqlite3.connect(path, timeout=10)) as db:
+        row = db.execute(
+            f"SELECT {order_column}, {client_column} "
+            "FROM samer_live_order_protection WHERE client_order_id=?",
+            (cid,),
+        ).fetchone()
+        if row is None or tuple(map(str, row)) != (expected_order_id, expected_client_order_id):
+            raise ProtectionVerificationError("protection_amendment_identity_stale")
+        db.execute(
+            f"UPDATE samer_live_order_protection SET {order_column}=?, {client_column}=? "
+            "WHERE client_order_id=?",
+            (new_order, new_client, cid),
+        )
+        db.commit()
+
+
 def _replace_verified_protection_ids(
     path: str, cid: str, *,
     expected_stop_order_id: str, expected_stop_client_order_id: str,

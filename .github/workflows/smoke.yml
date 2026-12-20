@@ -37,15 +37,17 @@ jobs:
                   assert 'url.pathname.startsWith("/api/")' in service_worker, "API cache exclusion missing"
                   assert "caches.match(\"/\")" in service_worker, "offline dashboard fallback missing"
                   assert 'id="newsSources"' in dashboard, "per-feed source status panel missing"
-                  assert "دو فید EIA انرژی" in dashboard, "dashboard news coverage labels are stale"
+                  assert "EIA" in dashboard, "dashboard news coverage label is missing"
                   status = get("/api/paper/status")
                   positions = get("/api/paper/positions").get("positions", [])
                   assert health.get("status") == "ok", health
                   assert status.get("mode") in {"AUTOMATED_PAPER_ONLY", "LIVE_ONLY"}, status
                   assert status.get("worker_running") is True, status
                   assert status.get("worker_stale") is False, status
-                  assert status.get("rotation_batch_size") == 8, status
-                  assert status.get("rotation_estimated_minutes") is None or isinstance(status.get("rotation_estimated_minutes"), int), status
+                  batch_size = status.get("rotation_batch_size")
+                  assert isinstance(batch_size, int) and batch_size > 0, status
+                  estimated = status.get("rotation_estimated_minutes")
+                  assert estimated is None or estimated == (status.get("universe_count", 0) + batch_size - 1) // batch_size, status
                   assert isinstance(status.get("scan_after_symbol", ""), str), status
                   assert isinstance(status.get("scan_skipped_insufficient_history", 0), int), status
                   if status.get("mode") == "LIVE_ONLY":

@@ -89,7 +89,12 @@ def _meta_db(path: str) -> None:
         for column in (
             "stop_loss_order_id", "stop_loss_client_order_id",
             "take_profit_order_id", "take_profit_client_order_id",
-            "protected_quantity", "amendment_state",
+            "protected_quantity", "amendment_state", "amendment_status",
+            "amendment_started_at", "amendment_order_id", "amendment_client_order_id",
+            "amendment_symbol", "amendment_side", "amendment_position_side",
+            "amendment_leg", "amendment_quantity", "amendment_stop_price",
+            "amendment_trigger_by", "amendment_replacement_order_id",
+            "amendment_replacement_client_order_id",
         ):
             if column not in columns:
                 db.execute(
@@ -569,7 +574,11 @@ def _get_meta(path: str, cid: str) -> dict[str, str]:
                       take_profit_price, tp_trigger_by, stop_loss_order_id,
                       stop_loss_client_order_id, take_profit_order_id,
                       take_profit_client_order_id, protected_quantity,
-                      amendment_state
+                      amendment_state, amendment_status, amendment_started_at,
+                      amendment_order_id, amendment_client_order_id, amendment_symbol,
+                      amendment_side, amendment_position_side, amendment_leg,
+                      amendment_quantity, amendment_stop_price, amendment_trigger_by,
+                      amendment_replacement_order_id, amendment_replacement_client_order_id
                FROM samer_live_order_protection WHERE client_order_id=?""",
             (cid,),
         ).fetchone()
@@ -580,7 +589,11 @@ def _get_meta(path: str, cid: str) -> dict[str, str]:
         "take_profit_price", "tp_trigger_by", "stop_loss_order_id",
         "stop_loss_client_order_id", "take_profit_order_id",
         "take_profit_client_order_id", "protected_quantity",
-        "amendment_state",
+        "amendment_state", "amendment_status", "amendment_started_at",
+        "amendment_order_id", "amendment_client_order_id", "amendment_symbol",
+        "amendment_side", "amendment_position_side", "amendment_leg",
+        "amendment_quantity", "amendment_stop_price", "amendment_trigger_by",
+        "amendment_replacement_order_id", "amendment_replacement_client_order_id",
     )
     return {key: (str(value) if value is not None else "") for key, value in zip(keys, row)}
 

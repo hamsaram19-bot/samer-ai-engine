@@ -7,7 +7,8 @@ from fastapi import Response
 
 import app.toobit_atr_protection as protection
 from app.toobit_atr_protection import (
-    _covers_full_position_protection, _supported_trigger_by, _trigger_by,
+    _covers_full_position_protection, _protection_audit_detail,
+    _supported_trigger_by, _trigger_by,
 )
 
 
@@ -55,6 +56,47 @@ class FullPositionCoverageTests(unittest.TestCase):
         self.assertFalse(_covers_full_position_protection(
             {"origQty": "0.5"}, quantity="1", available_quantity="1"
         ))
+
+
+class ProtectionAuditClassificationTests(unittest.TestCase):
+    def test_both_missing_is_distinguished(self):
+        self.assertEqual(_protection_audit_detail(
+            sl=[], tp=[], sl_full=[], tp_full=[],
+            quantity="1", available_quantity="1",
+        ), "BOTH_MISSING")
+
+    def test_single_missing_leg_is_identified(self):
+        valid = [{"origQty": "1"}]
+        self.assertEqual(_protection_audit_detail(
+            sl=[], tp=valid, sl_full=[], tp_full=valid,
+            quantity="1", available_quantity="1",
+        ), "MISSING_STOP_LOSS")
+        self.assertEqual(_protection_audit_detail(
+            sl=valid, tp=[], sl_full=valid, tp_full=[],
+            quantity="1", available_quantity="1",
+        ), "MISSING_TAKE_PROFIT")
+
+    def test_duplicate_protection_is_ambiguous(self):
+        duplicate = [{"origQty": "1"}, {"origQty": "1"}]
+        valid = [{"origQty": "1"}]
+        self.assertEqual(_protection_audit_detail(
+            sl=duplicate, tp=valid, sl_full=duplicate, tp_full=valid,
+            quantity="1", available_quantity="1",
+        ), "AMBIGUOUS_DUPLICATE_PROTECTION")
+
+    def test_partial_quantity_is_not_reported_as_missing_or_protected(self):
+        partial = [{"origQty": "0.5"}]
+        self.assertEqual(_protection_audit_detail(
+            sl=partial, tp=[], sl_full=[], tp_full=[],
+            quantity="1", available_quantity="1",
+        ), "PARTIAL_OR_INVALID_QUANTITY")
+
+    def test_locked_position_is_not_counted_as_fully_protected(self):
+        valid = [{"origQty": "1"}]
+        self.assertEqual(_protection_audit_detail(
+            sl=valid, tp=valid, sl_full=valid, tp_full=valid,
+            quantity="1", available_quantity="0.5",
+        ), "POSITION_NOT_FULLY_AVAILABLE")
 
 
 class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):

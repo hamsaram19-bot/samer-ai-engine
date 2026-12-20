@@ -247,7 +247,7 @@ class ToobitV2OrderClient:
         # request has returned -1130 in production, so request the documented
         # TP/SL category only and filter the returned rows locally. This avoids
         # passing the rejected symbol parameter while preserving symbol safety.
-        query = self._signed_query({"stopCategory": "STOP_PROFIT_LOSS"})
+        query = self._signed_query({"stopCategory": "STOP_PROFIT_LOSS", "limit": 1000})
         try:
             response = await self._http.get(
                 f"/api/v2/futures/open-algo-orders?{query}",

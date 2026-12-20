@@ -16,8 +16,8 @@ class LiveReleaseGateTests(unittest.TestCase):
                 with patch.object(gates, missing, False):
                     self.assertFalse(gates.live_release_gates_satisfied())
 
-    def test_default_release_gate_is_closed(self):
-        self.assertFalse(gates.live_release_gates_satisfied())
+    def test_implemented_live_route_satisfies_source_gate(self):
+        self.assertTrue(gates.live_release_gates_satisfied())
 
 
 class LiveOrderRouteGateTests(unittest.IsolatedAsyncioTestCase):

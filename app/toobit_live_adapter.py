@@ -217,6 +217,72 @@ async def _reconcile(client: ToobitV2OrderClient, ledger: SQLiteOrderLedger, pat
             "protection": {"stop_loss": verified_sl, "take_profit": verified_tp}}
 
 
+async def _ensure_symbol_leverage_at_most_3x(
+    symbol: str, key: str, secret: str
+) -> Decimal:
+    """Lower an unused symbol's configured leverage to 3x, then verify by readback."""
+    positions = await _positions(key, secret)
+    same_symbol = [position for position in positions if position.symbol == symbol]
+    if same_symbol:
+        if any(position.leverage > Decimal("3") for position in same_symbol):
+            raise HTTPException(status_code=409, detail="existing_symbol_position_leverage_above_3x")
+        return min(position.leverage for position in same_symbol)
+
+    client = ToobitV2OrderClient(key, secret, mutations_enabled=True)
+    try:
+        payload = await client.get_symbol_leverage(symbol=symbol)
+        data = payload.get("data", payload) if isinstance(payload, dict) else payload
+        rows = data if isinstance(data, list) else [data] if isinstance(data, dict) else []
+        matching = [
+            row for row in rows
+            if isinstance(row, dict)
+            and str(row.get("symbolId", row.get("symbol", ""))).strip().upper() == symbol
+        ]
+        if len(matching) > 1:
+            raise HTTPException(status_code=502, detail="symbol_leverage_setting_ambiguous")
+        if matching:
+            try:
+                current = Decimal(str(matching[0].get("leverage")))
+            except (InvalidOperation, TypeError, ValueError):
+                raise HTTPException(status_code=502, detail="invalid_configured_symbol_leverage") from None
+            if not current.is_finite() or current <= 0:
+                raise HTTPException(status_code=502, detail="invalid_configured_symbol_leverage")
+            if current <= Decimal("3"):
+                return current
+
+        # A symbol with no saved leverage row receives the approved 3x cap.
+        changed = await client.set_symbol_leverage(symbol=symbol, leverage="3")
+        changed_data = changed.get("data", changed) if isinstance(changed, dict) else {}
+        try:
+            applied = Decimal(str(changed_data.get("leverage")))
+        except (AttributeError, InvalidOperation, TypeError, ValueError):
+            raise HTTPException(status_code=502, detail="toobit_leverage_change_unverified") from None
+        if not applied.is_finite() or applied <= 0 or applied > Decimal("3"):
+            raise HTTPException(status_code=409, detail="toobit_leverage_change_not_applied")
+
+        verified = await client.get_symbol_leverage(symbol=symbol)
+        verified_data = verified.get("data", verified) if isinstance(verified, dict) else verified
+        verified_rows = verified_data if isinstance(verified_data, list) else [verified_data] if isinstance(verified_data, dict) else []
+        verified_matching = [
+            row for row in verified_rows
+            if isinstance(row, dict)
+            and str(row.get("symbolId", row.get("symbol", ""))).strip().upper() == symbol
+        ]
+        if len(verified_matching) != 1:
+            raise HTTPException(status_code=502, detail="symbol_leverage_readback_missing_or_ambiguous")
+        try:
+            actual = Decimal(str(verified_matching[0].get("leverage")))
+        except (InvalidOperation, TypeError, ValueError):
+            raise HTTPException(status_code=502, detail="invalid_symbol_leverage_readback") from None
+        if not actual.is_finite() or actual <= 0 or actual > Decimal("3"):
+            raise HTTPException(status_code=409, detail="symbol_leverage_above_3x_after_update")
+        return actual
+    except ToobitV2OrderError as exc:
+        raise HTTPException(status_code=502, detail="toobit_leverage_operation_failed") from exc
+    finally:
+        await client.aclose()
+
+
 @router.post("/api/private/toobit/order")
 async def submit_toobit_live_order(
     response: Response,
@@ -228,6 +294,8 @@ async def submit_toobit_live_order(
     if live_execution_must_be_blocked() or not live_release_gates_satisfied():
         raise HTTPException(status_code=503, detail="Live execution release gates are not fully certified")
     symbol = str(intent.get("symbol", "")).strip().upper()
+    if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", symbol):
+        raise HTTPException(status_code=422, detail="invalid_futures_symbol")
     side = str(intent.get("side", "")).strip().upper()
     position_side = str(intent.get("positionSide", "")).strip().upper()
     order_type = str(intent.get("type", "")).strip().upper()
@@ -242,6 +310,15 @@ async def submit_toobit_live_order(
     signal = intent.get("signal")
     if not isinstance(signal, dict):
         raise HTTPException(status_code=422, detail="strategy_signal_required_for_account_sizing")
+    if (
+        str(signal.get("symbol", "")).strip().upper() != symbol
+        or str(signal.get("side", "")).strip().upper() != position_side
+    ):
+        raise HTTPException(status_code=422, detail="strategy_signal_order_identity_mismatch")
+    _positive(signal.get("entry_price"), "entry_price")
+    _positive(signal.get("atr"), "atr")
+    key, secret = _credentials()
+    await _ensure_symbol_leverage_at_most_3x(symbol, key, secret)
     try:
         sized = await prepare_live_signal(signal)
     except LiveSignalPreflightError as exc:
@@ -261,7 +338,6 @@ async def submit_toobit_live_order(
     if trigger_by not in {"MARK_PRICE", "CONTRACT_PRICE"}:
         raise HTTPException(status_code=422, detail="invalid_slTriggerBy")
     close_side = "SELL" if position_side == "LONG" else "BUY"
-    key, secret = _credentials()
     filters = await _contract_filters(symbol)
     price = intent.get("price")
     prepared = prepare_order_intent(

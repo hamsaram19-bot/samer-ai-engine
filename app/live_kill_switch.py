@@ -33,12 +33,24 @@ class DurableLiveKillSwitch:
                         updated_at TEXT NOT NULL
                     )"""
                 )
+                live_opt_in = os.getenv("SAMER_LIVE_TRADING_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+                initial_stopped = 0 if live_opt_in else 1
+                initial_reason = "OPERATOR_ARMED_BY_ENV" if live_opt_in else "INITIAL_FAIL_CLOSED"
                 conn.execute(
                     """INSERT OR IGNORE INTO samer_live_kill_switch
                        (singleton, stopped, reason, updated_at)
-                       VALUES (1, 1, 'INITIAL_FAIL_CLOSED', ?)""",
-                    (self._now(),),
+                       VALUES (1, ?, ?, ?)""",
+                    (initial_stopped, initial_reason, self._now()),
                 )
+                # An explicit live opt-in arms only a never-started switch.
+                # A durable emergency stop is never cleared by a process restart.
+                if live_opt_in:
+                    conn.execute(
+                        """UPDATE samer_live_kill_switch
+                           SET stopped=0, reason='OPERATOR_ARMED_BY_ENV', updated_at=?
+                           WHERE singleton=1 AND reason='INITIAL_FAIL_CLOSED'""",
+                        (self._now(),),
+                    )
         except (OSError, sqlite3.Error) as exc:
             raise KillSwitchUnavailable("kill_switch_storage_unavailable") from exc
 
@@ -62,6 +74,24 @@ class DurableLiveKillSwitch:
             return {"stopped": bool(row[0]), "reason": row[1], "updated_at": row[2]}
         except sqlite3.Error as exc:
             raise KillSwitchUnavailable("kill_switch_storage_unavailable") from exc
+
+    def start(self, reason: str = "OPERATOR_ARMED") -> dict[str, object]:
+        """Arm live execution after an authenticated operator action."""
+        clean_reason = str(reason or "").strip()[:120] or "OPERATOR_ARMED"
+        try:
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    """UPDATE samer_live_kill_switch
+                       SET stopped=0, reason=?, updated_at=? WHERE singleton=1""",
+                    (clean_reason, self._now()),
+                )
+                if conn.total_changes == 0:
+                    raise KillSwitchUnavailable("kill_switch_state_missing")
+                conn.commit()
+        except (sqlite3.Error, OSError) as exc:
+            raise KillSwitchUnavailable("kill_switch_storage_unavailable") from exc
+        return self.status()
 
     def stop(self, reason: str = "MANUAL_EMERGENCY_STOP") -> dict[str, object]:
         clean_reason = str(reason or "").strip()[:120] or "MANUAL_EMERGENCY_STOP"

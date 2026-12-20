@@ -12,6 +12,7 @@ import hashlib
 from urllib.parse import urlencode
 import json
 import os
+import uuid
 import xml.etree.ElementTree as ET
 
 import httpx
@@ -24,7 +25,7 @@ from app.internal_auth import internal_token_is_configured, valid_internal_beare
 from app.live_kill_switch import DurableLiveKillSwitch, KillSwitchUnavailable, live_kill_switch_available
 from app.toobit_v2_readonly import router as toobit_v2_readonly_router
 from app.toobit_contracts_readonly import router as toobit_contracts_readonly_router
-from app.toobit_live_adapter import router as toobit_live_adapter_router
+from app.toobit_live_adapter import router as toobit_live_adapter_router, submit_toobit_live_order
 from app.live_signal_bridge import LiveSignalPreflightError, prepare_live_signal
 from app.live_execution import LIVE_SUBMISSION_IMPLEMENTED
 
@@ -84,6 +85,10 @@ async def toobit_get(path: str) -> Any:
         status_code=502,
         detail=f"Toobit public market API unavailable: {type(last_error).__name__ if last_error else 'UnknownError'}"
     ) from last_error
+
+
+def _live_strategy_execution_enabled() -> bool:
+    return os.getenv("SAMER_LIVE_TRADING_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def toobit_futures_symbol(symbol: str) -> str | None:
@@ -291,15 +296,16 @@ async def health():
 
 @app.get("/api/status")
 async def status():
+    live_enabled = bool(live_trading_readiness_report()["ready_for_live_trading"])
     return {
-        "mode": "PAPER",
-        "live_trading_enabled": False,
+        "mode": "LIVE" if live_enabled else "PAPER",
+        "live_trading_enabled": live_enabled,
         "market_data": "CONNECTED_ON_REQUEST",
         "news": (INTELLIGENCE_CACHE["news"] or {}).get("status", "INITIALIZING"),
         "whale_monitor": (INTELLIGENCE_CACHE["whales"] or {}).get("status", "INITIALIZING"),
         "intelligence_updated_at": INTELLIGENCE_CACHE["updated_at"],
         "risk": {"per_trade_pct": 0.5, "portfolio_open_risk_cap_pct": 1.5, "daily_loss_limit_pct": 2.0, "max_leverage": 3},
-        "message": "داده عمومی بازار از Toobit دریافت می‌شود؛ سفارش واقعی غیرفعال است."
+        "message": "ارسال سفارش واقعی فعال است." if live_enabled else "داده عمومی بازار از Toobit دریافت می‌شود؛ سفارش واقعی غیرفعال است."
     }
 
 
@@ -2478,7 +2484,9 @@ async def paper_scan_once():
     if PAPER["day"]!=today:
         PAPER["day"]=today; PAPER["day_start"]=PAPER["equity"]; PAPER["locked"]=False
         paper_event("daily_reset","سقف ضرر روزانه بازنشانی شد")
-    if not PAPER["enabled"]:return
+    live_execution_enabled = _live_strategy_execution_enabled()
+    if not PAPER["enabled"] and not live_execution_enabled:
+        return
     data=await toobit_get("/quote/v1/contract/ticker/24hr")
     rows=data if isinstance(data,list) else data.get("data",[]) if isinstance(data,dict) else []
     # Deduplicate exchange aliases such as TBV_ETH... and ETH... to avoid
@@ -2501,48 +2509,51 @@ async def paper_scan_once():
     PAPER["universe_count"] = len(ranked)
     prices = {symbol: price for _, symbol, price in ranked}
     closed_this_scan = set()
-    # Apply public historical funding settlements to open paper positions before
-    # stop/target checks, so positions closed in this scan still receive due payments.
-    open_symbols = list(PAPER["positions"])
-    funding_symbols = [toobit_futures_symbol(symbol) for symbol in open_symbols]
-    funding_results = await asyncio.gather(
-        *(optional_toobit_get(f"/api/v1/futures/historyFundingRate?symbol={futures_symbol}&limit=1000") if futures_symbol else asyncio.sleep(0, result=None) for futures_symbol in funding_symbols),
-        return_exceptions=True
-    )
-    now_funding_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-    for symbol, rows in zip(open_symbols, funding_results):
-        if isinstance(rows, list) and symbol in PAPER["positions"]:
-            apply_paper_funding(PAPER["positions"][symbol], rows, now_funding_ms)
-    # Close any legacy duplicate alias position once at the canonical market
-    # price so it cannot remain unmanaged after alias deduplication.
-    for symbol in list(PAPER["positions"]):
-        canonical = symbol.replace("TBV_", "")
-        if canonical != symbol and canonical in PAPER["positions"] and canonical in prices:
-            paper_close(symbol, prices[canonical], "DUPLICATE_ALIAS_CLEANUP")
-            closed_this_scan.add(symbol)
-    for s,p in list(PAPER["positions"].items()):
-        if s not in prices:continue
-        price=prices[s]; direction=1 if p["side"]=="LONG" else -1
-        estimated_exit=paper_execution_price(price,p["side"],False)
-        estimated_exit_fee=abs(estimated_exit*p["quantity"])*float(p.get("fee_bps",5.0))/10000
-        p["unrealized_pnl"]=round((estimated_exit-p["entry_price"])*p["quantity"]*direction-estimated_exit_fee,8)
-        stop=price<=p["stop_loss"] if p["side"]=="LONG" else price>=p["stop_loss"]
-        target=price>=p["take_profit"] if p["side"]=="LONG" else price<=p["take_profit"]
-        if stop:
-            paper_close(s,p["stop_loss"],"STOP_LOSS"); closed_this_scan.add(s)
-        elif target:
-            paper_close(s,p["take_profit"],"TAKE_PROFIT"); closed_this_scan.add(s)
-    paper_equity()
-    if PAPER["locked"]:
-        PAPER["last_scan"]=datetime.now(timezone.utc).isoformat();return
+    if not live_execution_enabled:
+        # Apply public historical funding settlements to open paper positions.
+        open_symbols = list(PAPER["positions"])
+        funding_symbols = [toobit_futures_symbol(symbol) for symbol in open_symbols]
+        funding_results = await asyncio.gather(
+            *(optional_toobit_get(f"/api/v1/futures/historyFundingRate?symbol={futures_symbol}&limit=1000") if futures_symbol else asyncio.sleep(0, result=None) for futures_symbol in funding_symbols),
+            return_exceptions=True
+        )
+        now_funding_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        for symbol, rows in zip(open_symbols, funding_results):
+            if isinstance(rows, list) and symbol in PAPER["positions"]:
+                apply_paper_funding(PAPER["positions"][symbol], rows, now_funding_ms)
+        # Close duplicate paper aliases before evaluating their positions.
+        for symbol in list(PAPER["positions"]):
+            canonical = symbol.replace("TBV_", "")
+            if canonical != symbol and canonical in PAPER["positions"] and canonical in prices:
+                paper_close(symbol, prices[canonical], "DUPLICATE_ALIAS_CLEANUP")
+                closed_this_scan.add(symbol)
+        for s,p in list(PAPER["positions"].items()):
+            if s not in prices:continue
+            price=prices[s]; direction=1 if p["side"]=="LONG" else -1
+            estimated_exit=paper_execution_price(price,p["side"],False)
+            estimated_exit_fee=abs(estimated_exit*p["quantity"])*float(p.get("fee_bps",5.0))/10000
+            p["unrealized_pnl"]=round((estimated_exit-p["entry_price"])*p["quantity"]*direction-estimated_exit_fee,8)
+            stop=price<=p["stop_loss"] if p["side"]=="LONG" else price>=p["stop_loss"]
+            target=price>=p["take_profit"] if p["side"]=="LONG" else price<=p["take_profit"]
+            if stop:
+                paper_close(s,p["stop_loss"],"STOP_LOSS"); closed_this_scan.add(s)
+            elif target:
+                paper_close(s,p["take_profit"],"TAKE_PROFIT"); closed_this_scan.add(s)
+        paper_equity()
+        if PAPER["locked"]:
+            PAPER["last_scan"]=datetime.now(timezone.utc).isoformat();return
     # Include open positions in candle analysis so confirmed reversals can close them.
-    active_candidates=[(next((q for q,sym,px in ranked if sym==symbol),0.0),symbol,prices[symbol])
-                       for symbol in list(PAPER["positions"]) if symbol in prices and symbol not in closed_this_scan]
+    active_candidates=[] if live_execution_enabled else [
+        (next((q for q,sym,px in ranked if sym==symbol),0.0),symbol,prices[symbol])
+        for symbol in list(PAPER["positions"]) if symbol in prices and symbol not in closed_this_scan
+    ]
     # Liquidity-ranked rotation prioritizes contracts with more executable
     # volume while still moving through the full universe over successive cycles.
     # Open positions are always checked first.
     free_candidates=[
-        x for x in ranked if x[1] not in PAPER["positions"] and x[1] not in closed_this_scan
+        x for x in ranked
+        if (live_execution_enabled or x[1] not in PAPER["positions"])
+        and x[1] not in closed_this_scan
     ]
     scan_batch, next_symbol = paper_select_batch_after_symbol(
         free_candidates, PAPER.get("scan_after_symbol", ""), PAPER_SCAN_LIMIT
@@ -2592,7 +2603,7 @@ async def paper_scan_once():
         market_candidates.append((symbol, price))
         closes=[c["close"] for c in candles]; fast=ema(closes[-60:],9); slow=ema(closes[-60:],21); momentum=rsi(closes,14)
         side="LONG" if fast>slow and closes[-1]>fast and momentum>=55 else ("SHORT" if fast<slow and closes[-1]<fast and momentum<=45 else None)
-        current=PAPER["positions"].get(symbol)
+        current=None if live_execution_enabled else PAPER["positions"].get(symbol)
         if current and side and side!=current["side"]:
             paper_close(symbol,price,"TREND_REVERSAL");continue
         if current or not side:continue
@@ -2633,10 +2644,55 @@ async def paper_scan_once():
         if not gate["eligible"]:
             rejected_signals += 1
             continue
-        # Optional authenticated live-account sizing path. This is deliberately
-        # read-only: it never submits orders and is opt-in to avoid private API
-        # polling until the operator enables live signal preflight.
-        if os.getenv("SAMER_LIVE_SIGNAL_PREFLIGHT_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}:
+        if live_execution_enabled:
+            futures_symbol = toobit_futures_symbol(symbol)
+            internal_token = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
+            if not futures_symbol or not internal_token_is_configured(internal_token):
+                logger.error("Live strategy order blocked symbol=%s reason=invalid_symbol_or_internal_auth", symbol)
+            else:
+                live_intent = {
+                    "category": "USDT",
+                    "symbol": futures_symbol,
+                    "side": "BUY" if side == "LONG" else "SELL",
+                    "positionSide": side,
+                    "type": "MARKET",
+                    "newClientOrderId": uuid.uuid4().hex,
+                    "slTriggerBy": "MARK_PRICE",
+                    "tpTriggerBy": "MARK_PRICE",
+                    "signal": {
+                        "symbol": futures_symbol,
+                        "side": side,
+                        "entry_price": price,
+                        "atr": atr,
+                        "signal_time": datetime.now(timezone.utc).isoformat(),
+                    },
+                }
+                try:
+                    live_result = await submit_toobit_live_order(
+                        Response(), live_intent, f"Bearer {internal_token}"
+                    )
+                    if live_result.get("live_order_submitted"):
+                        logger.info(
+                            "Toobit live strategy order submitted symbol=%s side=%s client_order_id=%s protected=%s",
+                            futures_symbol, side, live_result.get("client_order_id"),
+                            live_result.get("protected"),
+                        )
+                    if live_result.get("executed_quantity") not in (None, "0", "0.0") and not live_result.get("protected"):
+                        logger.critical(
+                            "Toobit live order protection not verified symbol=%s client_order_id=%s",
+                            futures_symbol, live_result.get("client_order_id"),
+                        )
+                except HTTPException as exc:
+                    logger.warning(
+                        "Toobit live strategy order blocked symbol=%s status=%s reason=%s",
+                        futures_symbol, exc.status_code, str(exc.detail)[:160],
+                    )
+                except Exception as exc:
+                    logger.exception(
+                        "Toobit live strategy order failed symbol=%s error=%s",
+                        futures_symbol, type(exc).__name__,
+                    )
+        elif os.getenv("SAMER_LIVE_SIGNAL_PREFLIGHT_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}:
             try:
                 live_preflight = await prepare_live_signal({
                     "symbol": symbol,
@@ -2652,7 +2708,8 @@ async def paper_scan_once():
                 )
             except LiveSignalPreflightError as exc:
                 logger.warning("Toobit live signal preflight blocked symbol=%s reason=%s", symbol, str(exc)[:160])
-        paper_open(symbol,side,price,atr,market_context)
+        if not live_execution_enabled:
+            paper_open(symbol,side,price,atr,market_context)
     PAPER["signals_considered"] = len(pending_entries)
     PAPER["signals_rejected"] = rejected_signals
     PAPER["confirmation_errors"] = confirmation_errors
@@ -2695,6 +2752,18 @@ def _require_internal_admin(authorization: str | None) -> None:
     configured = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
     if not valid_internal_bearer(configured, authorization):
         raise HTTPException(status_code=401, detail="Unauthorized")
+
+
+@app.post("/api/private/live/kill-switch/start")
+async def live_kill_switch_start(
+    authorization: str | None = Header(default=None),
+    reason: str = Query(default="OPERATOR_ARMED", max_length=120),
+):
+    _require_internal_admin(authorization)
+    try:
+        return {"status": "armed", **DurableLiveKillSwitch().start(reason)}
+    except KillSwitchUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.get("/api/private/live/kill-switch")
@@ -2743,6 +2812,8 @@ def live_trading_readiness_report():
             for route in app.routes
         ),
         "live_signal_account_sizing_wired": callable(prepare_live_signal),
+        "live_strategy_loop_wired": callable(submit_toobit_live_order),
+        "live_trading_environment_enabled": _live_strategy_execution_enabled(),
         "kill_switch_storage_available": kill_switch_available,
         "kill_switch_stopped": kill_switch_stopped,
         "live_submission_implemented": bool(LIVE_SUBMISSION_IMPLEMENTED),
@@ -2751,7 +2822,8 @@ def live_trading_readiness_report():
     for key in ("exchange_api_key_present", "exchange_api_secret_present",
                 "internal_api_token_present", "persistent_order_storage_configured",
                 "live_order_router_registered", "live_order_reconciliation_registered",
-                "live_signal_account_sizing_wired", "kill_switch_storage_available",
+                "live_signal_account_sizing_wired", "live_strategy_loop_wired",
+                "live_trading_environment_enabled", "kill_switch_storage_available",
                 "live_submission_implemented"):
         if not checks[key]:
             blockers.append({"code": key.upper(), "message": "پیش‌نیاز فنی این بخش هنوز برقرار نیست."})
@@ -2765,11 +2837,12 @@ def live_trading_readiness_report():
             "code": "LIVE_KILL_SWITCH_STOPPED",
             "message": "کلید توقف اضطراری فعال است؛ اجرای زنده متوقف می‌ماند."
         })
+    ready = not blockers
     return {
-        "status": "BLOCKED",
+        "status": "READY" if ready else "BLOCKED",
         "mode": "TOOBIT_V2_EXECUTION_PREFLIGHT",
-        "ready_for_live_trading": False,
-        "live_trading_enabled": False,
+        "ready_for_live_trading": ready,
+        "live_trading_enabled": ready,
         "live_orders_supported": checks["live_order_router_registered"],
         "exchange": "TOOBIT",
         "market": "USDT_M_FUTURES",
@@ -2829,7 +2902,8 @@ async def paper_status():
     open_risk_amount = round(sum(float(p.get("risk_amount",0)) for p in PAPER["positions"].values()), 4)
     portfolio_risk_cap_amount = round(PAPER["equity"] * PAPER_MAX_PORTFOLIO_RISK_PCT / 100, 4)
     portfolio_risk_over_cap = open_risk_amount > portfolio_risk_cap_amount
-    return {"mode":"AUTOMATED_PAPER_ONLY","enabled":PAPER["enabled"],"live_trading_enabled":False,
+    live_enabled = bool(live_trading_readiness_report()["ready_for_live_trading"])
+    return {"mode":"AUTOMATED_LIVE_AND_PAPER" if live_enabled else "AUTOMATED_PAPER_ONLY","enabled":PAPER["enabled"],"live_trading_enabled":live_enabled,
             "balance":PAPER["balance"],"equity":PAPER["equity"],"initial_balance":PAPER["initial_balance"],
             "open_positions":len(PAPER["positions"]),"closed_trades":len(PAPER["trades"]),
             "scanned_last_cycle":PAPER["scanned"],"scan_skipped_insufficient_history":PAPER.get("scan_skipped",0),"last_scan":last_scan,"last_scan_age_seconds":scan_age,
@@ -3214,7 +3288,7 @@ async def paper_events(limit:int=Query(50,ge=1,le=200)):
 @app.post("/api/paper/pause")
 async def paper_pause():
     PAPER["enabled"]=False; paper_event("paused","موتور معاملات آزمایشی متوقف شد")
-    return {"enabled":False,"live_trading_enabled":False}
+    return {"enabled":False,"live_trading_enabled":bool(live_trading_readiness_report()["ready_for_live_trading"])}
 
 @app.post("/api/paper/resume")
 async def paper_resume():
@@ -3222,4 +3296,4 @@ async def paper_resume():
         raise HTTPException(status_code=503, detail="A valid paper-state snapshot must be restored before resuming.")
     PAPER["enabled"]=True
     paper_event("resumed","موتور معاملات آزمایشی فعال شد")
-    return {"enabled":True,"live_trading_enabled":False}
+    return {"enabled":True,"live_trading_enabled":bool(live_trading_readiness_report()["ready_for_live_trading"])}

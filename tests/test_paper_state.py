@@ -1078,7 +1078,8 @@ class LiveTradingReadinessGateTests(unittest.TestCase):
             self.assertTrue(result["live_orders_supported"])
             self.assertFalse(result["secrets_returned"])
             codes = {item["code"] for item in result["blockers"]}
-            self.assertIn("LIVE_ORDER_SUBMISSION_NOT_ENABLED", codes)
+            self.assertIn("LIVE_TRADING_ENVIRONMENT_ENABLED", codes)
+            self.assertIn("LIVE_KILL_SWITCH_STOPPED", codes)
             self.assertNotIn("TESTNET_CERTIFICATION_MISSING", codes)
             self.assertNotIn("INDEPENDENT_KILL_SWITCH_CERTIFIED", codes)
             self.assertFalse(result["testnet_available"])
@@ -1086,11 +1087,14 @@ class LiveTradingReadinessGateTests(unittest.TestCase):
                 "exchange_api_key_present", "exchange_api_secret_present",
                 "internal_api_token_present", "persistent_order_storage_configured",
                 "live_order_router_registered", "live_order_reconciliation_registered",
-                "live_signal_account_sizing_wired", "kill_switch_storage_available",
+                "live_signal_account_sizing_wired", "live_strategy_loop_wired",
+                "live_trading_environment_enabled", "kill_switch_storage_available",
                 "kill_switch_stopped", "live_submission_implemented",
             })
             self.assertTrue(result["checks"]["kill_switch_stopped"])
-            self.assertFalse(result["checks"]["live_submission_implemented"])
+            self.assertTrue(result["checks"]["live_submission_implemented"])
+            self.assertTrue(result["checks"]["live_strategy_loop_wired"])
+            self.assertFalse(result["checks"]["live_trading_environment_enabled"])
         finally:
             for key, value in old.items():
                 if value is None:
@@ -1126,7 +1130,7 @@ class LiveExecutionRouteInventoryTests(unittest.TestCase):
             for route in main.app.routes
             if hasattr(route, "methods") and "POST" in (route.methods or set())
         }
-        self.assertEqual(post_routes, {"/api/paper/pause", "/api/paper/resume", "/api/private/live/kill-switch/stop", "/api/private/toobit/order", "/api/private/toobit/kill-switch/stop", "/api/private/toobit/position/{symbol}/{position_side}/flash-close"})
+        self.assertEqual(post_routes, {"/api/paper/pause", "/api/paper/resume", "/api/private/live/kill-switch/stop", "/api/private/live/kill-switch/start", "/api/private/toobit/order", "/api/private/toobit/kill-switch/stop", "/api/private/toobit/position/{symbol}/{position_side}/flash-close"})
 
     def test_only_authenticated_toobit_order_submission_route_is_registered(self):
         registered = [

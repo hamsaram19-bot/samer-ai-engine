@@ -13,6 +13,7 @@ from app.live_signal_bridge import (
     _validated_snapshot_fetch_duration,
     _validate_symbol_leverage,
     _validate_exchange_minimum,
+    _commission_rates,
     prepare_live_signal,
 )
 
@@ -123,6 +124,20 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                 client_order_id="SAMER-PREFLIGHT",
                 filters=None,
             )
+
+    def test_commission_rates_use_authenticated_taker_rates(self):
+        self.assertEqual(
+            _commission_rates({
+                "code": 200,
+                "openTakerFee": "0.0001",
+                "closeTakerFee": "0.0004",
+            }),
+            (Decimal("0.0001"), Decimal("0.0004")),
+        )
+
+    def test_commission_rates_fail_closed_when_missing_or_invalid(self):
+        with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_open_taker_fee"):
+            _commission_rates({"code": 200, "closeTakerFee": "0.0004"})
 
     def test_symbol_leverage_accepts_toobit_setting_at_three_x(self):
         self.assertEqual(

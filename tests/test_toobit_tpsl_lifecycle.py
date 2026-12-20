@@ -5,6 +5,7 @@ from app.toobit_tpsl_lifecycle import (
     verify_effective_stop_loss,
     verify_effective_stop_loss_from_exchange,
     verify_effective_take_profit,
+    verify_effective_take_profit_from_exchange,
 )
 
 
@@ -99,6 +100,14 @@ class EffectiveTakeProfitTests(unittest.TestCase):
             close_side="SELL", quantity="0.01", take_profit_price="68000",
             trigger_by="MARK_PRICE")
 
+    def test_full_position_take_profit_is_verified_only_with_available_quantity(self):
+        self.payload["data"][0]["origQty"] = "0"
+        result = verify_effective_take_profit(
+            self.payload, **self.expected, available_quantity="0.01"
+        )
+        self.assertEqual(result["verified"], "true")
+        self.assertEqual(result["full_position_close"], "true")
+
     def test_exact_active_take_profit_is_verified(self):
         result = verify_effective_take_profit(self.payload, **self.expected)
         self.assertEqual(result["verified"], "true")
@@ -170,3 +179,31 @@ class ExchangeStopLossVerificationTests(unittest.IsolatedAsyncioTestCase):
                 close_side="SELL", quantity="0.01", stop_price="64000",
                 trigger_by="MARK_PRICE",
             )
+
+
+class ExchangeTakeProfitVerificationTests(unittest.IsolatedAsyncioTestCase):
+    class FakeClient:
+        async def get_positions(self, *, symbol, side):
+            return {"code": 200, "data": [{
+                "symbol": symbol, "side": side,
+                "position": "0.01", "available": "0.01",
+            }]}
+
+        async def list_open_algo_orders(self, *, symbol):
+            return {"code": 200, "source": "V1_OPEN_ORDERS_FALLBACK", "data": [{
+                "orderId": "algo-tp-1", "clientOrderId": "tp-1",
+                "symbol": symbol, "positionSide": "LONG", "side": "SELL",
+                "status": "ORDER_NEW", "stopOrderType": "TAKE_PROFIT",
+                "triggerBy": "MARK_PRICE", "origQty": "0",
+                "stopPrice": "68000",
+            }]}
+
+    async def test_full_position_take_profit_requires_live_position_snapshot(self):
+        result = await verify_effective_take_profit_from_exchange(
+            self.FakeClient(), symbol="BTC-SWAP-USDT", position_side="LONG",
+            close_side="SELL", quantity="0.01", take_profit_price="68000",
+            trigger_by="MARK_PRICE",
+        )
+        self.assertEqual(result["verified"], "true")
+        self.assertEqual(result["full_position_close"], "true")
+        self.assertEqual(result["source"], "V1_OPEN_ORDERS_FALLBACK")

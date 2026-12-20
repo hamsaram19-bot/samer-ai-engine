@@ -30,6 +30,14 @@ class DurableLiveKillSwitchTests(unittest.TestCase):
         self.assertEqual(result["reason"], "OPERATOR_REQUEST")
         self.assertTrue(DurableLiveKillSwitch(self.path).status()["stopped"])
 
+    def test_start_is_durable_and_reason_is_sanitized(self):
+        switch = DurableLiveKillSwitch(self.path)
+        self.assertTrue(switch.status()["stopped"])
+        result = switch.start("OPERATOR_ARMED")
+        self.assertFalse(result["stopped"])
+        self.assertEqual(result["reason"], "OPERATOR_ARMED")
+        self.assertFalse(DurableLiveKillSwitch(self.path).status()["stopped"])
+
     def test_missing_storage_fails_closed(self):
         self.assertTrue(live_execution_must_be_blocked())
 

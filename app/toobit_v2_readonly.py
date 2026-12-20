@@ -109,7 +109,11 @@ async def toobit_open_tpsl_readonly(
     return {
         "status": "connected",
         "mode": "READ_ONLY_TPSL_AUDIT",
-        "source": "Toobit V2 GET /api/v2/futures/open-algo-orders",
+        "source": (
+            "Toobit V1 GET /api/v1/futures/openOrders"
+            if payload.get("source") == "V1_OPEN_ORDERS_FALLBACK"
+            else "Toobit V2 GET /api/v2/futures/open-algo-orders"
+        ),
         "symbol": normalized,
         "stop_category": "STOP_PROFIT_LOSS",
         "effective_order_count": len(orders),

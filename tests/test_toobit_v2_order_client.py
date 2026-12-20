@@ -35,13 +35,13 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             result = await client.get_symbol_leverage(symbol="BTC-SWAP-USDT")
         self.assertEqual(result["data"][0]["leverage"], "3")
 
-    async def test_set_symbol_leverage_posts_signed_v2_query_and_is_capped(self):
+    async def test_set_symbol_leverage_posts_signed_v1_form_and_is_capped(self):
         seen = []
 
         def handler(request):
             seen.append(request)
             self.assertEqual(request.method, "POST")
-            self.assertEqual(request.url.path, "/api/v2/futures/leverage")
+            self.assertEqual(request.url.path, "/api/v1/futures/leverage")
             self.assertEqual(str(request.url.query), "")
             form = parse_qs(request.content.decode("ascii"))
             self.assertEqual(form["symbol"], ["BTC-SWAP-USDT"])

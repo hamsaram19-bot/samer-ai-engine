@@ -95,5 +95,87 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call["symbol"], "BTC-SWAP-USDT")
 
 
+    async def test_missing_both_legs_adds_and_verifies_both(self):
+        position = SimpleNamespace(
+            symbol="BTC-SWAP-USDT", side="LONG",
+            contracts=Decimal("1"), available_contracts=Decimal("1"),
+            average_price=Decimal("100"), mark_price=Decimal("105"),
+        )
+        class FakeClient:
+            def __init__(self, *args, **kwargs):
+                self.rows = []
+                self.set_calls = []
+            async def list_open_algo_orders(self, *, symbol):
+                return {"code": 0, "data": list(self.rows)}
+            async def set_trading_stop(self, **kwargs):
+                self.set_calls.append(kwargs)
+                self.rows.extend([
+                    {"orderId":"sl-2","symbol":kwargs["symbol"],"positionSide":"LONG",
+                     "side":"SELL","status":"ORDER_NEW","stopOrderType":"STOP_LOSS",
+                     "triggerBy":"MARK_PRICE","origQty":"1","stopPrice":kwargs["stop_loss"]},
+                    {"orderId":"tp-2","symbol":kwargs["symbol"],"positionSide":"LONG",
+                     "side":"SELL","status":"ORDER_NEW","stopOrderType":"TAKE_PROFIT",
+                     "triggerBy":"MARK_PRICE","origQty":"1","stopPrice":kwargs["take_profit"]},
+                ])
+                return {"code":0}
+            async def get_positions(self, *, symbol, side):
+                return {"code":0,"data":[{"symbol":symbol,"side":side,"position":"1","available":"1"}]}
+            async def aclose(self):
+                return None
+        client = FakeClient()
+        with (
+            patch.object(protection, "_authorize"),
+            patch.object(protection, "get_live_open_positions_readonly", new=AsyncMock(return_value=[position])),
+            patch.object(protection, "ToobitV2OrderClient", return_value=client),
+            patch.object(protection, "_atr_15m", new=AsyncMock(return_value=Decimal("10"))),
+            patch.object(protection, "_contract_filters", new=AsyncMock(return_value=SimpleNamespace(tick_size=Decimal("0.1")))),
+        ):
+            result = await protection.protect_uncovered_positions_from_atr(
+                response=Response(), confirm=True, authorization="Bearer test",
+            )
+        self.assertEqual(result["verified"], 1)
+        self.assertEqual(result["results"][0]["status"], "VERIFIED")
+        self.assertEqual(len(client.set_calls), 1)
+        self.assertEqual(client.set_calls[0]["stop_loss"], "85.0")
+        self.assertEqual(client.set_calls[0]["take_profit"], "130.0")
+
+    async def test_both_existing_legs_are_verified_without_mutation(self):
+        position = SimpleNamespace(
+            symbol="BTC-SWAP-USDT", side="LONG",
+            contracts=Decimal("1"), available_contracts=Decimal("1"),
+            average_price=Decimal("100"), mark_price=Decimal("105"),
+        )
+        rows = [
+            {"orderId":"sl-3","symbol":"BTC-SWAP-USDT","positionSide":"LONG",
+             "side":"SELL","status":"ORDER_NEW","stopOrderType":"STOP_LOSS",
+             "triggerBy":"MARK_PRICE","origQty":"1","stopPrice":"90"},
+            {"orderId":"tp-3","symbol":"BTC-SWAP-USDT","positionSide":"LONG",
+             "side":"SELL","status":"ORDER_NEW","stopOrderType":"TAKE_PROFIT",
+             "triggerBy":"MARK_PRICE","origQty":"1","stopPrice":"130"},
+        ]
+        class FakeClient:
+            def __init__(self, *args, **kwargs):
+                self.set_calls = []
+            async def list_open_algo_orders(self, *, symbol):
+                return {"code":0,"data":rows}
+            async def set_trading_stop(self, **kwargs):
+                self.set_calls.append(kwargs)
+                raise AssertionError("must_not_mutate_already_protected_position")
+            async def aclose(self):
+                return None
+        client = FakeClient()
+        with (
+            patch.object(protection, "_authorize"),
+            patch.object(protection, "get_live_open_positions_readonly", new=AsyncMock(return_value=[position])),
+            patch.object(protection, "ToobitV2OrderClient", return_value=client),
+        ):
+            result = await protection.protect_uncovered_positions_from_atr(
+                response=Response(), confirm=True, authorization="Bearer test",
+            )
+        self.assertEqual(result["verified"], 1)
+        self.assertEqual(result["results"][0]["status"], "ALREADY_VERIFIED")
+        self.assertEqual(client.set_calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -32,7 +32,7 @@ jobs:
                   positions = get("/api/paper/positions").get("positions", [])
                   metrics = get("/api/paper/metrics")
                   assert health.get("status") == "ok", health
-                  assert status.get("mode") in {"AUTOMATED_PAPER_ONLY", "AUTOMATED_LIVE_AND_PAPER"}, status
+                  assert status.get("mode") in {"AUTOMATED_PAPER_ONLY", "AUTOMATED_LIVE_AND_PAPER", "LIVE_ONLY"}, status
                   assert isinstance(status.get("live_trading_enabled"), bool), status
                   # This endpoint reports the paper worker/ledger. Its live flag
                   # is a separate control and must not redefine paper mode.
@@ -51,18 +51,24 @@ jobs:
                   assert len(canonical) == len(set(canonical)), names
                   snapshot = get("/api/paper/state")
                   assert isinstance(snapshot.get("positions"), dict), snapshot
-                  # Reconcile the portfolio lock using USDT amounts, never percentages.
-                  open_risk = status.get("open_risk_amount")
-                  risk_cap = status.get("portfolio_open_risk_cap_amount")
-                  assert isinstance(open_risk, (int, float)), status
-                  assert isinstance(risk_cap, (int, float)) and risk_cap > 0, status
-                  expected_lock = open_risk > risk_cap
-                  assert status.get("portfolio_risk_over_cap") is expected_lock, status
-                  assert status.get("new_entries_blocked_by_portfolio_risk") is expected_lock, status
-                  # Performance endpoint must remain readable and explicitly paper-only.
-                  assert metrics.get("mode") == "PAPER_ONLY", metrics
-                  assert isinstance(metrics.get("closed_trades"), int), metrics
-                  assert isinstance(metrics.get("realized_net_pnl"), (int, float)), metrics
+                  if status.get("mode") == "LIVE_ONLY":
+                      assert status.get("paper_trading_enabled") is False, status
+                      assert status.get("balance") is None and status.get("equity") is None, status
+                      assert metrics.get("mode") == "LIVE_ONLY", metrics
+                      assert metrics.get("paper_trading_enabled") is False, metrics
+                      assert positions == [], positions
+                  else:
+                      # Reconcile the portfolio lock using USDT amounts, never percentages.
+                      open_risk = status.get("open_risk_amount")
+                      risk_cap = status.get("portfolio_open_risk_cap_amount")
+                      assert isinstance(open_risk, (int, float)), status
+                      assert isinstance(risk_cap, (int, float)) and risk_cap > 0, status
+                      expected_lock = open_risk > risk_cap
+                      assert status.get("portfolio_risk_over_cap") is expected_lock, status
+                      assert status.get("new_entries_blocked_by_portfolio_risk") is expected_lock, status
+                      assert metrics.get("mode") == "PAPER_ONLY", metrics
+                      assert isinstance(metrics.get("closed_trades"), int), metrics
+                      assert isinstance(metrics.get("realized_net_pnl"), (int, float)), metrics
                   if status.get("scan_quality") == "degraded":
                       print("WARNING: market data quality degraded:", status.get("scan_errors", [])[:5])
                   if expected_lock:

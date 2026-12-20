@@ -296,7 +296,7 @@ async def health():
 
 @app.get("/api/status")
 async def status():
-    live_enabled = bool(LIVE_SUBMISSION_IMPLEMENTED and _live_strategy_execution_enabled() and not __import__("app.live_kill_switch", fromlist=["live_execution_must_be_blocked"]).live_execution_must_be_blocked())
+    live_enabled = bool(live_trading_readiness_report()["ready_for_live_trading"])
     return {
         "mode": "LIVE" if live_enabled else "PAPER",
         "live_trading_enabled": live_enabled,

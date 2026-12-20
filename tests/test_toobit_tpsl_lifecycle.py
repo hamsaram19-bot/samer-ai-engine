@@ -59,6 +59,12 @@ class EffectiveStopLossTests(unittest.TestCase):
         with self.assertRaisesRegex(ProtectionVerificationError, "effective_stop_loss_missing"):
             verify_effective_stop_loss(self.payload, **self.expected)
 
+    def test_exact_quantity_is_not_full_protection_when_available_is_reduced(self):
+        with self.assertRaisesRegex(ProtectionVerificationError, "effective_stop_loss_missing"):
+            verify_effective_stop_loss(
+                self.payload, **self.expected, available_quantity="0.009"
+            )
+
     def test_duplicate_matching_stops_fail_as_ambiguous(self):
         self.payload["data"].append(dict(self.payload["data"][0]))
         with self.assertRaisesRegex(ProtectionVerificationError, "effective_stop_loss_ambiguous"):
@@ -131,6 +137,12 @@ class EffectiveTakeProfitTests(unittest.TestCase):
         self.payload["data"][0]["origQty"] = "0.02"
         with self.assertRaisesRegex(ProtectionVerificationError, "effective_take_profit_missing"):
             verify_effective_take_profit(self.payload, **self.expected)
+
+    def test_exact_quantity_is_not_full_protection_when_available_is_reduced(self):
+        with self.assertRaisesRegex(ProtectionVerificationError, "effective_take_profit_missing"):
+            verify_effective_take_profit(
+                self.payload, **self.expected, available_quantity="0.009"
+            )
 
     def test_duplicate_take_profit_fails_as_ambiguous(self):
         self.payload["data"].append(dict(self.payload["data"][0]))

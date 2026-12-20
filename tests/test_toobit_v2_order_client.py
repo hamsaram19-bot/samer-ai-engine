@@ -7,7 +7,7 @@ from urllib.parse import parse_qs
 
 import httpx
 
-from app.toobit_v2_order_client import LiveMutationDisabled, ToobitV2OrderClient
+from app.toobit_v2_order_client import LiveMutationDisabled, ToobitV2OrderClient, ToobitV2OrderError
 
 
 class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):

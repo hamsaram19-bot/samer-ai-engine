@@ -11,7 +11,7 @@ class InternalAuthTests(unittest.TestCase):
         self.assertTrue(valid_internal_bearer(self.token, f"Bearer {self.token}"))
 
     def test_normalizes_copy_paste_whitespace(self):
-        self.assertTrue(valid_internal_bearer(f"  {self.token}\\n", f" Bearer {self.token}\\t"))
+        self.assertTrue(valid_internal_bearer(f"  {self.token}\n", f" Bearer {self.token}\t"))
 
     def test_accepts_case_insensitive_bearer_scheme(self):
         self.assertTrue(valid_internal_bearer(self.token, f"bearer {self.token}"))

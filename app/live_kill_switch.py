@@ -33,12 +33,24 @@ class DurableLiveKillSwitch:
                         updated_at TEXT NOT NULL
                     )"""
                 )
+                live_opt_in = os.getenv("SAMER_LIVE_TRADING_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+                initial_stopped = 0 if live_opt_in else 1
+                initial_reason = "OPERATOR_ARMED_BY_ENV" if live_opt_in else "INITIAL_FAIL_CLOSED"
                 conn.execute(
                     """INSERT OR IGNORE INTO samer_live_kill_switch
                        (singleton, stopped, reason, updated_at)
-                       VALUES (1, 1, 'INITIAL_FAIL_CLOSED', ?)""",
-                    (self._now(),),
+                       VALUES (1, ?, ?, ?)""",
+                    (initial_stopped, initial_reason, self._now()),
                 )
+                # An explicit live opt-in arms only a never-started switch.
+                # A durable emergency stop is never cleared by a process restart.
+                if live_opt_in:
+                    conn.execute(
+                        """UPDATE samer_live_kill_switch
+                           SET stopped=0, reason='OPERATOR_ARMED_BY_ENV', updated_at=?
+                           WHERE singleton=1 AND reason='INITIAL_FAIL_CLOSED'""",
+                        (self._now(),),
+                    )
         except (OSError, sqlite3.Error) as exc:
             raise KillSwitchUnavailable("kill_switch_storage_unavailable") from exc
 

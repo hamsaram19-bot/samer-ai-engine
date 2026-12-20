@@ -30,6 +30,7 @@ from app.live_portfolio_analytics import build_live_portfolio_analytics, Portfol
 from app.toobit_contracts_readonly import parse_contract_spec
 from app.toobit_tpsl_lifecycle import (
     ProtectionVerificationError, verify_effective_stop_loss, verify_effective_take_profit,
+    verify_position_available_for_full_protection,
 )
 from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
 from app.live_kill_switch import DurableLiveKillSwitch, live_execution_must_be_blocked
@@ -924,18 +925,27 @@ async def submit_toobit_live_order(
                 protection_error = "effective_attached_protection_not_yet_visible"
                 for attempt in range(4):
                     try:
+                        position_payload = await client.get_positions(
+                            symbol=symbol, side=position_side,
+                        )
+                        available_quantity = verify_position_available_for_full_protection(
+                            position_payload, symbol=symbol,
+                            position_side=position_side, quantity=executed_quantity,
+                        )
                         algo_payload = await client.list_open_algo_orders(symbol=symbol)
                         stop_verified = verify_effective_stop_loss(
                             algo_payload, symbol=symbol,
                             position_side=position_side, close_side=close_side,
                             quantity=executed_quantity, stop_price=stop_loss,
                             trigger_by=trigger_by,
+                            available_quantity=available_quantity,
                         )
                         tp_verified = verify_effective_take_profit(
                             algo_payload, symbol=symbol,
                             position_side=position_side, close_side=close_side,
                             quantity=executed_quantity, take_profit_price=take_profit,
                             trigger_by=trigger_by,
+                            available_quantity=available_quantity,
                         )
                         result["protection_status"] = "VERIFIED"
                         result["protected"] = True

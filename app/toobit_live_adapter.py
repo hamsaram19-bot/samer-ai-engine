@@ -446,6 +446,122 @@ async def _sync_one_fixed_protection_leg(
     return verified, algo_payload
 
 
+def _amendment_candidate_matches(
+    row: dict[str, Any], *, meta: dict[str, str], old_order_id: str,
+    started_ms: int, now_ms: int,
+) -> bool:
+    """Strictly match a replacement candidate against the persisted amendment intent."""
+    if not isinstance(row, dict) or str(row.get("orderId", "")).strip() == old_order_id:
+        return False
+    expected = {
+        "symbol": meta["amendment_symbol"],
+        "side": meta["amendment_side"],
+        "positionSide": meta["amendment_position_side"],
+        "stopOrderType": meta["amendment_leg"],
+        "stopType": "FIXED_STOP",
+    }
+    for field, value in expected.items():
+        if str(row.get(field, "")).upper() != str(value).upper():
+            return False
+    if str(row.get("type", "")).upper() not in {"STOP_PROFIT_LOSS", "STOP_PROFIT_LOSS_MARKET"}:
+        return False
+    try:
+        if Decimal(str(row.get("origQty"))) != Decimal(meta["amendment_quantity"]):
+            return False
+        if Decimal(str(row.get("stopPrice"))) != Decimal(meta["amendment_stop_price"]):
+            return False
+        event_ms = int(str(row.get("time", "0")))
+    except (InvalidOperation, TypeError, ValueError):
+        return False
+    if str(row.get("triggerBy", "")).upper() != meta["amendment_trigger_by"].upper():
+        return False
+    return started_ms - 10000 <= event_ms <= now_ms + 5000
+
+
+async def _recover_ambiguous_protection_amendment(
+    client: ToobitV2OrderClient, *, path: str, client_order_id: str,
+    symbol: str, meta: dict[str, str],
+) -> bool:
+    """Read-only recovery: persist a replacement only with unique exchange evidence."""
+    state = str(meta.get("amendment_state") or "")
+    leg = str(meta.get("amendment_leg") or "").upper()
+    expected_state = "STOP_LOSS_AMENDMENT_IN_FLIGHT" if leg == "STOP_LOSS" else "TAKE_PROFIT_AMENDMENT_IN_FLIGHT"
+    if state != expected_state:
+        return False
+    required = ("amendment_started_at", "amendment_order_id", "amendment_client_order_id",
+                "amendment_symbol", "amendment_side", "amendment_position_side",
+                "amendment_quantity", "amendment_stop_price", "amendment_trigger_by")
+    if any(not str(meta.get(key, "")).strip() for key in required):
+        raise ProtectionVerificationError("amendment_recovery_intent_incomplete")
+    try:
+        started = datetime.fromisoformat(meta["amendment_started_at"])
+        if started.tzinfo is None:
+            raise ValueError("timezone_required")
+        started_ms = int(started.timestamp() * 1000)
+    except (TypeError, ValueError, OverflowError):
+        raise ProtectionVerificationError("amendment_recovery_timestamp_invalid") from None
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    old_id = meta["amendment_order_id"]
+    old_payload = await client.get_algo_order(order_id=old_id)
+    old_row = old_payload.get("data") if isinstance(old_payload, dict) else None
+    if not isinstance(old_row, dict):
+        raise ProtectionVerificationError("amendment_recovery_original_order_unavailable")
+    old_expected = {
+        "orderId": old_id, "clientOrderId": meta["amendment_client_order_id"],
+        "symbol": meta["amendment_symbol"], "side": meta["amendment_side"],
+        "positionSide": meta["amendment_position_side"], "stopOrderType": leg,
+    }
+    for field, value in old_expected.items():
+        if str(old_row.get(field, "")).upper() != str(value).upper():
+            raise ProtectionVerificationError(f"amendment_recovery_original_mismatch:{field}")
+    if str(old_row.get("status", "")).upper() != "ORDER_CANCELED":
+        raise ProtectionVerificationError("amendment_recovery_original_not_replaced")
+    open_payload = await client.list_open_algo_orders_all(symbol=symbol)
+    history_payload = await client.list_history_algo_orders(
+        symbol=symbol, start_time_ms=max(1, started_ms - 10000), end_time_ms=now_ms + 5000,
+    )
+    open_rows = open_payload.get("data") if isinstance(open_payload, dict) else None
+    history_rows = history_payload.get("data") if isinstance(history_payload, dict) else None
+    if not isinstance(open_rows, list) or not isinstance(history_rows, list):
+        raise ProtectionVerificationError("amendment_recovery_exchange_history_unavailable")
+    open_candidates = [
+        row for row in open_rows
+        if _amendment_candidate_matches(row, meta=meta, old_order_id=old_id,
+                                        started_ms=started_ms, now_ms=now_ms)
+        and str(row.get("status", "")).upper() == "ORDER_NEW"
+    ]
+    history_candidates = [
+        row for row in history_rows
+        if _amendment_candidate_matches(row, meta=meta, old_order_id=old_id,
+                                        started_ms=started_ms, now_ms=now_ms)
+    ]
+    if history_candidates:
+        raise ProtectionVerificationError("amendment_recovery_terminal_candidate_requires_manual_review")
+    if len(open_candidates) != 1:
+        raise ProtectionVerificationError("amendment_recovery_candidate_not_unique")
+    candidate_id = str(open_candidates[0].get("orderId") or "").strip()
+    if not candidate_id:
+        raise ProtectionVerificationError("amendment_recovery_candidate_id_missing")
+    exact_payload = await client.get_algo_order(order_id=candidate_id)
+    exact_row = exact_payload.get("data") if isinstance(exact_payload, dict) else None
+    if not _amendment_candidate_matches(exact_row, meta=meta, old_order_id=old_id,
+                                        started_ms=started_ms, now_ms=now_ms):
+        raise ProtectionVerificationError("amendment_recovery_exact_candidate_mismatch")
+    if str(exact_row.get("status", "")).upper() != "ORDER_NEW":
+        raise ProtectionVerificationError("amendment_recovery_candidate_not_effective")
+    replacement = {
+        "order_id": candidate_id,
+        ("stop_client_order_id" if leg == "STOP_LOSS" else "take_profit_client_order_id"):
+            str(exact_row.get("clientOrderId") or "").strip(),
+    }
+    order_key = "stop_loss_order_id" if leg == "STOP_LOSS" else "take_profit_order_id"
+    client_key = "stop_loss_client_order_id" if leg == "STOP_LOSS" else "take_profit_client_order_id"
+    _replace_one_verified_protection_id(
+        path, client_order_id, leg=leg, expected_order_id=meta[order_key],
+        expected_client_order_id=meta[client_key], replacement=replacement,
+    )
+    return True
+
 async def reconcile_live_protection_growth_once(*, limit: int = 50) -> dict[str, int]:
     """Background-only reconciliation: resize known fixed TP/SL legs on confirmed entry growth."""
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
@@ -505,6 +621,12 @@ async def reconcile_live_protection_growth_once(*, limit: int = 50) -> dict[str,
                     )
                     quantity = Decimal(str(result["executed_quantity"]))
                     meta = _get_meta(path, str(cid))
+                    if str(meta.get("amendment_state") or "").endswith("_AMENDMENT_IN_FLIGHT"):
+                        await _recover_ambiguous_protection_amendment(
+                            client, path=path, client_order_id=str(cid),
+                            symbol=str(symbol), meta=meta,
+                        )
+                        meta = _get_meta(path, str(cid))
                     protected = Decimal(meta["protected_quantity"])
                     if quantity <= protected:
                         continue
@@ -515,7 +637,7 @@ async def reconcile_live_protection_growth_once(*, limit: int = 50) -> dict[str,
                         position_payload, symbol=str(symbol),
                         position_side=meta["position_side"], quantity=quantity,
                     )
-                    algo_payload = await client.list_open_algo_orders(symbol=str(symbol))
+                    algo_payload = await client.list_open_algo_orders_all(symbol=str(symbol))
                     stop_verified, algo_payload = await _sync_one_fixed_protection_leg(
                         client, path=path, client_order_id=str(cid), symbol=str(symbol),
                         meta=meta, quantity=quantity, available_quantity=available,

@@ -69,16 +69,17 @@ jobs:
                   canonical = [s.replace("TBV_", "") for s in symbols if isinstance(s, str)]
                   assert len(canonical) == len(set(canonical)), symbols
                   news = get("/api/intelligence/news")
-                  assert news.get("feeds_total") == 7, news
+                  assert news.get("feeds_total") == 12, news
                   assert isinstance(news.get("feeds_connected"), int), news
                   sources = news.get("sources")
-                  assert isinstance(sources, list) and len(sources) == 7, news
+                  assert isinstance(sources, list) and len(sources) == 12, news
                   source_names = {item.get("source") for item in sources if isinstance(item, dict)}
                   expected_sources = {
                       "Federal Reserve", "European Central Bank", "Bank of England",
                       "Bank for International Settlements", "Bureau of Labor Statistics",
                       "US Energy Information Administration - Press Releases",
                       "US Energy Information Administration - Today in Energy",
+                      "CoinDesk", "Cointelegraph", "Decrypt", "The Block", "CryptoSlate",
                   }
                   assert source_names == expected_sources, sources
                   assert news["feeds_connected"] == sum(1 for item in sources if item.get("status") == "connected"), news
@@ -91,7 +92,7 @@ jobs:
                   symbols = [p.get("symbol") for p in positions]
                   canonical = [s.replace("TBV_", "") for s in symbols if isinstance(s, str)]
                   assert len(canonical) == len(set(canonical)), symbols
-                  print("PASS: health, mode-appropriate state invariants, active worker, alias dedup, scan-skip metric, seven named official news feeds, per-feed status/count consistency and validated optional crypto sentiment; mode=", status.get("mode"), "connected=", news.get("feeds_connected"), "sentiment=", sentiment.get("status"))
+                  print("PASS: health, mode-appropriate state invariants, active worker, alias dedup, scan-skip metric, seven official macro feeds plus five crypto news feeds, per-feed status/count consistency and validated optional crypto sentiment; mode=", status.get("mode"), "connected=", news.get("feeds_connected"), "sentiment=", sentiment.get("status"))
                   break
               except Exception as exc:
                   last = exc

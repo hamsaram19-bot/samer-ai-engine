@@ -182,6 +182,62 @@ def _order_data(payload: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+async def _reconcile(
+    client: ToobitV2OrderClient,
+    ledger: SQLiteOrderLedger,
+    path: str,
+    client_order_id: str,
+    symbol: str,
+) -> dict[str, Any]:
+    """Fetch one exchange order by client ID and persist its authoritative state."""
+    record = ledger.get(client_order_id)
+    try:
+        payload = await client.get_order(
+            symbol=symbol, orig_client_order_id=client_order_id
+        )
+    except ToobitV2OrderError as exc:
+        # Keep the durable UNKNOWN/SUBMITTING state. Never resubmit an order
+        # merely because a status lookup failed.
+        raise HTTPException(
+            status_code=409,
+            detail=f"order_reconciliation_unavailable:{str(exc)[:120]}",
+        ) from exc
+
+    data = _order_data(payload)
+    if not data:
+        raise HTTPException(status_code=409, detail="exchange_order_not_yet_queryable")
+    returned_symbol = str(data.get("symbol") or symbol).upper()
+    returned_client_id = str(
+        data.get("clientOrderId") or data.get("origClientOrderId") or client_order_id
+    )
+    if returned_symbol != symbol.upper() or returned_client_id != client_order_id:
+        raise HTTPException(status_code=502, detail="exchange_order_identity_mismatch")
+
+    exchange_id = str(data.get("orderId") or record.exchange_order_id or "")
+    status = str(data.get("status") or "").upper()
+    if not exchange_id or status not in {
+        "NEW", "PARTIALLY_FILLED", "FILLED", "CANCELED", "REJECTED"
+    }:
+        raise HTTPException(status_code=409, detail="exchange_order_state_incomplete")
+
+    executed = data.get("executedQty", data.get("executeQty", "0"))
+    if record.state.value not in {"FILLED", "CANCELED", "REJECTED"}:
+        ledger.acknowledge(client_order_id, exchange_id)
+    updated = ledger.apply_exchange_update(
+        client_order_id, status=status, executed_quantity=executed
+    )
+    original = updated.original_quantity
+    remaining = max(original - updated.executed_quantity, Decimal("0"))
+    return {
+        "order_state": updated.state.value,
+        "exchange_status": status,
+        "exchange_order_id": exchange_id,
+        "executed_quantity": str(updated.executed_quantity),
+        "original_quantity": str(original),
+        "remaining_quantity": str(remaining),
+        "fully_filled": updated.state.value == "FILLED",
+    }
+
 
 
 @router.post("/api/private/toobit/order")

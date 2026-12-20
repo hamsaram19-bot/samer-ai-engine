@@ -1002,6 +1002,7 @@ async def reconcile_toobit_live_order(
     response: Response,
     authorization: str | None = Header(default=None),
 ):
+    """Reconcile entry fills and re-verify full-position TP/SL without mutations."""
     _authorize(authorization)
     key, secret = _credentials()
     path = _db_path()
@@ -1010,6 +1011,77 @@ async def reconcile_toobit_live_order(
     client = ToobitV2OrderClient(key, secret)
     try:
         result = await _reconcile(client, ledger, path, client_order_id, record.intent.symbol)
+        executed_quantity = Decimal(str(result.get("executed_quantity", "0")))
+        if executed_quantity <= 0:
+            result["protection_status"] = "WAITING_FOR_ENTRY_FILL"
+            result["protected"] = False
+        else:
+            protection_error = "effective_attached_protection_not_yet_visible"
+            try:
+                meta = _get_meta(path, client_order_id)
+                for attempt in range(4):
+                    try:
+                        position_payload = await client.get_positions(
+                            symbol=record.intent.symbol,
+                            side=meta["position_side"],
+                        )
+                        available_quantity = verify_position_available_for_full_protection(
+                            position_payload,
+                            symbol=record.intent.symbol,
+                            position_side=meta["position_side"],
+                            quantity=executed_quantity,
+                        )
+                        algo_payload = await client.list_open_algo_orders(
+                            symbol=record.intent.symbol
+                        )
+                        stop_verified = verify_effective_stop_loss(
+                            algo_payload,
+                            symbol=record.intent.symbol,
+                            position_side=meta["position_side"],
+                            close_side=meta["close_side"],
+                            quantity=executed_quantity,
+                            stop_price=meta["stop_price"],
+                            trigger_by=meta["trigger_by"],
+                            available_quantity=available_quantity,
+                        )
+                        tp_verified = verify_effective_take_profit(
+                            algo_payload,
+                            symbol=record.intent.symbol,
+                            position_side=meta["position_side"],
+                            close_side=meta["close_side"],
+                            quantity=executed_quantity,
+                            take_profit_price=meta["take_profit_price"],
+                            trigger_by=meta["tp_trigger_by"],
+                            available_quantity=available_quantity,
+                        )
+                        result.update({
+                            "protection_status": "VERIFIED",
+                            "protected": True,
+                            "protected_quantity": str(executed_quantity),
+                            "stop_loss_order_id": stop_verified["order_id"],
+                            "take_profit_order_id": tp_verified["order_id"],
+                        })
+                        break
+                    except (ProtectionVerificationError, ToobitV2OrderError) as exc:
+                        protection_error = str(exc)[:120]
+                        if attempt < 3:
+                            await asyncio.sleep(0.25)
+                else:
+                    result.update({
+                        "protection_status": "PENDING_EXCHANGE_CONFIRMATION",
+                        "protected": False,
+                        "protected_quantity": "0",
+                        "protection_error": protection_error,
+                    })
+                    response.status_code = 202
+            except HTTPException as exc:
+                result.update({
+                    "protection_status": "PENDING_EXCHANGE_CONFIRMATION",
+                    "protected": False,
+                    "protected_quantity": "0",
+                    "protection_error": str(exc.detail)[:120],
+                })
+                response.status_code = 202
     except HTTPException:
         raise
     finally:

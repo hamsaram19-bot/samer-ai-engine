@@ -28,6 +28,7 @@ from app.toobit_contracts_readonly import router as toobit_contracts_readonly_ro
 from app.toobit_live_adapter import router as toobit_live_adapter_router, submit_toobit_live_order
 from app.live_signal_bridge import LiveSignalPreflightError, prepare_live_signal
 from app.live_execution import LIVE_SUBMISSION_IMPLEMENTED
+from app.live_candidate_selector import rank_live_candidates, live_preflight_is_executable
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOBIT_BASE = "https://api.toobit.com"
@@ -2627,8 +2628,68 @@ async def paper_scan_once():
         oi_trend = update_oi_history(symbol, market_context.get("open_interest"), market_price, now_ms)
         market_context["oi_trend"] = oi_trend
         contexts[symbol] = market_context
+    live_selected_symbol = None
+    if live_execution_enabled:
+        selector_candidates = []
+        for candidate_symbol, candidate_side, candidate_price, candidate_atr in pending_entries:
+            market_context = contexts.get(candidate_symbol)
+            if market_context is None:
+                continue
+            candidate_gate = market_confirmation_decision(
+                candidate_side, market_context.get("orderbook_imbalance"),
+                market_context.get("funding_rate"), market_context.get("long_account"),
+                (market_context.get("oi_trend") or {}).get("oi_change_pct"),
+                (market_context.get("oi_trend") or {}).get("price_change_pct"),
+                market_context.get("trade_flow_imbalance"), market_context.get("news_risk")
+            )
+            market_context["decision"] = candidate_gate
+            if not candidate_gate.get("eligible"):
+                continue
+            futures_symbol = toobit_futures_symbol(candidate_symbol)
+            if not futures_symbol:
+                continue
+            selector_candidates.append({
+                "signal": {
+                    "symbol": futures_symbol, "side": candidate_side,
+                    "entry_price": candidate_price, "atr": candidate_atr,
+                    "signal_time": datetime.now(timezone.utc).isoformat(),
+                },
+                "gate": candidate_gate,
+                "market_context": market_context,
+            })
+        for candidate in rank_live_candidates(selector_candidates):
+            candidate_signal = candidate["signal"]
+            try:
+                sizing = await prepare_live_signal(candidate_signal)
+            except LiveSignalPreflightError as exc:
+                logger.info(
+                    "Live candidate not executable symbol=%s reason=%s",
+                    candidate_signal["symbol"], str(exc)[:160],
+                )
+                continue
+            if not live_preflight_is_executable(sizing):
+                logger.warning(
+                    "Live candidate failed independent preflight validation symbol=%s",
+                    candidate_signal["symbol"],
+                )
+                continue
+            live_selected_symbol = candidate_signal["symbol"]
+            logger.info(
+                "Live candidate selected symbol=%s side=%s quality_score=%s qty_contracts=%s risk_usdt=%s",
+                live_selected_symbol, candidate_signal["side"],
+                str(candidate_quality_score(candidate)) if False else str(candidate["gate"].get("score")),
+                sizing["quantity_contracts"], sizing["risk_amount_usdt"],
+            )
+            break
+        if live_selected_symbol is None:
+            logger.info(
+                "No live candidate passed strategy ranking and Toobit account/minimum-quantity preflight"
+            )
+
     rejected_signals = 0
     for symbol,side,price,atr in pending_entries:
+        if live_execution_enabled and toobit_futures_symbol(symbol) != live_selected_symbol:
+            continue
         market_context = contexts.get(symbol)
         if market_context is None:
             rejected_signals += 1

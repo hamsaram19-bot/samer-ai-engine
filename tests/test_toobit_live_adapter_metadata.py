@@ -88,7 +88,9 @@ class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
         old = {
             "orderId": "sl-101", "clientOrderId": "sl-client-101",
             "symbol": "BTC-SWAP-USDT", "side": "SELL", "positionSide": "LONG",
-            "stopOrderType": "STOP_LOSS", "status": "ORDER_CANCELED",
+            "stopOrderType": "STOP_LOSS", "stopType": "FIXED_STOP",
+            "stopPrice": "90", "triggerBy": "MARK_PRICE",
+            "type": "STOP_PROFIT_LOSS", "origQty": "0.4", "status": "ORDER_CANCELED",
         }
         class ReadOnlyExchange:
             async def get_algo_order(self, *, order_id):
@@ -133,7 +135,9 @@ class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
         old = {
             "orderId": "sl-101", "clientOrderId": "sl-client-101",
             "symbol": "BTC-SWAP-USDT", "side": "SELL", "positionSide": "LONG",
-            "stopOrderType": "STOP_LOSS", "status": "ORDER_CANCELED",
+            "stopOrderType": "STOP_LOSS", "stopType": "FIXED_STOP",
+            "stopPrice": "90", "triggerBy": "MARK_PRICE",
+            "type": "STOP_PROFIT_LOSS", "origQty": "0.4", "status": "ORDER_CANCELED",
         }
         class ReadOnlyExchange:
             async def get_algo_order(self, *, order_id):

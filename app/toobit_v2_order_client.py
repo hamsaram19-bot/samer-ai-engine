@@ -228,10 +228,11 @@ class ToobitV2OrderClient:
             raise ValueError("invalid_leverage") from None
         if not target.is_finite() or target <= 0 or target > Decimal("3"):
             raise ValueError("leverage_must_be_between_0_and_3")
-        # Toobit documents category and recvWindow as optional for this
-        # USDT-M endpoint. Send only required business parameters plus the
-        # mandatory timestamp while isolating the -1130 parameter rejection.
-        # Keep the V1 readback endpoint for compatibility.
+        # Toobit's V1 Change Initial Leverage endpoint defines leverage as
+        # an integer and uses the standard signed form-body request format.
+        # The V2 route repeatedly returned -1130 in production despite sending
+        # only its documented required parameters; use the documented V1
+        # leverage endpoint, then verify the applied value via accountLeverage.
         query = self._signed_query(
             {
                 "symbol": normalized,
@@ -239,12 +240,9 @@ class ToobitV2OrderClient:
             },
             include_recv_window=False,
         )
-        # Toobit's signed POST examples send parameters as an
-        # application/x-www-form-urlencoded body (not a JSON empty body).
-        # The signature covers this exact ordered form string.
         try:
             response = await self._http.post(
-                "/api/v2/futures/leverage",
+                "/api/v1/futures/leverage",
                 content=query.encode("ascii"),
                 headers={
                     "X-BB-APIKEY": self._api_key,

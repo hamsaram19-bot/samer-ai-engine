@@ -130,6 +130,10 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(payload["type"], "MARKET")
             self.assertEqual(payload["newClientOrderId"], "samer-test-2")
             self.assertEqual(payload["quantity"], "1")
+            self.assertEqual(payload["takeProfit"], "68000")
+            self.assertEqual(payload["stopLoss"], "64000")
+            self.assertEqual(payload["tpTriggerBy"], "MARK_PRICE")
+            self.assertEqual(payload["slTriggerBy"], "MARK_PRICE")
             self.assertNotIn("category", payload)
             unsigned_query = request.url.query.decode("ascii").split("&signature=", 1)[0]
             expected = hmac.new(
@@ -152,13 +156,16 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["orderId"], "fake-123")
         self.assertEqual(len(seen), 1)
 
-    async def test_create_order_allows_manual_protection_and_omits_tp_sl_fields(self):
+    async def test_create_order_preserves_attached_protection_fields(self):
         seen = []
 
         def handler(request):
             seen.append(request)
-            self.assertNotIn(b"takeProfit", request.content)
-            self.assertNotIn(b"stopLoss", request.content)
+            payload = json.loads(request.content)
+            self.assertEqual(payload["takeProfit"], "68000")
+            self.assertEqual(payload["stopLoss"], "64000")
+            self.assertEqual(payload["tpOrderType"], "MARKET")
+            self.assertEqual(payload["slOrderType"], "MARKET")
             return httpx.Response(200, json={"code": 200, "data": {}})
 
         transport = httpx.MockTransport(handler)
@@ -169,11 +176,27 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             await client.create_order({
                 "category": "USDT", "symbol": "BTC-SWAP-USDT", "side": "BUY",
                 "positionSide": "LONG", "type": "MARKET",
-                "newClientOrderId": "samer-test-manual-protection", "quantity": "1",
-                "tpTriggerBy": "MARK_PRICE", "takeProfit": "68000",
-                "slTriggerBy": "MARK_PRICE", "stopLoss": "64000",
+                "newClientOrderId": "samer-test-attached-protection", "quantity": "1",
+                "tpTriggerBy": "MARK_PRICE", "tpOrderType": "MARKET", "takeProfit": "68000",
+                "slTriggerBy": "MARK_PRICE", "slOrderType": "MARKET", "stopLoss": "64000",
             })
         self.assertEqual(len(seen), 1)
+
+    async def test_create_order_rejects_one_sided_attached_protection(self):
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, json={"code": 200, "data": {}})
+        )
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient(
+                "key", "secret", http_client=http, mutations_enabled=True
+            )
+            with self.assertRaisesRegex(ValueError, "take_profit_and_stop_loss_must_be_provided_together"):
+                await client.create_order({
+                    "category": "USDT", "symbol": "BTC-SWAP-USDT", "side": "BUY",
+                    "positionSide": "LONG", "type": "MARKET",
+                    "newClientOrderId": "samer-test-one-sided", "quantity": "1",
+                    "takeProfit": "68000",
+                })
 
     async def test_create_order_rejects_missing_type_and_invalid_market_price(self):
         transport = httpx.MockTransport(

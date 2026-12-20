@@ -57,6 +57,18 @@ async def toobit_get(path: str) -> Any:
             except httpx.HTTPStatusError as exc:
                 last_error = exc
                 status = exc.response.status_code
+                try:
+                    error_payload = exc.response.json()
+                except ValueError:
+                    error_payload = {}
+                # Toobit returns -100011 for symbols not supported by an
+                # optional market-data endpoint (notably open interest).
+                # Treat this as unavailable data, not a transient exchange
+                # outage; optional_toobit_get will degrade gracefully.
+                if isinstance(error_payload, dict) and str(error_payload.get("code")) == "-100011":
+                    raise HTTPException(
+                        status_code=404, detail="toobit_symbol_not_supported"
+                    ) from exc
                 retryable = status == 429 or status in (500, 502, 503, 504)
                 excerpt = (exc.response.text or "")[:300].replace("\\n", " ")
                 logger.warning(

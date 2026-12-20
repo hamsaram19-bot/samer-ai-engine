@@ -108,13 +108,19 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             seen.append(request)
             self.assertEqual(request.method, "POST")
             self.assertEqual(request.url.path, "/api/v2/futures/order")
+            self.assertEqual(request.url.query, b"")
             self.assertEqual(request.headers["X-BB-APIKEY"], "key")
-            self.assertEqual(
-                request.content,
-                b'{"symbol":"BTC-SWAP-USDT","side":"BUY","positionSide":"LONG","type":"MARKET",'
-                b'"newClientOrderId":"samer-test-2","quantity":"1"}',
-            )
-            self.assertRegex(str(request.url), r"signature=[0-9a-f]{64}$")
+            self.assertEqual(request.headers["Content-Type"], "application/x-www-form-urlencoded")
+            form = parse_qs(request.content.decode("ascii"))
+            self.assertEqual(form["symbol"], ["BTC-SWAP-USDT"])
+            self.assertEqual(form["side"], ["BUY"])
+            self.assertEqual(form["positionSide"], ["LONG"])
+            self.assertEqual(form["type"], ["MARKET"])
+            self.assertEqual(form["newClientOrderId"], ["samer-test-2"])
+            self.assertEqual(form["quantity"], ["1"])
+            self.assertIn("timestamp", form)
+            self.assertIn("recvWindow", form)
+            self.assertRegex(form["signature"][0], r"^[0-9a-f]{64}$")
             return httpx.Response(200, json={"code": 0, "orderId": "fake-123"})
 
         transport = httpx.MockTransport(handler)

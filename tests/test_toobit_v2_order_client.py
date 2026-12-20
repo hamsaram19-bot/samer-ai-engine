@@ -103,6 +103,9 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
             self.assertEqual(query["category"], ["USDT"])
             self.assertEqual(query["limit"], ["1000"])
+            if "orderId" in query:
+                self.assertEqual(query["orderId"], ["123"])
+                return httpx.Response(200, json=[])
             return httpx.Response(200, json=[
                 {
                     "symbol": "BTC-SWAP-USDT", "orderId": "123", "clientOrderId": "tp-1",
@@ -130,7 +133,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["data"][0]["side"], "SELL")
         self.assertEqual(result["data"][0]["stopOrderType"], "TAKE_PROFIT")
         self.assertEqual(result["data"][0]["origQty"], "0")
-        self.assertEqual(len(seen), 2)
+        self.assertEqual(len(seen), 3)
 
     async def test_set_trading_stop_uses_documented_v1_endpoint_and_signed_query(self):
         seen = []

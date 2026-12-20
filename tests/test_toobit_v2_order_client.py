@@ -82,8 +82,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 request.content,
                 b'{"symbol":"BTC-SWAP-USDT","side":"BUY","positionSide":"LONG","type":"MARKET",'
-                b'"tpTriggerBy":"MARK_PRICE","takeProfit":"68000","slTriggerBy":"MARK_PRICE",'
-                b'"stopLoss":"64000","newClientOrderId":"samer-test-2","quantity":"1"}',
+                b'"newClientOrderId":"samer-test-2","quantity":"1"}',
             )
             self.assertRegex(str(request.url), r"signature=[0-9a-f]{64}$")
             return httpx.Response(200, json={"code": 0, "orderId": "fake-123"})
@@ -101,24 +100,28 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["orderId"], "fake-123")
         self.assertEqual(len(seen), 1)
 
-    async def test_create_order_requires_attached_take_profit(self):
-        transport = httpx.MockTransport(
-            lambda request: httpx.Response(200, json={"code": 200, "data": {}})
-        )
+    async def test_create_order_allows_manual_protection_and_omits_tp_sl_fields(self):
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            self.assertNotIn(b"takeProfit", request.content)
+            self.assertNotIn(b"stopLoss", request.content)
+            return httpx.Response(200, json={"code": 200, "data": {}})
+
+        transport = httpx.MockTransport(handler)
         async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
             client = ToobitV2OrderClient(
                 "key", "secret", http_client=http, mutations_enabled=True
             )
-            base = {
+            await client.create_order({
                 "category": "USDT", "symbol": "BTC-SWAP-USDT", "side": "BUY",
                 "positionSide": "LONG", "type": "MARKET",
+                "newClientOrderId": "samer-test-manual-protection", "quantity": "1",
+                "tpTriggerBy": "MARK_PRICE", "takeProfit": "68000",
                 "slTriggerBy": "MARK_PRICE", "stopLoss": "64000",
-                "newClientOrderId": "samer-test-tp-required", "quantity": "1",
-            }
-            with self.assertRaisesRegex(ValueError, "attached_take_profit_required"):
-                await client.create_order(base)
-            with self.assertRaisesRegex(ValueError, "positive_take_profit_required"):
-                await client.create_order({**base, "tpTriggerBy": "MARK_PRICE", "takeProfit": "0"})
+            })
+        self.assertEqual(len(seen), 1)
 
     async def test_create_order_rejects_missing_type_and_invalid_market_price(self):
         transport = httpx.MockTransport(

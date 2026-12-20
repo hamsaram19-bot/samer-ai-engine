@@ -14,7 +14,7 @@ from app.toobit_live_adapter import (
 from app.toobit_tpsl_lifecycle import ProtectionVerificationError
 
 
-class VerifiedProtectionMetadataTests(unittest.TestCase):
+class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.db_path = str(Path(self.temp.name) / "orders.sqlite")

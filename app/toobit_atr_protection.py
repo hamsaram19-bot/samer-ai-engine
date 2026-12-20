@@ -313,7 +313,7 @@ async def audit_live_position_protection(
                 and str(row.get("positionSide", "")).upper() == side.upper()
                 and str(row.get("side", "")).upper() == close_side
                 and str(row.get("status", "")).upper() == "ORDER_NEW"
-                and str(row.get("triggerBy", "")).upper() == "MARK_PRICE"
+                and _trigger_by(row) in {"MARK_PRICE", "CONTRACT_PRICE"}
                 and str(row.get("stopOrderType", "")).upper() in {"STOP_LOSS", "TAKE_PROFIT"}
             ]
             sl = [row for row in rows if str(row.get("stopOrderType", "")).upper() == "STOP_LOSS"]

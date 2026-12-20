@@ -1795,8 +1795,15 @@ async def collect_intelligence_whales(min_btc: float = 100.0):
             else:
                 txids = []
             normalized_ids = []
+            if not isinstance(txids, list):
+                txids = []
             for entry in txids:
-                txid = entry.get("txid") or entry.get("id") if isinstance(entry, dict) else entry
+                if isinstance(entry, dict):
+                    txid = entry.get("txid") or entry.get("id")
+                else:
+                    txid = entry
+                # Public feeds can contain malformed/non-string entries. Never
+                # pass those into re.fullmatch (which raises TypeError).
                 if isinstance(txid, str) and re.fullmatch(r"[a-fA-F0-9]{64}", txid):
                     normalized_ids.append(txid)
             semaphore = asyncio.Semaphore(4)

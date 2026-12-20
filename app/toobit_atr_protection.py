@@ -66,7 +66,7 @@ def _protection_audit_detail(
     available = _d(available_quantity)
     if available != expected:
         return "POSITION_NOT_FULLY_AVAILABLE"
-    if len(sl_full) > 1 or len(tp_full) > 1:
+    if len(sl) > 1 or len(tp) > 1:
         return "AMBIGUOUS_DUPLICATE_PROTECTION"
     if len(sl_full) == 1 and len(tp_full) == 1:
         return "FULLY_PROTECTED"

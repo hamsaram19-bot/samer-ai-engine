@@ -178,6 +178,33 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                     symbol="BTC-SWAP-USDT", side="LONG", stop_loss="90000"
                 )
 
+    async def test_get_positions_reads_signed_v1_position_and_available_quantity(self):
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(request.url.path, "/api/v1/futures/positions")
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
+            self.assertEqual(query["side"], ["LONG"])
+            self.assertEqual(query["category"], ["USDT"])
+            self.assertIn("timestamp", query)
+            self.assertIn("recvWindow", query)
+            self.assertRegex(query["signature"][0], r"^[0-9a-f]{64}$")
+            return httpx.Response(200, json=[{
+                "symbol": "BTC-SWAP-USDT", "side": "LONG",
+                "position": "0.01", "available": "0.01",
+            }])
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client.get_positions(symbol="BTC-SWAP-USDT", side="LONG")
+        self.assertEqual(result["data"][0]["position"], "0.01")
+        self.assertEqual(result["data"][0]["available"], "0.01")
+        self.assertEqual(len(seen), 1)
+
     async def test_get_symbol_leverage_accepts_toobit_v1_array_response(self):
         transport = httpx.MockTransport(
             lambda request: httpx.Response(200, json=[

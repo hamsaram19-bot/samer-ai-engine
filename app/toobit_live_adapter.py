@@ -278,7 +278,14 @@ async def _ensure_symbol_leverage_at_most_3x(
             raise HTTPException(status_code=409, detail="symbol_leverage_above_3x_after_update")
         return actual
     except ToobitV2OrderError as exc:
-        raise HTTPException(status_code=502, detail="toobit_leverage_operation_failed") from exc
+        # The client error contains only allowlisted exchange code/message or
+        # transport class; surface it so production logs can identify the
+        # actual rejection without exposing signed URLs, keys, or request data.
+        safe_reason = str(exc)[:180]
+        raise HTTPException(
+            status_code=502,
+            detail=f"toobit_leverage_operation_failed:{safe_reason}",
+        ) from exc
     finally:
         await client.aclose()
 

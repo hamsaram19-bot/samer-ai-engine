@@ -93,6 +93,8 @@ def _validate_symbol_leverage(payload: Any, symbol: str) -> Decimal:
     if len(matching) != 1:
         raise LiveSignalPreflightError("symbol_leverage_setting_missing_or_ambiguous")
     leverage = _d(matching[0].get("leverage"), "configured_symbol_leverage")
+    if leverage <= 0:
+        raise LiveSignalPreflightError("invalid_configured_symbol_leverage")
     if leverage > MAX_LEVERAGE:
         raise LiveSignalPreflightError("symbol_leverage_above_3x")
     return leverage
@@ -249,7 +251,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     except (httpx.RequestError, httpx.HTTPStatusError, ValueError) as exc:
         raise LiveSignalPreflightError(f"toobit_account_snapshot_unavailable:{type(exc).__name__}") from None
 
-    # This measures how long the four fresh exchange reads took, not the age of
+    # This measures how long the five fresh exchange reads took, not the age of
     # a cached account record. All account endpoints are fetched on this request.
     fetch_duration = _validated_snapshot_fetch_duration(started, time.monotonic())
     balances = _rows(balance_payload, "futures_balance")

@@ -37,8 +37,8 @@ _SUBMIT_LOCK = asyncio.Lock()
 
 
 def _credentials() -> tuple[str, str]:
-    key = "".join(ch for ch in os.getenv("TOOBIT_API_KEY", "") if ch not in " \t\r\n\v\f")
-    secret = "".join(ch for ch in os.getenv("TOOBIT_API_SECRET", "") if ch not in " \t\r\n\v\f")
+    key = "".join(ch for ch in os.getenv("TOOBIT_LIVE_API_KEY", "") if ch not in " \t\r\n\v\f")
+    secret = "".join(ch for ch in os.getenv("TOOBIT_LIVE_API_SECRET", "") if ch not in " \t\r\n\v\f")
     if not key or not secret or not key.isascii() or not secret.isascii():
         raise HTTPException(status_code=503, detail="Toobit API credentials unavailable")
     if any(ord(ch) < 33 or ord(ch) > 126 for ch in key) or any(ord(ch) < 32 or ord(ch) == 127 for ch in secret):

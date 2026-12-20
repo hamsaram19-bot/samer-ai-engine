@@ -13,8 +13,10 @@ class LiveReadinessReportTests(unittest.TestCase):
         mocked_switch.return_value.status.return_value = {"stopped": True, "reason": "INITIAL_FAIL_CLOSED"}
 
         with patch.dict(os.environ, {
-            "TOOBIT_API_KEY": "configured-key",
-            "TOOBIT_API_SECRET": "configured-secret",
+            "TOOBIT_API_KEY": "readonly-key",
+            "TOOBIT_API_SECRET": "readonly-secret",
+            "TOOBIT_LIVE_API_KEY": "",
+            "TOOBIT_LIVE_API_SECRET": "",
             "SAMER_INTERNAL_API_TOKEN": "configured-internal-token",
             "SAMER_SQLITE_PATH": "/tmp/samer-readiness-test.sqlite3",
         }, clear=False):
@@ -27,6 +29,9 @@ class LiveReadinessReportTests(unittest.TestCase):
         self.assertTrue(report["checks"]["live_submission_implemented"])
         self.assertTrue(report["checks"]["live_strategy_loop_wired"])
         self.assertFalse(report["checks"]["live_trading_environment_enabled"])
+        self.assertFalse(report["checks"]["live_exchange_api_key_present"])
+        self.assertFalse(report["checks"]["live_exchange_api_secret_present"])
+        self.assertIn("LIVE_TRADE_API_CREDENTIALS_REQUIRED", {item["code"] for item in report["blockers"]})
         blocker_codes = {item["code"] for item in report["blockers"]}
         self.assertIn("LIVE_KILL_SWITCH_STOPPED", blocker_codes)
         self.assertIn("LIVE_TRADING_ENVIRONMENT_ENABLED", blocker_codes)

@@ -1080,11 +1080,12 @@ class LiveTradingReadinessGateTests(unittest.TestCase):
             codes = {item["code"] for item in result["blockers"]}
             self.assertIn("LIVE_TRADING_ENVIRONMENT_ENABLED", codes)
             self.assertIn("LIVE_KILL_SWITCH_STOPPED", codes)
+            self.assertIn("LIVE_TRADE_API_CREDENTIALS_REQUIRED", codes)
             self.assertNotIn("TESTNET_CERTIFICATION_MISSING", codes)
             self.assertNotIn("INDEPENDENT_KILL_SWITCH_CERTIFIED", codes)
             self.assertFalse(result["testnet_available"])
             self.assertEqual(set(result["checks"]), {
-                "exchange_api_key_present", "exchange_api_secret_present",
+                "live_exchange_api_key_present", "live_exchange_api_secret_present",
                 "internal_api_token_present", "persistent_order_storage_configured",
                 "live_order_router_registered", "live_order_reconciliation_registered",
                 "live_signal_account_sizing_wired", "live_strategy_loop_wired",

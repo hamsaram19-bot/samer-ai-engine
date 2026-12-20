@@ -54,6 +54,15 @@ class LivePortfolioAnalyticsTests(unittest.TestCase):
         self.assertEqual(result["order_margin_usdt"], "5")
         self.assertEqual(result["priced_position_count"], 0)
 
+    def test_missing_exchange_balance_fields_fail_closed(self):
+        with self.assertRaises(PortfolioAnalyticsError):
+            build_live_portfolio_analytics(
+                usdt_balance={"balance": "100", "availableBalance": "80"},
+                positions=[],
+                contract_multipliers={},
+                checked_at="now",
+            )
+
     def test_invalid_balance_fails_closed(self):
         with self.assertRaises(PortfolioAnalyticsError):
             build_live_portfolio_analytics(

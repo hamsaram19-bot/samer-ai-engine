@@ -246,11 +246,12 @@ class ToobitV2OrderClient:
         # TP/SL orders are NOT returned by the regular V1 openOrders endpoint.
         # Toobit documents GET /api/v2/futures/open-algo-orders with
         # stopCategory=STOP_PROFIT_LOSS for effective, untriggered TP/SL orders.
+        # Keep the query to the two documented filters. The exchange returned
+        # -1130 for the expanded query (limit/category); both are optional and
+        # category defaults to USDT for this USDT-M client.
         params: dict[str, Any] = {
             "symbol": normalized,
             "stopCategory": "STOP_PROFIT_LOSS",
-            "category": "USDT",
-            "limit": 1000,
         }
         query = self._signed_query(params)
         try:

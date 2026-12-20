@@ -1470,6 +1470,9 @@ NEWS_FEEDS = [
     {"name": "Bureau of Labor Statistics", "url": "https://www.bls.gov/feed/bls_latest.rss", "category": "economic_data"},
     {"name": "US Energy Information Administration - Press Releases", "url": "https://www.eia.gov/rss/press_rss.xml", "category": "energy_agency"},
     {"name": "US Energy Information Administration - Today in Energy", "url": "https://www.eia.gov/rss/todayinenergy.xml", "category": "energy_agency"},
+]
+
+CRYPTO_NEWS_FEEDS = [
     {"name": "CoinDesk", "url": "https://www.coindesk.com/arc/outboundfeeds/rss/", "category": "crypto_news"},
     {"name": "Cointelegraph", "url": "https://cointelegraph.com/rss", "category": "crypto_news"},
     {"name": "Decrypt", "url": "https://decrypt.co/feed", "category": "crypto_news"},
@@ -1632,7 +1635,8 @@ async def fetch_rss_feed(feed: dict) -> dict:
 
 
 async def collect_intelligence_news():
-    results = await asyncio.gather(*(fetch_rss_feed(feed) for feed in NEWS_FEEDS))
+    all_feeds = NEWS_FEEDS + CRYPTO_NEWS_FEEDS
+    results = await asyncio.gather(*(fetch_rss_feed(feed) for feed in all_feeds))
     items = [item for result in results for item in result["items"]]
     items.sort(key=lambda x: parse_news_timestamp(x.get("published_ts") or x.get("published")) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
     connected = sum(1 for result in results if result["status"] == "connected")
@@ -1891,7 +1895,7 @@ def build_groq_market_prompt(signal_data: dict, market_context: dict | None = No
                 "You are a cautious market research assistant. Explain only the supplied data. "
                 "Do not invent prices, events, or indicators. Do not change the supplied signal. "
                 "Distinguish confirmed facts from aggregate positioning and on-chain observations. "
-                "The long/short ratio is aggregate accounts, not named top-trader positions. "
+                "Aggregate long/short account ratio is market-wide account positioning, not named top-trader positions. "
                 "BTC mempool outputs do not prove whale identity, exchange flows, or net transfers. "
                 "State uncertainty, conflicting evidence, stale feeds, and missing data. Never recommend "
                 "leverage or real-money execution. Respond in Persian with concise sections: "

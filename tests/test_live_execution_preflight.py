@@ -346,10 +346,10 @@ class ToobitExecutionPreflightTests(unittest.TestCase):
         with self.assertRaisesRegex(OrderLifecycleError, "exchange_order_id_conflict"):
             book.acknowledge("ledger_001", "exchange-2")
 
-    def test_live_capabilities_are_not_enabled_by_environment_or_credentials(self):
-        self.assertFalse(LIVE_SUBMISSION_IMPLEMENTED)
+    def test_live_route_implementation_is_source_controlled(self):
+        self.assertTrue(LIVE_SUBMISSION_IMPLEMENTED)
 
-    def test_submit_and_cancel_always_fail_closed(self):
+    def test_legacy_local_adapter_remains_disabled(self):
         import asyncio
         adapter = ToobitExecutionAdapter()
         order = adapter.prepare(

@@ -296,8 +296,6 @@ class ToobitV2OrderClient:
         normalized_id = str(order_id).strip()
         if not re.fullmatch(r"[0-9]{1,32}", normalized_id):
             raise ValueError("invalid_tpsl_order_id")
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", normalized_id) and not normalized_id.isdigit():
-            raise ValueError("invalid_tpsl_order_id")
         try:
             qty = Decimal(str(quantity))
             price = Decimal(str(stop_price))

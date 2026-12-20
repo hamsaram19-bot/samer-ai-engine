@@ -1,0 +1,275 @@
+import unittest
+import os
+import tempfile
+from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from fastapi import Response
+
+import app.toobit_atr_protection as protection
+from app.toobit_atr_protection import (
+    _covers_full_position_protection, _protection_audit_detail,
+    _supported_trigger_by, _trigger_by,
+)
+
+
+class ToobitAtrProtectionTests(unittest.TestCase):
+    def test_missing_trigger_by_uses_exchange_default(self):
+        self.assertEqual(_trigger_by({}), "CONTRACT_PRICE")
+
+    def test_explicit_trigger_by_is_preserved(self):
+        self.assertEqual(_trigger_by({"triggerBy": "MARK_PRICE"}), "MARK_PRICE")
+
+    def test_explicit_lowercase_trigger_is_normalized(self):
+        self.assertEqual(_trigger_by({"triggerBy": "mark_price"}), "MARK_PRICE")
+
+    def test_missing_trigger_by_is_supported_exchange_default(self):
+        self.assertTrue(_supported_trigger_by({}))
+
+    def test_both_documented_trigger_types_are_supported(self):
+        self.assertTrue(_supported_trigger_by({"triggerBy": "MARK_PRICE"}))
+        self.assertTrue(_supported_trigger_by({"triggerBy": "CONTRACT_PRICE"}))
+
+    def test_unknown_trigger_type_is_rejected(self):
+        self.assertFalse(_supported_trigger_by({"triggerBy": "LAST_PRICE"}))
+
+
+class FullPositionCoverageTests(unittest.TestCase):
+    def test_exact_quantity_counts_only_when_full_position_is_available(self):
+        row = {"origQty": "1"}
+        self.assertTrue(_covers_full_position_protection(
+            row, quantity="1", available_quantity="1"
+        ))
+        self.assertFalse(_covers_full_position_protection(
+            row, quantity="1", available_quantity="0.8"
+        ))
+
+    def test_exchange_full_position_zero_quantity_requires_full_availability(self):
+        row = {"origQty": "0"}
+        self.assertTrue(_covers_full_position_protection(
+            row, quantity="1", available_quantity="1"
+        ))
+        self.assertFalse(_covers_full_position_protection(
+            row, quantity="1", available_quantity="0.8"
+        ))
+
+    def test_wrong_configured_quantity_is_not_full_coverage(self):
+        self.assertFalse(_covers_full_position_protection(
+            {"origQty": "0.5"}, quantity="1", available_quantity="1"
+        ))
+
+
+class ProtectionAuditClassificationTests(unittest.TestCase):
+    def test_both_missing_is_distinguished(self):
+        self.assertEqual(_protection_audit_detail(
+            sl=[], tp=[], sl_full=[], tp_full=[],
+            quantity="1", available_quantity="1",
+        ), "BOTH_MISSING")
+
+    def test_single_missing_leg_is_identified(self):
+        valid = [{"origQty": "1"}]
+        self.assertEqual(_protection_audit_detail(
+            sl=[], tp=valid, sl_full=[], tp_full=valid,
+            quantity="1", available_quantity="1",
+        ), "MISSING_STOP_LOSS")
+        self.assertEqual(_protection_audit_detail(
+            sl=valid, tp=[], sl_full=valid, tp_full=[],
+            quantity="1", available_quantity="1",
+        ), "MISSING_TAKE_PROFIT")
+
+    def test_duplicate_protection_is_ambiguous(self):
+        duplicate = [{"origQty": "1"}, {"origQty": "1"}]
+        valid = [{"origQty": "1"}]
+        self.assertEqual(_protection_audit_detail(
+            sl=duplicate, tp=valid, sl_full=duplicate, tp_full=valid,
+            quantity="1", available_quantity="1",
+        ), "AMBIGUOUS_DUPLICATE_PROTECTION")
+
+    def test_duplicate_active_leg_is_ambiguous_even_if_one_order_is_partial(self):
+        full = [{"origQty": "1"}]
+        partial = [{"origQty": "0.5"}]
+        self.assertEqual(_protection_audit_detail(
+            sl=full + partial, tp=full, sl_full=full, tp_full=full,
+            quantity="1", available_quantity="1",
+        ), "AMBIGUOUS_DUPLICATE_PROTECTION")
+
+    def test_partial_quantity_is_not_reported_as_missing_or_protected(self):
+        partial = [{"origQty": "0.5"}]
+        self.assertEqual(_protection_audit_detail(
+            sl=partial, tp=[], sl_full=[], tp_full=[],
+            quantity="1", available_quantity="1",
+        ), "PARTIAL_OR_INVALID_QUANTITY")
+
+    def test_locked_position_is_not_counted_as_fully_protected(self):
+        valid = [{"origQty": "1"}]
+        self.assertEqual(_protection_audit_detail(
+            sl=valid, tp=valid, sl_full=valid, tp_full=valid,
+            quantity="1", available_quantity="0.5",
+        ), "POSITION_NOT_FULLY_AVAILABLE")
+
+
+class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_existing_stop_is_preserved_and_only_missing_take_profit_is_added(self):
+        position = SimpleNamespace(
+            symbol="BTC-SWAP-USDT", side="LONG",
+            contracts=Decimal("1"), available_contracts=Decimal("1"),
+            average_price=Decimal("100"), mark_price=Decimal("105"),
+        )
+        existing_stop = {
+            "orderId": "sl-1", "clientOrderId": "sl-client-1", "symbol": "BTC-SWAP-USDT",
+            "positionSide": "LONG", "side": "SELL",
+            "status": "ORDER_NEW", "stopOrderType": "STOP_LOSS",
+            "origQty": "1", "stopPrice": "90",
+            # triggerBy intentionally omitted: Toobit default is CONTRACT_PRICE.
+        }
+        take_profit = {
+            "orderId": "tp-1", "clientOrderId": "tp-client-1", "symbol": "BTC-SWAP-USDT",
+            "positionSide": "LONG", "side": "SELL",
+            "status": "ORDER_NEW", "stopOrderType": "TAKE_PROFIT",
+            "triggerBy": "MARK_PRICE", "origQty": "1", "stopPrice": "130",
+        }
+
+        class FakeClient:
+            def __init__(self, *args, **kwargs):
+                self.rows = [existing_stop]
+                self.set_calls = []
+
+            async def list_open_algo_orders(self, *, symbol):
+                return {"code": 0, "data": list(self.rows)}
+
+            async def set_trading_stop(self, **kwargs):
+                self.set_calls.append(kwargs)
+                self.rows.append(take_profit)
+                return {"code": 0}
+
+            async def get_positions(self, *, symbol, side):
+                return {"code": 0, "data": [{
+                    "symbol": symbol, "side": side,
+                    "position": "1", "available": "1",
+                }]}
+
+            async def aclose(self):
+                return None
+
+        fake_client = FakeClient()
+        with (
+            patch.object(protection, "_authorize"),
+            patch.object(protection, "_acquire_protection_lease", return_value=True),
+            patch.object(protection, "_renew_protection_lease", return_value=True),
+            patch.object(protection, "_release_protection_lease"),
+            patch.object(protection, "_begin_protection_intent", return_value=True),
+            patch.object(protection, "_finish_protection_intent"),
+            patch.object(protection, "get_live_open_positions_readonly", new=AsyncMock(return_value=[position])),
+            patch.object(protection, "ToobitV2OrderClient", return_value=fake_client),
+            patch.object(protection, "_atr_15m", new=AsyncMock(return_value=Decimal("10"))),
+            patch.object(protection, "_contract_filters", new=AsyncMock(return_value=SimpleNamespace(tick_size=Decimal("0.1")))),
+        ):
+            response = Response()
+            result = await protection.protect_uncovered_positions_from_atr(
+                response=response, confirm=True, authorization="Bearer test",
+            )
+
+        self.assertEqual(result["verified"], 1)
+        self.assertEqual(result["results"][0]["status"], "VERIFIED")
+        self.assertEqual(len(fake_client.set_calls), 1)
+        call = fake_client.set_calls[0]
+        self.assertIsNone(call["stop_loss"])
+        self.assertEqual(call["take_profit"], "130.0")
+        self.assertEqual(call["symbol"], "BTC-SWAP-USDT")
+
+
+    async def test_missing_both_legs_adds_and_verifies_both(self):
+        position = SimpleNamespace(
+            symbol="BTC-SWAP-USDT", side="LONG",
+            contracts=Decimal("1"), available_contracts=Decimal("1"),
+            average_price=Decimal("100"), mark_price=Decimal("105"),
+        )
+        class FakeClient:
+            def __init__(self, *args, **kwargs):
+                self.rows = []
+                self.set_calls = []
+            async def list_open_algo_orders(self, *, symbol):
+                return {"code": 0, "data": list(self.rows)}
+            async def set_trading_stop(self, **kwargs):
+                self.set_calls.append(kwargs)
+                self.rows.extend([
+                    {"orderId":"sl-2","clientOrderId":"sl-client-2","symbol":kwargs["symbol"],"positionSide":"LONG",
+                     "side":"SELL","status":"ORDER_NEW","stopOrderType":"STOP_LOSS",
+                     "triggerBy":"MARK_PRICE","origQty":"1","stopPrice":kwargs["stop_loss"]},
+                    {"orderId":"tp-2","clientOrderId":"tp-client-2","symbol":kwargs["symbol"],"positionSide":"LONG",
+                     "side":"SELL","status":"ORDER_NEW","stopOrderType":"TAKE_PROFIT",
+                     "triggerBy":"MARK_PRICE","origQty":"1","stopPrice":kwargs["take_profit"]},
+                ])
+                return {"code":0}
+            async def get_positions(self, *, symbol, side):
+                return {"code":0,"data":[{"symbol":symbol,"side":side,"position":"1","available":"1"}]}
+            async def aclose(self):
+                return None
+        client = FakeClient()
+        with (
+            patch.object(protection, "_authorize"),
+            patch.object(protection, "_acquire_protection_lease", return_value=True),
+            patch.object(protection, "_renew_protection_lease", return_value=True),
+            patch.object(protection, "_release_protection_lease"),
+            patch.object(protection, "_begin_protection_intent", return_value=True),
+            patch.object(protection, "_finish_protection_intent"),
+            patch.object(protection, "get_live_open_positions_readonly", new=AsyncMock(return_value=[position])),
+            patch.object(protection, "ToobitV2OrderClient", return_value=client),
+            patch.object(protection, "_atr_15m", new=AsyncMock(return_value=Decimal("10"))),
+            patch.object(protection, "_contract_filters", new=AsyncMock(return_value=SimpleNamespace(tick_size=Decimal("0.1")))),
+        ):
+            result = await protection.protect_uncovered_positions_from_atr(
+                response=Response(), confirm=True, authorization="Bearer test",
+            )
+        self.assertEqual(result["verified"], 1)
+        self.assertEqual(result["results"][0]["status"], "VERIFIED")
+        self.assertEqual(len(client.set_calls), 1)
+        self.assertEqual(client.set_calls[0]["stop_loss"], "85.0")
+        self.assertEqual(client.set_calls[0]["take_profit"], "130.0")
+
+    async def test_both_existing_legs_are_verified_without_mutation(self):
+        position = SimpleNamespace(
+            symbol="BTC-SWAP-USDT", side="LONG",
+            contracts=Decimal("1"), available_contracts=Decimal("1"),
+            average_price=Decimal("100"), mark_price=Decimal("105"),
+        )
+        rows = [
+            {"orderId":"sl-3","clientOrderId":"sl-client-3","symbol":"BTC-SWAP-USDT","positionSide":"LONG",
+             "side":"SELL","status":"ORDER_NEW","stopOrderType":"STOP_LOSS",
+             "triggerBy":"MARK_PRICE","origQty":"1","stopPrice":"90"},
+            {"orderId":"tp-3","clientOrderId":"tp-client-3","symbol":"BTC-SWAP-USDT","positionSide":"LONG",
+             "side":"SELL","status":"ORDER_NEW","stopOrderType":"TAKE_PROFIT",
+             "triggerBy":"MARK_PRICE","origQty":"1","stopPrice":"130"},
+        ]
+        class FakeClient:
+            def __init__(self, *args, **kwargs):
+                self.set_calls = []
+            async def list_open_algo_orders(self, *, symbol):
+                return {"code":0,"data":rows}
+            async def set_trading_stop(self, **kwargs):
+                self.set_calls.append(kwargs)
+                raise AssertionError("must_not_mutate_already_protected_position")
+            async def aclose(self):
+                return None
+        client = FakeClient()
+        with (
+            patch.object(protection, "_authorize"),
+            patch.object(protection, "_acquire_protection_lease", return_value=True),
+            patch.object(protection, "_renew_protection_lease", return_value=True),
+            patch.object(protection, "_release_protection_lease"),
+            patch.object(protection, "_begin_protection_intent", return_value=True),
+            patch.object(protection, "_finish_protection_intent"),
+            patch.object(protection, "get_live_open_positions_readonly", new=AsyncMock(return_value=[position])),
+            patch.object(protection, "ToobitV2OrderClient", return_value=client),
+        ):
+            result = await protection.protect_uncovered_positions_from_atr(
+                response=Response(), confirm=True, authorization="Bearer test",
+            )
+        self.assertEqual(result["verified"], 1)
+        self.assertEqual(result["results"][0]["status"], "ALREADY_VERIFIED")
+        self.assertEqual(client.set_calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

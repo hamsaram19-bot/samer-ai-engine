@@ -55,6 +55,10 @@ def verify_effective_stop_loss(
         raise ProtectionVerificationError("unexpected_tpsl_data")
     expected_qty = _decimal(quantity)
     expected_stop = _decimal(stop_price)
+    available_matches = (
+        available_quantity is None
+        or _decimal(available_quantity, allow_zero=True) == expected_qty
+    )
     matches = []
     for row in rows:
         if not isinstance(row, Mapping):
@@ -67,6 +71,7 @@ def verify_effective_stop_loss(
             and str(row.get("positionSide", "")).upper() == position_side.upper()
             and str(row.get("side", "")).upper() == close_side.upper()
             and _trigger_by(row) == trigger_by.upper()
+            and available_matches
             and (
                 _decimal(row.get("origQty"), allow_zero=True) == expected_qty
                 or (
@@ -165,6 +170,10 @@ def verify_effective_take_profit(
         raise ProtectionVerificationError("unexpected_tpsl_data")
     expected_qty = _decimal(quantity)
     expected_price = _decimal(take_profit_price)
+    available_matches = (
+        available_quantity is None
+        or _decimal(available_quantity, allow_zero=True) == expected_qty
+    )
     matches = []
     for row in rows:
         if not isinstance(row, Mapping):
@@ -177,6 +186,7 @@ def verify_effective_take_profit(
             and str(row.get("positionSide", "")).upper() == position_side.upper()
             and str(row.get("side", "")).upper() == close_side.upper()
             and _trigger_by(row) == trigger_by.upper()
+            and available_matches
             and (
                 _decimal(row.get("origQty"), allow_zero=True) == expected_qty
                 or (

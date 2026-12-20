@@ -444,8 +444,8 @@ async def protect_existing_positions_from_stored_intents(
                     await client.set_trading_stop(
                         symbol=position.symbol,
                         side=position.side,
-                        stop_loss=str(stop_price),
-                        take_profit=str(take_profit_price),
+                        stop_loss=stop_to_apply,
+                        take_profit=target_to_apply,
                         sl_trigger_by=trigger_by,
                         tp_trigger_by=tp_trigger_by,
                     )

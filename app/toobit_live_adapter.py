@@ -310,8 +310,12 @@ async def _sync_one_fixed_protection_leg(
         raise ProtectionVerificationError("previous_protected_quantity_invalid") from None
     if not previously_protected.is_finite() or previously_protected <= 0:
         raise ProtectionVerificationError("previous_protected_quantity_invalid")
+    pending_state = "STOP_LOSS_VERIFY_PENDING" if normalized_leg == "STOP_LOSS" else "TAKE_PROFIT_VERIFY_PENDING"
+    in_flight_state = "STOP_LOSS_AMENDMENT_IN_FLIGHT" if normalized_leg == "STOP_LOSS" else "TAKE_PROFIT_AMENDMENT_IN_FLIGHT"
+    amendment_state = str(meta.get("amendment_state") or "")
     if configured_quantity > 0 and configured_quantity != previously_protected:
-        raise ProtectionVerificationError("exchange_protection_quantity_differs_from_saved_baseline")
+        if not (configured_quantity == quantity and amendment_state == pending_state):
+            raise ProtectionVerificationError("exchange_protection_quantity_differs_from_saved_baseline")
 
     fresh_position = await client.get_positions(symbol=symbol, side=meta["position_side"])
     fresh_available = verify_position_available_for_full_protection(
@@ -321,9 +325,6 @@ async def _sync_one_fixed_protection_leg(
     if fresh_available != available_quantity:
         raise ProtectionVerificationError("position_changed_before_protection_verification")
 
-    pending_state = "STOP_LOSS_VERIFY_PENDING" if normalized_leg == "STOP_LOSS" else "TAKE_PROFIT_VERIFY_PENDING"
-    in_flight_state = "STOP_LOSS_AMENDMENT_IN_FLIGHT" if normalized_leg == "STOP_LOSS" else "TAKE_PROFIT_AMENDMENT_IN_FLIGHT"
-    amendment_state = str(meta.get("amendment_state") or "")
     if amendment_state == in_flight_state:
         raise ProtectionVerificationError("protection_amendment_outcome_unknown_manual_reconciliation_required")
     if amendment_state and amendment_state != pending_state:

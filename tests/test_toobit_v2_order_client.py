@@ -83,6 +83,50 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, {"code": 200, "data": []})
         self.assertEqual(len(seen), 1)
 
+    async def test_list_open_algo_orders_falls_back_to_v1_for_v2_invalid_parameter(self):
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertIn("timestamp", query)
+            self.assertIn("signature", query)
+            if request.url.path == "/api/v2/futures/open-algo-orders":
+                self.assertEqual(query["stopCategory"], ["STOP_PROFIT_LOSS"])
+                return httpx.Response(400, json={
+                    "code": -1130, "msg": "Data sent for paramter is not valid."
+                })
+            self.assertEqual(request.url.path, "/api/v1/futures/openOrders")
+            self.assertEqual(query["type"], ["STOP_PROFIT_LOSS"])
+            self.assertEqual(query["category"], ["USDT"])
+            self.assertEqual(query["limit"], ["1000"])
+            return httpx.Response(200, json=[
+                {
+                    "symbol": "BTC-SWAP-USDT", "orderId": "123", "clientOrderId": "tp-1",
+                    "status": "ORDER_NEW", "type": "STOP_PROFIT_LOSS",
+                    "side": "SELL_CLOSE", "origQty": "0", "stopPrice": "110000",
+                    "triggerBy": "MARK_PRICE", "orderType": "STOP_LONG_PROFIT",
+                    "triggerType": 0,
+                },
+                {
+                    "symbol": "ETH-SWAP-USDT", "orderId": "456",
+                    "status": "ORDER_NEW", "orderType": "STOP_SHORT_LOSS",
+                },
+            ])
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client.list_open_algo_orders(symbol="BTC-SWAP-USDT")
+        self.assertEqual(result["code"], 200)
+        self.assertEqual(result["source"], "V1_OPEN_ORDERS_FALLBACK")
+        self.assertEqual(len(result["data"]), 2)
+        self.assertEqual(result["data"][0]["positionSide"], "LONG")
+        self.assertEqual(result["data"][0]["side"], "SELL")
+        self.assertEqual(result["data"][0]["stopOrderType"], "TAKE_PROFIT")
+        self.assertEqual(result["data"][0]["origQty"], "0")
+        self.assertEqual(len(seen), 2)
+
     async def test_set_trading_stop_uses_documented_v1_endpoint_and_signed_query(self):
         seen = []
 

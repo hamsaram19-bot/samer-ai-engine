@@ -35,6 +35,10 @@ class MarketIntelligencePromptTests(unittest.TestCase):
         tags = classify_headline("Bitcoin and Ethereum digital asset market update")
         self.assertIn("crypto", tags)
 
+    def test_intelligence_refresh_uses_rate_limit_aware_interval(self):
+        from app.main import INTELLIGENCE_REFRESH_SECONDS
+        self.assertEqual(INTELLIGENCE_REFRESH_SECONDS, 300)
+
 
 if __name__ == "__main__":
     unittest.main()

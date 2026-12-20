@@ -24,6 +24,28 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                     symbol="BTC-SWAP-USDT", orig_client_order_id="samer-test-1"
                 )
 
+    async def test_list_open_orders_omits_rejected_category_parameter(self):
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(request.url.path, "/api/v2/futures/open-orders")
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
+            self.assertNotIn("category", query)
+            self.assertIn("timestamp", query)
+            self.assertIn("recvWindow", query)
+            self.assertRegex(query["signature"][0], r"^[0-9a-f]{64}$")
+            return httpx.Response(200, json={"code": 0, "data": []})
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client.list_open_orders(symbol="BTC-SWAP-USDT")
+        self.assertEqual(result["data"], [])
+        self.assertEqual(len(seen), 1)
+
     async def test_get_symbol_leverage_accepts_toobit_v1_array_response(self):
         transport = httpx.MockTransport(
             lambda request: httpx.Response(200, json=[

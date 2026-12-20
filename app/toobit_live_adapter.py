@@ -142,6 +142,12 @@ async def _positions(key: str, secret: str) -> tuple:
         raise HTTPException(status_code=502, detail="Unable to reconcile Toobit positions") from exc
 
 
+def _require_openable_contract(spec: dict[str, Any]) -> None:
+    if spec.get("can_open") is not True:
+        status = str(spec.get("status") or "UNKNOWN").upper()
+        raise HTTPException(status_code=409, detail=f"toobit_contract_not_openable:{status}")
+
+
 async def _contract_filters(symbol: str) -> ContractFilters:
     try:
         async with httpx.AsyncClient(base_url=BASE_URL, timeout=httpx.Timeout(12.0, connect=5.0)) as http:
@@ -149,6 +155,7 @@ async def _contract_filters(symbol: str) -> ContractFilters:
             response.raise_for_status()
             payload = response.json()
         spec = parse_contract_spec(payload, symbol)
+        _require_openable_contract(spec)
         return ContractFilters.from_toobit_spec(spec)
     except (httpx.RequestError, httpx.HTTPStatusError, ValueError, InvalidOperation) as exc:
         raise HTTPException(status_code=502, detail="Unable to validate Toobit contract rules") from exc
@@ -325,6 +332,9 @@ async def submit_toobit_live_order(
     _positive(signal.get("entry_price"), "entry_price")
     _positive(signal.get("atr"), "atr")
     key, secret = _credentials()
+    # Check Toobit's current contract status before any account-setting write.
+    # A non-openable/offline contract must never receive a leverage mutation.
+    filters = await _contract_filters(symbol)
     await _ensure_symbol_leverage_at_most_3x(symbol, key, secret)
     try:
         sized = await prepare_live_signal(signal)
@@ -345,7 +355,6 @@ async def submit_toobit_live_order(
     if trigger_by not in {"MARK_PRICE", "CONTRACT_PRICE"}:
         raise HTTPException(status_code=422, detail="invalid_slTriggerBy")
     close_side = "SELL" if position_side == "LONG" else "BUY"
-    filters = await _contract_filters(symbol)
     price = intent.get("price")
     prepared = prepare_order_intent(
         symbol=symbol, side=side, order_type=order_type,

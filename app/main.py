@@ -1473,9 +1473,11 @@ NEWS_FEEDS = [
 ]
 
 CRYPTO_NEWS_FEEDS = [
-    {"name": "CoinDesk", "url": "https://www.coindesk.com/arc/outboundfeeds/rss/", "category": "crypto_news"},
+    {"name": "CoinDesk", "url": "https://www.coindesk.com/arc/outboundfeeds/rss/?outputType=xml", "category": "crypto_news"},
     {"name": "Cointelegraph", "url": "https://cointelegraph.com/rss", "category": "crypto_news"},
     {"name": "Decrypt", "url": "https://decrypt.co/feed", "category": "crypto_news"},
+    {"name": "The Block", "url": "https://www.theblock.co/rss.xml", "category": "crypto_news"},
+    {"name": "CryptoSlate", "url": "https://cryptoslate.com/feed/", "category": "crypto_news"},
 ]
 
 

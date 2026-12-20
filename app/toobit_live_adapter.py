@@ -510,10 +510,19 @@ async def _recover_ambiguous_protection_amendment(
         "orderId": old_id, "clientOrderId": meta["amendment_client_order_id"],
         "symbol": meta["amendment_symbol"], "side": meta["amendment_side"],
         "positionSide": meta["amendment_position_side"], "stopOrderType": leg,
+        "stopType": "FIXED_STOP", "stopPrice": meta["amendment_stop_price"],
+        "triggerBy": meta["amendment_trigger_by"],
     }
     for field, value in old_expected.items():
         if str(old_row.get(field, "")).upper() != str(value).upper():
             raise ProtectionVerificationError(f"amendment_recovery_original_mismatch:{field}")
+    if str(old_row.get("type", "")).upper() not in {"STOP_PROFIT_LOSS", "STOP_PROFIT_LOSS_MARKET"}:
+        raise ProtectionVerificationError("amendment_recovery_original_wrong_order_family")
+    try:
+        if Decimal(str(old_row.get("origQty"))) != Decimal(str(meta.get("protected_quantity", "0"))):
+            raise ProtectionVerificationError("amendment_recovery_original_quantity_mismatch")
+    except (InvalidOperation, TypeError, ValueError):
+        raise ProtectionVerificationError("amendment_recovery_original_quantity_invalid") from None
     if str(old_row.get("status", "")).upper() != "ORDER_CANCELED":
         raise ProtectionVerificationError("amendment_recovery_original_not_replaced")
     open_payload = await client.list_open_algo_orders_all(symbol=symbol)

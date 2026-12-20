@@ -1,4 +1,4 @@
-const CACHE_NAME = "samer-ooda-shell-v5";
+const CACHE_NAME = "samer-ooda-shell-v6";
 const SHELL = ["/", "/static/manifest.webmanifest", "/static/icon.svg"];
 self.addEventListener("install", event => {
   event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -29,7 +29,7 @@ self.addEventListener("push", event => {
   try { payload = event.data ? event.data.json() : {}; } catch (_) {}
   const title = payload.title || "SAMER AI";
   const options = {
-    body: payload.body || "یک رویداد جدید در موتور آزمایشی ثبت شد.",
+    body: payload.body || "یک رویداد جدید در سامانه معاملات زنده ثبت شد.",
     tag: payload.tag || "samer-alert",
     icon: "/static/icon.svg",
     badge: "/static/icon.svg",

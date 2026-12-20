@@ -14,6 +14,11 @@ class ProtectionVerificationError(ValueError):
     """The exchange response does not prove the required TP/SL protection is active."""
 
 
+def _trigger_by(row: Mapping[str, Any]) -> str:
+    """Normalize Toobit triggerBy, including its omitted-field default."""
+    return str(row.get("triggerBy") or "CONTRACT_PRICE").upper()
+
+
 def _decimal(value: Any, *, allow_zero: bool = False) -> Decimal:
     if isinstance(value, bool) or value is None:
         raise ProtectionVerificationError("invalid_protection_numeric_field")
@@ -61,7 +66,7 @@ def verify_effective_stop_loss(
             and str(row.get("symbol", "")).upper() == symbol.upper()
             and str(row.get("positionSide", "")).upper() == position_side.upper()
             and str(row.get("side", "")).upper() == close_side.upper()
-            and str(row.get("triggerBy", "")).upper() == trigger_by.upper()
+            and _trigger_by(row) == trigger_by.upper()
             and (
                 _decimal(row.get("origQty"), allow_zero=True) == expected_qty
                 or (

@@ -24,7 +24,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                     symbol="BTC-SWAP-USDT", orig_client_order_id="samer-test-1"
                 )
 
-    async def test_list_open_orders_omits_optional_category_defaulting_to_usdt(self):
+    async def test_list_open_orders_sends_explicit_usdt_category_and_limit(self):
         seen = []
 
         def handler(request):
@@ -33,7 +33,8 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.url.path, "/api/v2/futures/open-orders")
             query = parse_qs(request.url.query.decode("ascii"))
             self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
-            self.assertNotIn("category", query)
+            self.assertEqual(query["limit"], ["20"])
+            self.assertEqual(query["category"], ["USDT"])
             self.assertIn("timestamp", query)
             self.assertIn("recvWindow", query)
             self.assertRegex(query["signature"][0], r"^[0-9a-f]{64}$")

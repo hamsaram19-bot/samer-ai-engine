@@ -467,33 +467,3 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-    async def test_set_trading_stop_omits_existing_protection_leg(self):
-        seen = []
-
-        def handler(request):
-            seen.append(request)
-            query = parse_qs(request.url.query.decode("ascii"))
-            self.assertEqual(request.method, "POST")
-            self.assertEqual(request.url.path, "/api/v1/futures/position/trading-stop")
-            self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
-            self.assertEqual(query["side"], ["LONG"])
-            self.assertEqual(query["stopLoss"], ["90000"])
-            self.assertEqual(query["slTriggerBy"], ["MARK_PRICE"])
-            self.assertNotIn("takeProfit", query)
-            self.assertNotIn("tpTriggerBy", query)
-            self.assertNotIn("slSize", query)
-            self.assertNotIn("tpSize", query)
-            return httpx.Response(200, json={"code": 200, "msg": "success"})
-
-        transport = httpx.MockTransport(handler)
-        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
-            client = ToobitV2OrderClient("key", "secret", http_client=http, mutations_enabled=True)
-            result = await client.set_trading_stop(
-                symbol="BTC-SWAP-USDT", side="LONG",
-                stop_loss="90000", take_profit=None,
-                sl_trigger_by="MARK_PRICE",
-            )
-        self.assertEqual(result["code"], 200)
-        self.assertEqual(len(seen), 1)

@@ -25,6 +25,7 @@ from app.toobit_tpsl_lifecycle import (
 from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
 
 router = APIRouter()
+logger = logging.getLogger("samer.toobit.protection")
 
 
 def protection_repair_worker_enabled() -> bool:

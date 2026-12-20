@@ -35,7 +35,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             result = await client.get_symbol_leverage(symbol="BTC-SWAP-USDT")
         self.assertEqual(result["data"][0]["leverage"], "3")
 
-    async def test_set_symbol_leverage_posts_signed_v1_form_and_is_capped(self):
+    async def test_set_symbol_leverage_posts_signed_v1_form_without_application_cap(self):
         seen = []
 
         def handler(request):
@@ -45,7 +45,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.url.query, b"")
             form = parse_qs(request.content.decode("ascii"))
             self.assertEqual(form["symbol"], ["BTC-SWAP-USDT"])
-            self.assertEqual(form["leverage"], ["3"])
+            self.assertEqual(form["leverage"], ["5"])
             self.assertNotIn("category", form)
             self.assertNotIn("recvWindow", form)
             self.assertIn("timestamp", form)
@@ -56,10 +56,10 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
         transport = httpx.MockTransport(handler)
         async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
             client = ToobitV2OrderClient("key", "secret", http_client=http, mutations_enabled=True)
-            result = await client.set_symbol_leverage(symbol="BTC-SWAP-USDT", leverage="3")
+            result = await client.set_symbol_leverage(symbol="BTC-SWAP-USDT", leverage="5")
             self.assertEqual(result["data"]["leverage"], 3)
-            with self.assertRaisesRegex(ValueError, "leverage_must_be_between_0_and_3"):
-                await client.set_symbol_leverage(symbol="BTC-SWAP-USDT", leverage="5")
+            with self.assertRaisesRegex(ValueError, "leverage_must_be_a_positive_integer"):
+                await client.set_symbol_leverage(symbol="BTC-SWAP-USDT", leverage="5.5")
         self.assertEqual(len(seen), 1)
 
     async def test_set_symbol_leverage_is_disabled_by_default(self):

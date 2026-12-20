@@ -98,6 +98,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                 })
             self.assertEqual(request.url.path, "/api/v1/futures/openOrders")
             self.assertEqual(query["type"], ["STOP_PROFIT_LOSS"])
+            self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
             self.assertEqual(query["category"], ["USDT"])
             self.assertEqual(query["limit"], ["1000"])
             return httpx.Response(200, json=[
@@ -109,8 +110,10 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                     "triggerType": 0,
                 },
                 {
-                    "symbol": "ETH-SWAP-USDT", "orderId": "456",
-                    "status": "ORDER_NEW", "orderType": "STOP_SHORT_LOSS",
+                    "symbol": "BTC-SWAP-USDT", "orderId": "456",
+                    "status": "ORDER_NEW", "side": "BUY_CLOSE",
+                    "orderType": "STOP_SHORT_LOSS", "origQty": "1",
+                    "stopPrice": "90000", "triggerBy": "MARK_PRICE",
                 },
             ])
 

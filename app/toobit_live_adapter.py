@@ -283,7 +283,7 @@ async def protect_existing_positions_from_stored_intents(
                     item for item in intents
                     if str(item["symbol"]).upper() == position.symbol
                     and str(item["position_side"]).upper() == position.side
-                    and str(item["state"]).upper() in {"FILLED", "PARTIALLY_FILLED"}
+                    and str(item["state"]).upper() in {"FILLED", "PARTIALLY_FILLED", "CANCELED"}
                     and Decimal(str(item["executed_quantity"])) == position.contracts
                 ]
                 if len(candidates) != 1:

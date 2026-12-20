@@ -2735,8 +2735,6 @@ async def paper_scan_once():
                     "positionSide": side,
                     "type": "MARKET",
                     "newClientOrderId": uuid.uuid4().hex,
-                    "slTriggerBy": "MARK_PRICE",
-                    "tpTriggerBy": "MARK_PRICE",
                     "signal": {
                         "symbol": futures_symbol,
                         "side": side,

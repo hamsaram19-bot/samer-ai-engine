@@ -275,6 +275,14 @@ async def _sync_one_fixed_protection_leg(
         raise ProtectionVerificationError("saved_protection_quantity_invalid") from None
     if not configured_quantity.is_finite() or configured_quantity < 0:
         raise ProtectionVerificationError("saved_protection_quantity_invalid")
+    try:
+        previously_protected = Decimal(str(meta.get("protected_quantity", "")))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ProtectionVerificationError("previous_protected_quantity_invalid") from None
+    if not previously_protected.is_finite() or previously_protected <= 0:
+        raise ProtectionVerificationError("previous_protected_quantity_invalid")
+    if configured_quantity > 0 and configured_quantity != previously_protected:
+        raise ProtectionVerificationError("exchange_protection_quantity_differs_from_saved_baseline")
 
     if configured_quantity not in (Decimal("0"), quantity):
         # Amend only the exact persisted ID. Toobit replaces the old ID, so
@@ -1308,6 +1316,16 @@ async def sync_toobit_live_order_protection(
             if not quantity.is_finite() or quantity <= 0:
                 raise ProtectionVerificationError("entry_has_no_confirmed_fill")
             meta = _get_meta(path, client_order_id)
+            try:
+                previously_protected = Decimal(meta["protected_quantity"])
+            except (InvalidOperation, KeyError, TypeError, ValueError):
+                raise ProtectionVerificationError("previous_protected_quantity_invalid") from None
+            if (
+                not previously_protected.is_finite()
+                or previously_protected <= 0
+                or quantity <= previously_protected
+            ):
+                raise ProtectionVerificationError("no_confirmed_entry_quantity_increase")
             if not all(meta.get(key) for key in (
                 "stop_loss_order_id", "stop_loss_client_order_id",
                 "take_profit_order_id", "take_profit_client_order_id",

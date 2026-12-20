@@ -2,6 +2,10 @@ import tempfile
 import unittest
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import patch
+
+from app.live_execution import PreparedOrder
+from app.order_ledger import SQLiteOrderLedger
 
 from app.toobit_live_adapter import (
     _get_meta,
@@ -10,6 +14,7 @@ from app.toobit_live_adapter import (
     _replace_verified_protection_ids,
     _replace_one_verified_protection_id,
     _sync_one_fixed_protection_leg,
+    reconcile_live_protection_growth_once,
 )
 from app.toobit_tpsl_lifecycle import ProtectionVerificationError
 
@@ -398,6 +403,43 @@ class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
                 self.db_path, "unknown-entry", stop=self.stop,
                 take_profit=self.take_profit, protected_quantity=Decimal("0.4"),
             )
+
+
+class ProtectionGrowthWorkerSelectionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_no_confirmed_fill_growth_does_not_read_credentials_or_call_exchange(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = str(Path(directory) / "orders.sqlite")
+            ledger = SQLiteOrderLedger(db_path)
+            intent = PreparedOrder(
+                symbol="BTC-SWAP-USDT", side="BUY", order_type="MARKET",
+                quantity="0.4", price=None, client_order_id="entry-no-growth",
+            )
+            ledger.register_submission(intent)
+            ledger.acknowledge("entry-no-growth", "exchange-entry-1")
+            ledger.apply_exchange_update(
+                "entry-no-growth", status="PARTIALLY_FILLED", executed_quantity="0.4"
+            )
+            _save_meta(
+                db_path, "entry-no-growth", "LONG", "90", "MARK_PRICE",
+                "SELL", "120", "MARK_PRICE",
+            )
+            _save_verified_protection_ids(
+                db_path, "entry-no-growth",
+                stop={"order_id": "sl-1", "stop_client_order_id": "sl-client-1"},
+                take_profit={
+                    "order_id": "tp-1", "take_profit_client_order_id": "tp-client-1"
+                },
+                protected_quantity=Decimal("0.4"),
+            )
+            with patch("app.toobit_live_adapter._db_path", return_value=db_path), patch(
+                "app.toobit_live_adapter._credentials",
+                side_effect=AssertionError("credentials must not be read without growth"),
+            ):
+                stats = await reconcile_live_protection_growth_once(limit=50)
+            self.assertEqual(
+                stats, {"scanned": 0, "growth_detected": 0, "verified": 0, "attention": 0}
+            )
+
 
 
 if __name__ == "__main__":

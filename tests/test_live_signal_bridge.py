@@ -52,6 +52,26 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                 Decimal("1"), Decimal("0.1"),
             )
 
+    def test_minimum_notional_converts_to_underlying_quantity_floor(self):
+        entry = Decimal("100")
+        min_notional = Decimal("5")
+        step = Decimal("0.01")
+        required = _ceil_step(min_notional / entry, step)
+        self.assertEqual(required, Decimal("0.05"))
+        underlying, contracts = _minimum_compliant_quantity(
+            Decimal("0.10"), required, step, Decimal("1"), Decimal("0.01")
+        )
+        self.assertEqual(underlying * entry, Decimal("5.00"))
+        self.assertEqual(contracts, Decimal("0.05"))
+
+    def test_minimum_notional_is_blocked_if_risk_budget_cannot_fit(self):
+        required = _ceil_step(Decimal("5") / Decimal("100"), Decimal("0.01"))
+        with self.assertRaisesRegex(LiveSignalPreflightError, "quantity_below_exchange_minimum"):
+            _minimum_compliant_quantity(
+                Decimal("0.04"), required, Decimal("0.01"),
+                Decimal("1"), Decimal("0.01"),
+            )
+
     def test_exchange_minimum_rejects_unrepresentable_contract_step(self):
         with self.assertRaisesRegex(LiveSignalPreflightError, "minimum_quantity_not_representable"):
             _minimum_compliant_quantity(

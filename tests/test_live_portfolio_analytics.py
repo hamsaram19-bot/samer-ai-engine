@@ -44,7 +44,11 @@ class LivePortfolioAnalyticsTests(unittest.TestCase):
         )
         self.assertEqual(result["status"], "partial")
         self.assertEqual(result["unpriced_or_unverified_symbols"], ["BTC-SWAP-USDT"])
-        self.assertEqual(result["gross_notional_usdt"], "0")
+        self.assertIsNone(result["gross_notional_usdt"])
+        self.assertIsNone(result["estimated_equity_usdt"])
+        self.assertIsNone(result["position_unrealized_pnl_usdt"])
+        self.assertEqual(result["wallet_balance_usdt"], "100")
+        self.assertEqual(result["priced_position_count"], 0)
 
     def test_invalid_balance_fails_closed(self):
         with self.assertRaises(PortfolioAnalyticsError):

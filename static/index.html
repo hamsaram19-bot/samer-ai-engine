@@ -285,29 +285,42 @@ function renderLivePositions(data){
 }
 async function refreshLiveProtectionAudits(token,positions){
  const summary=document.getElementById('liveProtectionSummary');
- let verified=0,incomplete=0,unavailable=0;
- await Promise.all(positions.map(async(p,i)=>{
+ let verified=0,incomplete=0,unavailable=0,nextIndex=0;
+ const auditOne=async(p,i)=>{
   const cell=document.getElementById('liveProtection'+i);
   if(!cell)return;
-  try{
-   const response=await fetch('/api/private/toobit/open-tpsl/'+encodeURIComponent(p.symbol),{cache:'no-store',headers:{Authorization:'Bearer '+token,'Cache-Control':'no-cache'}});
-   const data=await response.json();
-   if(!response.ok||data.status!=='connected'||!Array.isArray(data.orders))throw Error('HTTP '+response.status);
-   const qty=Number(p.contracts),tol=Math.max(1e-10,Math.abs(qty)*1e-8),closeSide=p.side==='LONG'?'SELL':'BUY';
-   const covered=type=>data.orders.filter(o=>String(o.stopOrderType||'').toUpperCase()===type&&String(o.status||'').toUpperCase()==='ORDER_NEW'&&String(o.positionSide||'').toUpperCase()===String(p.side).toUpperCase()&&String(o.side||'').toUpperCase()===closeSide&&Number(o.origQty)>0&&Number(o.stopPrice)>0&&['MARK_PRICE','CONTRACT_PRICE'].includes(String(o.triggerBy||'').toUpperCase()));
-   const describe=type=>{
-    const orders=covered(type),total=orders.reduce((sum,o)=>sum+Number(o.origQty),0);
-    const complete=qty>0&&Math.abs(total-qty)<=tol;
-    const label=complete?'فعال کامل':total>qty+tol?'حجم اضافی/مبهم':total>0?'ناقص':'ندارد';
-    const prices=orders.map(o=>String(o.stopPrice)+' ('+String(o.origQty)+')').join('، ');
-    return {complete,label,detail:prices||'—'};
-   };
-   const tp=describe('TAKE_PROFIT'),sl=describe('STOP_LOSS');
-   if(tp.complete&&sl.complete){verified++;cell.textContent='TP '+tp.label+' · SL '+sl.label+' | '+tp.detail+' / '+sl.detail;}
-   else{incomplete++;cell.textContent='TP '+tp.label+' · SL '+sl.label+' | '+tp.detail+' / '+sl.detail;}
-  }catch(error){unavailable++;cell.textContent='استعلام ناموفق · '+error.message;}
- }));
- summary.textContent='نتیجه استعلام مستقیم توبیت: '+verified+' پوزیشن با TP و SL کاملِ هم‌حجم · '+incomplete+' پوزیشن با حفاظت ناقص/نامعتبر · '+unavailable+' استعلام ناموفق. فقط سفارش فعال با جهت، حجم و قیمت معتبر شمرده شده است.';
+  for(let attempt=0;attempt<2;attempt++){
+   try{
+    const response=await fetch('/api/private/toobit/open-tpsl/'+encodeURIComponent(p.symbol),{cache:'no-store',headers:{Authorization:'Bearer '+token,'Cache-Control':'no-cache'}});
+    let data={};try{data=await response.json();}catch{}
+    if(!response.ok||data.status!=='connected'||!Array.isArray(data.orders)){
+     const retryable=[429,502,503,504].includes(response.status);
+     if(retryable&&attempt===0){cell.textContent='تلاش مجدد استعلام…';await new Promise(resolve=>setTimeout(resolve,900));continue;}
+     throw Error('HTTP '+response.status);
+    }
+    const qty=Number(p.contracts),tol=Math.max(1e-10,Math.abs(qty)*1e-8),closeSide=p.side==='LONG'?'SELL':'BUY';
+    const covered=type=>data.orders.filter(o=>String(o.stopOrderType||'').toUpperCase()===type&&String(o.status||'').toUpperCase()==='ORDER_NEW'&&String(o.positionSide||'').toUpperCase()===String(p.side).toUpperCase()&&String(o.side||'').toUpperCase()===closeSide&&Number(o.origQty)>0&&Number(o.stopPrice)>0&&['MARK_PRICE','CONTRACT_PRICE'].includes(String(o.triggerBy||'').toUpperCase()));
+    const describe=type=>{
+     const orders=covered(type),total=orders.reduce((sum,o)=>sum+Number(o.origQty),0);
+     const complete=qty>0&&Math.abs(total-qty)<=tol;
+     const label=complete?'فعال کامل':total>qty+tol?'حجم اضافی/مبهم':total>0?'ناقص':'ندارد';
+     const prices=orders.map(o=>String(o.stopPrice)+' ('+String(o.origQty)+')').join('، ');
+     return {complete,label,detail:prices||'—'};
+    };
+    const tp=describe('TAKE_PROFIT'),sl=describe('STOP_LOSS');
+    if(tp.complete&&sl.complete){verified++;cell.textContent='TP '+tp.label+' · SL '+sl.label+' | '+tp.detail+' / '+sl.detail;}
+    else{incomplete++;cell.textContent='TP '+tp.label+' · SL '+sl.label+' | '+tp.detail+' / '+sl.detail;}
+    return;
+   }catch(error){
+    if(attempt===1){unavailable++;cell.textContent='استعلام ناموفق · '+error.message;}
+   }
+  }
+ };
+ const worker=async()=>{
+  while(true){const i=nextIndex++;if(i>=positions.length)return;await auditOne(positions[i],i);}
+ };
+ await Promise.all(Array.from({length:Math.min(2,positions.length)},()=>worker()));
+ summary.textContent='نتیجه استعلام مستقیم توبیت: '+verified+' پوزیشن با TP و SL کاملِ هم‌حجم · '+incomplete+' پوزیشن با حفاظت ناقص/نامعتبر · '+unavailable+' استعلام ناموفق. استعلام‌ها با هم‌زمانی محدود و یک تلاش مجدد برای خطاهای موقت انجام شده‌اند؛ فقط سفارش فعال با جهت، حجم و قیمت معتبر شمرده شده است.';
 }
 async function refreshLivePositions(){
  if(livePositionsBusy)return;

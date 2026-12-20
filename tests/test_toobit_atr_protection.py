@@ -6,7 +6,9 @@ from unittest.mock import AsyncMock, patch
 from fastapi import Response
 
 import app.toobit_atr_protection as protection
-from app.toobit_atr_protection import _supported_trigger_by, _trigger_by
+from app.toobit_atr_protection import (
+    _covers_full_position_protection, _supported_trigger_by, _trigger_by,
+)
 
 
 class ToobitAtrProtectionTests(unittest.TestCase):
@@ -28,6 +30,31 @@ class ToobitAtrProtectionTests(unittest.TestCase):
 
     def test_unknown_trigger_type_is_rejected(self):
         self.assertFalse(_supported_trigger_by({"triggerBy": "LAST_PRICE"}))
+
+
+class FullPositionCoverageTests(unittest.TestCase):
+    def test_exact_quantity_counts_only_when_full_position_is_available(self):
+        row = {"origQty": "1"}
+        self.assertTrue(_covers_full_position_protection(
+            row, quantity="1", available_quantity="1"
+        ))
+        self.assertFalse(_covers_full_position_protection(
+            row, quantity="1", available_quantity="0.8"
+        ))
+
+    def test_exchange_full_position_zero_quantity_requires_full_availability(self):
+        row = {"origQty": "0"}
+        self.assertTrue(_covers_full_position_protection(
+            row, quantity="1", available_quantity="1"
+        ))
+        self.assertFalse(_covers_full_position_protection(
+            row, quantity="1", available_quantity="0.8"
+        ))
+
+    def test_wrong_configured_quantity_is_not_full_coverage(self):
+        self.assertFalse(_covers_full_position_protection(
+            {"origQty": "0.5"}, quantity="1", available_quantity="1"
+        ))
 
 
 class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):

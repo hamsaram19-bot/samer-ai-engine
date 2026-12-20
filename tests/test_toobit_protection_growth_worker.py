@@ -60,6 +60,9 @@ class ProtectionGrowthWorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             async def list_open_algo_orders(self, *, symbol):
                 events.append(("list_algo", symbol))
                 return {"code": 200, "data": []}
+            async def list_open_algo_orders_all(self, *, symbol):
+                events.append(("list_algo_all", symbol))
+                return {"code": 200, "data": []}
 
             async def aclose(self):
                 events.append(("close",))

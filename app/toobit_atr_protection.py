@@ -185,22 +185,36 @@ async def audit_live_position_protection(
         for position in positions:
             symbol, side = position.symbol, position.side
             if symbol not in by_symbol:
-                payload = await client.list_open_algo_orders(symbol=symbol)
-                if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
-                    raise ProtectionVerificationError("unexpected_open_algo_orders")
-                by_symbol[symbol] = payload
-                raw_rows = payload["data"]
-                exchange_order_diagnostics[symbol] = {
-                    "rows": len(raw_rows),
-                    "statuses": sorted({str(r.get("status", ""))[:40] for r in raw_rows if isinstance(r, dict)}),
-                    "types": sorted({str(r.get("orderType", r.get("stopOrderType", "")))[:40] for r in raw_rows if isinstance(r, dict)}),
-                    "trigger_by": sorted({str(r.get("triggerBy", ""))[:40] for r in raw_rows if isinstance(r, dict)}),
-                    "samples": [
-                        {k: str(r.get(k, ""))[:48] for k in ("orderId", "side", "orderType", "status", "triggerBy", "origQty", "quantity", "stopPrice")}
-                        for r in raw_rows[:12] if isinstance(r, dict)
-                    ],
-                }
+                try:
+                    payload = await client.list_open_algo_orders(symbol=symbol)
+                    if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+                        raise ProtectionVerificationError("unexpected_open_algo_orders")
+                    by_symbol[symbol] = payload
+                    raw_rows = payload["data"]
+                    exchange_order_diagnostics[symbol] = {
+                        "rows": len(raw_rows),
+                        "statuses": sorted({str(r.get("status", ""))[:40] for r in raw_rows if isinstance(r, dict)}),
+                        "types": sorted({str(r.get("orderType", r.get("stopOrderType", "")))[:40] for r in raw_rows if isinstance(r, dict)}),
+                        "trigger_by": sorted({str(r.get("triggerBy", ""))[:40] for r in raw_rows if isinstance(r, dict)}),
+                        "samples": [
+                            {k: str(r.get(k, ""))[:48] for k in ("orderId", "side", "orderType", "status", "triggerBy", "origQty", "quantity", "stopPrice")}
+                            for r in raw_rows[:12] if isinstance(r, dict)
+                        ],
+                    }
+                except (ToobitV2OrderError, ValueError, ProtectionVerificationError) as exc:
+                    reason = str(exc)[:140]
+                    exchange_order_diagnostics[symbol] = {"error": reason}
+                    by_symbol[symbol] = {"data": [], "error": reason}
             payload = by_symbol[symbol]
+            if payload.get("error"):
+                results.append({
+                    "symbol": symbol, "side": side,
+                    "contracts": str(position.contracts),
+                    "available_contracts": str(position.available_contracts),
+                    "stop_loss_active": False, "take_profit_active": False,
+                    "status": "AUDIT_ERROR", "reason": payload["error"],
+                })
+                continue
             close_side = "SELL" if side == "LONG" else "BUY"
             rows = [
                 row for row in payload["data"]

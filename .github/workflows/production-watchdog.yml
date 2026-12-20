@@ -41,23 +41,27 @@ jobs:
                       assert readiness.get("ready_for_live_trading") is True, readiness
                       assert readiness.get("live_orders_supported") is True, readiness
                       assert readiness.get("blockers") == [], readiness
-                  assert status.get("snapshot_restored") is True, status
-                  assert status.get("state_restore_required") is False, status
                   assert status.get("worker_running") is True, status
                   assert status.get("worker_stale") is False, status
                   assert isinstance(positions, list), positions
                   names = [p.get("symbol") for p in positions if isinstance(p.get("symbol"), str)]
                   canonical = [name.replace("TBV_", "") for name in names]
                   assert len(canonical) == len(set(canonical)), names
-                  snapshot = get("/api/paper/state")
-                  assert isinstance(snapshot.get("positions"), dict), snapshot
+                  expected_lock = False
                   if status.get("mode") == "LIVE_ONLY":
+                      # LIVE_ONLY deliberately disables paper-ledger restore/export.
+                      assert status.get("snapshot_restored") is False, status
+                      assert status.get("state_restore_required") is False, status
                       assert status.get("paper_trading_enabled") is False, status
                       assert status.get("balance") is None and status.get("equity") is None, status
                       assert metrics.get("mode") == "LIVE_ONLY", metrics
                       assert metrics.get("paper_trading_enabled") is False, metrics
                       assert positions == [], positions
                   else:
+                      assert status.get("snapshot_restored") is True, status
+                      assert status.get("state_restore_required") is False, status
+                      snapshot = get("/api/paper/state")
+                      assert isinstance(snapshot.get("positions"), dict), snapshot
                       # Reconcile the portfolio lock using USDT amounts, never percentages.
                       open_risk = status.get("open_risk_amount")
                       risk_cap = status.get("portfolio_open_risk_cap_amount")

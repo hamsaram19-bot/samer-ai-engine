@@ -2,6 +2,11 @@
 from __future__ import annotations
 
 import logging
+import os
+import sqlite3
+import time
+import uuid
+from pathlib import Path
 
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_FLOOR, ROUND_CEILING
@@ -19,6 +24,91 @@ from app.toobit_tpsl_lifecycle import (
 from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
 
 router = APIRouter()
+
+
+_PROTECTION_LEASE_NAME = "toobit_atr_protection_repair"
+_PROTECTION_LEASE_SECONDS = 3600
+
+
+def _protection_db_connect() -> sqlite3.Connection:
+    raw_path = os.getenv("SAMER_SQLITE_PATH", "/data/samer.db").strip()
+    if not raw_path or raw_path == ":memory:":
+        raise RuntimeError("persistent_protection_state_unavailable")
+    path = Path(raw_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(str(path), timeout=10, isolation_level=None)
+    db.execute("PRAGMA busy_timeout=10000")
+    db.execute("""CREATE TABLE IF NOT EXISTS samer_protection_leases (
+        lease_name TEXT PRIMARY KEY, owner TEXT NOT NULL, expires_at REAL NOT NULL
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS samer_protection_intents (
+        intent_key TEXT PRIMARY KEY, state TEXT NOT NULL, created_at REAL NOT NULL,
+        updated_at REAL NOT NULL, detail TEXT
+    )""")
+    return db
+
+
+def _acquire_protection_lease(owner: str) -> bool:
+    db = _protection_db_connect()
+    now = time.time()
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        cursor = db.execute(
+            """INSERT INTO samer_protection_leases(lease_name, owner, expires_at)
+               VALUES(?, ?, ?)
+               ON CONFLICT(lease_name) DO UPDATE SET owner=excluded.owner, expires_at=excluded.expires_at
+               WHERE samer_protection_leases.expires_at <= ?""",
+            (_PROTECTION_LEASE_NAME, owner, now + _PROTECTION_LEASE_SECONDS, now),
+        )
+        acquired = cursor.rowcount == 1
+        db.execute("COMMIT")
+        return acquired
+    except Exception:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        raise
+    finally:
+        db.close()
+
+
+def _release_protection_lease(owner: str) -> None:
+    db = _protection_db_connect()
+    try:
+        with db:
+            db.execute("DELETE FROM samer_protection_leases WHERE lease_name=? AND owner=?",
+                       (_PROTECTION_LEASE_NAME, owner))
+    finally:
+        db.close()
+
+
+def _begin_protection_intent(intent_key: str) -> bool:
+    db = _protection_db_connect()
+    now = time.time()
+    try:
+        with db:
+            cursor = db.execute(
+                """INSERT OR IGNORE INTO samer_protection_intents
+                   (intent_key, state, created_at, updated_at, detail)
+                   VALUES(?, 'SUBMITTING', ?, ?, NULL)""",
+                (intent_key, now, now),
+            )
+            return cursor.rowcount == 1
+    finally:
+        db.close()
+
+
+def _finish_protection_intent(intent_key: str, state: str, detail: str | None = None) -> None:
+    if state not in {"VERIFIED", "AMBIGUOUS"}:
+        raise ValueError("invalid_protection_intent_state")
+    db = _protection_db_connect()
+    try:
+        with db:
+            db.execute(
+                "UPDATE samer_protection_intents SET state=?, updated_at=?, detail=? WHERE intent_key=? AND state='SUBMITTING'",
+                (state, time.time(), (detail or "")[:160] or None, intent_key),
+            )
+    finally:
+        db.close()
 
 
 def _trigger_by(row: dict[str, Any]) -> str:
@@ -139,7 +229,14 @@ async def protect_uncovered_positions_from_atr(
     key, secret = __import__("os").getenv("TOOBIT_LIVE_API_KEY", ""), __import__("os").getenv("TOOBIT_LIVE_API_SECRET", "")
     client = ToobitV2OrderClient(key, secret, mutations_enabled=True)
     results: list[dict[str, Any]] = []
+    lease_owner = uuid.uuid4().hex
     try:
+        try:
+            lease_acquired = _acquire_protection_lease(lease_owner)
+        except (OSError, sqlite3.Error, RuntimeError) as exc:
+            raise HTTPException(status_code=503, detail="persistent_protection_state_unavailable") from exc
+        if not lease_acquired:
+            raise HTTPException(status_code=409, detail="protection_repair_already_running")
         async with _SUBMIT_LOCK:
             # Refresh positions inside the mutation lock to avoid acting on a stale snapshot.
             positions = await get_live_open_positions_readonly()
@@ -243,6 +340,10 @@ async def protect_uncovered_positions_from_atr(
 
                     stop_to_apply = None if sl_price_existing is not None else format(stop, "f")
                     target_to_apply = None if tp_price_existing is not None else format(target, "f")
+                    intent_key = f"{symbol}|{side}|{format(position.contracts, 'f')}"
+                    if not _begin_protection_intent(intent_key):
+                        results.append({**result, "status": "SKIPPED", "reason": "prior_or_ambiguous_protection_intent_exists"})
+                        continue
                     await client.set_trading_stop(
                         symbol=symbol, side=side,
                         stop_loss=stop_to_apply, take_profit=target_to_apply,
@@ -274,6 +375,7 @@ async def protect_uncovered_positions_from_atr(
                         or _d(matching[0].get("available")) != position.contracts
                     ):
                         raise ProtectionVerificationError("position_changed_during_protection")
+                    _finish_protection_intent(intent_key, "VERIFIED", "both_legs_exchange_verified")
                     results.append({
                         **result, "status": "VERIFIED",
                         "stop_loss": format(stop, "f"),
@@ -283,9 +385,16 @@ async def protect_uncovered_positions_from_atr(
                         "atr_15m": format(atr, "f"),
                     })
                 except (ValueError, ArithmeticError, ToobitV2OrderError, ProtectionVerificationError, HTTPException) as exc:
+                    reason = str(getattr(exc, "detail", None) or str(exc))[:140]
+                    if "intent_key" in locals() and intent_key.startswith(f"{symbol}|{side}|"):
+                        try:
+                            _finish_protection_intent(intent_key, "AMBIGUOUS", reason)
+                        except (OSError, sqlite3.Error, RuntimeError):
+                            logger.exception("Could not persist ambiguous TP/SL intent symbol=%s side=%s", symbol, side)
                     results.append({
                         **result, "status": "SKIPPED",
-                        "reason": str(getattr(exc, "detail", None) or str(exc))[:140],
+                        "reason": reason,
+                        "intent_state": "MANUAL_RECONCILIATION_REQUIRED" if "intent_key" in locals() and intent_key.startswith(f"{symbol}|{side}|") else None,
                     })
         response.headers["Cache-Control"] = "no-store"
         status_counts: dict[str, int] = {}
@@ -308,6 +417,10 @@ async def protect_uncovered_positions_from_atr(
         }
     finally:
         await client.aclose()
+        try:
+            _release_protection_lease(lease_owner)
+        except (OSError, sqlite3.Error, RuntimeError):
+            logger.exception("Could not release persistent TP/SL repair lease")
 
 
 @router.get("/api/private/toobit/protection-audit")

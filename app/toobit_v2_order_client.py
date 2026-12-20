@@ -242,13 +242,11 @@ class ToobitV2OrderClient:
         normalized = str(symbol).upper()
         if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
             raise ValueError("invalid_futures_symbol")
-        # Keep this request to the documented minimum filter set. Toobit
-        # defaults category=USDT and limit=20; explicitly sending optional
-        # category/limit has produced -1130 on the production gateway.
+        # Use only the required TP/SL selector and symbol. Toobit documents
+        # category=USDT as the default for USDT-M and limit=20 by default.
         query = self._signed_query({
             "symbol": normalized,
             "stopCategory": "STOP_PROFIT_LOSS",
-            "category": "USDT",
         })
         try:
             response = await self._http.get(

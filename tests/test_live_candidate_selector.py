@@ -23,15 +23,9 @@ class LiveCandidateSelectorTests(unittest.TestCase):
         return {
             "status": "PREPARED", "live_order_submitted": False,
             "quantity_contracts": "2", "equity_usdt": "1000",
-            "available_margin_usdt": "500", "configured_symbol_leverage": "3",
-            "daily_pnl_usdt": "0", "risk_amount_usdt": "5",
-            "existing_open_risk_usdt": "2", "notional_usdt": "100",
-            "required_margin_at_3x_usdt": "33.33",
-            "risk_limits": {
-                "per_trade_pct": "0.5", "portfolio_open_risk_pct": "1.5",
-                "daily_loss_pct": "2", "max_leverage": "3",
-                "max_single_notional_pct": "10",
-            },
+            "available_margin_usdt": "500", "configured_symbol_leverage": "5",
+            "notional_usdt": "100",
+            "required_margin_at_configured_leverage_usdt": "20",
         }
 
     def test_quality_ranking_prefers_more_independent_confirmations(self):
@@ -64,22 +58,15 @@ class LiveCandidateSelectorTests(unittest.TestCase):
         data["live_order_submitted"] = True
         self.assertFalse(live_preflight_is_executable(data))
 
-    def test_preflight_rejects_any_risk_cap_breach(self):
+    def test_preflight_ignores_removed_application_caps_but_checks_exchange_margin(self):
         data = self._preflight()
-        data["risk_amount_usdt"] = "5.01"
-        self.assertFalse(live_preflight_is_executable(data))
-        data = self._preflight()
-        data["notional_usdt"] = "100.01"
-        self.assertFalse(live_preflight_is_executable(data))
-        data = self._preflight()
-        data["existing_open_risk_usdt"] = "11"
-        self.assertFalse(live_preflight_is_executable(data))
-        data = self._preflight()
-        data["daily_pnl_usdt"] = "-20"
-        self.assertFalse(live_preflight_is_executable(data))
-        data = self._preflight()
-        data["required_margin_at_3x_usdt"] = "500.01"
-        self.assertFalse(live_preflight_is_executable(data))
+        data["daily_pnl_usdt"] = "-200"
+        data["risk_amount_usdt"] = "999"
+        data["existing_open_risk_usdt"] = "999"
+        data["risk_limits"] = {"max_leverage": "3", "daily_loss_pct": "2"}
+        self.assertTrue(live_preflight_is_executable(data))
+        data["required_margin_at_configured_leverage_usdt"] = "500.01"
+        self.assertFalse(live_preflight_is_executable(data)))
 
     def test_invalid_or_missing_preflight_data_fails_closed(self):
         self.assertFalse(live_preflight_is_executable({}))

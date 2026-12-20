@@ -397,6 +397,50 @@ class ToobitV2OrderClient:
             ) from None
         return self._decode(response)
 
+    async def get_positions(
+        self, *, symbol: str, side: str
+    ) -> dict[str, Any]:
+        """Read one USDT-M position snapshot, including position and available contracts."""
+        normalized = str(symbol).upper()
+        normalized_side = str(side).upper()
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
+            raise ValueError("invalid_futures_symbol")
+        if normalized_side not in {"LONG", "SHORT"}:
+            raise ValueError("invalid_position_side")
+        query = self._signed_query({
+            "symbol": normalized,
+            "side": normalized_side,
+            "category": "USDT",
+        })
+        try:
+            response = await self._http.get(
+                f"/api/v1/futures/positions?{query}",
+                headers=self._headers(),
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_position_read_error:{type(exc).__name__}"
+            ) from None
+        if response.is_error:
+            return self._decode(response)
+        try:
+            payload = response.json()
+        except ValueError:
+            raise ToobitV2OrderError("toobit_position_read_invalid_json") from None
+        rows = payload if isinstance(payload, list) else (
+            payload.get("data") if isinstance(payload, dict) else None
+        )
+        if isinstance(payload, dict) and payload.get("code") not in (
+            None, 0, "0", "SUCCESS", 200, "200"
+        ):
+            raise ToobitV2OrderError(
+                f"toobit_position_read_rejected:{_safe_text(payload.get('code'))}:"
+                f"{_safe_text(payload.get('msg'))}"
+            )
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise ToobitV2OrderError("toobit_position_read_unexpected_shape")
+        return {"code": 200, "data": rows}
+
     async def get_symbol_leverage(self, *, symbol: str) -> dict[str, Any]:
         """Read the configured leverage for one USDT-M contract."""
         normalized = str(symbol).upper()

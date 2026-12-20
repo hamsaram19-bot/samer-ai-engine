@@ -45,7 +45,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(underlying, Decimal("1.1"))
         self.assertEqual(contracts, Decimal("1.1"))
 
-    def test_exchange_minimum_is_rejected_when_it_exceeds_risk_cap(self):
+    def test_exchange_minimum_is_rejected_when_it_exceeds_exchange_maximum(self):
         with self.assertRaisesRegex(LiveSignalPreflightError, "quantity_below_exchange_minimum"):
             _minimum_compliant_quantity(
                 Decimal("0.99"), Decimal("1"), Decimal("0.1"),
@@ -64,7 +64,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(underlying * entry, Decimal("5.00"))
         self.assertEqual(contracts, Decimal("0.05"))
 
-    def test_minimum_notional_is_blocked_if_risk_budget_cannot_fit(self):
+    def test_minimum_notional_is_blocked_if_exchange_maximum_cannot_fit(self):
         required = _ceil_step(Decimal("5") / Decimal("100"), Decimal("0.01"))
         with self.assertRaisesRegex(LiveSignalPreflightError, "quantity_below_exchange_minimum"):
             _minimum_compliant_quantity(
@@ -140,12 +140,14 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                 "BTC-SWAP-USDT",
             )
 
-    def test_symbol_leverage_rejects_setting_above_three_x(self):
-        with self.assertRaisesRegex(LiveSignalPreflightError, "symbol_leverage_above_3x"):
+    def test_symbol_leverage_accepts_account_owner_setting_above_three_x(self):
+        self.assertEqual(
             _validate_symbol_leverage(
                 [{"symbolId": "BTC-SWAP-USDT", "leverage": "10"}],
                 "BTC-SWAP-USDT",
-            )
+            ),
+            Decimal("10"),
+        )
 
     def test_symbol_leverage_rejects_missing_or_ambiguous_setting(self):
         with self.assertRaisesRegex(LiveSignalPreflightError, "symbol_leverage_setting_missing_or_ambiguous"):

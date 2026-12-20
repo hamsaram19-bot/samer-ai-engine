@@ -2798,8 +2798,8 @@ def live_trading_readiness_report():
         kill_switch_stopped = True
 
     checks = {
-        "exchange_api_key_present": bool(os.getenv("TOOBIT_API_KEY", "").strip()),
-        "exchange_api_secret_present": bool(os.getenv("TOOBIT_API_SECRET", "").strip()),
+        "live_exchange_api_key_present": bool(os.getenv("TOOBIT_LIVE_API_KEY", "").strip()),
+        "live_exchange_api_secret_present": bool(os.getenv("TOOBIT_LIVE_API_SECRET", "").strip()),
         "internal_api_token_present": internal_token_is_configured(os.getenv("SAMER_INTERNAL_API_TOKEN", "")),
         "persistent_order_storage_configured": bool(os.getenv("SAMER_SQLITE_PATH", "/data/samer.db").strip())
             and os.getenv("SAMER_SQLITE_PATH", "/data/samer.db") != ":memory:",
@@ -2819,7 +2819,7 @@ def live_trading_readiness_report():
         "live_submission_implemented": bool(LIVE_SUBMISSION_IMPLEMENTED),
     }
     blockers = []
-    for key in ("exchange_api_key_present", "exchange_api_secret_present",
+    for key in ("live_exchange_api_key_present", "live_exchange_api_secret_present",
                 "internal_api_token_present", "persistent_order_storage_configured",
                 "live_order_router_registered", "live_order_reconciliation_registered",
                 "live_signal_account_sizing_wired", "live_strategy_loop_wired",
@@ -2827,6 +2827,11 @@ def live_trading_readiness_report():
                 "live_submission_implemented"):
         if not checks[key]:
             blockers.append({"code": key.upper(), "message": "پیش‌نیاز فنی این بخش هنوز برقرار نیست."})
+    if not checks["live_exchange_api_key_present"] or not checks["live_exchange_api_secret_present"]:
+        blockers.append({
+            "code": "LIVE_TRADE_API_CREDENTIALS_REQUIRED",
+            "message": "کلید مستقل توبیت با مجوز معامله برای اجرای زنده تنظیم نشده است؛ کلید فقط‌خواندنی برای سفارش‌گذاری کافی نیست."
+        })
     if not checks["live_submission_implemented"]:
         blockers.append({
             "code": "LIVE_ORDER_SUBMISSION_NOT_ENABLED",

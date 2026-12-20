@@ -819,6 +819,127 @@ async def read_live_toobit_positions(authorization: str | None = Header(default=
     }
 
 
+
+def _audit_one_position_protection(position: Any, payload: dict[str, Any]) -> dict[str, Any]:
+    """Classify exact active SL/TP coverage for one fresh exchange position."""
+    rows = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        raise ProtectionVerificationError("unexpected_open_algo_orders")
+    symbol = str(position.symbol).upper()
+    position_side = str(position.side).upper()
+    close_side = "SELL" if position_side == "LONG" else "BUY"
+    quantity = Decimal(str(position.contracts))
+    available = Decimal(str(position.available_contracts))
+    if (not quantity.is_finite() or quantity <= 0 or not available.is_finite()
+            or available < 0 or available > quantity):
+        raise ProtectionVerificationError("invalid_position_quantity")
+    active: dict[str, list[dict[str, Any]]] = {"STOP_LOSS": [], "TAKE_PROFIT": []}
+    partial: dict[str, list[dict[str, Any]]] = {"STOP_LOSS": [], "TAKE_PROFIT": []}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ProtectionVerificationError("invalid_open_algo_order_row")
+        leg = str(row.get("stopOrderType", "")).upper()
+        if leg not in active:
+            continue
+        if (
+            str(row.get("symbol", "")).upper() != symbol
+            or str(row.get("positionSide", "")).upper() != position_side
+            or str(row.get("side", "")).upper() != close_side
+            or str(row.get("status", "")).upper() != "ORDER_NEW"
+            or str(row.get("stopType") or "FIXED_STOP").upper() != "FIXED_STOP"
+            or str(row.get("type", "")).upper() not in {"STOP_PROFIT_LOSS", "STOP_PROFIT_LOSS_MARKET"}
+            or str(row.get("triggerBy") or "CONTRACT_PRICE").upper() not in {"MARK_PRICE", "CONTRACT_PRICE"}
+        ):
+            continue
+        try:
+            configured = Decimal(str(row.get("origQty")))
+        except (InvalidOperation, TypeError, ValueError):
+            partial[leg].append(row)
+            continue
+        if not configured.is_finite() or configured < 0:
+            partial[leg].append(row)
+            continue
+        full_coverage = (
+            configured == quantity
+            or (configured == 0 and available == quantity)
+        )
+        (active if full_coverage else partial)[leg].append(row)
+    sl_count, tp_count = len(active["STOP_LOSS"]), len(active["TAKE_PROFIT"])
+    ambiguous = sl_count > 1 or tp_count > 1
+    fully_protected = sl_count == 1 and tp_count == 1 and available == quantity
+    if fully_protected:
+        status = "FULLY_PROTECTED"
+    elif ambiguous:
+        status = "AMBIGUOUS"
+    elif available != quantity:
+        status = "POSITION_NOT_FULLY_AVAILABLE"
+    elif sl_count == 0 and tp_count == 0:
+        status = "BOTH_MISSING"
+    elif sl_count == 0:
+        status = "MISSING_STOP_LOSS"
+    elif tp_count == 0:
+        status = "MISSING_TAKE_PROFIT"
+    else:
+        status = "PARTIAL_OR_INVALID_COVERAGE"
+    return {
+        "symbol": symbol, "side": position_side,
+        "contracts": str(quantity), "available_contracts": str(available),
+        "stop_loss_active_count": sl_count,
+        "take_profit_active_count": tp_count,
+        "stop_loss_partial_count": len(partial["STOP_LOSS"]),
+        "take_profit_partial_count": len(partial["TAKE_PROFIT"]),
+        "stop_loss_price": str(active["STOP_LOSS"][0].get("stopPrice")) if sl_count == 1 else None,
+        "take_profit_price": str(active["TAKE_PROFIT"][0].get("stopPrice")) if tp_count == 1 else None,
+        "status": status,
+    }
+
+
+@router.get("/api/private/toobit/protection-audit")
+async def audit_live_position_protection(
+    authorization: str | None = Header(default=None),
+):
+    """Read-only exchange audit; does not amend, create, or cancel any order."""
+    _authorize(authorization)
+    positions = await get_live_open_positions_readonly()
+    key, secret = _credentials()
+    client = ToobitV2OrderClient(key, secret, mutations_enabled=False)
+    results: list[dict[str, Any]] = []
+    by_symbol: dict[str, dict[str, Any]] = {}
+    try:
+        for position in positions:
+            try:
+                if position.symbol not in by_symbol:
+                    by_symbol[position.symbol] = await client.list_open_algo_orders(
+                        symbol=position.symbol
+                    )
+                results.append(_audit_one_position_protection(
+                    position, by_symbol[position.symbol]
+                ))
+            except (ProtectionVerificationError, ToobitV2OrderError, ValueError) as exc:
+                results.append({
+                    "symbol": position.symbol, "side": position.side,
+                    "contracts": str(position.contracts),
+                    "available_contracts": str(position.available_contracts),
+                    "status": "AUDIT_ERROR",
+                    "reason": str(exc)[:120],
+                })
+        counts: dict[str, int] = {}
+        for item in results:
+            status = str(item.get("status", "AUDIT_ERROR"))
+            counts[status] = counts.get(status, 0) + 1
+        return {
+            "status": "read_only_exchange_audit",
+            "positions": len(results),
+            "fully_protected": counts.get("FULLY_PROTECTED", 0),
+            "needs_attention": len(results) - counts.get("FULLY_PROTECTED", 0),
+            "status_counts": counts,
+            "results": results,
+            "live_order_mutations": False,
+        }
+    finally:
+        await client.aclose()
+
+
 @router.get("/api/private/toobit/protection-intents")
 async def read_live_protection_intents(authorization: str | None = Header(default=None)):
     """Read stored strategy TP/SL intents for reconciliation; never mutates positions."""

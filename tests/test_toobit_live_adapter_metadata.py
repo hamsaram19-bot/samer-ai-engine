@@ -287,6 +287,42 @@ class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(client.calls, 1)
 
+    async def test_replacement_pending_verification_recovers_read_only_without_second_amend(self):
+        _save_verified_protection_ids(
+            self.db_path, "entry-123", stop=self.stop,
+            take_profit=self.take_profit, protected_quantity=Decimal("0.4"),
+        )
+        _replace_one_verified_protection_id(
+            self.db_path, "entry-123", leg="STOP_LOSS",
+            expected_order_id="sl-101", expected_client_order_id="sl-client-101",
+            replacement={"order_id": "sl-301", "stop_client_order_id": "sl-client-301"},
+        )
+        new_row = {
+            "orderId": "sl-301", "clientOrderId": "sl-client-301",
+            "symbol": "BTC-SWAP-USDT", "side": "SELL", "positionSide": "LONG",
+            "stopOrderType": "STOP_LOSS", "stopType": "FIXED_STOP",
+            "status": "ORDER_NEW", "type": "STOP_PROFIT_LOSS_MARKET",
+            "origQty": "0.7", "stopPrice": "90", "triggerBy": "MARK_PRICE",
+        }
+        class ReadOnlyClient:
+            async def get_positions(self, *, symbol, side):
+                return {"code": 200, "data": [{
+                    "symbol": symbol, "side": side,
+                    "position": "0.7", "available": "0.7",
+                }]}
+            async def amend_fixed_tpsl_order(self, **kwargs):
+                raise AssertionError("pending replacement must only be verified, never amended again")
+        meta = _get_meta(self.db_path, "entry-123")
+        self.assertEqual(meta["amendment_state"], "STOP_LOSS_VERIFY_PENDING")
+        verified, _ = await _sync_one_fixed_protection_leg(
+            ReadOnlyClient(), path=self.db_path, client_order_id="entry-123",
+            symbol="BTC-SWAP-USDT", meta=meta, quantity=Decimal("0.7"),
+            available_quantity=Decimal("0.7"),
+            algo_payload={"code": 200, "data": [new_row]}, leg="STOP_LOSS",
+        )
+        self.assertEqual(verified["order_id"], "sl-301")
+        self.assertEqual(_get_meta(self.db_path, "entry-123")["amendment_state"], "")
+
     async def test_fixed_protection_leg_rejects_exchange_qty_not_matching_saved_baseline(self):
         _save_verified_protection_ids(
             self.db_path, "entry-123", stop=self.stop,

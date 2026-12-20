@@ -251,6 +251,125 @@ class ToobitV2OrderClient:
             normalized_rows.append(normalized)
         return {"code": 0, "data": normalized_rows}
 
+    async def get_algo_order(self, *, order_id: str) -> dict[str, Any]:
+        """Read one TP/SL or plan order by its exact exchange order ID."""
+        normalized_id = str(order_id).strip()
+        if not re.fullmatch(r"[0-9]{1,32}", normalized_id):
+            raise ValueError("invalid_tpsl_order_id")
+        query = self._signed_query({"orderId": normalized_id, "category": "USDT"})
+        try:
+            response = await self._http.get(
+                f"/api/v2/futures/algo-order?{query}", headers=self._headers()
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_v2_algo_order_read_transport:{type(exc).__name__}"
+            ) from None
+        payload = self._decode(response)
+        data = payload.get("data")
+        if not isinstance(data, dict) or str(data.get("orderId", "")) != normalized_id:
+            raise ToobitV2OrderError("toobit_v2_algo_order_read_identity_mismatch")
+        return payload
+
+    async def list_open_algo_orders_all(
+        self, *, symbol: str, page_size: int = 1000, max_pages: int = 20
+    ) -> dict[str, Any]:
+        """Read every open TP/SL page; fail closed on saturation or cursor stalls."""
+        normalized = str(symbol).upper()
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
+            raise ValueError("invalid_futures_symbol")
+        if isinstance(page_size, bool) or not 1 <= int(page_size) <= 1000:
+            raise ValueError("invalid_algo_page_size")
+        if isinstance(max_pages, bool) or not 1 <= int(max_pages) <= 100:
+            raise ValueError("invalid_algo_max_pages")
+        rows: list[dict[str, Any]] = []
+        cursor = None
+        seen_cursors: set[str] = set()
+        for _ in range(int(max_pages)):
+            params = {"stopCategory": "STOP_PROFIT_LOSS", "limit": int(page_size)}
+            if cursor is not None:
+                params["orderId"] = cursor
+            query = self._signed_query(params)
+            try:
+                response = await self._http.get(
+                    f"/api/v2/futures/open-algo-orders?{query}", headers=self._headers()
+                )
+            except httpx.RequestError as exc:
+                raise ToobitV2OrderError(
+                    f"toobit_v2_open_algo_page_transport:{type(exc).__name__}"
+                ) from None
+            payload = self._decode(response)
+            page = payload.get("data")
+            if not isinstance(page, list) or any(not isinstance(item, dict) for item in page):
+                raise ToobitV2OrderError("toobit_v2_open_algo_unexpected_shape")
+            rows.extend(page)
+            if len(page) < int(page_size):
+                return {
+                    "code": 200,
+                    "data": [item for item in rows if str(item.get("symbol", "")).upper() == normalized],
+                    "source": "V2_OPEN_ALGO_ORDERS_PAGED",
+                }
+            next_cursor = str(page[-1].get("orderId") or "").strip()
+            if not next_cursor or next_cursor in seen_cursors or next_cursor == cursor:
+                raise ToobitV2OrderError("toobit_v2_open_algo_cursor_stalled")
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+        raise ToobitV2OrderError("toobit_v2_open_algo_page_limit_reached")
+
+    async def list_history_algo_orders(
+        self, *, symbol: str, start_time_ms: int, end_time_ms: int,
+        page_size: int = 1000, max_pages: int = 20,
+    ) -> dict[str, Any]:
+        """Read all terminal TP/SL pages within an explicit submission-time window."""
+        normalized = str(symbol).upper()
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
+            raise ValueError("invalid_futures_symbol")
+        if isinstance(start_time_ms, bool) or int(start_time_ms) <= 0:
+            raise ValueError("invalid_algo_history_start_time")
+        if isinstance(end_time_ms, bool) or int(end_time_ms) < int(start_time_ms):
+            raise ValueError("invalid_algo_history_end_time")
+        if isinstance(page_size, bool) or not 1 <= int(page_size) <= 1000:
+            raise ValueError("invalid_algo_page_size")
+        if isinstance(max_pages, bool) or not 1 <= int(max_pages) <= 100:
+            raise ValueError("invalid_algo_max_pages")
+        rows: list[dict[str, Any]] = []
+        cursor = None
+        seen_cursors: set[str] = set()
+        for _ in range(int(max_pages)):
+            params = {
+                "stopCategory": "STOP_PROFIT_LOSS", "category": "USDT",
+                "startTime": int(start_time_ms), "endTime": int(end_time_ms),
+                "limit": int(page_size),
+            }
+            if cursor is not None:
+                params["orderId"] = cursor
+            query = self._signed_query(params)
+            try:
+                response = await self._http.get(
+                    f"/api/v2/futures/history-algo-orders?{query}", headers=self._headers()
+                )
+            except httpx.RequestError as exc:
+                raise ToobitV2OrderError(
+                    f"toobit_v2_history_algo_page_transport:{type(exc).__name__}"
+                ) from None
+            payload = self._decode(response)
+            page = payload.get("data")
+            if not isinstance(page, list) or any(not isinstance(item, dict) for item in page):
+                raise ToobitV2OrderError("toobit_v2_history_algo_unexpected_shape")
+            rows.extend(page)
+            if len(page) < int(page_size):
+                return {
+                    "code": 200,
+                    "data": [item for item in rows if str(item.get("symbol", "")).upper() == normalized],
+                    "source": "V2_HISTORY_ALGO_ORDERS_PAGED",
+                }
+            next_cursor = str(page[-1].get("orderId") or "").strip()
+            if not next_cursor or next_cursor in seen_cursors or next_cursor == cursor:
+                raise ToobitV2OrderError("toobit_v2_history_algo_cursor_stalled")
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+        raise ToobitV2OrderError("toobit_v2_history_algo_page_limit_reached")
+
     async def list_open_algo_orders(self, *, symbol: str) -> dict[str, Any]:
         """Read effective TP/SL orders from Toobit's documented V2 open-algo endpoint."""
         normalized = str(symbol).upper()

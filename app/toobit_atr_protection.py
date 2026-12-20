@@ -127,7 +127,7 @@ async def protect_uncovered_positions_from_atr(
                     tp_trigger_existing = None
                     if existing_sl:
                         sl_price_existing = _d(existing_sl[0].get("stopPrice"))
-                        sl_trigger_existing = str(existing_sl[0].get("triggerBy", "")).upper()
+                        sl_trigger_existing = str(existing_sl[0].get("triggerBy") or "CONTRACT_PRICE").upper()
                         if sl_trigger_existing not in {"MARK_PRICE", "CONTRACT_PRICE"}:
                             raise ValueError("existing_stop_loss_trigger_invalid")
                         verify_effective_stop_loss(
@@ -142,7 +142,7 @@ async def protect_uncovered_positions_from_atr(
                             raise ValueError("existing_stop_loss_not_safe_vs_mark")
                     if existing_tp:
                         tp_price_existing = _d(existing_tp[0].get("stopPrice"))
-                        tp_trigger_existing = str(existing_tp[0].get("triggerBy", "")).upper()
+                        tp_trigger_existing = str(existing_tp[0].get("triggerBy") or "CONTRACT_PRICE").upper()
                         if tp_trigger_existing not in {"MARK_PRICE", "CONTRACT_PRICE"}:
                             raise ValueError("existing_take_profit_trigger_invalid")
                         verify_effective_take_profit(

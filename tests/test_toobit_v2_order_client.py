@@ -222,6 +222,43 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual([request.method for request in seen], ["GET", "DELETE"])
 
+    async def test_get_order_falls_back_to_documented_v1_lookup(self):
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            query = parse_qs(request.url.query)
+            self.assertEqual(query["origClientOrderId"], ["samer-fallback-1"])
+            self.assertEqual(query["category"], ["USDT"])
+            self.assertIn("timestamp", query)
+            self.assertIn("recvWindow", query)
+            self.assertRegex(query["signature"][0], r"^[0-9a-f]{64}$")
+            if request.url.path == "/api/v2/futures/order":
+                return httpx.Response(400, json={"code": -1130, "msg": "invalid parameter"})
+            self.assertEqual(request.url.path, "/api/v1/futures/order")
+            return httpx.Response(200, json={
+                "code": 200,
+                "data": {
+                    "orderId": "12345",
+                    "clientOrderId": "samer-fallback-1",
+                    "symbol": "BTC-SWAP-USDT",
+                    "status": "NEW",
+                    "executedQty": "0",
+                },
+            })
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client.get_order(
+                symbol="BTC-SWAP-USDT", orig_client_order_id="samer-fallback-1"
+            )
+        self.assertEqual(result["data"]["orderId"], "12345")
+        self.assertEqual(
+            [request.url.path for request in seen],
+            ["/api/v2/futures/order", "/api/v1/futures/order"],
+        )
+
     async def test_rejects_non_object_exchange_response(self):
         transport = httpx.MockTransport(lambda request: httpx.Response(200, json=[]))
         async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:

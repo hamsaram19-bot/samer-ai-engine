@@ -189,16 +189,25 @@ async def toobit_account_readonly():
         )
         raise HTTPException(status_code=502, detail="Unable to reach or parse Toobit account response") from exc
 
-    # Never return balances, permissions, assets, or other private account fields
-    # from this unauthenticated public API route.
-    account_fields = sorted(payload.keys()) if isinstance(payload, dict) else []
+    # Toobit V1 balance returns a LIST of asset rows, not a top-level
+    # object. Count only schema metadata; never expose balances or asset values
+    # from this public diagnostic endpoint.
+    account_rows = payload if isinstance(payload, list) else ([payload] if isinstance(payload, dict) else [])
+    account_fields = sorted({
+        str(key)
+        for row in account_rows
+        if isinstance(row, dict)
+        for key in row.keys()
+    })
     return {
         "status": "connected",
         "source": "Toobit authenticated GET /api/v1/futures/balance",
         "mode": "CONTRACTS_READ_ONLY",
+        "route_mutability": "READ_ONLY",
         "account_readable": True,
+        "account_payload_shape": "list" if isinstance(payload, list) else ("object" if isinstance(payload, dict) else "unknown"),
+        "account_asset_count": sum(1 for row in account_rows if isinstance(row, dict)),
         "account_fields_count": len(account_fields),
-        "live_trading_enabled": False,
         "checked_at": datetime.now(timezone.utc).isoformat(),
     }
 

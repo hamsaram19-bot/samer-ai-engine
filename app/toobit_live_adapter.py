@@ -86,6 +86,15 @@ def _meta_db(path: str) -> None:
             db.execute("ALTER TABLE samer_live_order_protection ADD COLUMN take_profit_price TEXT")
         if "tp_trigger_by" not in columns:
             db.execute("ALTER TABLE samer_live_order_protection ADD COLUMN tp_trigger_by TEXT")
+        for column in (
+            "stop_loss_order_id", "stop_loss_client_order_id",
+            "take_profit_order_id", "take_profit_client_order_id",
+            "protected_quantity",
+        ):
+            if column not in columns:
+                db.execute(
+                    f"ALTER TABLE samer_live_order_protection ADD COLUMN {column} TEXT"
+                )
         db.commit()
 
 
@@ -110,6 +119,47 @@ def _save_meta(path: str, cid: str, position_side: str, stop_price: str, trigger
         expected = (position_side, stop_price, trigger_by, close_side, take_profit_price, tp_trigger_by)
         if existing is None or tuple(map(str, existing)) != expected:
             raise HTTPException(status_code=409, detail="client_order_id_protection_conflict")
+        db.commit()
+
+
+def _save_verified_protection_ids(
+    path: str, cid: str, *, stop: dict[str, Any],
+    take_profit: dict[str, Any], protected_quantity: Decimal,
+) -> None:
+    """Persist only exchange-verified identities; reject identity drift."""
+    values = (
+        str(stop.get("order_id") or "").strip(),
+        str(stop.get("stop_client_order_id") or "").strip(),
+        str(take_profit.get("order_id") or "").strip(),
+        str(take_profit.get("take_profit_client_order_id") or "").strip(),
+        str(protected_quantity),
+    )
+    if not all(values[:4]) or protected_quantity <= 0:
+        raise ProtectionVerificationError("verified_protection_identity_incomplete")
+    if values[0] == values[2] or values[1] == values[3]:
+        raise ProtectionVerificationError("verified_protection_identity_collision")
+    _meta_db(path)
+    with closing(sqlite3.connect(path, timeout=10)) as db:
+        row = db.execute(
+            """SELECT stop_loss_order_id, stop_loss_client_order_id,
+                      take_profit_order_id, take_profit_client_order_id
+               FROM samer_live_order_protection WHERE client_order_id=?""",
+            (cid,),
+        ).fetchone()
+        if row is None:
+            raise ProtectionVerificationError("protection_metadata_missing")
+        existing = tuple(row)
+        for old_value, new_value in zip(existing, values[:4]):
+            if old_value not in (None, "") and str(old_value) != new_value:
+                raise ProtectionVerificationError("verified_protection_identity_changed")
+        db.execute(
+            """UPDATE samer_live_order_protection
+               SET stop_loss_order_id=?, stop_loss_client_order_id=?,
+                   take_profit_order_id=?, take_profit_client_order_id=?,
+                   protected_quantity=?
+               WHERE client_order_id=?""",
+            (*values, cid),
+        )
         db.commit()
 
 
@@ -952,6 +1002,11 @@ async def submit_toobit_live_order(
                         result["stop_loss_order_id"] = stop_verified["order_id"]
                         result["take_profit_order_id"] = tp_verified["order_id"]
                         result["protected_quantity"] = str(executed_quantity)
+                        _save_verified_protection_ids(
+                            path, cid, stop=stop_verified,
+                            take_profit=tp_verified,
+                            protected_quantity=executed_quantity,
+                        )
                         fill_price = Decimal(str(result.get("average_price", "0")))
                         multiplier = Decimal(str(sized["contract_multiplier"]))
                         underlying_filled = executed_quantity * multiplier
@@ -1053,6 +1108,11 @@ async def reconcile_toobit_live_order(
                             take_profit_price=meta["take_profit_price"],
                             trigger_by=meta["tp_trigger_by"],
                             available_quantity=available_quantity,
+                        )
+                        _save_verified_protection_ids(
+                            path, client_order_id, stop=stop_verified,
+                            take_profit=tp_verified,
+                            protected_quantity=executed_quantity,
                         )
                         result.update({
                             "protection_status": "VERIFIED",

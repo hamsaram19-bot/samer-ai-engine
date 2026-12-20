@@ -412,7 +412,7 @@ class ProtectionGrowthWorkerSelectionTests(unittest.IsolatedAsyncioTestCase):
             ledger = SQLiteOrderLedger(db_path)
             intent = PreparedOrder(
                 symbol="BTC-SWAP-USDT", side="BUY", order_type="MARKET",
-                quantity="0.4", price=None, client_order_id="entry-no-growth",
+                quantity="0.8", price=None, client_order_id="entry-no-growth",
             )
             ledger.register_submission(intent)
             ledger.acknowledge("entry-no-growth", "exchange-entry-1")

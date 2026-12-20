@@ -3382,11 +3382,15 @@ async def paper_events(limit:int=Query(50,ge=1,le=200)):
 
 @app.post("/api/paper/pause")
 async def paper_pause():
+    if _live_strategy_execution_enabled():
+        return {"mode": "LIVE_ONLY", "paper_trading_enabled": False}
     PAPER["enabled"]=False; paper_event("paused","موتور معاملات آزمایشی متوقف شد")
     return {"enabled":False,"live_trading_enabled":bool(live_trading_readiness_report()["ready_for_live_trading"])}
 
 @app.post("/api/paper/resume")
 async def paper_resume():
+    if _live_strategy_execution_enabled():
+        raise HTTPException(status_code=409, detail="paper_trading_disabled_in_live_only_mode")
     if not PAPER.get("state_restored", False):
         raise HTTPException(status_code=503, detail="A valid paper-state snapshot must be restored before resuming.")
     PAPER["enabled"]=True

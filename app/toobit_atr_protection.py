@@ -181,6 +181,7 @@ async def audit_live_position_protection(
     results: list[dict[str, Any]] = []
     try:
         by_symbol: dict[str, dict[str, Any]] = {}
+        exchange_order_diagnostics: dict[str, Any] = {}
         for position in positions:
             symbol, side = position.symbol, position.side
             if symbol not in by_symbol:
@@ -188,6 +189,17 @@ async def audit_live_position_protection(
                 if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
                     raise ProtectionVerificationError("unexpected_open_algo_orders")
                 by_symbol[symbol] = payload
+                raw_rows = payload["data"]
+                exchange_order_diagnostics[symbol] = {
+                    "rows": len(raw_rows),
+                    "statuses": sorted({str(r.get("status", ""))[:40] for r in raw_rows if isinstance(r, dict)}),
+                    "types": sorted({str(r.get("orderType", r.get("stopOrderType", "")))[:40] for r in raw_rows if isinstance(r, dict)}),
+                    "trigger_by": sorted({str(r.get("triggerBy", ""))[:40] for r in raw_rows if isinstance(r, dict)}),
+                    "samples": [
+                        {k: str(r.get(k, ""))[:48] for k in ("orderId", "side", "orderType", "status", "triggerBy", "origQty", "quantity", "stopPrice")}
+                        for r in raw_rows[:12] if isinstance(r, dict)
+                    ],
+                }
             payload = by_symbol[symbol]
             close_side = "SELL" if side == "LONG" else "BUY"
             rows = [
@@ -226,6 +238,7 @@ async def audit_live_position_protection(
             "positions": len(results),
             "fully_protected": sum(r["status"] == "FULLY_PROTECTED" for r in results),
             "needs_attention": sum(r["status"] != "FULLY_PROTECTED" for r in results),
+            "exchange_order_diagnostics": exchange_order_diagnostics,
             "results": results,
         }
         logging.getLogger("samer.toobit.protection").info("TOOBIT_PROTECTION_AUDIT %s", summary)

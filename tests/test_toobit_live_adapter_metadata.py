@@ -1,4 +1,5 @@
 import tempfile
+from datetime import datetime
 import unittest
 from decimal import Decimal
 from pathlib import Path
@@ -14,6 +15,7 @@ from app.toobit_live_adapter import (
     _save_verified_protection_ids,
     _replace_verified_protection_ids,
     _replace_one_verified_protection_id,
+    _recover_ambiguous_protection_amendment,
     _sync_one_fixed_protection_leg,
     reconcile_live_protection_growth_once,
 )
@@ -62,6 +64,92 @@ class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(meta["amendment_stop_price"], "90")
         self.assertEqual(meta["amendment_trigger_by"], "MARK_PRICE")
 
+    async def test_ambiguous_amendment_recovers_only_unique_exact_exchange_replacement(self):
+        _save_verified_protection_ids(
+            self.db_path, "entry-123", stop=self.stop,
+            take_profit=self.take_profit, protected_quantity=Decimal("0.4"),
+        )
+        _set_protection_amendment_state(
+            self.db_path, "entry-123", state="STOP_LOSS_AMENDMENT_IN_FLIGHT",
+            order_id="sl-101", client_order_id="sl-client-101",
+            symbol="BTC-SWAP-USDT", side="SELL", position_side="LONG",
+            leg="STOP_LOSS", quantity="0.7", stop_price="90", trigger_by="MARK_PRICE",
+        )
+        meta = _get_meta(self.db_path, "entry-123")
+        started = datetime.fromisoformat(meta["amendment_started_at"])
+        event_ms = int(started.timestamp() * 1000) + 1000
+        candidate = {
+            "orderId": "301", "clientOrderId": "sl-client-301",
+            "symbol": "BTC-SWAP-USDT", "side": "SELL", "positionSide": "LONG",
+            "stopOrderType": "STOP_LOSS", "stopType": "FIXED_STOP",
+            "type": "STOP_PROFIT_LOSS", "origQty": "0.7", "stopPrice": "90",
+            "triggerBy": "MARK_PRICE", "time": str(event_ms), "status": "ORDER_NEW",
+        }
+        old = {
+            "orderId": "sl-101", "clientOrderId": "sl-client-101",
+            "symbol": "BTC-SWAP-USDT", "side": "SELL", "positionSide": "LONG",
+            "stopOrderType": "STOP_LOSS", "status": "ORDER_CANCELED",
+        }
+        class ReadOnlyExchange:
+            async def get_algo_order(self, *, order_id):
+                return {"code": 200, "data": old if order_id == "sl-101" else candidate}
+            async def list_open_algo_orders_all(self, *, symbol):
+                return {"code": 200, "data": [candidate]}
+            async def list_history_algo_orders(self, *, symbol, start_time_ms, end_time_ms):
+                return {"code": 200, "data": []}
+        recovered = await _recover_ambiguous_protection_amendment(
+            ReadOnlyExchange(), path=self.db_path, client_order_id="entry-123",
+            symbol="BTC-SWAP-USDT", meta=meta,
+        )
+        self.assertTrue(recovered)
+        updated = _get_meta(self.db_path, "entry-123")
+        self.assertEqual(updated["stop_loss_order_id"], "301")
+        self.assertEqual(updated["stop_loss_client_order_id"], "sl-client-301")
+        self.assertEqual(updated["amendment_state"], "STOP_LOSS_VERIFY_PENDING")
+        self.assertEqual(updated["amendment_status"], "RESPONSE_RECEIVED")
+
+    async def test_ambiguous_amendment_does_not_guess_between_multiple_candidates(self):
+        _save_verified_protection_ids(
+            self.db_path, "entry-123", stop=self.stop,
+            take_profit=self.take_profit, protected_quantity=Decimal("0.4"),
+        )
+        _set_protection_amendment_state(
+            self.db_path, "entry-123", state="STOP_LOSS_AMENDMENT_IN_FLIGHT",
+            order_id="sl-101", client_order_id="sl-client-101",
+            symbol="BTC-SWAP-USDT", side="SELL", position_side="LONG",
+            leg="STOP_LOSS", quantity="0.7", stop_price="90", trigger_by="MARK_PRICE",
+        )
+        meta = _get_meta(self.db_path, "entry-123")
+        started = datetime.fromisoformat(meta["amendment_started_at"])
+        event_ms = int(started.timestamp() * 1000) + 1000
+        base = {
+            "symbol": "BTC-SWAP-USDT", "side": "SELL", "positionSide": "LONG",
+            "stopOrderType": "STOP_LOSS", "stopType": "FIXED_STOP",
+            "type": "STOP_PROFIT_LOSS", "origQty": "0.7", "stopPrice": "90",
+            "triggerBy": "MARK_PRICE", "time": str(event_ms), "status": "ORDER_NEW",
+        }
+        candidates = [{**base, "orderId": "301", "clientOrderId": "c-301"},
+                      {**base, "orderId": "302", "clientOrderId": "c-302"}]
+        old = {
+            "orderId": "sl-101", "clientOrderId": "sl-client-101",
+            "symbol": "BTC-SWAP-USDT", "side": "SELL", "positionSide": "LONG",
+            "stopOrderType": "STOP_LOSS", "status": "ORDER_CANCELED",
+        }
+        class ReadOnlyExchange:
+            async def get_algo_order(self, *, order_id):
+                return {"code": 200, "data": old}
+            async def list_open_algo_orders_all(self, *, symbol):
+                return {"code": 200, "data": candidates}
+            async def list_history_algo_orders(self, *, symbol, start_time_ms, end_time_ms):
+                return {"code": 200, "data": []}
+        with self.assertRaisesRegex(ProtectionVerificationError, "candidate_not_unique"):
+            await _recover_ambiguous_protection_amendment(
+                ReadOnlyExchange(), path=self.db_path, client_order_id="entry-123",
+                symbol="BTC-SWAP-USDT", meta=meta,
+            )
+        unchanged = _get_meta(self.db_path, "entry-123")
+        self.assertEqual(unchanged["stop_loss_order_id"], "sl-101")
+        self.assertEqual(unchanged["amendment_state"], "STOP_LOSS_AMENDMENT_IN_FLIGHT")
     def test_amendment_intent_rejects_non_positive_quantity(self):
         with self.assertRaisesRegex(ProtectionVerificationError, "invalid_protection_amendment_intent"):
             _set_protection_amendment_state(

@@ -1470,6 +1470,9 @@ NEWS_FEEDS = [
     {"name": "Bureau of Labor Statistics", "url": "https://www.bls.gov/feed/bls_latest.rss", "category": "economic_data"},
     {"name": "US Energy Information Administration - Press Releases", "url": "https://www.eia.gov/rss/press_rss.xml", "category": "energy_agency"},
     {"name": "US Energy Information Administration - Today in Energy", "url": "https://www.eia.gov/rss/todayinenergy.xml", "category": "energy_agency"},
+    {"name": "CoinDesk", "url": "https://www.coindesk.com/arc/outboundfeeds/rss/", "category": "crypto_news"},
+    {"name": "Cointelegraph", "url": "https://cointelegraph.com/rss", "category": "crypto_news"},
+    {"name": "Decrypt", "url": "https://decrypt.co/feed", "category": "crypto_news"},
 ]
 
 
@@ -1618,6 +1621,7 @@ async def fetch_rss_feed(feed: dict) -> dict:
                         classify_headline(title + " " + summary)
                         + (["central_banks"] if feed.get("category") == "central_bank" else [])
                         + (["oil_energy"] if feed.get("category") == "energy_agency" else [])
+                        + (["crypto"] if feed.get("category") == "crypto_news" else [])
                     )),
                 })
         return {"source": feed["name"], "status": "connected", "count": len(items), "items": items}

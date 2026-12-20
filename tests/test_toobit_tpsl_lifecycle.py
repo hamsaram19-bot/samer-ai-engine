@@ -3,6 +3,7 @@ import unittest
 from app.toobit_tpsl_lifecycle import (
     ProtectionVerificationError,
     verify_effective_stop_loss,
+    verify_effective_stop_loss_from_exchange,
     verify_effective_take_profit,
 )
 
@@ -117,3 +118,55 @@ class EffectiveTakeProfitTests(unittest.TestCase):
         self.payload["data"][0]["status"] = "ORDER_FILLED"
         with self.assertRaisesRegex(ProtectionVerificationError, "effective_take_profit_missing"):
             verify_effective_take_profit(self.payload, **self.expected)
+
+
+class ExchangeStopLossVerificationTests(unittest.IsolatedAsyncioTestCase):
+    class FakeClient:
+        def __init__(self, *, position="0.01", available="0.01", orig_qty="0"):
+            self.position = position
+            self.available = available
+            self.orig_qty = orig_qty
+
+        async def get_positions(self, *, symbol, side):
+            return {"code": 200, "data": [{
+                "symbol": symbol, "side": side,
+                "position": self.position, "available": self.available,
+            }]}
+
+        async def list_open_algo_orders(self, *, symbol):
+            return {"code": 200, "source": "V1_OPEN_ORDERS_FALLBACK", "data": [{
+                "orderId": "algo-1", "clientOrderId": "sl-1",
+                "symbol": symbol, "positionSide": "LONG", "side": "SELL",
+                "status": "ORDER_NEW", "stopOrderType": "STOP_LOSS",
+                "triggerBy": "MARK_PRICE", "origQty": self.orig_qty,
+                "stopPrice": "64000",
+            }]}
+
+    async def test_full_position_stop_requires_matching_live_position_snapshot(self):
+        result = await verify_effective_stop_loss_from_exchange(
+            self.FakeClient(), symbol="BTC-SWAP-USDT", position_side="LONG",
+            close_side="SELL", quantity="0.01", stop_price="64000",
+            trigger_by="MARK_PRICE",
+        )
+        self.assertEqual(result["verified"], "true")
+        self.assertEqual(result["full_position_close"], "true")
+        self.assertEqual(result["source"], "V1_OPEN_ORDERS_FALLBACK")
+        self.assertEqual(result["available_quantity"], "0.01")
+
+    async def test_stop_verification_fails_if_available_position_is_smaller(self):
+        with self.assertRaisesRegex(ProtectionVerificationError, "position_not_fully_available"):
+            await verify_effective_stop_loss_from_exchange(
+                self.FakeClient(available="0.009"),
+                symbol="BTC-SWAP-USDT", position_side="LONG",
+                close_side="SELL", quantity="0.01", stop_price="64000",
+                trigger_by="MARK_PRICE",
+            )
+
+    async def test_stop_verification_fails_if_position_quantity_changed(self):
+        with self.assertRaisesRegex(ProtectionVerificationError, "position_quantity_changed"):
+            await verify_effective_stop_loss_from_exchange(
+                self.FakeClient(position="0.02"),
+                symbol="BTC-SWAP-USDT", position_side="LONG",
+                close_side="SELL", quantity="0.01", stop_price="64000",
+                trigger_by="MARK_PRICE",
+            )

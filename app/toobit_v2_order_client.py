@@ -153,10 +153,12 @@ class ToobitV2OrderClient:
     async def list_open_orders(self, *, symbol: str) -> dict[str, Any]:
         if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", str(symbol).upper()):
             raise ValueError("invalid_futures_symbol")
-        # category is optional on this endpoint and defaults to USDT-M.
-        # Omit it and sign only the parameters actually sent.
+        # Use the documented USDT-M category and explicit bounded page size.
+        # Both values are included in the exact signed query string.
         query = self._signed_query({
             "symbol": str(symbol).upper(),
+            "limit": 20,
+            "category": "USDT",
         })
         try:
             response = await self._http.get(

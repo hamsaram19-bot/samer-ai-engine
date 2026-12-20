@@ -9,6 +9,16 @@ from app import toobit_live_adapter as adapter
 
 
 class SymbolLeverageEnforcementTests(unittest.IsolatedAsyncioTestCase):
+    def test_non_openable_contract_is_rejected_before_leverage_change(self):
+        for status in ("ONLINE", "API_TRADE_FORBIDDEN", "OPEN_FORBIDDEN", "OFFLINE"):
+            with self.subTest(status=status):
+                with self.assertRaises(HTTPException) as raised:
+                    adapter._require_openable_contract({"status": status, "can_open": False})
+                self.assertEqual(raised.exception.status_code, 409)
+
+    def test_close_forbidden_contract_can_still_be_opened(self):
+        adapter._require_openable_contract({"status": "CLOSE_FORBIDDEN", "can_open": True})
+
     async def test_missing_symbol_setting_is_initialized_at_three_x_and_read_back(self):
         client = SimpleNamespace(
             get_symbol_leverage=AsyncMock(side_effect=[

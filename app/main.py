@@ -26,6 +26,7 @@ from app.live_kill_switch import DurableLiveKillSwitch, KillSwitchUnavailable, l
 from app.toobit_v2_readonly import router as toobit_v2_readonly_router
 from app.toobit_contracts_readonly import router as toobit_contracts_readonly_router
 from app.toobit_live_adapter import router as toobit_live_adapter_router, submit_toobit_live_order, get_live_open_positions_readonly
+from app.toobit_atr_protection import router as toobit_atr_protection_router
 from app.live_signal_bridge import LiveSignalPreflightError, prepare_live_signal
 from app.live_execution import LIVE_SUBMISSION_IMPLEMENTED
 from app.live_candidate_selector import rank_live_candidates, live_preflight_is_executable, exclude_candidates_with_open_positions
@@ -42,6 +43,7 @@ app.include_router(toobit_v2_readonly_router)
 app.include_router(toobit_contracts_readonly_router)
 if not any(getattr(route, "path", None) == "/api/private/toobit/order" for route in app.routes):
     app.include_router(toobit_live_adapter_router)
+    app.include_router(toobit_atr_protection_router)
 
 
 async def toobit_get(path: str) -> Any:

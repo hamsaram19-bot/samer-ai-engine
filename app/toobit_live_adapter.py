@@ -289,6 +289,8 @@ async def submit_toobit_live_order(
     if live_execution_must_be_blocked() or not live_release_gates_satisfied():
         raise HTTPException(status_code=503, detail="Live execution release gates are not fully certified")
     symbol = str(intent.get("symbol", "")).strip().upper()
+    if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", symbol):
+        raise HTTPException(status_code=422, detail="invalid_futures_symbol")
     side = str(intent.get("side", "")).strip().upper()
     position_side = str(intent.get("positionSide", "")).strip().upper()
     order_type = str(intent.get("type", "")).strip().upper()

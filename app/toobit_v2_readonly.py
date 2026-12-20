@@ -218,8 +218,8 @@ async def verify_toobit_effective_take_profit_readonly(
     if not valid_internal_bearer(internal_token, authorization):
         raise HTTPException(status_code=401, detail="Unauthorized")
 
-    api_key = "".join(ch for ch in os.getenv("TOOBIT_LIVE_API_KEY", "") if ch not in " \\t\\r\\n\\v\\f")
-    api_secret = "".join(ch for ch in os.getenv("TOOBIT_LIVE_API_SECRET", "") if ch not in " \\t\\r\\n\\v\\f")
+    api_key = "".join(ch for ch in os.getenv("TOOBIT_LIVE_API_KEY", "") if ch not in " \t\r\n\v\f")
+    api_secret = "".join(ch for ch in os.getenv("TOOBIT_LIVE_API_SECRET", "") if ch not in " \t\r\n\v\f")
     if (
         not api_key or not api_secret or not api_key.isascii()
         or not all(33 <= ord(ch) <= 126 for ch in api_key)

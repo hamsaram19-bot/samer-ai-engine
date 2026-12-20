@@ -189,6 +189,23 @@ class ToobitV2OrderClient:
             raise ToobitV2OrderError(
                 f"toobit_leverage_read_error:{type(exc).__name__}"
             ) from None
+        if response.is_error:
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = {}
+            code = payload.get("code") if isinstance(payload, dict) else None
+            message = payload.get("msg") if isinstance(payload, dict) else None
+            raise ToobitV2OrderError(
+                f"toobit_leverage_read_http_{response.status_code}:"
+                f"{_safe_text(code)}:{_safe_text(message)}"
+            )
+        try:
+            payload = response.json()
+        except ValueError:
+            raise ToobitV2OrderError("toobit_leverage_read_invalid_json") from None
+        if isinstance(payload, list):
+            return {"code": 200, "data": payload}
         return self._decode(response)
 
     async def set_symbol_leverage(self, *, symbol: str, leverage: str) -> dict[str, Any]:

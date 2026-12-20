@@ -309,6 +309,11 @@ class ToobitV2OrderClient:
         # query string followed by the raw body, with no separator.
         wire_body = dict(body)
         wire_body.pop("category")
+        for unsupported in (
+            "takeProfit", "tpTriggerBy", "tpOrderType", "tpLimitPrice",
+            "stopLoss", "slTriggerBy", "slOrderType", "slLimitPrice",
+        ):
+            wire_body.pop(unsupported, None)
         raw_body = json.dumps(wire_body, separators=(",", ":"), ensure_ascii=False)
         params = {
             "timestamp": int(time.time() * 1000),

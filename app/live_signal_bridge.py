@@ -84,6 +84,20 @@ def _rows(payload: Any, field: str) -> list[dict[str, Any]]:
     return rows
 
 
+def _validate_symbol_leverage(payload: Any, symbol: str) -> Decimal:
+    rows = _rows(payload, "futures_account_leverage")
+    matching = [
+        row for row in rows
+        if str(row.get("symbolId", row.get("symbol", ""))).strip().upper() == symbol
+    ]
+    if len(matching) != 1:
+        raise LiveSignalPreflightError("symbol_leverage_setting_missing_or_ambiguous")
+    leverage = _d(matching[0].get("leverage"), "configured_symbol_leverage")
+    if leverage > MAX_LEVERAGE:
+        raise LiveSignalPreflightError("symbol_leverage_above_3x")
+    return leverage
+
+
 def _validated_snapshot_fetch_duration(started: float, completed: float) -> Decimal:
     """Reject slow fresh reads; this is fetch duration, not cached-data age."""
     try:
@@ -262,16 +276,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         raise LiveSignalPreflightError("daily_loss_limit_reached")
 
     try:
-        leverage_rows = _rows(leverage_payload, "futures_account_leverage")
-    matching_leverage = [
-        row for row in leverage_rows
-        if str(row.get("symbolId", row.get("symbol", ""))).strip().upper() == symbol
-    ]
-    if len(matching_leverage) != 1:
-        raise LiveSignalPreflightError("symbol_leverage_setting_missing_or_ambiguous")
-    configured_leverage = _d(matching_leverage[0].get("leverage"), "configured_symbol_leverage")
-    if configured_leverage > MAX_LEVERAGE:
-        raise LiveSignalPreflightError("symbol_leverage_above_3x")
+        configured_leverage = _validate_symbol_leverage(leverage_payload, symbol)
     positions = parse_futures_positions(positions_payload)
     if any(position.leverage > MAX_LEVERAGE for position in positions):
         raise LiveSignalPreflightError("existing_position_leverage_above_3x")

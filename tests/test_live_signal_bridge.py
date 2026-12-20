@@ -8,6 +8,7 @@ from app.live_signal_bridge import (
     _floor_step,
     _ceil_step,
     _minimum_compliant_quantity,
+    _require_openable_contract,
     _prepare_order_intent_safely,
     _validated_snapshot_fetch_duration,
     _validate_symbol_leverage,
@@ -60,6 +61,15 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
 
     def test_exchange_minimum_accepts_exact_minimum(self):
         _validate_exchange_minimum(Decimal("1"), Decimal("1"))
+
+    def test_contract_opening_permission_is_required(self):
+        _require_openable_contract({"status": "TRADING", "can_open": True})
+        for status in ("ONLINE", "API_TRADE_FORBIDDEN", "OPEN_FORBIDDEN", "OFFLINE"):
+            with self.subTest(status=status):
+                with self.assertRaisesRegex(
+                    LiveSignalPreflightError, f"toobit_contract_not_openable:{status}"
+                ):
+                    _require_openable_contract({"status": status, "can_open": False})
 
     def test_floor_step_rejects_non_positive_step(self):
         with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_exchange_quantity_step"):

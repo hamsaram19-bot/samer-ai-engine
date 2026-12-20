@@ -84,6 +84,14 @@ class ProtectionAuditClassificationTests(unittest.TestCase):
             quantity="1", available_quantity="1",
         ), "AMBIGUOUS_DUPLICATE_PROTECTION")
 
+    def test_duplicate_active_leg_is_ambiguous_even_if_one_order_is_partial(self):
+        full = [{"origQty": "1"}]
+        partial = [{"origQty": "0.5"}]
+        self.assertEqual(_protection_audit_detail(
+            sl=full + partial, tp=full, sl_full=full, tp_full=full,
+            quantity="1", available_quantity="1",
+        ), "AMBIGUOUS_DUPLICATE_PROTECTION")
+
     def test_partial_quantity_is_not_reported_as_missing_or_protected(self):
         partial = [{"origQty": "0.5"}]
         self.assertEqual(_protection_audit_detail(

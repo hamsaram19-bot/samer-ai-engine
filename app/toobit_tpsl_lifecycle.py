@@ -104,7 +104,7 @@ async def verify_effective_stop_loss_from_exchange(
 ) -> dict[str, str]:
     """Read Toobit V2 open TP/SL orders and verify one unique matching stop."""
     payload = await client.list_open_algo_orders(symbol=symbol)
-    return verify_effective_stop_loss(
+    verified = verify_effective_stop_loss(
         payload,
         symbol=symbol,
         position_side=position_side,
@@ -113,6 +113,8 @@ async def verify_effective_stop_loss_from_exchange(
         stop_price=stop_price,
         trigger_by=trigger_by,
     )
+    verified["source"] = str(payload.get("source", "V2_OPEN_ALGO_ORDERS"))
+    return verified
 
 
 def verify_effective_take_profit(

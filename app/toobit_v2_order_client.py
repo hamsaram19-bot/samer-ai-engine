@@ -248,6 +248,7 @@ class ToobitV2OrderClient:
         query = self._signed_query({
             "symbol": normalized,
             "stopCategory": "STOP_PROFIT_LOSS",
+            "category": "USDT",
         })
         try:
             response = await self._http.get(

@@ -319,16 +319,16 @@ class ToobitV2OrderClient:
             raise ValueError("sl_limit_price_required")
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", str(body.get("newClientOrderId", ""))):
             raise ValueError("client_order_id_required")
-        # Toobit's single-order V2 endpoint takes category as a signed URL
-        # parameter (USDT is the default), not as a JSON business field.
-        # Keep it in local validation, but do not serialize it into the order body.
+        # USDT-M is Toobit's documented default category for this single-order
+        # endpoint. Validate the caller's category locally, then omit the
+        # optional category parameter entirely to match the official single-
+        # order request example and avoid an unnecessary query parameter.
         wire_body = dict(body)
-        category = str(wire_body.pop("category"))
+        wire_body.pop("category")
         raw_body = json.dumps(wire_body, separators=(",", ":"), ensure_ascii=False)
         params = {
             "timestamp": int(time.time() * 1000),
             "recvWindow": self._recv_window,
-            "category": category,
         }
         query = urlencode(params)
         signature = hmac.new(

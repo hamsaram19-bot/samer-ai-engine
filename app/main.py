@@ -306,16 +306,18 @@ async def health():
 
 @app.get("/api/status")
 async def status():
-    live_enabled = bool(live_trading_readiness_report()["ready_for_live_trading"])
+    live_mode_enabled = _live_strategy_execution_enabled()
+    live_enabled = bool(live_trading_readiness_report()["ready_for_live_trading"]) if live_mode_enabled else False
     return {
-        "mode": "LIVE" if live_enabled else "PAPER",
+        "mode": "LIVE" if live_enabled else ("LIVE_ONLY_BLOCKED" if live_mode_enabled else "PAPER"),
+        "live_execution_mode_enabled": live_mode_enabled,
         "live_trading_enabled": live_enabled,
         "market_data": "CONNECTED_ON_REQUEST",
         "news": (INTELLIGENCE_CACHE["news"] or {}).get("status", "INITIALIZING"),
         "whale_monitor": (INTELLIGENCE_CACHE["whales"] or {}).get("status", "INITIALIZING"),
         "intelligence_updated_at": INTELLIGENCE_CACHE["updated_at"],
         "risk": {"per_trade_pct": 0.5, "portfolio_open_risk_cap_pct": 1.5, "daily_loss_limit_pct": 2.0, "max_leverage": 3},
-        "message": "ارسال سفارش واقعی فعال است." if live_enabled else "داده عمومی بازار از Toobit دریافت می‌شود؛ سفارش واقعی غیرفعال است."
+        "message": "ارسال سفارش واقعی پس از عبور از پیش‌نیازها و دریافت سیگنال معتبر انجام می‌شود." if live_enabled else ("حالت فقط زنده فعال است اما پیش‌نیاز اجرای سفارش مسدود است؛ هیچ معامله آزمایشی اجرا نمی‌شود." if live_mode_enabled else "داده عمومی بازار از Toobit دریافت می‌شود؛ سفارش واقعی غیرفعال است."),
     }
 
 
@@ -3013,6 +3015,8 @@ async def paper_status():
 
 @app.get("/api/paper/state")
 async def paper_state_export():
+    if _live_strategy_execution_enabled():
+        raise HTTPException(status_code=409, detail="paper_state_export_disabled_in_live_only_mode")
     if not PAPER.get("state_restored", False):
         raise HTTPException(status_code=503, detail="Refusing to overwrite the last good snapshot because state restoration failed.")
     paper_equity()
@@ -3123,6 +3127,8 @@ def summarize_symbol_risk(trades, positions, equity):
 @app.get("/api/paper/risk-monitor")
 async def paper_risk_monitor():
     """Read-only symbol-level exposure and realized-performance monitor."""
+    if _live_strategy_execution_enabled():
+        raise HTTPException(status_code=409, detail="paper_risk_monitor_disabled_in_live_only_mode")
     paper_equity()
     rows = summarize_symbol_risk(PAPER.get("trades", []), PAPER.get("positions", {}), PAPER.get("equity", 0.0))
     total_open_risk = sum(row["open_risk_amount"] for row in rows)
@@ -3210,6 +3216,8 @@ def summarize_paper_period(trades, start, end):
 @app.get("/api/paper/weekly-report")
 async def paper_weekly_report(report_date: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$")):
     """Read-only rolling seven-day UTC paper performance report."""
+    if _live_strategy_execution_enabled():
+        raise HTTPException(status_code=409, detail="paper_weekly_report_disabled_in_live_only_mode")
     try:
         end_day = date.fromisoformat(report_date) if report_date else datetime.now(timezone.utc).date()
     except ValueError as exc:
@@ -3238,6 +3246,8 @@ async def paper_weekly_report(report_date: str | None = Query(None, pattern=r"^\
 @app.get("/api/paper/daily-report")
 async def paper_daily_report(report_date: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$")):
     """Read-only UTC daily paper performance report; never places or changes orders."""
+    if _live_strategy_execution_enabled():
+        raise HTTPException(status_code=409, detail="paper_daily_report_disabled_in_live_only_mode")
     try:
         selected_day = date.fromisoformat(report_date) if report_date else datetime.now(timezone.utc).date()
     except ValueError as exc:
@@ -3300,6 +3310,8 @@ async def paper_daily_report(report_date: str | None = Query(None, pattern=r"^\d
 @app.get("/api/paper/daily-report/ai")
 async def paper_daily_report_ai(report_date: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$")):
     """Read-only Groq commentary over aggregate daily paper metrics; never places orders."""
+    if _live_strategy_execution_enabled():
+        raise HTTPException(status_code=409, detail="paper_daily_report_ai_disabled_in_live_only_mode")
     api_key = os.getenv("GROQ_API_KEY", "").strip()
     if not api_key:
         raise HTTPException(status_code=503, detail="AI provider key is not configured")

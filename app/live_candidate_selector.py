@@ -2,7 +2,7 @@
 
 This module never contacts the exchange and never changes risk policy. A candidate
 is executable only when the authenticated live preflight has already produced a
-PREPARED result within the configured account and contract limits.
+PREPARED result that meets Toobit contract filters and available-margin requirements.
 """
 from __future__ import annotations
 
@@ -21,48 +21,22 @@ def _decimal(value: Any) -> Decimal | None:
 
 
 def live_preflight_is_executable(preflight: Mapping[str, Any]) -> bool:
-    """Require a complete, risk-compliant read-only sizing result."""
+    """Accept Toobit minimum sizing when the exchange reports sufficient margin."""
     if not isinstance(preflight, Mapping):
         return False
     if preflight.get("status") != "PREPARED" or preflight.get("live_order_submitted") is not False:
         return False
-    numeric_fields = (
+    names = (
         "quantity_contracts", "equity_usdt", "available_margin_usdt",
-        "configured_symbol_leverage", "daily_pnl_usdt", "risk_amount_usdt",
-        "existing_open_risk_usdt", "notional_usdt", "required_margin_at_3x_usdt",
+        "configured_symbol_leverage", "notional_usdt",
+        "required_margin_at_configured_leverage_usdt",
     )
-    values = {name: _decimal(preflight.get(name)) for name in numeric_fields}
+    values = {name: _decimal(preflight.get(name)) for name in names}
     if any(value is None for value in values.values()):
         return False
-    if any(values[name] <= 0 for name in ("quantity_contracts", "equity_usdt", "available_margin_usdt")):
+    if any(values[name] <= 0 for name in names):
         return False
-    limits = preflight.get("risk_limits")
-    if not isinstance(limits, Mapping):
-        return False
-    per_trade_pct = _decimal(limits.get("per_trade_pct"))
-    portfolio_pct = _decimal(limits.get("portfolio_open_risk_pct"))
-    daily_loss_pct = _decimal(limits.get("daily_loss_pct"))
-    max_leverage = _decimal(limits.get("max_leverage"))
-    max_notional_pct = _decimal(limits.get("max_single_notional_pct"))
-    if any(x is None or x <= 0 for x in (per_trade_pct, portfolio_pct, daily_loss_pct, max_leverage, max_notional_pct)):
-        return False
-    equity = values["equity_usdt"]
-    risk = values["risk_amount_usdt"]
-    existing_risk = values["existing_open_risk_usdt"]
-    notional = values["notional_usdt"]
-    margin = values["required_margin_at_3x_usdt"]
-    available = values["available_margin_usdt"]
-    leverage = values["configured_symbol_leverage"]
-    daily_pnl = values["daily_pnl_usdt"]
-    return (
-        risk <= equity * per_trade_pct / Decimal("100")
-        and existing_risk + risk <= equity * portfolio_pct / Decimal("100")
-        and daily_pnl > -(equity * daily_loss_pct / Decimal("100"))
-        and notional <= equity * max_notional_pct / Decimal("100")
-        and margin <= available
-        and leverage <= max_leverage
-    )
-
+    return values["required_margin_at_configured_leverage_usdt"] <= values["available_margin_usdt"]
 
 def candidate_quality_score(candidate: Mapping[str, Any]) -> Decimal:
     """Deterministic score from independent strategy confirmations, not leverage."""

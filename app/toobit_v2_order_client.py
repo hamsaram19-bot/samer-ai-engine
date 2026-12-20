@@ -94,6 +94,20 @@ class ToobitV2OrderClient:
         ).hexdigest()
         return f"{query}&signature={signature}"
 
+    def _signed_json_body_query(
+        self, params: Mapping[str, Any], raw_body: bytes
+    ) -> str:
+        """Sign V2 JSON POSTs as queryString + exact raw JSON body bytes."""
+        values = dict(params)
+        values["timestamp"] = int(time.time() * 1000)
+        values["recvWindow"] = self._recv_window
+        query = urlencode(values)
+        signature = hmac.new(
+            self._api_secret, query.encode("utf-8") + raw_body,
+            hashlib.sha256,
+        ).hexdigest()
+        return f"{query}&signature={signature}"
+
     def _headers(self) -> dict[str, str]:
         return {"X-BB-APIKEY": self._api_key, "Content-Type": "application/json"}
 
@@ -280,22 +294,37 @@ class ToobitV2OrderClient:
         self,
         *,
         order_id: str,
+        symbol: str,
+        side: str,
+        position_side: str,
+        stop_order_type: str,
         quantity: str,
         stop_price: str,
         trigger_by: str,
     ) -> dict[str, Any]:
-        """Amend one exact fixed TP/SL order and return its replacement identity.
+        """Amend one pre-verified fixed TP/SL order by its exact exchange ID.
 
-        Toobit replaces the original algo order during amendment. Callers must
-        persist the returned orderId/clientOrderId and must not reuse old IDs.
-        This method deliberately accepts only a positive explicit quantity;
-        it never changes an order to full-position quantity implicitly.
+        The exact order is read immediately before mutation. The V2 endpoint
+        replaces it, so callers must persist the returned identity and verify
+        the replacement before reporting protection.
         """
         if not self._mutations_enabled:
             raise LiveMutationDisabled("live_tpsl_amendment_disabled")
         normalized_id = str(order_id).strip()
+        normalized_symbol = str(symbol).upper()
+        normalized_side = str(side).upper()
+        normalized_position_side = str(position_side).upper()
+        normalized_leg = str(stop_order_type).upper()
         if not re.fullmatch(r"[0-9]{1,32}", normalized_id):
             raise ValueError("invalid_tpsl_order_id")
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized_symbol):
+            raise ValueError("invalid_futures_symbol")
+        if normalized_side not in {"BUY", "SELL"}:
+            raise ValueError("invalid_tpsl_side")
+        if normalized_position_side not in {"LONG", "SHORT"}:
+            raise ValueError("invalid_tpsl_position_side")
+        if normalized_leg not in {"STOP_LOSS", "TAKE_PROFIT"}:
+            raise ValueError("invalid_tpsl_stop_order_type")
         try:
             qty = Decimal(str(quantity))
             price = Decimal(str(stop_price))
@@ -308,7 +337,39 @@ class ToobitV2OrderClient:
         if trigger_by not in {"MARK_PRICE", "CONTRACT_PRICE"}:
             raise ValueError("invalid_tpsl_amendment_trigger_by")
 
-        query = self._signed_query({"category": "USDT"})
+        # Preflight the exact ID. Never amend based on symbol/side alone.
+        lookup_query = self._signed_query({
+            "orderId": normalized_id, "category": "USDT",
+        })
+        try:
+            lookup_response = await self._http.get(
+                f"/api/v2/futures/algo-order?{lookup_query}",
+                headers=self._headers(),
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_tpsl_preflight_state_unknown:{type(exc).__name__}"
+            ) from None
+        lookup = self._decode(lookup_response).get("data")
+        if not isinstance(lookup, dict):
+            raise ToobitV2OrderError("toobit_tpsl_preflight_missing_order")
+        expected = {
+            "orderId": normalized_id,
+            "symbol": normalized_symbol,
+            "side": normalized_side,
+            "positionSide": normalized_position_side,
+            "stopOrderType": normalized_leg,
+            "status": "ORDER_NEW",
+            "stopType": "FIXED_STOP",
+        }
+        for field, value in expected.items():
+            if str(lookup.get(field, "")).upper() != value.upper():
+                raise ToobitV2OrderError(f"toobit_tpsl_preflight_mismatch:{field}")
+        if str(lookup.get("type", "")).upper() not in {
+            "STOP_PROFIT_LOSS", "STOP_PROFIT_LOSS_MARKET",
+        }:
+            raise ToobitV2OrderError("toobit_tpsl_preflight_wrong_order_family")
+
         body = {
             "orderId": normalized_id,
             "type": "STOP_PROFIT_LOSS",
@@ -317,11 +378,13 @@ class ToobitV2OrderClient:
             "triggerBy": trigger_by,
             "executionType": "MARKET",
         }
+        raw_body = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        query = self._signed_json_body_query({"category": "USDT"}, raw_body)
         try:
             response = await self._http.post(
                 f"/api/v2/futures/algo-order/update?{query}",
                 headers=self._headers(),
-                json=body,
+                content=raw_body,
             )
         except httpx.RequestError as exc:
             raise ToobitV2OrderError(
@@ -337,6 +400,15 @@ class ToobitV2OrderClient:
             raise ToobitV2OrderError("toobit_tpsl_amendment_response_missing_identity")
         if returned_id == normalized_id:
             raise ToobitV2OrderError("toobit_tpsl_amendment_identity_not_replaced")
+        for field, value in {
+            "symbol": normalized_symbol, "side": normalized_side,
+            "positionSide": normalized_position_side,
+            "stopOrderType": normalized_leg, "status": "ORDER_NEW",
+            "stopPrice": format(price, "f"), "triggerBy": trigger_by,
+            "origQty": format(qty, "f"),
+        }.items():
+            if str(data.get(field, "")).upper() != value.upper():
+                raise ToobitV2OrderError(f"toobit_tpsl_amendment_response_mismatch:{field}")
         return payload
 
     async def set_trading_stop(

@@ -243,14 +243,11 @@ class ToobitV2OrderClient:
         if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
             raise ValueError("invalid_futures_symbol")
 
-        # TP/SL orders are NOT returned by the regular V1 openOrders endpoint.
-        # Toobit documents GET /api/v2/futures/open-algo-orders with
-        # stopCategory=STOP_PROFIT_LOSS for effective, untriggered TP/SL orders.
-        # Keep the query to the two documented filters. The exchange returned
-        # -1130 for the expanded query (limit/category); both are optional and
-        # category defaults to USDT for this USDT-M client.
+        # Toobit's V2 open-algo endpoint documents symbol as optional.
+        # Production returned -1130 for symbol+stopCategory on every symbol.
+        # Query the complete USDT-M TP/SL set without symbol, then let callers
+        # match rows by symbol/position side. Do not reject other symbols here.
         params: dict[str, Any] = {
-            "symbol": normalized,
             "stopCategory": "STOP_PROFIT_LOSS",
         }
         query = self._signed_query(params)
@@ -268,8 +265,9 @@ class ToobitV2OrderClient:
         if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
             raise ToobitV2OrderError("toobit_v2_tpsl_read_unexpected_shape")
         for row in rows:
-            if str(row.get("symbol", "")).upper() != normalized:
-                raise ToobitV2OrderError("toobit_v2_tpsl_read_symbol_mismatch")
+            row_symbol = str(row.get("symbol", "")).upper()
+            if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", row_symbol):
+                raise ToobitV2OrderError("toobit_v2_tpsl_read_symbol_invalid")
         if len(rows) >= 1000:
             # Do not silently report an incomplete coverage audit. The caller
             # must page this unusually large result before treating it as final.

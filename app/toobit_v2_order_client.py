@@ -299,9 +299,8 @@ class ToobitV2OrderClient:
         elif body.get("price") is not None:
             raise ValueError("market_order_must_omit_price")
 
-        # V2 regular-order creation does not accept attached TP/SL fields.
-        # Position protection is a separate exchange operation; keep this
-        # order payload limited to the documented regular-order schema.
+        # This strategy deliberately leaves TP/SL out of the request because
+        # position protection is controlled manually by the account owner.
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", str(body.get("newClientOrderId", ""))):
             raise ValueError("client_order_id_required")
         # Toobit V2 places shared parameters (including category) in the URL

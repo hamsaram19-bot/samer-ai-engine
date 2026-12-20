@@ -90,7 +90,10 @@ async def toobit_open_tpsl_readonly(
         # live adapter. This avoids a second, drifting implementation of
         # Toobit's signed USER_DATA query format.
         payload = await client.list_open_algo_orders(symbol=normalized)
-        orders = parse_open_tpsl_payload(payload)
+        orders = [
+        order for order in parse_open_tpsl_payload(payload)
+        if str(order.get("symbol", "")).upper() == normalized
+    ]
     except ToobitV2OrderError as exc:
         # Keep the response generic; the transport logs only sanitized
         # endpoint/code/message details and never credentials or signatures.

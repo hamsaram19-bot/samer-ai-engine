@@ -238,17 +238,19 @@ async def _ensure_symbol_leverage_at_most_3x(
             if isinstance(row, dict)
             and str(row.get("symbolId", row.get("symbol", ""))).strip().upper() == symbol
         ]
-        if len(matching) != 1:
-            raise HTTPException(status_code=502, detail="symbol_leverage_setting_missing_or_ambiguous")
-        try:
-            current = Decimal(str(matching[0].get("leverage")))
-        except (InvalidOperation, TypeError, ValueError):
-            raise HTTPException(status_code=502, detail="invalid_configured_symbol_leverage") from None
-        if not current.is_finite() or current <= 0:
-            raise HTTPException(status_code=502, detail="invalid_configured_symbol_leverage")
-        if current <= Decimal("3"):
-            return current
+        if len(matching) > 1:
+            raise HTTPException(status_code=502, detail="symbol_leverage_setting_ambiguous")
+        if matching:
+            try:
+                current = Decimal(str(matching[0].get("leverage")))
+            except (InvalidOperation, TypeError, ValueError):
+                raise HTTPException(status_code=502, detail="invalid_configured_symbol_leverage") from None
+            if not current.is_finite() or current <= 0:
+                raise HTTPException(status_code=502, detail="invalid_configured_symbol_leverage")
+            if current <= Decimal("3"):
+                return current
 
+        # A symbol with no saved leverage row receives the approved 3x cap.
         changed = await client.set_symbol_leverage(symbol=symbol, leverage="3")
         changed_data = changed.get("data", changed) if isinstance(changed, dict) else {}
         try:

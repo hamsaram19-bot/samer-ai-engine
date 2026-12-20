@@ -143,15 +143,45 @@ class ToobitV2OrderClient:
             "origClientOrderId": str(orig_client_order_id),
             "category": "USDT",
         })
+        v2_error: ToobitV2OrderError | None = None
         try:
             response = await self._http.get(
                 f"{ORDER_PATH}?{query}", headers=self._headers()
             )
+            payload = self._decode(response)
+            data = payload.get("data")
+            if isinstance(data, dict) and data:
+                return payload
+            v2_error = ToobitV2OrderError("toobit_v2_order_lookup_empty")
+        except httpx.RequestError as exc:
+            v2_error = ToobitV2OrderError(
+                f"toobit_v2_order_lookup_transport:{type(exc).__name__}"
+            )
+        except ToobitV2OrderError as exc:
+            v2_error = exc
+
+        # Compatibility fallback: the documented V1 single-order USER_DATA
+        # endpoint accepts the same origClientOrderId and returns the regular
+        # order fields needed for reconciliation. This is read-only and is
+        # attempted only when the V2 lookup fails or returns no order.
+        v1_query = self._signed_query({
+            "origClientOrderId": str(orig_client_order_id),
+            "category": "USDT",
+        })
+        try:
+            response = await self._http.get(
+                f"/api/v1/futures/order?{v1_query}", headers=self._headers()
+            )
         except httpx.RequestError as exc:
             raise ToobitV2OrderError(
-                f"toobit_transport_error:{type(exc).__name__}"
+                f"toobit_order_lookup_failed:v2={v2_error};v1_transport={type(exc).__name__}"
             ) from None
-        return self._decode(response)
+        try:
+            return self._decode(response)
+        except ToobitV2OrderError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_order_lookup_failed:v2={v2_error};v1={exc}"
+            ) from None
 
     async def list_open_orders(self, *, symbol: str) -> dict[str, Any]:
         if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", str(symbol).upper()):

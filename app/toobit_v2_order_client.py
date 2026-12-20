@@ -263,6 +263,73 @@ class ToobitV2OrderClient:
             ) from None
         return self._decode(response)
 
+    async def set_trading_stop(
+        self,
+        *,
+        symbol: str,
+        side: str,
+        stop_loss: str | None = None,
+        take_profit: str | None = None,
+        sl_trigger_by: str = "CONTRACT_PRICE",
+        tp_trigger_by: str = "CONTRACT_PRICE",
+        sl_size: str | None = None,
+        tp_size: str | None = None,
+    ) -> dict[str, Any]:
+        """Set fixed TP/SL for an already-open USDT-M position (V1 endpoint)."""
+        if not self._mutations_enabled:
+            raise LiveMutationDisabled("live_position_protection_disabled")
+        normalized = str(symbol).upper()
+        normalized_side = str(side).upper()
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
+            raise ValueError("invalid_futures_symbol")
+        if normalized_side not in {"LONG", "SHORT"}:
+            raise ValueError("invalid_position_side")
+        if stop_loss is None and take_profit is None:
+            raise ValueError("at_least_one_protection_price_required")
+        for field, value in (("stop_loss", stop_loss), ("take_profit", take_profit),
+                             ("sl_size", sl_size), ("tp_size", tp_size)):
+            if value is not None:
+                try:
+                    number = Decimal(str(value))
+                except (InvalidOperation, TypeError, ValueError):
+                    raise ValueError(f"invalid_{field}") from None
+                if not number.is_finite() or number <= 0:
+                    raise ValueError(f"invalid_{field}")
+        if sl_size is not None and stop_loss is None:
+            raise ValueError("sl_size_requires_stop_loss")
+        if tp_size is not None and take_profit is None:
+            raise ValueError("tp_size_requires_take_profit")
+        if sl_trigger_by not in {"CONTRACT_PRICE", "MARK_PRICE"}:
+            raise ValueError("invalid_sl_trigger_by")
+        if tp_trigger_by not in {"CONTRACT_PRICE", "MARK_PRICE"}:
+            raise ValueError("invalid_tp_trigger_by")
+        params: dict[str, Any] = {
+            "symbol": normalized,
+            "side": normalized_side,
+            "category": "USDT",
+        }
+        if stop_loss is not None:
+            params["stopLoss"] = str(stop_loss)
+            params["slTriggerBy"] = sl_trigger_by
+        if take_profit is not None:
+            params["takeProfit"] = str(take_profit)
+            params["tpTriggerBy"] = tp_trigger_by
+        if sl_size is not None:
+            params["slSize"] = str(sl_size)
+        if tp_size is not None:
+            params["tpSize"] = str(tp_size)
+        query = self._signed_query(params)
+        try:
+            response = await self._http.post(
+                f"/api/v1/futures/position/trading-stop?{query}",
+                headers=self._headers(),
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_trading_stop_state_unknown:{type(exc).__name__}"
+            ) from None
+        return self._decode(response)
+
     async def get_symbol_leverage(self, *, symbol: str) -> dict[str, Any]:
         """Read the configured leverage for one USDT-M contract."""
         normalized = str(symbol).upper()

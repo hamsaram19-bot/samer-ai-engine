@@ -78,10 +78,16 @@ class ToobitV2OrderClient:
         if self._owns_client:
             await self._http.aclose()
 
-    def _signed_query(self, params: Mapping[str, Any] | None = None) -> str:
+    def _signed_query(
+        self,
+        params: Mapping[str, Any] | None = None,
+        *,
+        include_recv_window: bool = True,
+    ) -> str:
         values = dict(params or {})
         values["timestamp"] = int(time.time() * 1000)
-        values["recvWindow"] = self._recv_window
+        if include_recv_window:
+            values["recvWindow"] = self._recv_window
         query = urlencode(values)
         signature = hmac.new(
             self._api_secret, query.encode("utf-8"), hashlib.sha256
@@ -222,14 +228,17 @@ class ToobitV2OrderClient:
             raise ValueError("invalid_leverage") from None
         if not target.is_finite() or target <= 0 or target > Decimal("3"):
             raise ValueError("leverage_must_be_between_0_and_3")
-        # Current Toobit USDT-M documentation specifies the V2 leverage
-        # mutation route and the explicit USDT category. Keep the V1 readback
-        # endpoint for compatibility, but use the documented V2 write route.
-        query = self._signed_query({
-            "symbol": normalized,
-            "leverage": str(int(target)),
-            "category": "USDT",
-        })
+        # Toobit documents category and recvWindow as optional for this
+        # USDT-M endpoint. Send only required business parameters plus the
+        # mandatory timestamp while isolating the -1130 parameter rejection.
+        # Keep the V1 readback endpoint for compatibility.
+        query = self._signed_query(
+            {
+                "symbol": normalized,
+                "leverage": str(int(target)),
+            },
+            include_recv_window=False,
+        )
         # Toobit's signed POST examples send parameters as an
         # application/x-www-form-urlencoded body (not a JSON empty body).
         # The signature covers this exact ordered form string.

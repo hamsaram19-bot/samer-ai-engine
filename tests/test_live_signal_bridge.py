@@ -103,6 +103,13 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
             Decimal("3"),
         )
 
+    def test_symbol_leverage_rejects_zero_setting(self):
+        with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_configured_symbol_leverage"):
+            _validate_symbol_leverage(
+                [{"symbolId": "BTC-SWAP-USDT", "leverage": "0"}],
+                "BTC-SWAP-USDT",
+            )
+
     def test_symbol_leverage_rejects_setting_above_three_x(self):
         with self.assertRaisesRegex(LiveSignalPreflightError, "symbol_leverage_above_3x"):
             _validate_symbol_leverage(

@@ -307,6 +307,8 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
                         row for row in algo_rows
                         if isinstance(row, dict)
                         and str(row.get("stopOrderType", "")).upper() == "STOP_LOSS"
+                        and str(row.get("stopType", "FIXED_STOP")).upper() == "FIXED_STOP"
+                        and str(row.get("triggerBy", "")).upper() in {"MARK_PRICE", "CONTRACT_PRICE"}
                         and str(row.get("status", "")).upper() == "ORDER_NEW"
                         and str(row.get("symbol", "")).upper() == position.symbol
                         and str(row.get("positionSide", "")).upper() == position.side

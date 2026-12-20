@@ -296,15 +296,16 @@ async def health():
 
 @app.get("/api/status")
 async def status():
+    live_enabled = bool(LIVE_SUBMISSION_IMPLEMENTED and _live_strategy_execution_enabled() and not __import__("app.live_kill_switch", fromlist=["live_execution_must_be_blocked"]).live_execution_must_be_blocked())
     return {
-        "mode": "PAPER",
-        "live_trading_enabled": bool(LIVE_SUBMISSION_IMPLEMENTED and _live_strategy_execution_enabled() and not __import__("app.live_kill_switch", fromlist=["live_execution_must_be_blocked"]).live_execution_must_be_blocked()),
+        "mode": "LIVE" if live_enabled else "PAPER",
+        "live_trading_enabled": live_enabled,
         "market_data": "CONNECTED_ON_REQUEST",
         "news": (INTELLIGENCE_CACHE["news"] or {}).get("status", "INITIALIZING"),
         "whale_monitor": (INTELLIGENCE_CACHE["whales"] or {}).get("status", "INITIALIZING"),
         "intelligence_updated_at": INTELLIGENCE_CACHE["updated_at"],
         "risk": {"per_trade_pct": 0.5, "portfolio_open_risk_cap_pct": 1.5, "daily_loss_limit_pct": 2.0, "max_leverage": 3},
-        "message": "داده عمومی بازار از Toobit دریافت می‌شود؛ سفارش واقعی غیرفعال است."
+        "message": "ارسال سفارش واقعی فعال است." if live_enabled else "داده عمومی بازار از Toobit دریافت می‌شود؛ سفارش واقعی غیرفعال است."
     }
 
 
@@ -2832,11 +2833,12 @@ def live_trading_readiness_report():
             "code": "LIVE_KILL_SWITCH_STOPPED",
             "message": "کلید توقف اضطراری فعال است؛ اجرای زنده متوقف می‌ماند."
         })
+    ready = not blockers
     return {
-        "status": "BLOCKED",
+        "status": "READY" if ready else "BLOCKED",
         "mode": "TOOBIT_V2_EXECUTION_PREFLIGHT",
-        "ready_for_live_trading": False,
-        "live_trading_enabled": bool(checks["live_submission_implemented"] and checks["live_trading_environment_enabled"] and not checks["kill_switch_stopped"]),
+        "ready_for_live_trading": ready,
+        "live_trading_enabled": ready,
         "live_orders_supported": checks["live_order_router_registered"],
         "exchange": "TOOBIT",
         "market": "USDT_M_FUTURES",

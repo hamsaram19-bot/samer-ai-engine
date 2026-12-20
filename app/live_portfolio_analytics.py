@@ -31,7 +31,9 @@ def build_live_portfolio_analytics(
     """Summarize exchange-wide exposure; never infer stop risk or mutate orders."""
     wallet = _d(usdt_balance.get("balance"), "wallet_balance")
     available = _d(usdt_balance.get("availableBalance"), "available_margin")
-    cross_upnl = _d(usdt_balance.get("crossUnRealizedPnl", "0"), "cross_unrealized_pnl", signed=True)
+    position_margin = _d(usdt_balance.get("positionMargin"), "position_margin")
+    order_margin = _d(usdt_balance.get("orderMargin"), "order_margin")
+    cross_upnl = _d(usdt_balance.get("crossUnRealizedPnl"), "cross_unrealized_pnl", signed=True)
 
     rows = []
     unknown = []
@@ -79,20 +81,12 @@ def build_live_portfolio_analytics(
         })
 
     complete = not unknown
-    # Account-wide totals must never look complete when even one position
-    # cannot be priced or validated. Keep exact exchange balance fields and
-    # per-position rows, but suppress aggregate estimates for partial snapshots.
-    equity_estimate = wallet + unrealized if complete else None
+    # Suppress account-wide exposure totals if any open position is unpriced.
+    # Toobit V1 futures balance does not expose a canonical equity field.
     gross = long_notional + short_notional if complete else None
     net = long_notional - short_notional if complete else None
     total_unrealized = unrealized if complete else None
-    total_margin = estimated_margin if complete else None
-    margin_utilization = None
-    gross_leverage = None
-    if complete and equity_estimate is not None and equity_estimate > 0:
-        gross_leverage = gross / equity_estimate
-        if available <= equity_estimate:
-            margin_utilization = (equity_estimate - available) / equity_estimate * Decimal("100")
+    committed_margin = position_margin + order_margin
 
     rows.sort(key=lambda row: Decimal(row["notional_usdt"]), reverse=True)
     return {
@@ -104,23 +98,28 @@ def build_live_portfolio_analytics(
         "unpriced_or_unverified_symbols": sorted(set(unknown)),
         "wallet_balance_usdt": format(wallet, "f"),
         "available_margin_usdt": format(available, "f"),
-        "estimated_equity_usdt": format(equity_estimate, "f") if equity_estimate is not None else None,
+        "equity_usdt": None,
+        "equity_status": "NOT_EXPOSED_BY_TOOBIT_V1_FUTURES_BALANCE",
         "position_unrealized_pnl_usdt": format(total_unrealized, "f") if total_unrealized is not None else None,
         "exchange_cross_unrealized_pnl_usdt": format(cross_upnl, "f"),
         "long_notional_usdt": format(long_notional, "f") if complete else None,
         "short_notional_usdt": format(short_notional, "f") if complete else None,
         "gross_notional_usdt": format(gross, "f") if gross is not None else None,
         "net_directional_notional_usdt": format(net, "f") if net is not None else None,
-        "estimated_initial_margin_usdt": format(total_margin, "f") if total_margin is not None else None,
-        "estimated_gross_leverage": format(gross_leverage, "f") if gross_leverage is not None else None,
-        "estimated_margin_utilization_pct": format(margin_utilization, "f") if margin_utilization is not None else None,
+        "position_margin_usdt": format(position_margin, "f"),
+        "order_margin_usdt": format(order_margin, "f"),
+        "total_committed_margin_usdt": format(committed_margin, "f"),
+        "estimated_initial_margin_usdt": format(estimated_margin, "f") if complete else None,
+        "estimated_gross_leverage": None,
+        "estimated_margin_utilization_pct": None,
         "stop_loss_risk_usdt": None,
         "stop_loss_risk_status": "UNKNOWN_UNTIL_EACH_EXCHANGE_STOP_LINK_IS_VERIFIED",
         "positions": rows,
         "limitations": [
             "Notional uses Toobit contract multipliers and current mark prices.",
-            "Estimated equity is wallet balance plus parsed open-position unrealized PnL; it is not a substitute for the exchange account equity field.",
-            "Initial margin is estimated as notional divided by position leverage; cross/isolated margin and open orders can differ.",
+            "Toobit V1 futures balance does not expose a canonical equity field; equity is intentionally unavailable rather than synthesized.",
+            "Wallet balance, available balance, position margin, order margin and cross unrealized PnL are read directly from the authenticated exchange balance response.",
+            "Per-position margin is estimated as notional divided by position leverage; exchange-reported aggregate position/order margin is shown separately.",
             "Stop-loss risk is intentionally unknown until each protective order is uniquely linked and verified.",
             "This endpoint is read-only and does not change risk settings, leverage, orders, or positions."
         ],

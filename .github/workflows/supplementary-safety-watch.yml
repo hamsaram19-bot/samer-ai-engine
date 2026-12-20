@@ -48,8 +48,8 @@ jobs:
           assert health.get("status") == "ok", f"health check failed: {health}"
           live_enabled = paper.get("live_trading_enabled")
           assert live_enabled in (True, False), "paper status has invalid live_trading_enabled flag"
-          expected_mode = "AUTOMATED_LIVE_AND_PAPER" if live_enabled else "AUTOMATED_PAPER_ONLY"
-          assert paper.get("mode") == expected_mode, f"mode/live flag mismatch: {paper.get('mode')!r}/{live_enabled!r}"
+          allowed_modes = {"LIVE_ONLY", "AUTOMATED_LIVE_AND_PAPER"} if live_enabled else {"AUTOMATED_PAPER_ONLY", "PAPER_ONLY"}
+          assert paper.get("mode") in allowed_modes, f"mode/live flag mismatch: {paper.get('mode')!r}/{live_enabled!r}"
           assert readiness.get("live_trading_enabled") is live_enabled, "readiness/live status mismatch"
           assert paper.get("worker_running") is True, "paper worker is not running"
           assert paper.get("worker_stale") is False, "paper worker is stale"

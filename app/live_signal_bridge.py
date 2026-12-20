@@ -279,7 +279,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
 
     try:
         configured_leverage = _validate_symbol_leverage(leverage_payload, symbol)
-    positions = parse_futures_positions(positions_payload)
+        positions = parse_futures_positions(positions_payload)
     if any(position.leverage > MAX_LEVERAGE for position in positions):
         raise LiveSignalPreflightError("existing_position_leverage_above_3x")
     except ValueError:

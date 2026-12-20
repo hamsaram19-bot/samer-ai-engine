@@ -201,17 +201,13 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     timeout = httpx.Timeout(12.0, connect=5.0)
     try:
         async with httpx.AsyncClient(base_url=BASE_URL, timeout=timeout, follow_redirects=False) as client:
-            balance_response, pnl_response, positions_response, leverage_response, exchange_response = await __import__("asyncio").gather(
+            balance_response, leverage_response, exchange_response = await __import__("asyncio").gather(
                 client.get(_signed_path("/api/v1/futures/balance", secret), headers=headers),
-                client.get(_signed_path("/api/v1/futures/todayPnl", secret), headers=headers),
-                client.get(_signed_path("/api/v1/futures/positions", secret), headers=headers),
                 client.get(_signed_path("/api/v1/futures/accountLeverage", secret, {"symbol": symbol}), headers=headers),
                 client.get("/api/v1/exchangeInfo"),
             )
             named_responses = (
                 ("futures_balance", balance_response),
-                ("futures_today_pnl", pnl_response),
-                ("futures_positions", positions_response),
                 ("futures_account_leverage", leverage_response),
                 ("futures_exchange_info", exchange_response),
             )
@@ -242,8 +238,6 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
                         f"message={exchange_message}"
                     )
             balance_payload = balance_response.json()
-            pnl_payload = pnl_response.json()
-            positions_payload = positions_response.json()
             leverage_payload = leverage_response.json()
             exchange_payload = exchange_response.json()
     except LiveSignalPreflightError:
@@ -251,8 +245,8 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     except (httpx.RequestError, httpx.HTTPStatusError, ValueError) as exc:
         raise LiveSignalPreflightError(f"toobit_account_snapshot_unavailable:{type(exc).__name__}") from None
 
-    # This measures how long the five fresh exchange reads took, not the age of
-    # a cached account record. All account endpoints are fetched on this request.
+    # This measures how long the three fresh exchange reads took, not the age of
+    # a cached account record. All required account and contract reads are fresh.
     fetch_duration = _validated_snapshot_fetch_duration(started, time.monotonic())
     balances = _rows(balance_payload, "futures_balance")
     usdt = [row for row in balances if str(row.get("coin", "")).upper() == "USDT"]
@@ -268,16 +262,9 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     if available_margin <= 0:
         raise LiveSignalPreflightError("no_available_futures_margin")
 
-    # Daily-loss, aggregate-risk and automatic stop checks are intentionally
-    # not applied: the account owner controls those decisions manually.
-    pnl_data = pnl_payload.get("data", pnl_payload) if isinstance(pnl_payload, dict) else {}
-    daily_pnl = _d(pnl_data.get("dayProfit", "0"), "today_realized_pnl", allow_negative=True) if isinstance(pnl_data, dict) else Decimal("0")
+    # Automatic daily-loss, aggregate-risk and leverage caps are intentionally
+    # not applied; the account owner controls leverage and risk manually.
     configured_leverage = _validate_symbol_leverage(leverage_payload, symbol)
-    try:
-        positions = parse_futures_positions(positions_payload)
-    except ValueError:
-        raise LiveSignalPreflightError("existing_positions_snapshot_unverified") from None
-    existing_open_risk = Decimal("0")
 
     try:
         spec = parse_contract_spec(exchange_payload, symbol)
@@ -353,7 +340,6 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         "equity_usdt": format(equity, "f"),
         "available_margin_usdt": format(available_margin, "f"),
         "configured_symbol_leverage": format(configured_leverage, "f"),
-        "daily_pnl_usdt": format(daily_pnl, "f"),
         "risk_amount_usdt": format(risk_amount, "f"),
         "existing_open_risk_usdt": "0",
         "notional_usdt": format(notional, "f"),

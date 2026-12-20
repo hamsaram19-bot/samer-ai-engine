@@ -382,33 +382,36 @@ class ToobitV2OrderClient:
         # position protection is controlled manually by the account owner.
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", str(body.get("newClientOrderId", ""))):
             raise ValueError("client_order_id_required")
-        # The single-order endpoint accepts the signed business parameters
-        # as application/x-www-form-urlencoded. The JSON-body signing format
-        # is explicitly documented for batch-orders; sending JSON to this
-        # single-order route produced -1004 Missing required parameter symbol
-        # in production even though symbol was present in the JSON bytes.
-        wire_params = dict(body)
-        wire_params.pop("category", None)
+        # Toobit V2 regular orders use a compact JSON business body.
+        # The signed URL query carries timestamp/recvWindow; the HMAC input
+        # is the exact query string concatenated directly with the exact JSON
+        # bytes (no separator), per the official V2 signing specification.
+        wire_body = dict(body)
+        wire_body.pop("category", None)  # USDT-M is the documented default.
         for unsupported in (
             "takeProfit", "tpTriggerBy", "tpOrderType", "tpLimitPrice",
             "stopLoss", "slTriggerBy", "slOrderType", "slLimitPrice",
         ):
-            wire_params.pop(unsupported, None)
-        wire_params["timestamp"] = int(time.time() * 1000)
-        wire_params["recvWindow"] = self._recv_window
-        unsigned = urlencode(wire_params)
+            wire_body.pop(unsupported, None)
+        compact_body = json.dumps(wire_body, separators=(",", ":"), ensure_ascii=True)
+        query_params = {
+            "timestamp": int(time.time() * 1000),
+            "recvWindow": self._recv_window,
+        }
+        unsigned_query = urlencode(query_params)
         signature = hmac.new(
-            self._api_secret, unsigned.encode("utf-8"), hashlib.sha256
+            self._api_secret,
+            (unsigned_query + compact_body).encode("utf-8"),
+            hashlib.sha256,
         ).hexdigest()
-        signed_form = f"{unsigned}&signature={signature}"
         try:
             # No automatic retry: a timeout can mean the exchange accepted the order.
             response = await self._http.post(
-                ORDER_PATH,
-                content=signed_form.encode("ascii"),
+                f"{ORDER_PATH}?{unsigned_query}&signature={signature}",
+                content=compact_body.encode("utf-8"),
                 headers={
                     "X-BB-APIKEY": self._api_key,
-                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Content-Type": "application/json",
                 },
             )
         except httpx.RequestError as exc:

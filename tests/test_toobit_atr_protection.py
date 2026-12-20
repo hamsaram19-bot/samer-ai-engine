@@ -271,5 +271,38 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.set_calls, [])
 
 
+
+class DurableProtectionIntentFenceTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.env_patch = patch.dict(
+            os.environ,
+            {"SAMER_SQLITE_PATH": self.temp_dir.name + "/protection.sqlite3"},
+        )
+        self.env_patch.start()
+
+    def tearDown(self):
+        self.env_patch.stop()
+        self.temp_dir.cleanup()
+
+    def test_ambiguous_intent_blocks_retry_after_position_quantity_changes(self):
+        self.assertTrue(protection._begin_protection_intent("BTC-SWAP-USDT|LONG|1"))
+        protection._finish_protection_intent(
+            "BTC-SWAP-USDT|LONG|1", "AMBIGUOUS", "exchange_readback_timeout"
+        )
+        self.assertFalse(protection._begin_protection_intent("BTC-SWAP-USDT|LONG|1.5"))
+
+    def test_verified_intent_allows_new_quantity_reconciliation(self):
+        self.assertTrue(protection._begin_protection_intent("ETH-SWAP-USDT|SHORT|2"))
+        protection._finish_protection_intent(
+            "ETH-SWAP-USDT|SHORT|2", "VERIFIED", "both_legs_exchange_verified"
+        )
+        self.assertTrue(protection._begin_protection_intent("ETH-SWAP-USDT|SHORT|2.5"))
+
+    def test_unresolved_intent_blocks_same_position_side(self):
+        self.assertTrue(protection._begin_protection_intent("SOL-SWAP-USDT|LONG|10"))
+        self.assertFalse(protection._begin_protection_intent("SOL-SWAP-USDT|LONG|11"))
+
+
 if __name__ == "__main__":
     unittest.main()

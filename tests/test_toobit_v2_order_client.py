@@ -80,7 +80,9 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
             client = ToobitV2OrderClient("key", "secret", http_client=http)
             result = await client.list_open_algo_orders(symbol="BTC-SWAP-USDT")
-        self.assertEqual(result, {"code": 200, "data": []})
+        self.assertEqual(result, {
+            "code": 200, "data": [], "source": "V2_OPEN_ALGO_ORDERS"
+        })
         self.assertEqual(len(seen), 1)
 
     async def test_list_open_algo_orders_falls_back_to_v1_for_v2_invalid_parameter(self):

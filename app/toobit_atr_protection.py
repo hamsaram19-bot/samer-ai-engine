@@ -383,8 +383,10 @@ async def protect_uncovered_positions_from_atr(
                             results.append({**result, "status": "SKIPPED", "reason": "atr_target_does_not_bracket_live_mark"})
                             continue
 
-                    stop_to_apply = None if sl_price_existing is not None else format(stop, "f")
-                    target_to_apply = None if tp_price_existing is not None else format(target, "f")
+                    # Re-submit both verified prices together for a partial position; do not rely on
+                    # undocumented omission semantics to preserve the existing leg.
+                    stop_to_apply = format(stop, "f")
+                    target_to_apply = format(target, "f")
                     intent_key = f"{symbol}|{side}|{format(position.contracts, 'f')}"
                     if not _begin_protection_intent(intent_key):
                         results.append({**result, "status": "SKIPPED", "reason": "prior_or_ambiguous_protection_intent_exists"})
@@ -425,8 +427,8 @@ async def protect_uncovered_positions_from_atr(
                         **result, "status": "VERIFIED",
                         "stop_loss": format(stop, "f"),
                         "take_profit": format(target, "f"),
-                        "stop_loss_preserved": sl_price_existing is not None,
-                        "take_profit_preserved": tp_price_existing is not None,
+                        "stop_loss_price_reused": sl_price_existing is not None,
+                        "take_profit_price_reused": tp_price_existing is not None,
                         "atr_15m": format(atr, "f"),
                     })
                 except (ValueError, ArithmeticError, ToobitV2OrderError, ProtectionVerificationError, HTTPException) as exc:

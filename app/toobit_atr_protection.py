@@ -43,6 +43,19 @@ def _ceil_tick(value: Decimal, tick: Decimal) -> Decimal:
     return (value / tick).to_integral_value(rounding=ROUND_CEILING) * tick
 
 
+def _covers_full_position_protection(
+    row: dict[str, Any], *, quantity: Any, available_quantity: Any
+) -> bool:
+    """Only count TP/SL as full coverage when the whole position is closable."""
+    try:
+        expected = _d(quantity)
+        available = _d(available_quantity)
+        configured = _d(row.get("origQty"))
+        return available == expected and configured in {Decimal("0"), expected}
+    except (ValueError, ArithmeticError, TypeError):
+        return False
+
+
 async def _atr_15m(symbol: str) -> Decimal:
     now = int(datetime.now(timezone.utc).timestamp() * 1000)
     params = {"symbol": symbol, "interval": "15m", "from": now - 60 * 15 * 1000 * 60, "to": now, "limit": 60}
@@ -324,14 +337,18 @@ async def audit_live_position_protection(
             tp = [row for row in rows if str(row.get("stopOrderType", "")).upper() == "TAKE_PROFIT"]
             qty = position.contracts
             available = position.available_contracts
-            def covers_full(row: dict[str, Any]) -> bool:
-                try:
-                    orig = _d(row.get("origQty"))
-                    return orig == qty or (orig == 0 and available == qty)
-                except (ValueError, ArithmeticError, TypeError):
-                    return False
-            sl_full = [row for row in sl if covers_full(row)]
-            tp_full = [row for row in tp if covers_full(row)]
+            sl_full = [
+                row for row in sl
+                if _covers_full_position_protection(
+                    row, quantity=qty, available_quantity=available
+                )
+            ]
+            tp_full = [
+                row for row in tp
+                if _covers_full_position_protection(
+                    row, quantity=qty, available_quantity=available
+                )
+            ]
             results.append({
                 "symbol": symbol, "side": side,
                 "contracts": str(qty), "available_contracts": str(available),

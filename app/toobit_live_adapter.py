@@ -163,6 +163,49 @@ def _save_verified_protection_ids(
         db.commit()
 
 
+def _replace_verified_protection_ids(
+    path: str, cid: str, *,
+    expected_stop_order_id: str, expected_stop_client_order_id: str,
+    expected_take_profit_order_id: str, expected_take_profit_client_order_id: str,
+    stop: dict[str, Any], take_profit: dict[str, Any],
+    protected_quantity: Decimal,
+) -> None:
+    """Compare-and-swap protection identities after both replacement legs verify."""
+    expected = (
+        expected_stop_order_id, expected_stop_client_order_id,
+        expected_take_profit_order_id, expected_take_profit_client_order_id,
+    )
+    replacement = (
+        str(stop.get("order_id") or "").strip(),
+        str(stop.get("stop_client_order_id") or "").strip(),
+        str(take_profit.get("order_id") or "").strip(),
+        str(take_profit.get("take_profit_client_order_id") or "").strip(),
+    )
+    if not all(expected) or not all(replacement) or protected_quantity <= 0:
+        raise ProtectionVerificationError("protection_amendment_identity_incomplete")
+    if len(set(replacement)) != 4 or replacement[0] == expected[0] or replacement[2] == expected[2]:
+        raise ProtectionVerificationError("protection_amendment_identity_not_replaced")
+    _meta_db(path)
+    with closing(sqlite3.connect(path, timeout=10)) as db:
+        row = db.execute(
+            """SELECT stop_loss_order_id, stop_loss_client_order_id,
+                      take_profit_order_id, take_profit_client_order_id
+               FROM samer_live_order_protection WHERE client_order_id=?""",
+            (cid,),
+        ).fetchone()
+        if row is None or tuple(map(str, row)) != expected:
+            raise ProtectionVerificationError("protection_amendment_identity_stale")
+        db.execute(
+            """UPDATE samer_live_order_protection
+               SET stop_loss_order_id=?, stop_loss_client_order_id=?,
+                   take_profit_order_id=?, take_profit_client_order_id=?,
+                   protected_quantity=?
+               WHERE client_order_id=?""",
+            (*replacement, str(protected_quantity), cid),
+        )
+        db.commit()
+
+
 def _get_meta(path: str, cid: str) -> dict[str, str]:
     _meta_db(path)
     with closing(sqlite3.connect(path, timeout=10)) as db:

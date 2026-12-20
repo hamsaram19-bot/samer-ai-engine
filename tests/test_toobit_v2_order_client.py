@@ -1,5 +1,6 @@
 import re
 import unittest
+from urllib.parse import parse_qs
 
 import httpx
 
@@ -41,11 +42,13 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             seen.append(request)
             self.assertEqual(request.method, "POST")
             self.assertEqual(request.url.path, "/api/v2/futures/leverage")
-            self.assertEqual(request.url.params["symbol"], "BTC-SWAP-USDT")
-            self.assertEqual(request.url.params["leverage"], "3")
-            self.assertEqual(request.url.params["category"], "USDT")
-            self.assertRegex(request.url.params["signature"], r"^[0-9a-f]{64}$")
-            self.assertEqual(request.content, b"")
+            self.assertEqual(str(request.url.query), "")
+            form = parse_qs(request.content.decode("ascii"))
+            self.assertEqual(form["symbol"], ["BTC-SWAP-USDT"])
+            self.assertEqual(form["leverage"], ["3"])
+            self.assertEqual(form["category"], ["USDT"])
+            self.assertRegex(form["signature"][0], r"^[0-9a-f]{64}$")
+            self.assertEqual(request.headers["Content-Type"], "application/x-www-form-urlencoded")
             return httpx.Response(200, json={"code": 200, "data": {"symbolId": "BTC-SWAP-USDT", "leverage": 3}})
 
         transport = httpx.MockTransport(handler)

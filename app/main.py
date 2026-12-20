@@ -2677,7 +2677,7 @@ async def paper_scan_once():
             logger.info(
                 "Live candidate selected symbol=%s side=%s quality_score=%s qty_contracts=%s risk_usdt=%s",
                 live_selected_symbol, candidate_signal["side"],
-                str(candidate_quality_score(candidate)) if False else str(candidate["gate"].get("score")),
+                str(candidate["gate"].get("score")),
                 sizing["quantity_contracts"], sizing["risk_amount_usdt"],
             )
             break

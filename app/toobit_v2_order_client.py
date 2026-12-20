@@ -261,7 +261,66 @@ class ToobitV2OrderClient:
             raise ToobitV2OrderError(
                 f"toobit_transport_error:{type(exc).__name__}"
             ) from None
-        return self._decode(response)
+        try:
+            return self._decode(response)
+        except ToobitV2OrderError as exc:
+            # Toobit's documented V1 openOrders endpoint also returns active
+            # STOP_PROFIT_LOSS orders (orderType STOP_LONG_PROFIT/LOSS etc.).
+            # Use it only for V2's generic invalid-parameter response (-1130);
+            # never mask authentication, signature, rate-limit or transport
+            # failures. Both calls are signed read-only USER_DATA requests.
+            if ":-1130:" not in str(exc):
+                raise
+        fallback_query = self._signed_query({
+            "type": "STOP_PROFIT_LOSS",
+            "category": "USDT",
+            "limit": 1000,
+        })
+        try:
+            fallback_response = await self._http.get(
+                f"/api/v1/futures/openOrders?{fallback_query}",
+                headers=self._headers(),
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_v1_tpsl_fallback_transport:{type(exc).__name__}"
+            ) from None
+        if fallback_response.is_error:
+            return self._decode(fallback_response)
+        try:
+            fallback_payload = fallback_response.json()
+        except ValueError:
+            raise ToobitV2OrderError("toobit_v1_tpsl_fallback_invalid_json") from None
+        rows = fallback_payload if isinstance(fallback_payload, list) else (
+            fallback_payload.get("data") if isinstance(fallback_payload, dict) else None
+        )
+        if not isinstance(rows, list):
+            raise ToobitV2OrderError("toobit_v1_tpsl_fallback_unexpected_shape")
+        normalized_rows = []
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ToobitV2OrderError("toobit_v1_tpsl_fallback_invalid_row")
+            raw_type = str(row.get("orderType", "")).upper()
+            if raw_type not in {
+                "STOP_LONG_PROFIT", "STOP_LONG_LOSS",
+                "STOP_SHORT_PROFIT", "STOP_SHORT_LOSS",
+            }:
+                continue
+            position_side = "LONG" if raw_type.startswith("STOP_LONG_") else "SHORT"
+            normalized_row = dict(row)
+            normalized_row["positionSide"] = position_side
+            normalized_row["side"] = "SELL" if position_side == "LONG" else "BUY"
+            normalized_row["stopOrderType"] = (
+                "TAKE_PROFIT" if raw_type.endswith("_PROFIT") else "STOP_LOSS"
+            )
+            normalized_row["type"] = "STOP_PROFIT_LOSS"
+            normalized_row["triggerBy"] = row.get("triggerBy", "CONTRACT_PRICE")
+            normalized_row["status"] = str(row.get("status", "")).upper()
+            normalized_row["stopType"] = "TRAILING_STOP" if (
+                row.get("triggerType") == 1 or str(row.get("triggerType")) == "1"
+            ) else "FIXED_STOP"
+            normalized_rows.append(normalized_row)
+        return {"code": 200, "data": normalized_rows, "source": "V1_OPEN_ORDERS_FALLBACK"}
 
     async def set_trading_stop(
         self,

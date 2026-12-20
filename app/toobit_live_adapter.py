@@ -285,6 +285,13 @@ async def _sync_one_fixed_protection_leg(
         raise ProtectionVerificationError("exchange_protection_quantity_differs_from_saved_baseline")
 
     if configured_quantity not in (Decimal("0"), quantity):
+        fresh_position = await client.get_positions(symbol=symbol, side=meta["position_side"])
+        fresh_available = verify_position_available_for_full_protection(
+            fresh_position, symbol=symbol,
+            position_side=meta["position_side"], quantity=quantity,
+        )
+        if fresh_available != available_quantity:
+            raise ProtectionVerificationError("position_changed_before_protection_amendment")
         # Amend only the exact persisted ID. Toobit replaces the old ID, so
         # persist the new identity immediately before attempting the other leg.
         amended = await client.amend_fixed_tpsl_order(
@@ -331,6 +338,13 @@ async def _sync_one_fixed_protection_leg(
             or str(row.get("status", "")).upper() != "ORDER_NEW"
         ):
             raise ProtectionVerificationError("amended_protection_identity_not_effective")
+        fresh_position = await client.get_positions(symbol=symbol, side=meta["position_side"])
+        fresh_available = verify_position_available_for_full_protection(
+            fresh_position, symbol=symbol,
+            position_side=meta["position_side"], quantity=quantity,
+        )
+        if fresh_available != available_quantity:
+            raise ProtectionVerificationError("position_changed_after_protection_amendment")
 
     verified = verifier(
         {"code": 200, "data": [row]},
@@ -367,12 +381,15 @@ async def reconcile_live_protection_growth_once(*, limit: int = 50) -> dict[str,
                  AND m.stop_loss_client_order_id IS NOT NULL
                  AND m.take_profit_order_id IS NOT NULL
                  AND m.take_profit_client_order_id IS NOT NULL
+                 AND l.executed_quantity <> COALESCE(m.protected_quantity, '0')
                ORDER BY l.updated_at ASC LIMIT ?""",
             (limit,),
         ).fetchall()
+    stats = {"scanned": 0, "growth_detected": 0, "verified": 0, "attention": 0}
+    if not rows:
+        return stats
     key, secret = _credentials()
     client = ToobitV2OrderClient(key, secret, mutations_enabled=True)
-    stats = {"scanned": 0, "growth_detected": 0, "verified": 0, "attention": 0}
     try:
         for cid, symbol, raw_executed, raw_protected in rows:
             stats["scanned"] += 1

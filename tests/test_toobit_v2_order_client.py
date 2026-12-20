@@ -83,6 +83,54 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, {"code": 200, "data": []})
         self.assertEqual(len(seen), 1)
 
+    async def test_set_trading_stop_uses_documented_v1_endpoint_and_signed_query(self):
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            self.assertEqual(request.method, "POST")
+            self.assertEqual(request.url.path, "/api/v1/futures/position/trading-stop")
+            self.assertEqual(request.content, b"")
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
+            self.assertEqual(query["side"], ["LONG"])
+            self.assertEqual(query["category"], ["USDT"])
+            self.assertEqual(query["stopLoss"], ["90000"])
+            self.assertEqual(query["takeProfit"], ["110000"])
+            self.assertEqual(query["slSize"], ["2"])
+            self.assertEqual(query["tpSize"], ["2"])
+            self.assertEqual(query["slTriggerBy"], ["MARK_PRICE"])
+            self.assertEqual(query["tpTriggerBy"], ["CONTRACT_PRICE"])
+            self.assertIn("timestamp", query)
+            self.assertIn("recvWindow", query)
+            unsigned = request.url.query.decode("ascii").split("&signature=", 1)[0]
+            expected = hmac.new(b"secret", unsigned.encode("ascii"), hashlib.sha256).hexdigest()
+            self.assertEqual(query["signature"][0], expected)
+            return httpx.Response(200, json={"code": 200, "msg": "success"})
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http, mutations_enabled=True)
+            result = await client.set_trading_stop(
+                symbol="BTC-SWAP-USDT", side="LONG",
+                stop_loss="90000", take_profit="110000",
+                sl_size="2", tp_size="2",
+                sl_trigger_by="MARK_PRICE", tp_trigger_by="CONTRACT_PRICE",
+            )
+        self.assertEqual(result["code"], 200)
+        self.assertEqual(len(seen), 1)
+
+    async def test_set_trading_stop_is_blocked_without_mutation_opt_in(self):
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, json={"code": 200})
+        )
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            with self.assertRaises(LiveMutationDisabled):
+                await client.set_trading_stop(
+                    symbol="BTC-SWAP-USDT", side="LONG", stop_loss="90000"
+                )
+
     async def test_get_symbol_leverage_accepts_toobit_v1_array_response(self):
         transport = httpx.MockTransport(
             lambda request: httpx.Response(200, json=[

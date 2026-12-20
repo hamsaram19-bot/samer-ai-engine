@@ -17,7 +17,7 @@ class LivePortfolioAnalyticsTests(unittest.TestCase):
 
     def test_computes_long_short_gross_net_and_margin(self):
         result = build_live_portfolio_analytics(
-            usdt_balance={"balance": "1000", "availableBalance": "700", "crossUnRealizedPnl": "3"},
+            usdt_balance={"balance": "1000", "availableBalance": "700", "positionMargin": "250", "orderMargin": "50", "crossUnRealizedPnl": "3"},
             positions=[
                 self._position(contracts="2", mark="100", pnl="3"),
                 self._position(symbol="ETH-SWAP-USDT", side="SHORT", contracts="1",
@@ -32,12 +32,14 @@ class LivePortfolioAnalyticsTests(unittest.TestCase):
         self.assertEqual(result["gross_notional_usdt"], "22.00")
         self.assertEqual(result["net_directional_notional_usdt"], "-18.00")
         self.assertEqual(result["position_unrealized_pnl_usdt"], "1")
-        self.assertEqual(result["estimated_equity_usdt"], "1001")
+        self.assertIsNone(result["equity_usdt"])
+        self.assertEqual(result["equity_status"], "NOT_EXPOSED_BY_TOOBIT_V1_FUTURES_BALANCE")
+        self.assertEqual(result["total_committed_margin_usdt"], "300")
         self.assertIsNone(result["stop_loss_risk_usdt"])
 
     def test_missing_contract_multiplier_marks_partial_not_zero(self):
         result = build_live_portfolio_analytics(
-            usdt_balance={"balance": "100", "availableBalance": "80"},
+            usdt_balance={"balance": "100", "availableBalance": "80", "positionMargin": "10", "orderMargin": "5", "crossUnRealizedPnl": "0"},
             positions=[self._position()],
             contract_multipliers={},
             checked_at="now",
@@ -45,9 +47,11 @@ class LivePortfolioAnalyticsTests(unittest.TestCase):
         self.assertEqual(result["status"], "partial")
         self.assertEqual(result["unpriced_or_unverified_symbols"], ["BTC-SWAP-USDT"])
         self.assertIsNone(result["gross_notional_usdt"])
-        self.assertIsNone(result["estimated_equity_usdt"])
+        self.assertIsNone(result["equity_usdt"])
         self.assertIsNone(result["position_unrealized_pnl_usdt"])
         self.assertEqual(result["wallet_balance_usdt"], "100")
+        self.assertEqual(result["position_margin_usdt"], "10")
+        self.assertEqual(result["order_margin_usdt"], "5")
         self.assertEqual(result["priced_position_count"], 0)
 
     def test_invalid_balance_fails_closed(self):

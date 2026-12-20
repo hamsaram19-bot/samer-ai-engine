@@ -262,7 +262,9 @@ class ToobitV2OrderClient:
                 f"toobit_transport_error:{type(exc).__name__}"
             ) from None
         try:
-            return self._decode(response)
+            payload = self._decode(response)
+            payload["source"] = "V2_OPEN_ALGO_ORDERS"
+            return payload
         except ToobitV2OrderError as exc:
             # Toobit's documented V1 openOrders endpoint also returns active
             # STOP_PROFIT_LOSS orders (orderType STOP_LONG_PROFIT/LOSS etc.).

@@ -352,8 +352,11 @@ class MarketConfirmationTests(unittest.TestCase):
         try:
             main.PAPER["universe_count"] = 915
             status = main.asyncio.run(main.paper_status())
-            self.assertEqual(status["rotation_batch_size"], 8)
-            self.assertEqual(status["rotation_estimated_minutes"], 115)
+            self.assertEqual(status["rotation_batch_size"], main.PAPER_SCAN_LIMIT)
+            self.assertEqual(
+                status["rotation_estimated_minutes"],
+                math.ceil(915 / main.PAPER_SCAN_LIMIT),
+            )
         finally:
             main.PAPER["universe_count"] = old_count
 

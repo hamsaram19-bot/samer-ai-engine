@@ -31,9 +31,7 @@ from app.toobit_contracts_readonly import parse_contract_spec
 from app.toobit_tpsl_lifecycle import (
     ProtectionVerificationError, verify_effective_stop_loss, verify_effective_take_profit,
 )
-from app.toobit_v2_order_client import (
-    LiveMutationDisabled, ToobitV2OrderClient, ToobitV2OrderError,
-)
+from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
 from app.live_kill_switch import DurableLiveKillSwitch, live_execution_must_be_blocked
 
 router = APIRouter()
@@ -427,7 +425,7 @@ async def protect_existing_positions_from_stored_intents(
                     )
                 except ToobitV2OrderError as exc:
                     mutation_error = str(exc)[:140]
-                except (ValueError, LiveMutationDisabled) as exc:
+                except ValueError as exc:
                     mutation_error = str(exc)[:140]
 
                 try:

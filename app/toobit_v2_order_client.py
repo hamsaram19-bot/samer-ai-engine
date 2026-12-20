@@ -174,6 +174,60 @@ class ToobitV2OrderClient:
             ) from None
         return self._decode(response)
 
+    async def get_symbol_leverage(self, *, symbol: str) -> dict[str, Any]:
+        """Read the configured leverage for one USDT-M contract."""
+        normalized = str(symbol).upper()
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
+            raise ValueError("invalid_futures_symbol")
+        query = self._signed_query({"symbol": normalized})
+        try:
+            response = await self._http.get(
+                f"/api/v1/futures/accountLeverage?{query}",
+                headers=self._headers(),
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_leverage_read_error:{type(exc).__name__}"
+            ) from None
+        return self._decode(response)
+
+    async def set_symbol_leverage(self, *, symbol: str, leverage: str) -> dict[str, Any]:
+        """Set a symbol's leverage once; ambiguous transport outcomes are never retried."""
+        if not self._mutations_enabled:
+            raise LiveMutationDisabled("live_leverage_change_disabled")
+        normalized = str(symbol).upper()
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
+            raise ValueError("invalid_futures_symbol")
+        if isinstance(leverage, bool):
+            raise ValueError("invalid_leverage")
+        try:
+            target = Decimal(str(leverage))
+        except (InvalidOperation, TypeError, ValueError):
+            raise ValueError("invalid_leverage") from None
+        if not target.is_finite() or target <= 0 or target > Decimal("3"):
+            raise ValueError("leverage_must_be_between_0_and_3")
+        body = {"symbol": normalized, "leverage": format(target.normalize(), "f"), "category": "USDT"}
+        raw_body = json.dumps(body, separators=(",", ":"), ensure_ascii=False)
+        params = {
+            "timestamp": int(time.time() * 1000),
+            "recvWindow": self._recv_window,
+        }
+        query = urlencode(params)
+        signature = hmac.new(
+            self._api_secret, (query + raw_body).encode("utf-8"), hashlib.sha256
+        ).hexdigest()
+        try:
+            response = await self._http.post(
+                f"/api/v2/futures/leverage?{query}&signature={signature}",
+                content=raw_body.encode("utf-8"),
+                headers=self._headers(),
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_leverage_change_state_unknown:{type(exc).__name__}"
+            ) from None
+        return self._decode(response)
+
     async def create_order(self, body: Mapping[str, Any]) -> dict[str, Any]:
         if not self._mutations_enabled:
             raise LiveMutationDisabled("live_order_submission_disabled")

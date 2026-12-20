@@ -182,119 +182,6 @@ def _order_data(payload: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
-async def _reconcile(client: ToobitV2OrderClient, ledger: SQLiteOrderLedger, path: str, cid: str, symbol: str) -> dict[str, Any]:
-    try:
-        payload = await client.get_order(symbol=symbol, orig_client_order_id=cid)
-    except ToobitV2OrderError as exc:
-        raise HTTPException(status_code=409, detail="Order state remains unknown; do not resubmit") from exc
-    data = _order_data(payload)
-    record = ledger.get(cid)
-    status = str(data.get("status", "")).upper()
-    executed = data.get("executedQty", data.get("executedQuantity", "0"))
-    exchange_id = str(data.get("orderId") or record.exchange_order_id or "")
-    if exchange_id and not record.exchange_order_id:
-        ledger.acknowledge(cid, exchange_id)
-    if status in {"NEW", "PARTIALLY_FILLED", "FILLED", "CANCELED", "REJECTED"}:
-        record = ledger.apply_exchange_update(cid, status=status, executed_quantity=executed)
-    meta = _get_meta(path, cid)
-    if record.executed_quantity <= 0:
-        return {"order_state": record.state.value, "executed_quantity": str(record.executed_quantity), "stop_loss": "PENDING_UNTIL_FILL", "protected": False}
-    positions = await _positions(client._api_key, client._api_secret.decode("utf-8"))
-    matching_positions = [p for p in positions if p.symbol == symbol and p.side == meta["position_side"]]
-    if len(matching_positions) != 1 or matching_positions[0].contracts != record.executed_quantity:
-        return {"order_state": record.state.value, "executed_quantity": str(record.executed_quantity), "stop_loss": "POSITION_QUANTITY_NOT_RECONCILED", "protected": False}
-    try:
-        algo_payload = await client.list_open_algo_orders(symbol=symbol)
-        verified_sl = verify_effective_stop_loss(
-            algo_payload, symbol=symbol, position_side=meta["position_side"],
-            close_side=meta["close_side"], quantity=record.executed_quantity,
-            stop_price=meta["stop_price"], trigger_by=meta["trigger_by"],
-        )
-        verified_tp = verify_effective_take_profit(
-            algo_payload, symbol=symbol, position_side=meta["position_side"],
-            close_side=meta["close_side"], quantity=record.executed_quantity,
-            take_profit_price=meta["take_profit_price"], trigger_by=meta["tp_trigger_by"],
-        )
-    except (ToobitV2OrderError, ProtectionVerificationError):
-        return {"order_state": record.state.value, "executed_quantity": str(record.executed_quantity),
-                "stop_loss": "NOT_VERIFIED_EFFECTIVE", "take_profit": "NOT_VERIFIED_EFFECTIVE",
-                "protected": False}
-    return {"order_state": record.state.value, "executed_quantity": str(record.executed_quantity),
-            "stop_loss": "ORDER_NEW", "take_profit": "ORDER_NEW", "protected": True,
-            "protection": {"stop_loss": verified_sl, "take_profit": verified_tp}}
-
-
-async def _ensure_symbol_leverage_at_most_3x(
-    symbol: str, key: str, secret: str
-) -> Decimal:
-    """Lower an unused symbol's configured leverage to 3x, then verify by readback."""
-    positions = await _positions(key, secret)
-    same_symbol = [position for position in positions if position.symbol == symbol]
-    if same_symbol:
-        if any(position.leverage > Decimal("3") for position in same_symbol):
-            raise HTTPException(status_code=409, detail="existing_symbol_position_leverage_above_3x")
-        return min(position.leverage for position in same_symbol)
-
-    client = ToobitV2OrderClient(key, secret, mutations_enabled=True)
-    try:
-        payload = await client.get_symbol_leverage(symbol=symbol)
-        data = payload.get("data", payload) if isinstance(payload, dict) else payload
-        rows = data if isinstance(data, list) else [data] if isinstance(data, dict) else []
-        matching = [
-            row for row in rows
-            if isinstance(row, dict)
-            and str(row.get("symbolId", row.get("symbol", ""))).strip().upper() == symbol
-        ]
-        if len(matching) > 1:
-            raise HTTPException(status_code=502, detail="symbol_leverage_setting_ambiguous")
-        if matching:
-            try:
-                current = Decimal(str(matching[0].get("leverage")))
-            except (InvalidOperation, TypeError, ValueError):
-                raise HTTPException(status_code=502, detail="invalid_configured_symbol_leverage") from None
-            if not current.is_finite() or current <= 0:
-                raise HTTPException(status_code=502, detail="invalid_configured_symbol_leverage")
-            if current <= Decimal("3"):
-                return current
-
-        # A symbol with no saved leverage row receives the approved 3x cap.
-        changed = await client.set_symbol_leverage(symbol=symbol, leverage="3")
-        changed_data = changed.get("data", changed) if isinstance(changed, dict) else {}
-        try:
-            applied = Decimal(str(changed_data.get("leverage")))
-        except (AttributeError, InvalidOperation, TypeError, ValueError):
-            raise HTTPException(status_code=502, detail="toobit_leverage_change_unverified") from None
-        if not applied.is_finite() or applied <= 0 or applied > Decimal("3"):
-            raise HTTPException(status_code=409, detail="toobit_leverage_change_not_applied")
-
-        verified = await client.get_symbol_leverage(symbol=symbol)
-        verified_data = verified.get("data", verified) if isinstance(verified, dict) else verified
-        verified_rows = verified_data if isinstance(verified_data, list) else [verified_data] if isinstance(verified_data, dict) else []
-        verified_matching = [
-            row for row in verified_rows
-            if isinstance(row, dict)
-            and str(row.get("symbolId", row.get("symbol", ""))).strip().upper() == symbol
-        ]
-        if len(verified_matching) != 1:
-            raise HTTPException(status_code=502, detail="symbol_leverage_readback_missing_or_ambiguous")
-        try:
-            actual = Decimal(str(verified_matching[0].get("leverage")))
-        except (InvalidOperation, TypeError, ValueError):
-            raise HTTPException(status_code=502, detail="invalid_symbol_leverage_readback") from None
-        if not actual.is_finite() or actual <= 0 or actual > Decimal("3"):
-            raise HTTPException(status_code=409, detail="symbol_leverage_above_3x_after_update")
-        return actual
-    except ToobitV2OrderError as exc:
-        # The client error contains only allowlisted exchange code/message or
-        # transport class; surface it so production logs can identify the
-        # actual rejection without exposing signed URLs, keys, or request data.
-        safe_reason = str(exc)[:180]
-        raise HTTPException(
-            status_code=502,
-            detail=f"toobit_leverage_operation_failed:{safe_reason}",
-        ) from exc
-    finally:
-        await client.aclose()
 
 
 @router.post("/api/private/toobit/order")
@@ -303,7 +190,7 @@ async def submit_toobit_live_order(
     intent: dict[str, Any] = Body(...),
     authorization: str | None = Header(default=None),
 ):
-    """Submit one explicit Toobit opening order and reconcile its native attached SL."""
+    """Submit one Toobit opening order; position protection remains under manual control."""
     _authorize(authorization)
     if live_execution_must_be_blocked() or not live_release_gates_satisfied():
         raise HTTPException(status_code=503, detail="Live execution release gates are not fully certified")
@@ -335,26 +222,13 @@ async def submit_toobit_live_order(
     # Check Toobit's current contract status before any account-setting write.
     # A non-openable/offline contract must never receive a leverage mutation.
     filters = await _contract_filters(symbol)
-    await _ensure_symbol_leverage_at_most_3x(symbol, key, secret)
+    # Leverage is configured by the account owner in Toobit; never change it here.
     try:
         sized = await prepare_live_signal(signal)
     except LiveSignalPreflightError as exc:
         raise HTTPException(status_code=409, detail=f"live_signal_preflight_blocked:{str(exc)[:120]}") from exc
     if sized["symbol"] != symbol or sized["position_side"] != position_side:
         raise HTTPException(status_code=422, detail="strategy_signal_order_identity_mismatch")
-    stop_price = _positive(sized["stop_loss"], "stopLoss")
-    take_profit_price = _positive(sized["take_profit"], "takeProfit")
-    tp_trigger_by = str(intent.get("tpTriggerBy", "")).upper()
-    if tp_trigger_by not in {"MARK_PRICE", "CONTRACT_PRICE"}:
-        raise HTTPException(status_code=422, detail="invalid_tpTriggerBy")
-    if position_side == "LONG" and not stop_price < take_profit_price:
-        raise HTTPException(status_code=422, detail="long_tp_must_be_above_sl")
-    if position_side == "SHORT" and not take_profit_price < stop_price:
-        raise HTTPException(status_code=422, detail="short_tp_must_be_below_sl")
-    trigger_by = str(intent.get("slTriggerBy", "")).upper()
-    if trigger_by not in {"MARK_PRICE", "CONTRACT_PRICE"}:
-        raise HTTPException(status_code=422, detail="invalid_slTriggerBy")
-    close_side = "SELL" if position_side == "LONG" else "BUY"
     price = intent.get("price")
     prepared = prepare_order_intent(
         symbol=symbol, side=side, order_type=order_type,
@@ -365,11 +239,6 @@ async def submit_toobit_live_order(
         raise HTTPException(status_code=422, detail="sized_quantity_not_aligned_to_exchange_precision")
     if price is not None and Decimal(str(price)) != Decimal(str(prepared.price)):
         raise HTTPException(status_code=422, detail="price_not_aligned_to_exchange_tick")
-    tick = filters.tick_size
-    if stop_price / tick != (stop_price / tick).to_integral_value():
-        raise HTTPException(status_code=422, detail="stopLoss_not_aligned_to_exchange_tick")
-    if take_profit_price / tick != (take_profit_price / tick).to_integral_value():
-        raise HTTPException(status_code=422, detail="takeProfit_not_aligned_to_exchange_tick")
     if order_type == "LIMIT" and intent.get("timeInForce") not in {"GTC", "FOK", "IOC", "POST_ONLY"}:
         raise HTTPException(status_code=422, detail="invalid_timeInForce")
     path = _db_path()
@@ -382,7 +251,6 @@ async def submit_toobit_live_order(
             raise
         if "unknown_client_order_id" not in str(exc):
             raise
-    _save_meta(path, cid, position_side, str(stop_price), trigger_by, close_side, str(take_profit_price), tp_trigger_by)
 
     async with _SUBMIT_LOCK:
         positions = await _positions(key, secret)
@@ -399,19 +267,7 @@ async def submit_toobit_live_order(
                 for row in open_rows
             ):
                 raise HTTPException(status_code=409, detail="existing_opening_order_on_symbol_side")
-            algo = await client.list_open_algo_orders(symbol=symbol)
-            algo_rows = algo.get("data")
-            if not isinstance(algo_rows, list):
-                raise HTTPException(status_code=502, detail="Unexpected Toobit open TP/SL response")
-            if any(
-                isinstance(row, dict) and row.get("positionSide") == position_side and row.get("stopOrderType") in {"STOP_LOSS", "TAKE_PROFIT"}
-                for row in algo_rows
-            ):
-                raise HTTPException(status_code=409, detail="existing_tp_sl_on_symbol_side")
             record = ledger.register_submission(prepared)
-            # Toobit V2 regular-order endpoint accepts only regular order
-            # fields. TP/SL are separate algo/protection operations and must
-            # never be injected into this request body.
             body = {
                 "category": "USDT", "symbol": prepared.symbol, "side": prepared.side,
                 "positionSide": position_side, "type": prepared.order_type,
@@ -420,10 +276,6 @@ async def submit_toobit_live_order(
             if prepared.price is not None:
                 body["price"] = prepared.price
                 body["timeInForce"] = intent["timeInForce"]
-            if body["tpOrderType"] == "LIMIT":
-                body["tpLimitPrice"] = str(_positive(intent.get("tpLimitPrice"), "tpLimitPrice"))
-            if body["slOrderType"] == "LIMIT":
-                body["slLimitPrice"] = str(_positive(intent.get("slLimitPrice"), "slLimitPrice"))
             try:
                 submitted = await client.create_order(body)
                 data = _order_data(submitted)

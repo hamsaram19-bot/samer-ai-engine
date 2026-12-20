@@ -99,9 +99,20 @@ async def toobit_open_tpsl_readonly(
                 f"/api/v2/futures/open-algo-orders?{signed_query}",
                 headers={"X-BB-APIKEY": api_key},
             )
+            try:
+                payload = upstream.json()
+            except ValueError:
+                payload = {}
             if upstream.is_error:
+                exchange_code = payload.get("code") if isinstance(payload, dict) else None
+                exchange_msg = payload.get("msg") if isinstance(payload, dict) else None
+                logger.warning(
+                    "Toobit TP/SL audit upstream error http_status=%s exchange_code=%s exchange_msg=%s",
+                    upstream.status_code,
+                    str(exchange_code)[:80] if exchange_code is not None else "unavailable",
+                    str(exchange_msg)[:160] if exchange_msg is not None else "unavailable",
+                )
                 raise HTTPException(status_code=502, detail="Toobit TP/SL audit request failed")
-            payload = upstream.json()
         orders = parse_open_tpsl_payload(payload)
     except HTTPException:
         raise

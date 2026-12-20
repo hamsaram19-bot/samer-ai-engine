@@ -16,7 +16,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import APIRouter, Body, Header, HTTPException, Response
+from fastapi import APIRouter, Body, Header, HTTPException, Query, Response
 
 from app.internal_auth import internal_token_is_configured, valid_internal_bearer
 from app.live_execution import (
@@ -233,6 +233,223 @@ async def read_live_protection_intents(authorization: str | None = Header(defaul
         "count": len(intents),
         "intents": intents,
         "live_order_submission": False,
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@router.post("/api/private/toobit/protect-existing-from-stored-intents")
+async def protect_existing_positions_from_stored_intents(
+    response: Response,
+    confirm: bool = Query(False),
+    authorization: str | None = Header(default=None),
+):
+    """Apply only the exact saved strategy TP/SL to uniquely matched live positions."""
+    _authorize(authorization)
+    if confirm is not True:
+        raise HTTPException(status_code=400, detail="explicit_protection_confirmation_required")
+
+    key, secret = _credentials()
+    positions = await get_live_open_positions_readonly()
+    path = _db_path()
+    try:
+        _meta_db(path)
+        SQLiteOrderLedger(path)
+        with closing(sqlite3.connect(path, timeout=10)) as db:
+            db.row_factory = sqlite3.Row
+            rows = db.execute(
+                """
+                SELECT l.client_order_id, l.symbol, l.state, l.executed_quantity,
+                       m.position_side, m.stop_price, m.trigger_by, m.close_side,
+                       m.take_profit_price, m.tp_trigger_by
+                FROM samer_order_ledger AS l
+                JOIN samer_live_order_protection AS m
+                  ON m.client_order_id = l.client_order_id
+                WHERE CAST(l.executed_quantity AS REAL) > 0
+                ORDER BY l.updated_at DESC
+                """
+            ).fetchall()
+        intents = [dict(row) for row in rows]
+    except (sqlite3.Error, OSError) as exc:
+        logger.warning("Stored TP/SL intent read failed error=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Stored TP/SL intents are unavailable") from exc
+
+    client = ToobitV2OrderClient(key, secret, mutations_enabled=True)
+    results: list[dict[str, Any]] = []
+    try:
+        async with _SUBMIT_LOCK:
+            for position in positions:
+                candidates = [
+                    item for item in intents
+                    if str(item["symbol"]).upper() == position.symbol
+                    and str(item["position_side"]).upper() == position.side
+                    and str(item["state"]).upper() in {"FILLED", "PARTIALLY_FILLED"}
+                    and Decimal(str(item["executed_quantity"])) == position.contracts
+                ]
+                if len(candidates) != 1:
+                    results.append({
+                        "symbol": position.symbol, "side": position.side,
+                        "status": "SKIPPED",
+                        "reason": "stored_intent_missing_or_ambiguous",
+                    })
+                    continue
+                intent_row = candidates[0]
+                stop_price = Decimal(str(intent_row["stop_price"]))
+                take_profit_price = Decimal(str(intent_row["take_profit_price"]))
+                trigger_by = str(intent_row["trigger_by"]).upper()
+                tp_trigger_by = str(intent_row["tp_trigger_by"]).upper()
+                close_side = str(intent_row["close_side"]).upper()
+                if (
+                    position.available_contracts != position.contracts
+                    or close_side != ("SELL" if position.side == "LONG" else "BUY")
+                    or trigger_by not in {"MARK_PRICE", "CONTRACT_PRICE"}
+                    or tp_trigger_by not in {"MARK_PRICE", "CONTRACT_PRICE"}
+                ):
+                    results.append({
+                        "symbol": position.symbol, "side": position.side,
+                        "status": "SKIPPED", "reason": "position_or_trigger_validation_failed",
+                    })
+                    continue
+                if position.side == "LONG":
+                    geometry_ok = (
+                        stop_price < position.average_price < take_profit_price
+                        and stop_price < position.mark_price < take_profit_price
+                    )
+                else:
+                    geometry_ok = (
+                        take_profit_price < position.average_price < stop_price
+                        and take_profit_price < position.mark_price < stop_price
+                    )
+                if not geometry_ok:
+                    results.append({
+                        "symbol": position.symbol, "side": position.side,
+                        "status": "SKIPPED", "reason": "stored_prices_do_not_bracket_live_position",
+                    })
+                    continue
+                try:
+                    filters = await _contract_filters(position.symbol)
+                except HTTPException:
+                    results.append({
+                        "symbol": position.symbol, "side": position.side,
+                        "status": "SKIPPED", "reason": "exchange_tick_rules_unavailable",
+                    })
+                    continue
+                tick = filters.tick_size
+                if tick <= 0 or stop_price % tick != 0 or take_profit_price % tick != 0:
+                    results.append({
+                        "symbol": position.symbol, "side": position.side,
+                        "status": "SKIPPED", "reason": "stored_prices_not_aligned_to_exchange_tick",
+                    })
+                    continue
+
+                try:
+                    before = await client.list_open_algo_orders(symbol=position.symbol)
+                    before_rows = before.get("data")
+                    if not isinstance(before_rows, list):
+                        raise ToobitV2OrderError("unexpected_preexisting_tpsl_response")
+                    active_for_side = [
+                        order for order in before_rows
+                        if isinstance(order, dict)
+                        and str(order.get("symbol", "")).upper() == position.symbol
+                        and str(order.get("positionSide", "")).upper() == position.side
+                        and str(order.get("status", "")).upper() == "ORDER_NEW"
+                        and str(order.get("stopOrderType", "")).upper() in {"STOP_LOSS", "TAKE_PROFIT"}
+                    ]
+                    if active_for_side:
+                        try:
+                            verify_effective_stop_loss(
+                                before, symbol=position.symbol,
+                                position_side=position.side, close_side=close_side,
+                                quantity=position.contracts, stop_price=stop_price,
+                                trigger_by=trigger_by,
+                                available_quantity=position.available_contracts,
+                            )
+                            verify_effective_take_profit(
+                                before, symbol=position.symbol,
+                                position_side=position.side, close_side=close_side,
+                                quantity=position.contracts, take_profit_price=take_profit_price,
+                                trigger_by=tp_trigger_by,
+                                available_quantity=position.available_contracts,
+                            )
+                            results.append({
+                                "symbol": position.symbol, "side": position.side,
+                                "status": "ALREADY_VERIFIED",
+                                "stop_loss": str(stop_price),
+                                "take_profit": str(take_profit_price),
+                            })
+                        except ProtectionVerificationError:
+                            results.append({
+                                "symbol": position.symbol, "side": position.side,
+                                "status": "SKIPPED", "reason": "existing_protection_conflict",
+                            })
+                        continue
+                except ToobitV2OrderError as exc:
+                    results.append({
+                        "symbol": position.symbol, "side": position.side,
+                        "status": "FAILED", "reason": f"preflight_tpsl_read_failed:{str(exc)[:100]}",
+                    })
+                    continue
+
+                mutation_error = None
+                try:
+                    await client.set_trading_stop(
+                        symbol=position.symbol,
+                        side=position.side,
+                        stop_loss=str(stop_price),
+                        take_profit=str(take_profit_price),
+                        sl_trigger_by=trigger_by,
+                        tp_trigger_by=tp_trigger_by,
+                    )
+                except ToobitV2OrderError as exc:
+                    mutation_error = str(exc)[:140]
+                except (ValueError, LiveMutationDisabled) as exc:
+                    mutation_error = str(exc)[:140]
+
+                try:
+                    after = await client.list_open_algo_orders(symbol=position.symbol)
+                    verify_effective_stop_loss(
+                        after, symbol=position.symbol,
+                        position_side=position.side, close_side=close_side,
+                        quantity=position.contracts, stop_price=stop_price,
+                        trigger_by=trigger_by,
+                        available_quantity=position.available_contracts,
+                    )
+                    verify_effective_take_profit(
+                        after, symbol=position.symbol,
+                        position_side=position.side, close_side=close_side,
+                        quantity=position.contracts, take_profit_price=take_profit_price,
+                        trigger_by=tp_trigger_by,
+                        available_quantity=position.available_contracts,
+                    )
+                    results.append({
+                        "symbol": position.symbol, "side": position.side,
+                        "status": "VERIFIED",
+                        "stop_loss": str(stop_price),
+                        "take_profit": str(take_profit_price),
+                        "mutation_response_warning": mutation_error,
+                    })
+                except (ProtectionVerificationError, ToobitV2OrderError) as exc:
+                    results.append({
+                        "symbol": position.symbol, "side": position.side,
+                        "status": "UNVERIFIED",
+                        "reason": str(exc)[:140],
+                        "mutation_response_warning": mutation_error,
+                    })
+    finally:
+        await client.aclose()
+
+    verified_count = sum(item["status"] in {"VERIFIED", "ALREADY_VERIFIED"} for item in results)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    return {
+        "status": "completed",
+        "mode": "RECOVER_AND_VERIFY_STORED_TPSL_ONLY",
+        "positions_seen": len(positions),
+        "verified_positions": verified_count,
+        "skipped_positions": sum(item["status"] == "SKIPPED" for item in results),
+        "failed_positions": sum(item["status"] in {"FAILED", "UNVERIFIED"} for item in results),
+        "results": results,
+        "new_entry_orders_submitted": False,
+        "positions_closed": False,
         "checked_at": datetime.now(timezone.utc).isoformat(),
     }
 

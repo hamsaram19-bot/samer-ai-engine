@@ -268,7 +268,10 @@ async def _ensure_symbol_leverage_at_most_3x(
         ]
         if len(verified_matching) != 1:
             raise HTTPException(status_code=502, detail="symbol_leverage_readback_missing_or_ambiguous")
-        actual = Decimal(str(verified_matching[0].get("leverage")))
+        try:
+            actual = Decimal(str(verified_matching[0].get("leverage")))
+        except (InvalidOperation, TypeError, ValueError):
+            raise HTTPException(status_code=502, detail="invalid_symbol_leverage_readback") from None
         if not actual.is_finite() or actual <= 0 or actual > Decimal("3"):
             raise HTTPException(status_code=409, detail="symbol_leverage_above_3x_after_update")
         return actual

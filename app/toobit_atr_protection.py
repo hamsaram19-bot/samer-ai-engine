@@ -1,6 +1,8 @@
 """Apply fresh ATR-based TP/SL to uncovered live Toobit positions only."""
 from __future__ import annotations
 
+import logging
+
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_FLOOR, ROUND_CEILING
 from typing import Any

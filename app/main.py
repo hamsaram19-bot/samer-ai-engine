@@ -25,8 +25,16 @@ from app.internal_auth import internal_token_is_configured, valid_internal_beare
 from app.live_kill_switch import DurableLiveKillSwitch, KillSwitchUnavailable, live_kill_switch_available
 from app.toobit_v2_readonly import router as toobit_v2_readonly_router
 from app.toobit_contracts_readonly import router as toobit_contracts_readonly_router
-from app.toobit_live_adapter import router as toobit_live_adapter_router, submit_toobit_live_order, get_live_open_positions_readonly
-from app.toobit_atr_protection import router as toobit_atr_protection_router
+from app.toobit_live_adapter import (
+    router as toobit_live_adapter_router,
+    submit_toobit_live_order,
+    get_live_open_positions_readonly,
+    reconcile_live_protection_growth_once,
+)
+from app.toobit_atr_protection import (
+    router as toobit_atr_protection_router,
+    protection_repair_background_worker,
+)
 from app.live_signal_bridge import LiveSignalPreflightError, prepare_live_signal
 from app.live_execution import LIVE_SUBMISSION_IMPLEMENTED
 from app.live_candidate_selector import rank_live_candidates, live_preflight_is_executable, exclude_candidates_with_open_positions
@@ -1467,6 +1475,7 @@ INTELLIGENCE_CACHE = {"news": None, "whales": None, "sentiment": None, "updated_
 # the 90-minute high-impact-news veto supplied with reasonably fresh data.
 INTELLIGENCE_REFRESH_SECONDS = 300
 INTELLIGENCE_TASK = None
+TOOBIT_PROTECTION_REPAIR_TASK = None
 
 
 NEWS_FEEDS = [
@@ -1870,21 +1879,25 @@ async def intelligence_background_worker():
 
 @app.on_event("startup")
 async def start_intelligence_worker():
-    global INTELLIGENCE_TASK
+    global INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK
     if INTELLIGENCE_TASK is None or INTELLIGENCE_TASK.done():
         INTELLIGENCE_TASK = asyncio.create_task(intelligence_background_worker())
+    if TOOBIT_PROTECTION_REPAIR_TASK is None or TOOBIT_PROTECTION_REPAIR_TASK.done():
+        TOOBIT_PROTECTION_REPAIR_TASK = asyncio.create_task(protection_repair_background_worker())
 
 
 @app.on_event("shutdown")
 async def stop_intelligence_worker():
-    global INTELLIGENCE_TASK
-    if INTELLIGENCE_TASK is not None:
-        INTELLIGENCE_TASK.cancel()
-        try:
-            await INTELLIGENCE_TASK
-        except asyncio.CancelledError:
-            pass
-        INTELLIGENCE_TASK = None
+    global INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK
+    for task in (INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK):
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+    INTELLIGENCE_TASK = None
+    TOOBIT_PROTECTION_REPAIR_TASK = None
 
 
 def groq_configuration_status():
@@ -2882,9 +2895,11 @@ async def paper_scan_once():
                             )
                         else:
                             logger.error(
-                                "LIVE POSITION PROTECTION REQUIRES ATTENTION symbol=%s side=%s client_order_id=%s protection_status=%s entry_quality_status=%s",
+                                "LIVE POSITION PROTECTION REQUIRES ATTENTION symbol=%s side=%s client_order_id=%s protection_status=%s protection_error=%s entry_quality_status=%s",
                                 futures_symbol, side, live_result.get("client_order_id"),
-                                live_result.get("protection_status"), live_result.get("entry_quality_status"),
+                                live_result.get("protection_status"),
+                                str(live_result.get("protection_error") or "none")[:120],
+                                live_result.get("entry_quality_status"),
                             )
                 except HTTPException as exc:
                     logger.warning(
@@ -2933,10 +2948,25 @@ async def paper_scan_once():
 
 async def paper_worker():
     while True:
-        try:await paper_scan_once()
+        try:
+            await paper_scan_once()
         except Exception as exc:
-            PAPER["last_error"]=type(exc).__name__
-            logger.warning("Paper scan failed: %s",type(exc).__name__)
+            PAPER["last_error"] = type(exc).__name__
+            logger.warning("Paper scan failed: %s", type(exc).__name__)
+        if _live_strategy_execution_enabled():
+            try:
+                protection_stats = await reconcile_live_protection_growth_once(limit=50)
+                if protection_stats["growth_detected"]:
+                    logger.info(
+                        "Automatic TP/SL growth reconciliation scanned=%s growth=%s verified=%s attention=%s",
+                        protection_stats["scanned"], protection_stats["growth_detected"],
+                        protection_stats["verified"], protection_stats["attention"],
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "Automatic TP/SL growth worker unavailable error=%s",
+                    type(exc).__name__,
+                )
         await asyncio.sleep(60)
 
 @app.on_event("startup")

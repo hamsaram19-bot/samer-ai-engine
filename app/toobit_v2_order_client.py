@@ -94,6 +94,20 @@ class ToobitV2OrderClient:
         ).hexdigest()
         return f"{query}&signature={signature}"
 
+    def _signed_json_body_query(
+        self, params: Mapping[str, Any], raw_body: bytes
+    ) -> str:
+        """Sign V2 JSON POSTs as queryString + exact raw JSON body bytes."""
+        values = dict(params)
+        values["timestamp"] = int(time.time() * 1000)
+        values["recvWindow"] = self._recv_window
+        query = urlencode(values)
+        signature = hmac.new(
+            self._api_secret, query.encode("utf-8") + raw_body,
+            hashlib.sha256,
+        ).hexdigest()
+        return f"{query}&signature={signature}"
+
     def _headers(self) -> dict[str, str]:
         return {"X-BB-APIKEY": self._api_key, "Content-Type": "application/json"}
 
@@ -237,23 +251,136 @@ class ToobitV2OrderClient:
             normalized_rows.append(normalized)
         return {"code": 0, "data": normalized_rows}
 
+    async def get_algo_order(self, *, order_id: str) -> dict[str, Any]:
+        """Read one TP/SL or plan order by its exact exchange order ID."""
+        normalized_id = str(order_id).strip()
+        if not re.fullmatch(r"[0-9]{1,32}", normalized_id):
+            raise ValueError("invalid_tpsl_order_id")
+        query = self._signed_query({"orderId": normalized_id, "category": "USDT"})
+        try:
+            response = await self._http.get(
+                f"/api/v2/futures/algo-order?{query}", headers=self._headers()
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_v2_algo_order_read_transport:{type(exc).__name__}"
+            ) from None
+        payload = self._decode(response)
+        data = payload.get("data")
+        if not isinstance(data, dict) or str(data.get("orderId", "")) != normalized_id:
+            raise ToobitV2OrderError("toobit_v2_algo_order_read_identity_mismatch")
+        return payload
+
+    async def list_open_algo_orders_all(
+        self, *, symbol: str, page_size: int = 1000, max_pages: int = 20
+    ) -> dict[str, Any]:
+        """Read every open TP/SL page; fail closed on saturation or cursor stalls."""
+        normalized = str(symbol).upper()
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
+            raise ValueError("invalid_futures_symbol")
+        if isinstance(page_size, bool) or not 1 <= int(page_size) <= 1000:
+            raise ValueError("invalid_algo_page_size")
+        if isinstance(max_pages, bool) or not 1 <= int(max_pages) <= 100:
+            raise ValueError("invalid_algo_max_pages")
+        rows: list[dict[str, Any]] = []
+        cursor = None
+        seen_cursors: set[str] = set()
+        for _ in range(int(max_pages)):
+            params = {"stopCategory": "STOP_PROFIT_LOSS", "limit": int(page_size)}
+            if cursor is not None:
+                params["orderId"] = cursor
+            query = self._signed_query(params)
+            try:
+                response = await self._http.get(
+                    f"/api/v2/futures/open-algo-orders?{query}", headers=self._headers()
+                )
+            except httpx.RequestError as exc:
+                raise ToobitV2OrderError(
+                    f"toobit_v2_open_algo_page_transport:{type(exc).__name__}"
+                ) from None
+            payload = self._decode(response)
+            page = payload.get("data")
+            if not isinstance(page, list) or any(not isinstance(item, dict) for item in page):
+                raise ToobitV2OrderError("toobit_v2_open_algo_unexpected_shape")
+            rows.extend(page)
+            if len(page) < int(page_size):
+                return {
+                    "code": 200,
+                    "data": [item for item in rows if str(item.get("symbol", "")).upper() == normalized],
+                    "source": "V2_OPEN_ALGO_ORDERS_PAGED",
+                }
+            next_cursor = str(page[-1].get("orderId") or "").strip()
+            if not next_cursor or next_cursor in seen_cursors or next_cursor == cursor:
+                raise ToobitV2OrderError("toobit_v2_open_algo_cursor_stalled")
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+        raise ToobitV2OrderError("toobit_v2_open_algo_page_limit_reached")
+
+    async def list_history_algo_orders(
+        self, *, symbol: str, start_time_ms: int, end_time_ms: int,
+        page_size: int = 1000, max_pages: int = 20,
+    ) -> dict[str, Any]:
+        """Read all terminal TP/SL pages within an explicit submission-time window."""
+        normalized = str(symbol).upper()
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
+            raise ValueError("invalid_futures_symbol")
+        if isinstance(start_time_ms, bool) or int(start_time_ms) <= 0:
+            raise ValueError("invalid_algo_history_start_time")
+        if isinstance(end_time_ms, bool) or int(end_time_ms) < int(start_time_ms):
+            raise ValueError("invalid_algo_history_end_time")
+        if isinstance(page_size, bool) or not 1 <= int(page_size) <= 1000:
+            raise ValueError("invalid_algo_page_size")
+        if isinstance(max_pages, bool) or not 1 <= int(max_pages) <= 100:
+            raise ValueError("invalid_algo_max_pages")
+        rows: list[dict[str, Any]] = []
+        cursor = None
+        seen_cursors: set[str] = set()
+        for _ in range(int(max_pages)):
+            params = {
+                "stopCategory": "STOP_PROFIT_LOSS", "category": "USDT",
+                "startTime": int(start_time_ms), "endTime": int(end_time_ms),
+                "limit": int(page_size),
+            }
+            if cursor is not None:
+                params["orderId"] = cursor
+            query = self._signed_query(params)
+            try:
+                response = await self._http.get(
+                    f"/api/v2/futures/history-algo-orders?{query}", headers=self._headers()
+                )
+            except httpx.RequestError as exc:
+                raise ToobitV2OrderError(
+                    f"toobit_v2_history_algo_page_transport:{type(exc).__name__}"
+                ) from None
+            payload = self._decode(response)
+            page = payload.get("data")
+            if not isinstance(page, list) or any(not isinstance(item, dict) for item in page):
+                raise ToobitV2OrderError("toobit_v2_history_algo_unexpected_shape")
+            rows.extend(page)
+            if len(page) < int(page_size):
+                return {
+                    "code": 200,
+                    "data": [item for item in rows if str(item.get("symbol", "")).upper() == normalized],
+                    "source": "V2_HISTORY_ALGO_ORDERS_PAGED",
+                }
+            next_cursor = str(page[-1].get("orderId") or "").strip()
+            if not next_cursor or next_cursor in seen_cursors or next_cursor == cursor:
+                raise ToobitV2OrderError("toobit_v2_history_algo_cursor_stalled")
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+        raise ToobitV2OrderError("toobit_v2_history_algo_page_limit_reached")
+
     async def list_open_algo_orders(self, *, symbol: str) -> dict[str, Any]:
         """Read effective TP/SL orders from Toobit's documented V2 open-algo endpoint."""
         normalized = str(symbol).upper()
         if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
             raise ValueError("invalid_futures_symbol")
 
-        # TP/SL orders are NOT returned by the regular V1 openOrders endpoint.
-        # Toobit documents GET /api/v2/futures/open-algo-orders with
-        # stopCategory=STOP_PROFIT_LOSS for effective, untriggered TP/SL orders.
-        # Keep the query to the two documented filters. The exchange returned
-        # -1130 for the expanded query (limit/category); both are optional and
-        # category defaults to USDT for this USDT-M client.
-        params: dict[str, Any] = {
-            "symbol": normalized,
-            "stopCategory": "STOP_PROFIT_LOSS",
-        }
-        query = self._signed_query(params)
+        # Toobit documents symbol as optional on this endpoint. The filtered
+        # request has returned -1130 in production, so request the documented
+        # TP/SL category only and filter the returned rows locally. This avoids
+        # passing the rejected symbol parameter while preserving symbol safety.
+        query = self._signed_query({"stopCategory": "STOP_PROFIT_LOSS", "limit": 1000})
         try:
             response = await self._http.get(
                 f"/api/v2/futures/open-algo-orders?{query}",
@@ -267,14 +394,141 @@ class ToobitV2OrderClient:
         rows = payload.get("data")
         if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
             raise ToobitV2OrderError("toobit_v2_tpsl_read_unexpected_shape")
-        for row in rows:
-            if str(row.get("symbol", "")).upper() != normalized:
-                raise ToobitV2OrderError("toobit_v2_tpsl_read_symbol_mismatch")
+
+        # Do not silently report incomplete coverage if the endpoint's default
+        # page is saturated; callers must not treat a truncated list as audited.
         if len(rows) >= 1000:
-            # Do not silently report an incomplete coverage audit. The caller
-            # must page this unusually large result before treating it as final.
             raise ToobitV2OrderError("toobit_v2_tpsl_read_page_limit_reached")
-        return {"code": 200, "data": rows, "source": "V2_OPEN_ALGO_ORDERS"}
+        matching_rows = [
+            row for row in rows
+            if str(row.get("symbol", "")).upper() == normalized
+        ]
+        return {
+            "code": 200,
+            "data": matching_rows,
+            "source": "V2_OPEN_ALGO_ORDERS",
+        }
+
+    async def amend_fixed_tpsl_order(
+        self,
+        *,
+        order_id: str,
+        symbol: str,
+        side: str,
+        position_side: str,
+        stop_order_type: str,
+        quantity: str,
+        stop_price: str,
+        trigger_by: str,
+    ) -> dict[str, Any]:
+        """Amend one pre-verified fixed TP/SL order by its exact exchange ID.
+
+        The exact order is read immediately before mutation. The V2 endpoint
+        replaces it, so callers must persist the returned identity and verify
+        the replacement before reporting protection.
+        """
+        if not self._mutations_enabled:
+            raise LiveMutationDisabled("live_tpsl_amendment_disabled")
+        normalized_id = str(order_id).strip()
+        normalized_symbol = str(symbol).upper()
+        normalized_side = str(side).upper()
+        normalized_position_side = str(position_side).upper()
+        normalized_leg = str(stop_order_type).upper()
+        if not re.fullmatch(r"[0-9]{1,32}", normalized_id):
+            raise ValueError("invalid_tpsl_order_id")
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized_symbol):
+            raise ValueError("invalid_futures_symbol")
+        if normalized_side not in {"BUY", "SELL"}:
+            raise ValueError("invalid_tpsl_side")
+        if normalized_position_side not in {"LONG", "SHORT"}:
+            raise ValueError("invalid_tpsl_position_side")
+        if normalized_leg not in {"STOP_LOSS", "TAKE_PROFIT"}:
+            raise ValueError("invalid_tpsl_stop_order_type")
+        try:
+            qty = Decimal(str(quantity))
+            price = Decimal(str(stop_price))
+        except (InvalidOperation, TypeError, ValueError):
+            raise ValueError("invalid_tpsl_amendment_numeric") from None
+        if not qty.is_finite() or qty <= 0:
+            raise ValueError("tpsl_amendment_quantity_must_be_positive")
+        if not price.is_finite() or price <= 0:
+            raise ValueError("tpsl_amendment_stop_price_must_be_positive")
+        if trigger_by not in {"MARK_PRICE", "CONTRACT_PRICE"}:
+            raise ValueError("invalid_tpsl_amendment_trigger_by")
+
+        # Preflight the exact ID. Never amend based on symbol/side alone.
+        lookup_query = self._signed_query({
+            "orderId": normalized_id, "category": "USDT",
+        })
+        try:
+            lookup_response = await self._http.get(
+                f"/api/v2/futures/algo-order?{lookup_query}",
+                headers=self._headers(),
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_tpsl_preflight_state_unknown:{type(exc).__name__}"
+            ) from None
+        lookup = self._decode(lookup_response).get("data")
+        if not isinstance(lookup, dict):
+            raise ToobitV2OrderError("toobit_tpsl_preflight_missing_order")
+        expected = {
+            "orderId": normalized_id,
+            "symbol": normalized_symbol,
+            "side": normalized_side,
+            "positionSide": normalized_position_side,
+            "stopOrderType": normalized_leg,
+            "status": "ORDER_NEW",
+            "stopType": "FIXED_STOP",
+        }
+        for field, value in expected.items():
+            if str(lookup.get(field, "")).upper() != value.upper():
+                raise ToobitV2OrderError(f"toobit_tpsl_preflight_mismatch:{field}")
+        if str(lookup.get("type", "")).upper() not in {
+            "STOP_PROFIT_LOSS", "STOP_PROFIT_LOSS_MARKET",
+        }:
+            raise ToobitV2OrderError("toobit_tpsl_preflight_wrong_order_family")
+
+        body = {
+            "orderId": normalized_id,
+            "type": "STOP_PROFIT_LOSS",
+            "quantity": format(qty, "f"),
+            "stopPrice": format(price, "f"),
+            "triggerBy": trigger_by,
+            "executionType": "MARKET",
+        }
+        raw_body = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        query = self._signed_json_body_query({"category": "USDT"}, raw_body)
+        try:
+            response = await self._http.post(
+                f"/api/v2/futures/algo-order/update?{query}",
+                headers=self._headers(),
+                content=raw_body,
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_tpsl_amendment_state_unknown:{type(exc).__name__}"
+            ) from None
+        payload = self._decode(response)
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            raise ToobitV2OrderError("toobit_tpsl_amendment_response_missing_data")
+        returned_id = str(data.get("orderId") or "").strip()
+        returned_client_id = str(data.get("clientOrderId") or "").strip()
+        if not returned_id or not returned_client_id:
+            raise ToobitV2OrderError("toobit_tpsl_amendment_response_missing_identity")
+        if returned_id == normalized_id:
+            raise ToobitV2OrderError("toobit_tpsl_amendment_identity_not_replaced")
+        for field, value in {
+            "symbol": normalized_symbol, "side": normalized_side,
+            "positionSide": normalized_position_side,
+            "stopOrderType": normalized_leg, "status": "ORDER_NEW",
+            "stopPrice": format(price, "f"), "triggerBy": trigger_by,
+            "origQty": format(qty, "f"),
+        }.items():
+            if str(data.get(field, "")).upper() != value.upper():
+                raise ToobitV2OrderError(f"toobit_tpsl_amendment_response_mismatch:{field}")
+        return payload
 
     async def set_trading_stop(
         self,

@@ -14,6 +14,11 @@ class ProtectionVerificationError(ValueError):
     """The exchange response does not prove the required TP/SL protection is active."""
 
 
+def _trigger_by(row: Mapping[str, Any]) -> str:
+    """Normalize Toobit triggerBy, including its omitted-field default."""
+    return str(row.get("triggerBy") or "CONTRACT_PRICE").upper()
+
+
 def _decimal(value: Any, *, allow_zero: bool = False) -> Decimal:
     if isinstance(value, bool) or value is None:
         raise ProtectionVerificationError("invalid_protection_numeric_field")
@@ -24,6 +29,37 @@ def _decimal(value: Any, *, allow_zero: bool = False) -> Decimal:
     if not result.is_finite() or result < 0 or (not allow_zero and result == 0):
         raise ProtectionVerificationError("invalid_protection_numeric_field")
     return result
+
+
+def verify_position_available_for_full_protection(
+    payload: Mapping[str, Any],
+    *,
+    symbol: str,
+    position_side: str,
+    quantity: Any,
+) -> Decimal:
+    """Require one exact live position snapshot with its full quantity available."""
+    if not isinstance(payload, Mapping) or payload.get("code") not in (None, 0, "0", "SUCCESS", 200, "200"):
+        raise ProtectionVerificationError("unexpected_position_response")
+    rows = payload.get("data")
+    if not isinstance(rows, list):
+        raise ProtectionVerificationError("unexpected_position_data")
+    matches = [
+        row for row in rows
+        if isinstance(row, Mapping)
+        and str(row.get("symbol", "")).upper() == symbol.upper()
+        and str(row.get("side", "")).upper() == position_side.upper()
+    ]
+    if len(matches) != 1:
+        raise ProtectionVerificationError("open_position_missing_or_ambiguous")
+    expected = _decimal(quantity)
+    actual = _decimal(matches[0].get("position"))
+    available = _decimal(matches[0].get("available"), allow_zero=True)
+    if actual != expected:
+        raise ProtectionVerificationError("position_quantity_changed")
+    if available != expected:
+        raise ProtectionVerificationError("position_not_fully_available")
+    return available
 
 
 def verify_effective_stop_loss(
@@ -50,6 +86,10 @@ def verify_effective_stop_loss(
         raise ProtectionVerificationError("unexpected_tpsl_data")
     expected_qty = _decimal(quantity)
     expected_stop = _decimal(stop_price)
+    available_matches = (
+        available_quantity is None
+        or _decimal(available_quantity, allow_zero=True) == expected_qty
+    )
     matches = []
     for row in rows:
         if not isinstance(row, Mapping):
@@ -61,7 +101,8 @@ def verify_effective_stop_loss(
             and str(row.get("symbol", "")).upper() == symbol.upper()
             and str(row.get("positionSide", "")).upper() == position_side.upper()
             and str(row.get("side", "")).upper() == close_side.upper()
-            and str(row.get("triggerBy", "")).upper() == trigger_by.upper()
+            and _trigger_by(row) == trigger_by.upper()
+            and available_matches
             and (
                 _decimal(row.get("origQty"), allow_zero=True) == expected_qty
                 or (
@@ -77,9 +118,13 @@ def verify_effective_stop_loss(
         reason = "effective_stop_loss_missing" if not matches else "effective_stop_loss_ambiguous"
         raise ProtectionVerificationError(reason)
     row = matches[0]
+    order_id = str(row.get("orderId") or "").strip()
+    client_order_id = str(row.get("clientOrderId") or "").strip()
+    if not order_id or not client_order_id:
+        raise ProtectionVerificationError("effective_stop_loss_missing_exchange_identity")
     return {
-        "order_id": str(row.get("orderId", "")),
-        "stop_client_order_id": str(row.get("clientOrderId", "")),
+        "order_id": order_id,
+        "stop_client_order_id": client_order_id,
         "symbol": symbol.upper(),
         "position_side": position_side.upper(),
         "close_side": close_side.upper(),
@@ -160,6 +205,10 @@ def verify_effective_take_profit(
         raise ProtectionVerificationError("unexpected_tpsl_data")
     expected_qty = _decimal(quantity)
     expected_price = _decimal(take_profit_price)
+    available_matches = (
+        available_quantity is None
+        or _decimal(available_quantity, allow_zero=True) == expected_qty
+    )
     matches = []
     for row in rows:
         if not isinstance(row, Mapping):
@@ -171,7 +220,8 @@ def verify_effective_take_profit(
             and str(row.get("symbol", "")).upper() == symbol.upper()
             and str(row.get("positionSide", "")).upper() == position_side.upper()
             and str(row.get("side", "")).upper() == close_side.upper()
-            and str(row.get("triggerBy", "")).upper() == trigger_by.upper()
+            and _trigger_by(row) == trigger_by.upper()
+            and available_matches
             and (
                 _decimal(row.get("origQty"), allow_zero=True) == expected_qty
                 or (
@@ -187,9 +237,13 @@ def verify_effective_take_profit(
         reason = "effective_take_profit_missing" if not matches else "effective_take_profit_ambiguous"
         raise ProtectionVerificationError(reason)
     row = matches[0]
+    order_id = str(row.get("orderId") or "").strip()
+    client_order_id = str(row.get("clientOrderId") or "").strip()
+    if not order_id or not client_order_id:
+        raise ProtectionVerificationError("effective_take_profit_missing_exchange_identity")
     return {
-        "order_id": str(row.get("orderId", "")),
-        "take_profit_client_order_id": str(row.get("clientOrderId", "")),
+        "order_id": order_id,
+        "take_profit_client_order_id": client_order_id,
         "symbol": symbol.upper(),
         "position_side": position_side.upper(),
         "close_side": close_side.upper(),

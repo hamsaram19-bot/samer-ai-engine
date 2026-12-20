@@ -30,6 +30,7 @@ from app.live_portfolio_analytics import build_live_portfolio_analytics, Portfol
 from app.toobit_contracts_readonly import parse_contract_spec
 from app.toobit_tpsl_lifecycle import (
     ProtectionVerificationError, verify_effective_stop_loss, verify_effective_take_profit,
+    verify_position_available_for_full_protection,
 )
 from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
 from app.live_kill_switch import DurableLiveKillSwitch, live_execution_must_be_blocked
@@ -85,6 +86,20 @@ def _meta_db(path: str) -> None:
             db.execute("ALTER TABLE samer_live_order_protection ADD COLUMN take_profit_price TEXT")
         if "tp_trigger_by" not in columns:
             db.execute("ALTER TABLE samer_live_order_protection ADD COLUMN tp_trigger_by TEXT")
+        for column in (
+            "stop_loss_order_id", "stop_loss_client_order_id",
+            "take_profit_order_id", "take_profit_client_order_id",
+            "protected_quantity", "amendment_state", "amendment_status",
+            "amendment_started_at", "amendment_order_id", "amendment_client_order_id",
+            "amendment_symbol", "amendment_side", "amendment_position_side",
+            "amendment_leg", "amendment_quantity", "amendment_stop_price",
+            "amendment_trigger_by", "amendment_replacement_order_id",
+            "amendment_replacement_client_order_id",
+        ):
+            if column not in columns:
+                db.execute(
+                    f"ALTER TABLE samer_live_order_protection ADD COLUMN {column} TEXT"
+                )
         db.commit()
 
 
@@ -112,19 +127,642 @@ def _save_meta(path: str, cid: str, position_side: str, stop_price: str, trigger
         db.commit()
 
 
+def _save_verified_protection_ids(
+    path: str, cid: str, *, stop: dict[str, Any],
+    take_profit: dict[str, Any], protected_quantity: Decimal,
+) -> None:
+    """Persist only exchange-verified identities; reject identity drift."""
+    values = (
+        str(stop.get("order_id") or "").strip(),
+        str(stop.get("stop_client_order_id") or "").strip(),
+        str(take_profit.get("order_id") or "").strip(),
+        str(take_profit.get("take_profit_client_order_id") or "").strip(),
+        str(protected_quantity),
+    )
+    if not all(values[:4]) or protected_quantity <= 0:
+        raise ProtectionVerificationError("verified_protection_identity_incomplete")
+    if values[0] == values[2] or values[1] == values[3]:
+        raise ProtectionVerificationError("verified_protection_identity_collision")
+    _meta_db(path)
+    with closing(sqlite3.connect(path, timeout=10)) as db:
+        row = db.execute(
+            """SELECT stop_loss_order_id, stop_loss_client_order_id,
+                      take_profit_order_id, take_profit_client_order_id
+               FROM samer_live_order_protection WHERE client_order_id=?""",
+            (cid,),
+        ).fetchone()
+        if row is None:
+            raise ProtectionVerificationError("protection_metadata_missing")
+        existing = tuple(row)
+        for old_value, new_value in zip(existing, values[:4]):
+            if old_value not in (None, "") and str(old_value) != new_value:
+                raise ProtectionVerificationError("verified_protection_identity_changed")
+        db.execute(
+            """UPDATE samer_live_order_protection
+               SET stop_loss_order_id=?, stop_loss_client_order_id=?,
+                   take_profit_order_id=?, take_profit_client_order_id=?,
+                   protected_quantity=?
+               WHERE client_order_id=?""",
+            (*values, cid),
+        )
+        db.commit()
+
+
+def _set_protection_amendment_state(
+    path: str, cid: str, *, state: str, order_id: str,
+    client_order_id: str, symbol: str, side: str, position_side: str,
+    leg: str, quantity: str, stop_price: str, trigger_by: str,
+) -> None:
+    """Persist exact amendment intent before making a non-idempotent exchange write."""
+    allowed = {"STOP_LOSS_AMENDMENT_IN_FLIGHT", "TAKE_PROFIT_AMENDMENT_IN_FLIGHT"}
+    normalized_leg = str(leg).upper()
+    if state not in allowed or normalized_leg not in {"STOP_LOSS", "TAKE_PROFIT"}:
+        raise ProtectionVerificationError("invalid_protection_amendment_state")
+    try:
+        qty = Decimal(str(quantity))
+        price = Decimal(str(stop_price))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ProtectionVerificationError("invalid_protection_amendment_intent") from None
+    if not qty.is_finite() or qty <= 0 or not price.is_finite() or price <= 0:
+        raise ProtectionVerificationError("invalid_protection_amendment_intent")
+    intent = (
+        str(order_id).strip(), str(client_order_id).strip(), str(symbol).upper(),
+        str(side).upper(), str(position_side).upper(), normalized_leg,
+        format(qty, "f"), format(price, "f"), str(trigger_by).upper(),
+    )
+    if not all(intent):
+        raise ProtectionVerificationError("incomplete_protection_amendment_intent")
+    _meta_db(path)
+    with closing(sqlite3.connect(path, timeout=10)) as db:
+        cursor = db.execute(
+            """UPDATE samer_live_order_protection
+               SET amendment_state=?, amendment_status='SUBMISSION_UNKNOWN',
+                   amendment_started_at=?, amendment_order_id=?,
+                   amendment_client_order_id=?, amendment_symbol=?,
+                   amendment_side=?, amendment_position_side=?, amendment_leg=?,
+                   amendment_quantity=?, amendment_stop_price=?, amendment_trigger_by=?,
+                   amendment_replacement_order_id=NULL,
+                   amendment_replacement_client_order_id=NULL
+               WHERE client_order_id=? AND COALESCE(amendment_state, '')=''
+                 AND COALESCE(amendment_status, '') IN ('', 'VERIFIED')
+            """
+            , (state, datetime.now(timezone.utc).isoformat(), *intent, cid),
+        )
+        if cursor.rowcount != 1:
+            raise ProtectionVerificationError("protection_amendment_state_conflict")
+        db.commit()
+
+def _clear_protection_amendment_state(path: str, cid: str, *, expected_state: str) -> None:
+    _meta_db(path)
+    with closing(sqlite3.connect(path, timeout=10)) as db:
+        cursor = db.execute(
+            """UPDATE samer_live_order_protection SET amendment_state=NULL, amendment_status='VERIFIED'
+               WHERE client_order_id=? AND amendment_state=?""",
+            (cid, expected_state),
+        )
+        if cursor.rowcount != 1:
+            raise ProtectionVerificationError("protection_amendment_state_stale")
+        db.commit()
+
+def _replace_one_verified_protection_id(
+    path: str, cid: str, *, leg: str,
+    expected_order_id: str, expected_client_order_id: str,
+    replacement: dict[str, Any],
+) -> None:
+    """Persist one amended leg immediately; keep common protected qty unchanged."""
+    normalized_leg = str(leg).upper()
+    if normalized_leg == "STOP_LOSS":
+        order_column, client_column = "stop_loss_order_id", "stop_loss_client_order_id"
+        new_order = str(replacement.get("order_id") or "").strip()
+        new_client = str(replacement.get("stop_client_order_id") or "").strip()
+    elif normalized_leg == "TAKE_PROFIT":
+        order_column, client_column = "take_profit_order_id", "take_profit_client_order_id"
+        new_order = str(replacement.get("order_id") or "").strip()
+        new_client = str(replacement.get("take_profit_client_order_id") or "").strip()
+    else:
+        raise ProtectionVerificationError("invalid_protection_amendment_leg")
+    if not all((expected_order_id, expected_client_order_id, new_order, new_client)):
+        raise ProtectionVerificationError("protection_amendment_identity_incomplete")
+    if new_order == expected_order_id or new_client == expected_client_order_id:
+        raise ProtectionVerificationError("protection_amendment_identity_not_replaced")
+    _meta_db(path)
+    with closing(sqlite3.connect(path, timeout=10)) as db:
+        row = db.execute(
+            f"SELECT {order_column}, {client_column} "
+            "FROM samer_live_order_protection WHERE client_order_id=?",
+            (cid,),
+        ).fetchone()
+        if row is None or tuple(map(str, row)) != (expected_order_id, expected_client_order_id):
+            raise ProtectionVerificationError("protection_amendment_identity_stale")
+        other_order_column = (
+            "take_profit_order_id" if normalized_leg == "STOP_LOSS"
+            else "stop_loss_order_id"
+        )
+        other_client_column = (
+            "take_profit_client_order_id" if normalized_leg == "STOP_LOSS"
+            else "stop_loss_client_order_id"
+        )
+        other = db.execute(
+            f"SELECT {other_order_column}, {other_client_column} "
+            "FROM samer_live_order_protection WHERE client_order_id=?",
+            (cid,),
+        ).fetchone()
+        if other is None or new_order == str(other[0] or "") or new_client == str(other[1] or ""):
+            raise ProtectionVerificationError("protection_amendment_identity_collision")
+        db.execute(
+            f"UPDATE samer_live_order_protection SET {order_column}=?, {client_column}=?, "
+            "amendment_state=?, amendment_status='RESPONSE_RECEIVED', "
+            "amendment_replacement_order_id=?, amendment_replacement_client_order_id=? "
+            "WHERE client_order_id=?",
+            (new_order, new_client, "STOP_LOSS_VERIFY_PENDING" if normalized_leg == "STOP_LOSS" else "TAKE_PROFIT_VERIFY_PENDING", new_order, new_client, cid),
+        )
+        db.commit()
+
+
+async def _sync_one_fixed_protection_leg(
+    client: ToobitV2OrderClient, *, path: str, client_order_id: str,
+    symbol: str, meta: dict[str, str], quantity: Decimal,
+    available_quantity: Decimal, algo_payload: dict[str, Any], leg: str,
+) -> tuple[dict[str, str], dict[str, Any]]:
+    """Verify or amend exactly one previously recorded fixed TP/SL leg."""
+    normalized_leg = str(leg).upper()
+    if normalized_leg == "STOP_LOSS":
+        order_key, client_key = "stop_loss_order_id", "stop_loss_client_order_id"
+        expected_price, trigger = meta["stop_price"], meta["trigger_by"]
+        verifier = verify_effective_stop_loss
+    elif normalized_leg == "TAKE_PROFIT":
+        order_key, client_key = "take_profit_order_id", "take_profit_client_order_id"
+        expected_price, trigger = meta["take_profit_price"], meta["tp_trigger_by"]
+        verifier = verify_effective_take_profit
+    else:
+        raise ProtectionVerificationError("invalid_protection_amendment_leg")
+
+    saved_order_id = str(meta.get(order_key, "")).strip()
+    saved_client_id = str(meta.get(client_key, "")).strip()
+    if not saved_order_id or not saved_client_id:
+        raise ProtectionVerificationError("saved_protection_identity_missing")
+    rows = algo_payload.get("data") if isinstance(algo_payload, dict) else None
+    if not isinstance(rows, list):
+        raise ProtectionVerificationError("unexpected_tpsl_data")
+    matches = [
+        row for row in rows
+        if isinstance(row, dict) and str(row.get("orderId", "")).strip() == saved_order_id
+    ]
+    if len(matches) != 1:
+        raise ProtectionVerificationError("saved_protection_order_missing_or_ambiguous")
+    row = matches[0]
+    expected_row = {
+        "clientOrderId": saved_client_id,
+        "symbol": symbol.upper(),
+        "side": meta["close_side"].upper(),
+        "positionSide": meta["position_side"].upper(),
+        "stopOrderType": normalized_leg,
+        "status": "ORDER_NEW",
+    }
+    for field, value in expected_row.items():
+        if str(row.get(field, "")).upper() != value.upper():
+            raise ProtectionVerificationError(f"saved_protection_order_mismatch:{field}")
+    if str(row.get("stopType") or "FIXED_STOP").upper() != "FIXED_STOP":
+        raise ProtectionVerificationError("saved_protection_is_not_fixed_stop")
+    if str(row.get("type", "")).upper() not in {
+        "STOP_PROFIT_LOSS", "STOP_PROFIT_LOSS_MARKET",
+    }:
+        raise ProtectionVerificationError("saved_protection_wrong_order_family")
+    if Decimal(str(row.get("stopPrice", "0"))) != Decimal(str(expected_price)):
+        raise ProtectionVerificationError("saved_protection_trigger_price_changed")
+    if str(row.get("triggerBy") or "CONTRACT_PRICE").upper() != trigger.upper():
+        raise ProtectionVerificationError("saved_protection_trigger_source_changed")
+    try:
+        configured_quantity = Decimal(str(row.get("origQty")))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ProtectionVerificationError("saved_protection_quantity_invalid") from None
+    if not configured_quantity.is_finite() or configured_quantity < 0:
+        raise ProtectionVerificationError("saved_protection_quantity_invalid")
+    try:
+        previously_protected = Decimal(str(meta.get("protected_quantity", "")))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ProtectionVerificationError("previous_protected_quantity_invalid") from None
+    if not previously_protected.is_finite() or previously_protected <= 0:
+        raise ProtectionVerificationError("previous_protected_quantity_invalid")
+    pending_state = "STOP_LOSS_VERIFY_PENDING" if normalized_leg == "STOP_LOSS" else "TAKE_PROFIT_VERIFY_PENDING"
+    in_flight_state = "STOP_LOSS_AMENDMENT_IN_FLIGHT" if normalized_leg == "STOP_LOSS" else "TAKE_PROFIT_AMENDMENT_IN_FLIGHT"
+    amendment_state = str(meta.get("amendment_state") or "")
+    if configured_quantity > 0 and configured_quantity != previously_protected:
+        if not (configured_quantity == quantity and amendment_state == pending_state):
+            raise ProtectionVerificationError("exchange_protection_quantity_differs_from_saved_baseline")
+
+    fresh_position = await client.get_positions(symbol=symbol, side=meta["position_side"])
+    fresh_available = verify_position_available_for_full_protection(
+        fresh_position, symbol=symbol,
+        position_side=meta["position_side"], quantity=quantity,
+    )
+    if fresh_available != available_quantity:
+        raise ProtectionVerificationError("position_changed_before_protection_verification")
+
+    if amendment_state == in_flight_state:
+        raise ProtectionVerificationError("protection_amendment_outcome_unknown_manual_reconciliation_required")
+    if amendment_state and amendment_state != pending_state:
+        raise ProtectionVerificationError("another_protection_amendment_requires_reconciliation")
+    if configured_quantity not in (Decimal("0"), quantity):
+        if amendment_state != pending_state:
+            _set_protection_amendment_state(
+                path, client_order_id, state=in_flight_state,
+                order_id=saved_order_id, client_order_id=saved_client_id,
+                symbol=symbol, side=meta["close_side"],
+                position_side=meta["position_side"], leg=normalized_leg,
+                quantity=format(quantity, "f"), stop_price=expected_price,
+                trigger_by=trigger,
+            )
+        # Do not retry if the request outcome becomes ambiguous.
+        amended = await client.amend_fixed_tpsl_order(
+            order_id=saved_order_id,
+            symbol=symbol,
+            side=meta["close_side"],
+            position_side=meta["position_side"],
+            stop_order_type=normalized_leg,
+            quantity=format(quantity, "f"),
+            stop_price=expected_price,
+            trigger_by=trigger,
+        )
+        data = amended.get("data")
+        if not isinstance(data, dict):
+            raise ProtectionVerificationError("amended_protection_response_missing_data")
+        replacement = {
+            "order_id": str(data.get("orderId") or ""),
+            ("stop_client_order_id" if normalized_leg == "STOP_LOSS"
+             else "take_profit_client_order_id"): str(data.get("clientOrderId") or ""),
+        }
+        _replace_one_verified_protection_id(
+            path, client_order_id, leg=normalized_leg,
+            expected_order_id=saved_order_id,
+            expected_client_order_id=saved_client_id,
+            replacement=replacement,
+        )
+        meta[order_key] = replacement["order_id"]
+        meta[client_key] = replacement[
+            "stop_client_order_id" if normalized_leg == "STOP_LOSS"
+            else "take_profit_client_order_id"
+        ]
+        algo_payload = await client.list_open_algo_orders(symbol=symbol)
+        rows = algo_payload.get("data")
+        matches = [
+            item for item in rows
+            if isinstance(item, dict)
+            and str(item.get("orderId", "")).strip() == meta[order_key]
+        ] if isinstance(rows, list) else []
+        if len(matches) != 1:
+            raise ProtectionVerificationError("amended_protection_not_visible_or_ambiguous")
+        row = matches[0]
+        if (
+            str(row.get("clientOrderId", "")).strip() != meta[client_key]
+            or str(row.get("status", "")).upper() != "ORDER_NEW"
+        ):
+            raise ProtectionVerificationError("amended_protection_identity_not_effective")
+        fresh_position = await client.get_positions(symbol=symbol, side=meta["position_side"])
+        fresh_available = verify_position_available_for_full_protection(
+            fresh_position, symbol=symbol,
+            position_side=meta["position_side"], quantity=quantity,
+        )
+        if fresh_available != available_quantity:
+            raise ProtectionVerificationError("position_changed_after_protection_amendment")
+
+    verified = verifier(
+        {"code": 200, "data": [row]},
+        symbol=symbol,
+        position_side=meta["position_side"],
+        close_side=meta["close_side"],
+        quantity=quantity,
+        **(
+            {"stop_price": expected_price}
+            if normalized_leg == "STOP_LOSS"
+            else {"take_profit_price": expected_price}
+        ),
+        trigger_by=trigger,
+        available_quantity=available_quantity,
+    )
+    current_meta = _get_meta(path, client_order_id)
+    if str(current_meta.get("amendment_state") or "") == pending_state:
+        _clear_protection_amendment_state(path, client_order_id, expected_state=pending_state)
+    return verified, algo_payload
+
+
+def _amendment_candidate_matches(
+    row: dict[str, Any], *, meta: dict[str, str], old_order_id: str,
+    started_ms: int, now_ms: int,
+) -> bool:
+    """Strictly match a replacement candidate against the persisted amendment intent."""
+    if not isinstance(row, dict) or str(row.get("orderId", "")).strip() == old_order_id:
+        return False
+    expected = {
+        "symbol": meta["amendment_symbol"],
+        "side": meta["amendment_side"],
+        "positionSide": meta["amendment_position_side"],
+        "stopOrderType": meta["amendment_leg"],
+        "stopType": "FIXED_STOP",
+    }
+    for field, value in expected.items():
+        if str(row.get(field, "")).upper() != str(value).upper():
+            return False
+    if str(row.get("type", "")).upper() not in {"STOP_PROFIT_LOSS", "STOP_PROFIT_LOSS_MARKET"}:
+        return False
+    try:
+        if Decimal(str(row.get("origQty"))) != Decimal(meta["amendment_quantity"]):
+            return False
+        if Decimal(str(row.get("stopPrice"))) != Decimal(meta["amendment_stop_price"]):
+            return False
+        event_ms = int(str(row.get("time", "0")))
+    except (InvalidOperation, TypeError, ValueError):
+        return False
+    if str(row.get("triggerBy", "")).upper() != meta["amendment_trigger_by"].upper():
+        return False
+    return started_ms - 10000 <= event_ms <= now_ms + 5000
+
+
+async def _recover_ambiguous_protection_amendment(
+    client: ToobitV2OrderClient, *, path: str, client_order_id: str,
+    symbol: str, meta: dict[str, str],
+) -> bool:
+    """Read-only recovery: persist a replacement only with unique exchange evidence."""
+    state = str(meta.get("amendment_state") or "")
+    leg = str(meta.get("amendment_leg") or "").upper()
+    expected_state = "STOP_LOSS_AMENDMENT_IN_FLIGHT" if leg == "STOP_LOSS" else "TAKE_PROFIT_AMENDMENT_IN_FLIGHT"
+    if state != expected_state:
+        return False
+    required = ("amendment_started_at", "amendment_order_id", "amendment_client_order_id",
+                "amendment_symbol", "amendment_side", "amendment_position_side",
+                "amendment_quantity", "amendment_stop_price", "amendment_trigger_by")
+    if any(not str(meta.get(key, "")).strip() for key in required):
+        raise ProtectionVerificationError("amendment_recovery_intent_incomplete")
+    try:
+        started = datetime.fromisoformat(meta["amendment_started_at"])
+        if started.tzinfo is None:
+            raise ValueError("timezone_required")
+        started_ms = int(started.timestamp() * 1000)
+    except (TypeError, ValueError, OverflowError):
+        raise ProtectionVerificationError("amendment_recovery_timestamp_invalid") from None
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    old_id = meta["amendment_order_id"]
+    old_payload = await client.get_algo_order(order_id=old_id)
+    old_row = old_payload.get("data") if isinstance(old_payload, dict) else None
+    if not isinstance(old_row, dict):
+        raise ProtectionVerificationError("amendment_recovery_original_order_unavailable")
+    old_expected = {
+        "orderId": old_id, "clientOrderId": meta["amendment_client_order_id"],
+        "symbol": meta["amendment_symbol"], "side": meta["amendment_side"],
+        "positionSide": meta["amendment_position_side"], "stopOrderType": leg,
+        "stopType": "FIXED_STOP", "stopPrice": meta["amendment_stop_price"],
+        "triggerBy": meta["amendment_trigger_by"],
+    }
+    for field, value in old_expected.items():
+        if str(old_row.get(field, "")).upper() != str(value).upper():
+            raise ProtectionVerificationError(f"amendment_recovery_original_mismatch:{field}")
+    if str(old_row.get("type", "")).upper() not in {"STOP_PROFIT_LOSS", "STOP_PROFIT_LOSS_MARKET"}:
+        raise ProtectionVerificationError("amendment_recovery_original_wrong_order_family")
+    try:
+        if Decimal(str(old_row.get("origQty"))) != Decimal(str(meta.get("protected_quantity", "0"))):
+            raise ProtectionVerificationError("amendment_recovery_original_quantity_mismatch")
+    except (InvalidOperation, TypeError, ValueError):
+        raise ProtectionVerificationError("amendment_recovery_original_quantity_invalid") from None
+    if str(old_row.get("status", "")).upper() != "ORDER_CANCELED":
+        raise ProtectionVerificationError("amendment_recovery_original_not_replaced")
+    open_payload = await client.list_open_algo_orders_all(symbol=symbol)
+    history_payload = await client.list_history_algo_orders(
+        symbol=symbol, start_time_ms=max(1, started_ms - 10000), end_time_ms=now_ms + 5000,
+    )
+    open_rows = open_payload.get("data") if isinstance(open_payload, dict) else None
+    history_rows = history_payload.get("data") if isinstance(history_payload, dict) else None
+    if not isinstance(open_rows, list) or not isinstance(history_rows, list):
+        raise ProtectionVerificationError("amendment_recovery_exchange_history_unavailable")
+    open_candidates = [
+        row for row in open_rows
+        if _amendment_candidate_matches(row, meta=meta, old_order_id=old_id,
+                                        started_ms=started_ms, now_ms=now_ms)
+        and str(row.get("status", "")).upper() == "ORDER_NEW"
+    ]
+    history_candidates = [
+        row for row in history_rows
+        if _amendment_candidate_matches(row, meta=meta, old_order_id=old_id,
+                                        started_ms=started_ms, now_ms=now_ms)
+    ]
+    if history_candidates:
+        raise ProtectionVerificationError("amendment_recovery_terminal_candidate_requires_manual_review")
+    if len(open_candidates) != 1:
+        raise ProtectionVerificationError("amendment_recovery_candidate_not_unique")
+    candidate_id = str(open_candidates[0].get("orderId") or "").strip()
+    if not candidate_id:
+        raise ProtectionVerificationError("amendment_recovery_candidate_id_missing")
+    exact_payload = await client.get_algo_order(order_id=candidate_id)
+    exact_row = exact_payload.get("data") if isinstance(exact_payload, dict) else None
+    if not _amendment_candidate_matches(exact_row, meta=meta, old_order_id=old_id,
+                                        started_ms=started_ms, now_ms=now_ms):
+        raise ProtectionVerificationError("amendment_recovery_exact_candidate_mismatch")
+    if str(exact_row.get("status", "")).upper() != "ORDER_NEW":
+        raise ProtectionVerificationError("amendment_recovery_candidate_not_effective")
+    replacement = {
+        "order_id": candidate_id,
+        ("stop_client_order_id" if leg == "STOP_LOSS" else "take_profit_client_order_id"):
+            str(exact_row.get("clientOrderId") or "").strip(),
+    }
+    order_key = "stop_loss_order_id" if leg == "STOP_LOSS" else "take_profit_order_id"
+    client_key = "stop_loss_client_order_id" if leg == "STOP_LOSS" else "take_profit_client_order_id"
+    _replace_one_verified_protection_id(
+        path, client_order_id, leg=leg, expected_order_id=meta[order_key],
+        expected_client_order_id=meta[client_key], replacement=replacement,
+    )
+    return True
+
+async def reconcile_live_protection_growth_once(*, limit: int = 50) -> dict[str, int]:
+    """Background-only reconciliation: resize known fixed TP/SL legs on confirmed entry growth."""
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+        raise ValueError("invalid_protection_reconciliation_limit")
+    path = _db_path()
+    _meta_db(path)
+    ledger = SQLiteOrderLedger(path)
+    with closing(sqlite3.connect(path, timeout=10)) as db:
+        rows = db.execute(
+            """SELECT l.client_order_id, l.symbol, l.executed_quantity,
+                      m.protected_quantity
+               FROM samer_order_ledger AS l
+               JOIN samer_live_order_protection AS m
+                 ON m.client_order_id=l.client_order_id
+               WHERE m.stop_loss_order_id IS NOT NULL
+                 AND m.stop_loss_client_order_id IS NOT NULL
+                 AND m.take_profit_order_id IS NOT NULL
+                 AND m.take_profit_client_order_id IS NOT NULL
+                 AND l.executed_quantity <> COALESCE(m.protected_quantity, '0')
+               ORDER BY l.updated_at ASC""",
+        ).fetchall()
+    candidates = []
+    for candidate in rows:
+        try:
+            executed_value = Decimal(str(candidate[2]))
+            protected_value = Decimal(str(candidate[3] or "0"))
+            if executed_value > protected_value:
+                candidates.append(candidate)
+        except (InvalidOperation, TypeError, ValueError):
+            candidates.append(candidate)
+        if len(candidates) >= limit:
+            break
+    rows = candidates
+    stats = {"scanned": 0, "growth_detected": 0, "verified": 0, "attention": 0}
+    if not rows:
+        return stats
+    key, secret = _credentials()
+    client = ToobitV2OrderClient(key, secret, mutations_enabled=True)
+    try:
+        for cid, symbol, raw_executed, raw_protected in rows:
+            stats["scanned"] += 1
+            try:
+                executed_hint = Decimal(str(raw_executed))
+                protected_hint = Decimal(str(raw_protected or "0"))
+                if (
+                    not executed_hint.is_finite()
+                    or not protected_hint.is_finite()
+                    or executed_hint <= protected_hint
+                    or protected_hint <= 0
+                ):
+                    continue
+                stats["growth_detected"] += 1
+                async with _SUBMIT_LOCK:
+                    record = ledger.get(str(cid))
+                    result = await _reconcile(
+                        client, ledger, path, str(cid), str(symbol)
+                    )
+                    quantity = Decimal(str(result["executed_quantity"]))
+                    meta = _get_meta(path, str(cid))
+                    if str(meta.get("amendment_state") or "").endswith("_AMENDMENT_IN_FLIGHT"):
+                        await _recover_ambiguous_protection_amendment(
+                            client, path=path, client_order_id=str(cid),
+                            symbol=str(symbol), meta=meta,
+                        )
+                        meta = _get_meta(path, str(cid))
+                    protected = Decimal(meta["protected_quantity"])
+                    if quantity <= protected:
+                        continue
+                    position_payload = await client.get_positions(
+                        symbol=str(symbol), side=meta["position_side"],
+                    )
+                    available = verify_position_available_for_full_protection(
+                        position_payload, symbol=str(symbol),
+                        position_side=meta["position_side"], quantity=quantity,
+                    )
+                    algo_payload = await client.list_open_algo_orders_all(symbol=str(symbol))
+                    stop_verified, algo_payload = await _sync_one_fixed_protection_leg(
+                        client, path=path, client_order_id=str(cid), symbol=str(symbol),
+                        meta=meta, quantity=quantity, available_quantity=available,
+                        algo_payload=algo_payload, leg="STOP_LOSS",
+                    )
+                    # Re-read the live position between the two independent exchange mutations.
+                    position_payload = await client.get_positions(
+                        symbol=str(symbol), side=meta["position_side"],
+                    )
+                    available = verify_position_available_for_full_protection(
+                        position_payload, symbol=str(symbol),
+                        position_side=meta["position_side"], quantity=quantity,
+                    )
+                    tp_verified, algo_payload = await _sync_one_fixed_protection_leg(
+                        client, path=path, client_order_id=str(cid), symbol=str(symbol),
+                        meta=meta, quantity=quantity, available_quantity=available,
+                        algo_payload=algo_payload, leg="TAKE_PROFIT",
+                    )
+                    # Final fresh snapshot before the durable quantity baseline is advanced.
+                    position_payload = await client.get_positions(
+                        symbol=str(symbol), side=meta["position_side"],
+                    )
+                    available = verify_position_available_for_full_protection(
+                        position_payload, symbol=str(symbol),
+                        position_side=meta["position_side"], quantity=quantity,
+                    )
+                    _save_verified_protection_ids(
+                        path, str(cid), stop=stop_verified,
+                        take_profit=tp_verified, protected_quantity=quantity,
+                    )
+                    stats["verified"] += 1
+            except (ProtectionVerificationError, ToobitV2OrderError, HTTPException,
+                    InvalidOperation, ValueError, sqlite3.Error) as exc:
+                stats["attention"] += 1
+                logger.warning(
+                    "Automatic TP/SL growth reconciliation requires attention cid=%s error=%s",
+                    str(cid)[:48], type(exc).__name__,
+                )
+    finally:
+        await client.aclose()
+    return stats
+
+
+def _replace_verified_protection_ids(
+    path: str, cid: str, *,
+    expected_stop_order_id: str, expected_stop_client_order_id: str,
+    expected_take_profit_order_id: str, expected_take_profit_client_order_id: str,
+    stop: dict[str, Any], take_profit: dict[str, Any],
+    protected_quantity: Decimal,
+) -> None:
+    """Compare-and-swap protection identities after both replacement legs verify."""
+    expected = (
+        expected_stop_order_id, expected_stop_client_order_id,
+        expected_take_profit_order_id, expected_take_profit_client_order_id,
+    )
+    replacement = (
+        str(stop.get("order_id") or "").strip(),
+        str(stop.get("stop_client_order_id") or "").strip(),
+        str(take_profit.get("order_id") or "").strip(),
+        str(take_profit.get("take_profit_client_order_id") or "").strip(),
+    )
+    if not all(expected) or not all(replacement) or protected_quantity <= 0:
+        raise ProtectionVerificationError("protection_amendment_identity_incomplete")
+    if len(set(replacement)) != 4 or replacement[0] == expected[0] or replacement[2] == expected[2]:
+        raise ProtectionVerificationError("protection_amendment_identity_not_replaced")
+    _meta_db(path)
+    with closing(sqlite3.connect(path, timeout=10)) as db:
+        row = db.execute(
+            """SELECT stop_loss_order_id, stop_loss_client_order_id,
+                      take_profit_order_id, take_profit_client_order_id
+               FROM samer_live_order_protection WHERE client_order_id=?""",
+            (cid,),
+        ).fetchone()
+        if row is None or tuple(map(str, row)) != expected:
+            raise ProtectionVerificationError("protection_amendment_identity_stale")
+        db.execute(
+            """UPDATE samer_live_order_protection
+               SET stop_loss_order_id=?, stop_loss_client_order_id=?,
+                   take_profit_order_id=?, take_profit_client_order_id=?,
+                   protected_quantity=?
+               WHERE client_order_id=?""",
+            (*replacement, str(protected_quantity), cid),
+        )
+        db.commit()
+
+
 def _get_meta(path: str, cid: str) -> dict[str, str]:
     _meta_db(path)
     with closing(sqlite3.connect(path, timeout=10)) as db:
         row = db.execute(
             """SELECT position_side, stop_price, trigger_by, close_side,
-                      take_profit_price, tp_trigger_by
+                      take_profit_price, tp_trigger_by, stop_loss_order_id,
+                      stop_loss_client_order_id, take_profit_order_id,
+                      take_profit_client_order_id, protected_quantity,
+                      amendment_state, amendment_status, amendment_started_at,
+                      amendment_order_id, amendment_client_order_id, amendment_symbol,
+                      amendment_side, amendment_position_side, amendment_leg,
+                      amendment_quantity, amendment_stop_price, amendment_trigger_by,
+                      amendment_replacement_order_id, amendment_replacement_client_order_id
                FROM samer_live_order_protection WHERE client_order_id=?""",
             (cid,),
         ).fetchone()
     if row is None or row[4] is None or row[5] is None:
         raise HTTPException(status_code=404, detail="Complete TP/SL protection record not found")
-    return dict(zip(("position_side", "stop_price", "trigger_by", "close_side",
-                     "take_profit_price", "tp_trigger_by"), map(str, row)))
+    keys = (
+        "position_side", "stop_price", "trigger_by", "close_side",
+        "take_profit_price", "tp_trigger_by", "stop_loss_order_id",
+        "stop_loss_client_order_id", "take_profit_order_id",
+        "take_profit_client_order_id", "protected_quantity",
+        "amendment_state", "amendment_status", "amendment_started_at",
+        "amendment_order_id", "amendment_client_order_id", "amendment_symbol",
+        "amendment_side", "amendment_position_side", "amendment_leg",
+        "amendment_quantity", "amendment_stop_price", "amendment_trigger_by",
+        "amendment_replacement_order_id", "amendment_replacement_client_order_id",
+    )
+    return {key: (str(value) if value is not None else "") for key, value in zip(keys, row)}
 
 
 def _signed_v1_query(secret: str, params: dict[str, Any]) -> str:
@@ -179,6 +817,7 @@ async def read_live_toobit_positions(authorization: str | None = Header(default=
             for p in positions
         ],
     }
+
 
 
 @router.get("/api/private/toobit/protection-intents")
@@ -924,24 +1563,38 @@ async def submit_toobit_live_order(
                 protection_error = "effective_attached_protection_not_yet_visible"
                 for attempt in range(4):
                     try:
+                        position_payload = await client.get_positions(
+                            symbol=symbol, side=position_side,
+                        )
+                        available_quantity = verify_position_available_for_full_protection(
+                            position_payload, symbol=symbol,
+                            position_side=position_side, quantity=executed_quantity,
+                        )
                         algo_payload = await client.list_open_algo_orders(symbol=symbol)
                         stop_verified = verify_effective_stop_loss(
                             algo_payload, symbol=symbol,
                             position_side=position_side, close_side=close_side,
                             quantity=executed_quantity, stop_price=stop_loss,
                             trigger_by=trigger_by,
+                            available_quantity=available_quantity,
                         )
                         tp_verified = verify_effective_take_profit(
                             algo_payload, symbol=symbol,
                             position_side=position_side, close_side=close_side,
                             quantity=executed_quantity, take_profit_price=take_profit,
                             trigger_by=trigger_by,
+                            available_quantity=available_quantity,
                         )
                         result["protection_status"] = "VERIFIED"
                         result["protected"] = True
                         result["stop_loss_order_id"] = stop_verified["order_id"]
                         result["take_profit_order_id"] = tp_verified["order_id"]
                         result["protected_quantity"] = str(executed_quantity)
+                        _save_verified_protection_ids(
+                            path, cid, stop=stop_verified,
+                            take_profit=tp_verified,
+                            protected_quantity=executed_quantity,
+                        )
                         fill_price = Decimal(str(result.get("average_price", "0")))
                         multiplier = Decimal(str(sized["contract_multiplier"]))
                         underlying_filled = executed_quantity * multiplier
@@ -986,12 +1639,119 @@ async def submit_toobit_live_order(
             await client.aclose()
 
 
+@router.post("/api/private/toobit/order/{client_order_id}/sync-protection")
+async def sync_toobit_live_order_protection(
+    client_order_id: str,
+    response: Response,
+    confirm: bool = Query(False),
+    authorization: str | None = Header(default=None),
+):
+    """Explicitly resize the saved fixed TP/SL orders for a uniquely matched live position."""
+    _authorize(authorization)
+    if confirm is not True:
+        raise HTTPException(status_code=400, detail="explicit_protection_sync_confirmation_required")
+    key, secret = _credentials()
+    path = _db_path()
+    ledger = SQLiteOrderLedger(path)
+    record = ledger.get(client_order_id)
+    client = ToobitV2OrderClient(key, secret, mutations_enabled=True)
+    leg_status: dict[str, str] = {
+        "STOP_LOSS": "NOT_STARTED",
+        "TAKE_PROFIT": "NOT_STARTED",
+    }
+    try:
+        async with _SUBMIT_LOCK:
+            result = await _reconcile(
+                client, ledger, path, client_order_id, record.intent.symbol
+            )
+            quantity = Decimal(str(result.get("executed_quantity", "0")))
+            if not quantity.is_finite() or quantity <= 0:
+                raise ProtectionVerificationError("entry_has_no_confirmed_fill")
+            meta = _get_meta(path, client_order_id)
+            try:
+                previously_protected = Decimal(meta["protected_quantity"])
+            except (InvalidOperation, KeyError, TypeError, ValueError):
+                raise ProtectionVerificationError("previous_protected_quantity_invalid") from None
+            if (
+                not previously_protected.is_finite()
+                or previously_protected <= 0
+                or quantity <= previously_protected
+            ):
+                raise ProtectionVerificationError("no_confirmed_entry_quantity_increase")
+            if not all(meta.get(key) for key in (
+                "stop_loss_order_id", "stop_loss_client_order_id",
+                "take_profit_order_id", "take_profit_client_order_id",
+            )):
+                raise ProtectionVerificationError("saved_protection_identity_missing")
+            position_payload = await client.get_positions(
+                symbol=record.intent.symbol, side=meta["position_side"],
+            )
+            available = verify_position_available_for_full_protection(
+                position_payload,
+                symbol=record.intent.symbol,
+                position_side=meta["position_side"],
+                quantity=quantity,
+            )
+            algo_payload = await client.list_open_algo_orders(
+                symbol=record.intent.symbol,
+            )
+            leg_status["STOP_LOSS"] = "CHECKING_OR_AMENDING"
+            stop_verified, algo_payload = await _sync_one_fixed_protection_leg(
+                client, path=path, client_order_id=client_order_id,
+                symbol=record.intent.symbol, meta=meta, quantity=quantity,
+                available_quantity=available, algo_payload=algo_payload,
+                leg="STOP_LOSS",
+            )
+            leg_status["STOP_LOSS"] = "VERIFIED"
+            leg_status["TAKE_PROFIT"] = "CHECKING_OR_AMENDING"
+            tp_verified, algo_payload = await _sync_one_fixed_protection_leg(
+                client, path=path, client_order_id=client_order_id,
+                symbol=record.intent.symbol, meta=meta, quantity=quantity,
+                available_quantity=available, algo_payload=algo_payload,
+                leg="TAKE_PROFIT",
+            )
+            leg_status["TAKE_PROFIT"] = "VERIFIED"
+            _save_verified_protection_ids(
+                path, client_order_id, stop=stop_verified,
+                take_profit=tp_verified, protected_quantity=quantity,
+            )
+            response.headers["Cache-Control"] = "no-store"
+            return {
+                "client_order_id": client_order_id,
+                "symbol": record.intent.symbol,
+                "protection_status": "VERIFIED",
+                "protected": True,
+                "protected_quantity": str(quantity),
+                "stop_loss_order_id": stop_verified["order_id"],
+                "take_profit_order_id": tp_verified["order_id"],
+                "legs": leg_status,
+                "live_mutations_enabled": True,
+            }
+    except (ProtectionVerificationError, ToobitV2OrderError, HTTPException) as exc:
+        detail = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
+        response.status_code = 202
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            "client_order_id": client_order_id,
+            "symbol": record.intent.symbol,
+            "protection_status": "PARTIAL_OR_PENDING_REQUIRES_ATTENTION",
+            "protected": False,
+            "protected_quantity": _get_meta(path, client_order_id).get("protected_quantity", "0"),
+            "legs": leg_status,
+            "protection_error": detail[:180],
+            "do_not_repeat_if_exchange_outcome_is_ambiguous": True,
+        }
+    finally:
+        await client.aclose()
+
+
 @router.get("/api/private/toobit/order/{client_order_id}")
 async def reconcile_toobit_live_order(
     client_order_id: str,
     response: Response,
     authorization: str | None = Header(default=None),
 ):
+    """Reconcile entry fills and re-verify full-position TP/SL without mutations."""
     _authorize(authorization)
     key, secret = _credentials()
     path = _db_path()
@@ -1000,6 +1760,82 @@ async def reconcile_toobit_live_order(
     client = ToobitV2OrderClient(key, secret)
     try:
         result = await _reconcile(client, ledger, path, client_order_id, record.intent.symbol)
+        executed_quantity = Decimal(str(result.get("executed_quantity", "0")))
+        if executed_quantity <= 0:
+            result["protection_status"] = "WAITING_FOR_ENTRY_FILL"
+            result["protected"] = False
+        else:
+            protection_error = "effective_attached_protection_not_yet_visible"
+            try:
+                meta = _get_meta(path, client_order_id)
+                for attempt in range(4):
+                    try:
+                        position_payload = await client.get_positions(
+                            symbol=record.intent.symbol,
+                            side=meta["position_side"],
+                        )
+                        available_quantity = verify_position_available_for_full_protection(
+                            position_payload,
+                            symbol=record.intent.symbol,
+                            position_side=meta["position_side"],
+                            quantity=executed_quantity,
+                        )
+                        algo_payload = await client.list_open_algo_orders(
+                            symbol=record.intent.symbol
+                        )
+                        stop_verified = verify_effective_stop_loss(
+                            algo_payload,
+                            symbol=record.intent.symbol,
+                            position_side=meta["position_side"],
+                            close_side=meta["close_side"],
+                            quantity=executed_quantity,
+                            stop_price=meta["stop_price"],
+                            trigger_by=meta["trigger_by"],
+                            available_quantity=available_quantity,
+                        )
+                        tp_verified = verify_effective_take_profit(
+                            algo_payload,
+                            symbol=record.intent.symbol,
+                            position_side=meta["position_side"],
+                            close_side=meta["close_side"],
+                            quantity=executed_quantity,
+                            take_profit_price=meta["take_profit_price"],
+                            trigger_by=meta["tp_trigger_by"],
+                            available_quantity=available_quantity,
+                        )
+                        _save_verified_protection_ids(
+                            path, client_order_id, stop=stop_verified,
+                            take_profit=tp_verified,
+                            protected_quantity=executed_quantity,
+                        )
+                        result.update({
+                            "protection_status": "VERIFIED",
+                            "protected": True,
+                            "protected_quantity": str(executed_quantity),
+                            "stop_loss_order_id": stop_verified["order_id"],
+                            "take_profit_order_id": tp_verified["order_id"],
+                        })
+                        break
+                    except (ProtectionVerificationError, ToobitV2OrderError) as exc:
+                        protection_error = str(exc)[:120]
+                        if attempt < 3:
+                            await asyncio.sleep(0.25)
+                else:
+                    result.update({
+                        "protection_status": "PENDING_EXCHANGE_CONFIRMATION",
+                        "protected": False,
+                        "protected_quantity": "0",
+                        "protection_error": protection_error,
+                    })
+                    response.status_code = 202
+            except HTTPException as exc:
+                result.update({
+                    "protection_status": "PENDING_EXCHANGE_CONFIRMATION",
+                    "protected": False,
+                    "protected_quantity": "0",
+                    "protection_error": str(exc.detail)[:120],
+                })
+                response.status_code = 202
     except HTTPException:
         raise
     finally:

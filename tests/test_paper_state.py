@@ -1134,7 +1134,7 @@ class LiveExecutionRouteInventoryTests(unittest.TestCase):
             for route in main.app.routes
             if hasattr(route, "methods") and "POST" in (route.methods or set())
         }
-        self.assertEqual(post_routes, {"/api/paper/pause", "/api/paper/resume", "/api/private/live/kill-switch/stop", "/api/private/live/kill-switch/start", "/api/private/toobit/order", "/api/private/toobit/kill-switch/stop", "/api/private/toobit/position/{symbol}/{position_side}/flash-close", "/api/private/toobit/protect-existing-from-stored-intents"})
+        self.assertEqual(post_routes, {"/api/paper/pause", "/api/paper/resume", "/api/private/live/kill-switch/stop", "/api/private/live/kill-switch/start", "/api/private/toobit/order", "/api/private/toobit/order/{client_order_id}/sync-protection", "/api/private/toobit/kill-switch/stop", "/api/private/toobit/position/{symbol}/{position_side}/flash-close", "/api/private/toobit/protect-existing-from-stored-intents", "/api/private/toobit/protect-uncovered-from-atr"})
 
     def test_only_authenticated_toobit_order_submission_route_is_registered(self):
         registered = [
@@ -1145,8 +1145,8 @@ class LiveExecutionRouteInventoryTests(unittest.TestCase):
             if method in {"POST", "PUT", "PATCH", "DELETE"}
             and any(term in route.path.lower() for term in ("order", "withdraw", "transfer", "execution"))
         ]
-        self.assertEqual(registered, [("/api/private/toobit/order", "POST"), ("/api/private/toobit/order/{client_order_id}", "DELETE")])
-        for path in ("/api/private/toobit/order", "/api/private/toobit/order/{client_order_id}"):
+        self.assertEqual(registered, [("/api/private/toobit/order", "POST"), ("/api/private/toobit/order/{client_order_id}/sync-protection", "POST"), ("/api/private/toobit/order/{client_order_id}", "DELETE")])
+        for path in ("/api/private/toobit/order", "/api/private/toobit/order/{client_order_id}/sync-protection", "/api/private/toobit/order/{client_order_id}"):
             route = next(route for route in main.app.routes if getattr(route, "path", None) == path)
             self.assertIn("authorization", route.dependant.header_params[0].name.lower())
 

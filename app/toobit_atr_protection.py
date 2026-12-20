@@ -1,6 +1,14 @@
 """Apply fresh ATR-based TP/SL to uncovered live Toobit positions only."""
 from __future__ import annotations
 
+import asyncio
+import logging
+import os
+import sqlite3
+import time
+import uuid
+from pathlib import Path
+
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_FLOOR, ROUND_CEILING
 from typing import Any
@@ -17,6 +25,141 @@ from app.toobit_tpsl_lifecycle import (
 from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
 
 router = APIRouter()
+logger = logging.getLogger("samer.toobit.protection")
+
+
+def protection_repair_worker_enabled() -> bool:
+    return os.getenv("SAMER_TOOBIT_PROTECTION_REPAIR_ENABLED", "").strip().lower() in {"1", "true", "yes"}
+
+
+async def protection_repair_background_worker() -> None:
+    """Opt-in, fail-closed periodic TP/SL repair; disabled unless its dedicated flag is true."""
+    while True:
+        await asyncio.sleep(60)
+        if not protection_repair_worker_enabled():
+            continue
+        token = os.getenv("SAMER_INTERNAL_API_TOKEN", "").strip()
+        if not token:
+            logger.error("Automatic Toobit protection repair skipped: internal authorization is not configured")
+            continue
+        try:
+            result = await protect_uncovered_positions_from_atr(
+                response=Response(), confirm=True, authorization=f"Bearer {token}"
+            )
+            logger.info("Automatic Toobit protection repair completed processed=%s verified=%s skipped=%s",
+                        result.get("processed"), result.get("verified"), result.get("skipped"))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.error("Automatic Toobit protection repair cycle failed error=%s", type(exc).__name__)
+
+
+
+_PROTECTION_LEASE_NAME = "toobit_atr_protection_repair"
+_PROTECTION_LEASE_SECONDS = 900
+
+
+def _protection_db_connect() -> sqlite3.Connection:
+    raw_path = os.getenv("SAMER_SQLITE_PATH", "/data/samer.db").strip()
+    if not raw_path or raw_path == ":memory:":
+        raise RuntimeError("persistent_protection_state_unavailable")
+    path = Path(raw_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(str(path), timeout=10, isolation_level=None)
+    db.execute("PRAGMA busy_timeout=10000")
+    db.execute("""CREATE TABLE IF NOT EXISTS samer_protection_leases (
+        lease_name TEXT PRIMARY KEY, owner TEXT NOT NULL, expires_at REAL NOT NULL
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS samer_protection_intents (
+        intent_key TEXT PRIMARY KEY, state TEXT NOT NULL, created_at REAL NOT NULL,
+        updated_at REAL NOT NULL, detail TEXT
+    )""")
+    return db
+
+
+def _acquire_protection_lease(owner: str) -> bool:
+    db = _protection_db_connect()
+    now = time.time()
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        cursor = db.execute(
+            """INSERT INTO samer_protection_leases(lease_name, owner, expires_at)
+               VALUES(?, ?, ?)
+               ON CONFLICT(lease_name) DO UPDATE SET owner=excluded.owner, expires_at=excluded.expires_at
+               WHERE samer_protection_leases.expires_at <= ?""",
+            (_PROTECTION_LEASE_NAME, owner, now + _PROTECTION_LEASE_SECONDS, now),
+        )
+        acquired = cursor.rowcount == 1
+        db.execute("COMMIT")
+        return acquired
+    except Exception:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        raise
+    finally:
+        db.close()
+
+
+def _renew_protection_lease(owner: str) -> bool:
+    db = _protection_db_connect()
+    try:
+        with db:
+            cursor = db.execute(
+                "UPDATE samer_protection_leases SET expires_at=? WHERE lease_name=? AND owner=?",
+                (time.time() + _PROTECTION_LEASE_SECONDS, _PROTECTION_LEASE_NAME, owner),
+            )
+            return cursor.rowcount == 1
+    finally:
+        db.close()
+
+
+def _release_protection_lease(owner: str) -> None:
+    db = _protection_db_connect()
+    try:
+        with db:
+            db.execute("DELETE FROM samer_protection_leases WHERE lease_name=? AND owner=?",
+                       (_PROTECTION_LEASE_NAME, owner))
+    finally:
+        db.close()
+
+
+def _begin_protection_intent(intent_key: str) -> bool:
+    db = _protection_db_connect()
+    now = time.time()
+    try:
+        with db:
+            cursor = db.execute(
+                """INSERT OR IGNORE INTO samer_protection_intents
+                   (intent_key, state, created_at, updated_at, detail)
+                   VALUES(?, 'SUBMITTING', ?, ?, NULL)""",
+                (intent_key, now, now),
+            )
+            return cursor.rowcount == 1
+    finally:
+        db.close()
+
+
+def _finish_protection_intent(intent_key: str, state: str, detail: str | None = None) -> None:
+    if state not in {"VERIFIED", "AMBIGUOUS"}:
+        raise ValueError("invalid_protection_intent_state")
+    db = _protection_db_connect()
+    try:
+        with db:
+            db.execute(
+                "UPDATE samer_protection_intents SET state=?, updated_at=?, detail=? WHERE intent_key=? AND state='SUBMITTING'",
+                (state, time.time(), (detail or "")[:160] or None, intent_key),
+            )
+    finally:
+        db.close()
+
+
+def _trigger_by(row: dict[str, Any]) -> str:
+    """Read an algo trigger type, applying Toobit documented default."""
+    return str(row.get("triggerBy") or "CONTRACT_PRICE").upper()
+
+
+def _supported_trigger_by(row: dict[str, Any]) -> bool:
+    return _trigger_by(row) in {"MARK_PRICE", "CONTRACT_PRICE"}
 
 
 def _d(value: Any) -> Decimal:
@@ -32,6 +175,42 @@ def _floor_tick(value: Decimal, tick: Decimal) -> Decimal:
 
 def _ceil_tick(value: Decimal, tick: Decimal) -> Decimal:
     return (value / tick).to_integral_value(rounding=ROUND_CEILING) * tick
+
+
+def _covers_full_position_protection(
+    row: dict[str, Any], *, quantity: Any, available_quantity: Any
+) -> bool:
+    """Only count TP/SL as full coverage when the whole position is closable."""
+    try:
+        expected = _d(quantity)
+        available = _d(available_quantity)
+        configured = _d(row.get("origQty"))
+        return available == expected and configured in {Decimal("0"), expected}
+    except (ValueError, ArithmeticError, TypeError):
+        return False
+
+
+def _protection_audit_detail(
+    *, sl: list[dict[str, Any]], tp: list[dict[str, Any]],
+    sl_full: list[dict[str, Any]], tp_full: list[dict[str, Any]],
+    quantity: Any, available_quantity: Any,
+) -> str:
+    """Return a precise read-only coverage classification without changing orders."""
+    expected = _d(quantity)
+    available = _d(available_quantity)
+    if available != expected:
+        return "POSITION_NOT_FULLY_AVAILABLE"
+    if len(sl) > 1 or len(tp) > 1:
+        return "AMBIGUOUS_DUPLICATE_PROTECTION"
+    if len(sl_full) == 1 and len(tp_full) == 1:
+        return "FULLY_PROTECTED"
+    if not sl_full and not tp_full:
+        if sl or tp:
+            return "PARTIAL_OR_INVALID_QUANTITY"
+        return "BOTH_MISSING"
+    if not sl_full:
+        return "MISSING_STOP_LOSS"
+    return "MISSING_TAKE_PROFIT"
 
 
 async def _atr_15m(symbol: str) -> Decimal:
@@ -84,7 +263,7 @@ async def protect_uncovered_positions_from_atr(
     confirm: bool = Query(False),
     authorization: str | None = Header(default=None),
 ):
-    """Protect only positions with zero active TP/SL; never open or close positions."""
+    """Add only missing TP/SL legs; preserve and verify any existing active leg."""
     _authorize(authorization)
     if confirm is not True:
         raise HTTPException(status_code=400, detail="explicit_protection_confirmation_required")
@@ -92,12 +271,22 @@ async def protect_uncovered_positions_from_atr(
     key, secret = __import__("os").getenv("TOOBIT_LIVE_API_KEY", ""), __import__("os").getenv("TOOBIT_LIVE_API_SECRET", "")
     client = ToobitV2OrderClient(key, secret, mutations_enabled=True)
     results: list[dict[str, Any]] = []
+    lease_owner = uuid.uuid4().hex
     try:
+        try:
+            lease_acquired = _acquire_protection_lease(lease_owner)
+        except (OSError, sqlite3.Error, RuntimeError) as exc:
+            raise HTTPException(status_code=503, detail="persistent_protection_state_unavailable") from exc
+        if not lease_acquired:
+            raise HTTPException(status_code=409, detail="protection_repair_already_running")
         async with _SUBMIT_LOCK:
             # Refresh positions inside the mutation lock to avoid acting on a stale snapshot.
             positions = await get_live_open_positions_readonly()
             for position in positions:
                 symbol, side = position.symbol, position.side
+                intent_key = None
+                if not _renew_protection_lease(lease_owner):
+                    raise HTTPException(status_code=409, detail="protection_repair_lease_lost")
                 result = {"symbol": symbol, "side": side}
                 if position.contracts <= 0 or position.available_contracts != position.contracts:
                     results.append({**result, "status": "SKIPPED", "reason": "position_not_fully_available"})
@@ -114,9 +303,56 @@ async def protect_uncovered_positions_from_atr(
                         and str(row.get("status", "")).upper() == "ORDER_NEW"
                         and str(row.get("stopOrderType", "")).upper() in {"STOP_LOSS", "TAKE_PROFIT"}
                     ]
-                    if active:
-                        results.append({**result, "status": "SKIPPED", "reason": "existing_protection_preserved"})
+                    close_side = "SELL" if side == "LONG" else "BUY"
+                    existing_sl = [r for r in active if str(r.get("stopOrderType", "")).upper() == "STOP_LOSS"]
+                    existing_tp = [r for r in active if str(r.get("stopOrderType", "")).upper() == "TAKE_PROFIT"]
+                    if len(existing_sl) > 1 or len(existing_tp) > 1:
+                        results.append({**result, "status": "SKIPPED", "reason": "duplicate_existing_protection"})
                         continue
+
+                    sl_price_existing = None
+                    sl_trigger_existing = None
+                    tp_price_existing = None
+                    tp_trigger_existing = None
+                    if existing_sl:
+                        sl_price_existing = _d(existing_sl[0].get("stopPrice"))
+                        sl_trigger_existing = _trigger_by(existing_sl[0])
+                        if sl_trigger_existing not in {"MARK_PRICE", "CONTRACT_PRICE"}:
+                            raise ValueError("existing_stop_loss_trigger_invalid")
+                        verify_effective_stop_loss(
+                            before, symbol=symbol, position_side=side, close_side=close_side,
+                            quantity=position.contracts, stop_price=sl_price_existing,
+                            trigger_by=sl_trigger_existing,
+                            available_quantity=position.available_contracts,
+                        )
+                        if (side == "LONG" and sl_price_existing >= position.mark_price) or (
+                            side == "SHORT" and sl_price_existing <= position.mark_price
+                        ):
+                            raise ValueError("existing_stop_loss_not_safe_vs_mark")
+                    if existing_tp:
+                        tp_price_existing = _d(existing_tp[0].get("stopPrice"))
+                        tp_trigger_existing = _trigger_by(existing_tp[0])
+                        if tp_trigger_existing not in {"MARK_PRICE", "CONTRACT_PRICE"}:
+                            raise ValueError("existing_take_profit_trigger_invalid")
+                        verify_effective_take_profit(
+                            before, symbol=symbol, position_side=side, close_side=close_side,
+                            quantity=position.contracts, take_profit_price=tp_price_existing,
+                            trigger_by=tp_trigger_existing,
+                            available_quantity=position.available_contracts,
+                        )
+                        if (side == "LONG" and tp_price_existing <= position.mark_price) or (
+                            side == "SHORT" and tp_price_existing >= position.mark_price
+                        ):
+                            raise ValueError("existing_take_profit_not_safe_vs_mark")
+
+                    if sl_price_existing is not None and tp_price_existing is not None:
+                        results.append({
+                            **result, "status": "ALREADY_VERIFIED",
+                            "stop_loss": format(sl_price_existing, "f"),
+                            "take_profit": format(tp_price_existing, "f"),
+                        })
+                        continue
+
                     atr = await _atr_15m(symbol)
                     filters = await _contract_filters(symbol)
                     tick = filters.tick_size
@@ -124,47 +360,114 @@ async def protect_uncovered_positions_from_atr(
                         raise ValueError("invalid_exchange_tick")
                     entry, mark = position.average_price, position.mark_price
                     distance = max(atr * Decimal("1.5"), entry * Decimal("0.001"))
-                    if side == "LONG":
-                        stop = _floor_tick(entry - distance, tick)
-                        target = _ceil_tick(entry + distance * 2, tick)
-                        safe = Decimal("0") < stop < entry < target and stop < mark < target
-                    else:
-                        stop = _ceil_tick(entry + distance, tick)
-                        target = _floor_tick(entry - distance * 2, tick)
-                        safe = Decimal("0") < target < entry < stop and target < mark < stop
-                    if not safe:
-                        results.append({**result, "status": "SKIPPED", "reason": "atr_levels_do_not_bracket_live_mark"})
+                    stop = sl_price_existing
+                    target = tp_price_existing
+                    if stop is None:
+                        if side == "LONG":
+                            stop = _floor_tick(entry - distance, tick)
+                            safe_stop = Decimal("0") < stop < entry and stop < mark
+                        else:
+                            stop = _ceil_tick(entry + distance, tick)
+                            safe_stop = stop > entry and stop > mark
+                        if not safe_stop:
+                            results.append({**result, "status": "SKIPPED", "reason": "atr_stop_does_not_bracket_live_mark"})
+                            continue
+                    if target is None:
+                        if side == "LONG":
+                            target = _ceil_tick(entry + distance * 2, tick)
+                            safe_target = target > entry and target > mark
+                        else:
+                            target = _floor_tick(entry - distance * 2, tick)
+                            safe_target = Decimal("0") < target < entry and target < mark
+                        if not safe_target:
+                            results.append({**result, "status": "SKIPPED", "reason": "atr_target_does_not_bracket_live_mark"})
+                            continue
+
+                    stop_to_apply = None if sl_price_existing is not None else format(stop, "f")
+                    target_to_apply = None if tp_price_existing is not None else format(target, "f")
+                    intent_key = f"{symbol}|{side}|{format(position.contracts, 'f')}"
+                    if not _begin_protection_intent(intent_key):
+                        results.append({**result, "status": "SKIPPED", "reason": "prior_or_ambiguous_protection_intent_exists"})
                         continue
                     await client.set_trading_stop(
                         symbol=symbol, side=side,
-                        stop_loss=format(stop, "f"), take_profit=format(target, "f"),
+                        stop_loss=stop_to_apply, take_profit=target_to_apply,
                         sl_trigger_by="MARK_PRICE", tp_trigger_by="MARK_PRICE",
                     )
                     verified_payload = await client.list_open_algo_orders(symbol=symbol)
                     verify_effective_stop_loss(
                         verified_payload, symbol=symbol, position_side=side,
-                        close_side="SELL" if side == "LONG" else "BUY",
-                        quantity=position.contracts, stop_price=stop,
-                        trigger_by="MARK_PRICE", available_quantity=position.available_contracts,
+                        close_side=close_side, quantity=position.contracts,
+                        stop_price=stop, trigger_by=sl_trigger_existing or "MARK_PRICE",
+                        available_quantity=position.available_contracts,
                     )
                     verify_effective_take_profit(
                         verified_payload, symbol=symbol, position_side=side,
-                        close_side="SELL" if side == "LONG" else "BUY",
-                        quantity=position.contracts, take_profit_price=target,
-                        trigger_by="MARK_PRICE", available_quantity=position.available_contracts,
+                        close_side=close_side, quantity=position.contracts,
+                        take_profit_price=target, trigger_by=tp_trigger_existing or "MARK_PRICE",
+                        available_quantity=position.available_contracts,
                     )
                     fresh = await client.get_positions(symbol=symbol, side=side)
                     fresh_rows = fresh.get("data", [])
-                    matching = [r for r in fresh_rows if str(r.get("symbol", "")).upper() == symbol and str(r.get("side", "")).upper() == side]
-                    if len(matching) != 1 or _d(matching[0].get("position")) != position.contracts or _d(matching[0].get("available")) != position.contracts:
+                    matching = [
+                        r for r in fresh_rows
+                        if str(r.get("symbol", "")).upper() == symbol
+                        and str(r.get("side", "")).upper() == side
+                    ]
+                    if (
+                        len(matching) != 1
+                        or _d(matching[0].get("position")) != position.contracts
+                        or _d(matching[0].get("available")) != position.contracts
+                    ):
                         raise ProtectionVerificationError("position_changed_during_protection")
-                    results.append({**result, "status": "VERIFIED", "stop_loss": format(stop, "f"), "take_profit": format(target, "f"), "atr_15m": format(atr, "f")})
+                    _finish_protection_intent(intent_key, "VERIFIED", "both_legs_exchange_verified")
+                    results.append({
+                        **result, "status": "VERIFIED",
+                        "stop_loss": format(stop, "f"),
+                        "take_profit": format(target, "f"),
+                        "stop_loss_preserved": sl_price_existing is not None,
+                        "take_profit_preserved": tp_price_existing is not None,
+                        "atr_15m": format(atr, "f"),
+                    })
                 except (ValueError, ArithmeticError, ToobitV2OrderError, ProtectionVerificationError, HTTPException) as exc:
-                    results.append({**result, "status": "SKIPPED", "reason": str(getattr(exc, "detail", None) or str(exc))[:140]})
+                    reason = str(getattr(exc, "detail", None) or str(exc))[:140]
+                    if intent_key is not None:
+                        try:
+                            _finish_protection_intent(intent_key, "AMBIGUOUS", reason)
+                        except (OSError, sqlite3.Error, RuntimeError):
+                            logger.exception("Could not persist ambiguous TP/SL intent symbol=%s side=%s", symbol, side)
+                    results.append({
+                        **result, "status": "SKIPPED",
+                        "reason": reason,
+                        "intent_state": "MANUAL_RECONCILIATION_REQUIRED" if intent_key is not None else None,
+                    })
         response.headers["Cache-Control"] = "no-store"
-        return {"status": "completed_with_exchange_readback", "processed": len(results), "verified": sum(r["status"] == "VERIFIED" for r in results), "skipped": sum(r["status"] != "VERIFIED" for r in results), "results": results}
+        status_counts: dict[str, int] = {}
+        for item in results:
+            item_status = str(item.get("status", "UNKNOWN"))
+            status_counts[item_status] = status_counts.get(item_status, 0) + 1
+        repair_summary = {
+            "processed": len(results),
+            "verified": sum(r["status"] in {"VERIFIED", "ALREADY_VERIFIED"} for r in results),
+            "skipped": sum(r["status"] == "SKIPPED" for r in results),
+            "status_counts": status_counts,
+        }
+        logging.getLogger("samer.toobit.protection").info(
+            "TOOBIT_UNCOVERED_PROTECTION_REPAIR %s", repair_summary
+        )
+        return {
+            "status": "completed_with_exchange_readback",
+            **repair_summary,
+            "results": results,
+        }
     finally:
-        await client.aclose()
+        try:
+            await client.aclose()
+        finally:
+            try:
+                _release_protection_lease(lease_owner)
+            except (OSError, sqlite3.Error, RuntimeError):
+                logger.exception("Could not release persistent TP/SL repair lease")
 
 
 @router.get("/api/private/toobit/protection-audit")
@@ -223,29 +526,42 @@ async def audit_live_position_protection(
                 and str(row.get("positionSide", "")).upper() == side.upper()
                 and str(row.get("side", "")).upper() == close_side
                 and str(row.get("status", "")).upper() == "ORDER_NEW"
-                and str(row.get("triggerBy", "")).upper() == "MARK_PRICE"
+                and _supported_trigger_by(row)
                 and str(row.get("stopOrderType", "")).upper() in {"STOP_LOSS", "TAKE_PROFIT"}
             ]
             sl = [row for row in rows if str(row.get("stopOrderType", "")).upper() == "STOP_LOSS"]
             tp = [row for row in rows if str(row.get("stopOrderType", "")).upper() == "TAKE_PROFIT"]
             qty = position.contracts
             available = position.available_contracts
-            def covers_full(row: dict[str, Any]) -> bool:
-                try:
-                    orig = _d(row.get("origQty"))
-                    return orig == qty or (orig == 0 and available == qty)
-                except (ValueError, ArithmeticError, TypeError):
-                    return False
-            sl_full = [row for row in sl if covers_full(row)]
-            tp_full = [row for row in tp if covers_full(row)]
+            sl_full = [
+                row for row in sl
+                if _covers_full_position_protection(
+                    row, quantity=qty, available_quantity=available
+                )
+            ]
+            tp_full = [
+                row for row in tp
+                if _covers_full_position_protection(
+                    row, quantity=qty, available_quantity=available
+                )
+            ]
+            detail = _protection_audit_detail(
+                sl=sl, tp=tp, sl_full=sl_full, tp_full=tp_full,
+                quantity=qty, available_quantity=available,
+            )
             results.append({
                 "symbol": symbol, "side": side,
                 "contracts": str(qty), "available_contracts": str(available),
                 "stop_loss_active": len(sl_full) == 1,
                 "take_profit_active": len(tp_full) == 1,
+                "stop_loss_active_count": len(sl),
+                "take_profit_active_count": len(tp),
+                "stop_loss_full_coverage_count": len(sl_full),
+                "take_profit_full_coverage_count": len(tp_full),
                 "stop_loss_price": str(sl_full[0].get("stopPrice")) if len(sl_full) == 1 else None,
                 "take_profit_price": str(tp_full[0].get("stopPrice")) if len(tp_full) == 1 else None,
-                "status": "FULLY_PROTECTED" if len(sl_full) == 1 and len(tp_full) == 1 else "UNPROTECTED_OR_AMBIGUOUS",
+                "protection_detail": detail,
+                "status": "FULLY_PROTECTED" if detail == "FULLY_PROTECTED" else "UNPROTECTED_OR_AMBIGUOUS",
             })
         summary = {
             "status": "read_only_exchange_audit",

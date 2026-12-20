@@ -1,4 +1,5 @@
 import unittest
+from decimal import Decimal
 
 from app.toobit_tpsl_lifecycle import (
     ProtectionVerificationError,
@@ -6,7 +7,47 @@ from app.toobit_tpsl_lifecycle import (
     verify_effective_stop_loss_from_exchange,
     verify_effective_take_profit,
     verify_effective_take_profit_from_exchange,
+    verify_position_available_for_full_protection,
 )
+
+
+class PositionAvailabilityVerificationTests(unittest.TestCase):
+    def setUp(self):
+        self.payload = {"code": 200, "data": [{
+            "symbol": "BTC-SWAP-USDT", "side": "LONG",
+            "position": "1", "available": "1",
+        }]}
+
+    def test_exact_position_and_available_quantity_pass(self):
+        available = verify_position_available_for_full_protection(
+            self.payload, symbol="BTC-SWAP-USDT",
+            position_side="LONG", quantity="1",
+        )
+        self.assertEqual(available, Decimal("1"))
+
+    def test_reduced_available_quantity_fails(self):
+        self.payload["data"][0]["available"] = "0.8"
+        with self.assertRaisesRegex(ProtectionVerificationError, "position_not_fully_available"):
+            verify_position_available_for_full_protection(
+                self.payload, symbol="BTC-SWAP-USDT",
+                position_side="LONG", quantity="1",
+            )
+
+    def test_changed_position_quantity_fails(self):
+        self.payload["data"][0]["position"] = "1.1"
+        with self.assertRaisesRegex(ProtectionVerificationError, "position_quantity_changed"):
+            verify_position_available_for_full_protection(
+                self.payload, symbol="BTC-SWAP-USDT",
+                position_side="LONG", quantity="1",
+            )
+
+    def test_ambiguous_position_snapshot_fails(self):
+        self.payload["data"].append(dict(self.payload["data"][0]))
+        with self.assertRaisesRegex(ProtectionVerificationError, "open_position_missing_or_ambiguous"):
+            verify_position_available_for_full_protection(
+                self.payload, symbol="BTC-SWAP-USDT",
+                position_side="LONG", quantity="1",
+            )
 
 
 class EffectiveStopLossTests(unittest.TestCase):
@@ -35,6 +76,13 @@ class EffectiveStopLossTests(unittest.TestCase):
             trigger_by="MARK_PRICE",
         )
 
+    def test_omitted_trigger_by_uses_toobit_contract_price_default(self):
+        self.payload["data"][0].pop("triggerBy")
+        expected = {**self.expected, "trigger_by": "CONTRACT_PRICE"}
+        result = verify_effective_stop_loss(self.payload, **expected)
+        self.assertEqual(result["verified"], "true")
+        self.assertEqual(result["trigger_by"], "CONTRACT_PRICE")
+
     def test_exact_active_stop_is_verified_with_its_own_exchange_ids(self):
         result = verify_effective_stop_loss(self.payload, **self.expected)
         self.assertEqual(result["verified"], "true")
@@ -47,10 +95,26 @@ class EffectiveStopLossTests(unittest.TestCase):
         with self.assertRaisesRegex(ProtectionVerificationError, "effective_stop_loss_missing"):
             verify_effective_stop_loss(self.payload, **self.expected)
 
+    def test_stop_without_exchange_order_id_fails_closed(self):
+        self.payload["data"][0].pop("orderId")
+        with self.assertRaisesRegex(ProtectionVerificationError, "missing_exchange_identity"):
+            verify_effective_stop_loss(self.payload, **self.expected)
+
+    def test_stop_without_exchange_client_order_id_fails_closed(self):
+        self.payload["data"][0].pop("clientOrderId")
+        with self.assertRaisesRegex(ProtectionVerificationError, "missing_exchange_identity"):
+            verify_effective_stop_loss(self.payload, **self.expected)
+
     def test_quantity_or_trigger_mismatch_fails(self):
         self.payload["data"][0]["origQty"] = "0.02"
         with self.assertRaisesRegex(ProtectionVerificationError, "effective_stop_loss_missing"):
             verify_effective_stop_loss(self.payload, **self.expected)
+
+    def test_exact_quantity_is_not_full_protection_when_available_is_reduced(self):
+        with self.assertRaisesRegex(ProtectionVerificationError, "effective_stop_loss_missing"):
+            verify_effective_stop_loss(
+                self.payload, **self.expected, available_quantity="0.009"
+            )
 
     def test_duplicate_matching_stops_fail_as_ambiguous(self):
         self.payload["data"].append(dict(self.payload["data"][0]))
@@ -108,6 +172,13 @@ class EffectiveTakeProfitTests(unittest.TestCase):
         self.assertEqual(result["verified"], "true")
         self.assertEqual(result["full_position_close"], "true")
 
+    def test_omitted_trigger_by_uses_toobit_contract_price_default(self):
+        self.payload["data"][0].pop("triggerBy")
+        expected = {**self.expected, "trigger_by": "CONTRACT_PRICE"}
+        result = verify_effective_take_profit(self.payload, **expected)
+        self.assertEqual(result["verified"], "true")
+        self.assertEqual(result["trigger_by"], "CONTRACT_PRICE")
+
     def test_exact_active_take_profit_is_verified(self):
         result = verify_effective_take_profit(self.payload, **self.expected)
         self.assertEqual(result["verified"], "true")
@@ -117,6 +188,22 @@ class EffectiveTakeProfitTests(unittest.TestCase):
         self.payload["data"][0]["origQty"] = "0.02"
         with self.assertRaisesRegex(ProtectionVerificationError, "effective_take_profit_missing"):
             verify_effective_take_profit(self.payload, **self.expected)
+
+    def test_take_profit_without_exchange_order_id_fails_closed(self):
+        self.payload["data"][0].pop("orderId")
+        with self.assertRaisesRegex(ProtectionVerificationError, "missing_exchange_identity"):
+            verify_effective_take_profit(self.payload, **self.expected)
+
+    def test_take_profit_without_exchange_client_order_id_fails_closed(self):
+        self.payload["data"][0].pop("clientOrderId")
+        with self.assertRaisesRegex(ProtectionVerificationError, "missing_exchange_identity"):
+            verify_effective_take_profit(self.payload, **self.expected)
+
+    def test_exact_quantity_is_not_full_protection_when_available_is_reduced(self):
+        with self.assertRaisesRegex(ProtectionVerificationError, "effective_take_profit_missing"):
+            verify_effective_take_profit(
+                self.payload, **self.expected, available_quantity="0.009"
+            )
 
     def test_duplicate_take_profit_fails_as_ambiguous(self):
         self.payload["data"].append(dict(self.payload["data"][0]))

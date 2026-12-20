@@ -302,6 +302,13 @@ class ToobitV2OrderClient:
                 fallback_payload = fallback_response.json()
             except ValueError:
                 raise ToobitV2OrderError("toobit_v1_tpsl_fallback_invalid_json") from None
+            if isinstance(fallback_payload, dict) and fallback_payload.get("code") not in (
+                None, 0, "0", "SUCCESS", 200, "200"
+            ):
+                raise ToobitV2OrderError(
+                    f"toobit_v1_tpsl_fallback_rejected:{_safe_text(fallback_payload.get('code'))}:"
+                    f"{_safe_text(fallback_payload.get('msg'))}"
+                )
             rows = fallback_payload if isinstance(fallback_payload, list) else (
                 fallback_payload.get("data") if isinstance(fallback_payload, dict) else None
             )

@@ -1,4 +1,5 @@
 import unittest
+from decimal import Decimal
 
 from app.toobit_tpsl_lifecycle import (
     ProtectionVerificationError,
@@ -6,7 +7,47 @@ from app.toobit_tpsl_lifecycle import (
     verify_effective_stop_loss_from_exchange,
     verify_effective_take_profit,
     verify_effective_take_profit_from_exchange,
+    verify_position_available_for_full_protection,
 )
+
+
+class PositionAvailabilityVerificationTests(unittest.TestCase):
+    def setUp(self):
+        self.payload = {"code": 200, "data": [{
+            "symbol": "BTC-SWAP-USDT", "side": "LONG",
+            "position": "1", "available": "1",
+        }]}
+
+    def test_exact_position_and_available_quantity_pass(self):
+        available = verify_position_available_for_full_protection(
+            self.payload, symbol="BTC-SWAP-USDT",
+            position_side="LONG", quantity="1",
+        )
+        self.assertEqual(available, Decimal("1"))
+
+    def test_reduced_available_quantity_fails(self):
+        self.payload["data"][0]["available"] = "0.8"
+        with self.assertRaisesRegex(ProtectionVerificationError, "position_not_fully_available"):
+            verify_position_available_for_full_protection(
+                self.payload, symbol="BTC-SWAP-USDT",
+                position_side="LONG", quantity="1",
+            )
+
+    def test_changed_position_quantity_fails(self):
+        self.payload["data"][0]["position"] = "1.1"
+        with self.assertRaisesRegex(ProtectionVerificationError, "position_quantity_changed"):
+            verify_position_available_for_full_protection(
+                self.payload, symbol="BTC-SWAP-USDT",
+                position_side="LONG", quantity="1",
+            )
+
+    def test_ambiguous_position_snapshot_fails(self):
+        self.payload["data"].append(dict(self.payload["data"][0]))
+        with self.assertRaisesRegex(ProtectionVerificationError, "open_position_missing_or_ambiguous"):
+            verify_position_available_for_full_protection(
+                self.payload, symbol="BTC-SWAP-USDT",
+                position_side="LONG", quantity="1",
+            )
 
 
 class EffectiveStopLossTests(unittest.TestCase):

@@ -238,15 +238,13 @@ class ToobitV2OrderClient:
         return {"code": 0, "data": normalized_rows}
 
     async def list_open_algo_orders(self, *, symbol: str) -> dict[str, Any]:
-        """Read every active TP/SL order for one USDT-M contract via documented V1 pagination."""
+        """Read effective TP/SL orders through Toobit's documented V2 algo-order route."""
         normalized = str(symbol).upper()
         if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
             raise ValueError("invalid_futures_symbol")
 
-        # Toobit V1 openOrders is the proven account-compatible USER_DATA route
-        # for STOP_PROFIT_LOSS. Without orderId it returns only the latest
-        # outstanding order; subsequent pages must pass the smallest orderId.
-        # Avoid the account's V2 -1130 response entirely and exhaust every page.
+        # TP/SL are not regular open orders. Toobit explicitly requires
+        # /api/v2/futures/open-algo-orders?stopCategory=STOP_PROFIT_LOSS.
         all_rows: list[dict[str, Any]] = []
         cursor: str | None = None
         seen_cursors: set[str] = set()
@@ -254,7 +252,7 @@ class ToobitV2OrderClient:
         for _ in range(1000):
             params: dict[str, Any] = {
                 "symbol": normalized,
-                "type": "STOP_PROFIT_LOSS",
+                "stopCategory": "STOP_PROFIT_LOSS",
                 "category": "USDT",
                 "limit": page_size,
             }
@@ -263,78 +261,71 @@ class ToobitV2OrderClient:
             query = self._signed_query(params)
             try:
                 response = await self._http.get(
-                    f"/api/v1/futures/openOrders?{query}",
+                    f"/api/v2/futures/open-algo-orders?{query}",
                     headers=self._headers(),
                 )
             except httpx.RequestError as exc:
                 raise ToobitV2OrderError(
-                    f"toobit_v1_tpsl_read_transport:{type(exc).__name__}"
+                    f"toobit_v2_tpsl_read_transport:{type(exc).__name__}"
                 ) from None
             if response.is_error:
                 return self._decode(response)
             try:
                 payload = response.json()
             except ValueError:
-                raise ToobitV2OrderError("toobit_v1_tpsl_read_invalid_json") from None
-            if isinstance(payload, dict) and payload.get("code") not in (
-                None, 0, "0", "SUCCESS", 200, "200"
+                raise ToobitV2OrderError("toobit_v2_tpsl_read_invalid_json") from None
+            if not isinstance(payload, dict) or payload.get("code") not in (
+                200, "200", 0, "0", "SUCCESS"
             ):
+                code = payload.get("code") if isinstance(payload, dict) else "unknown"
+                message = payload.get("msg") if isinstance(payload, dict) else "invalid_shape"
                 raise ToobitV2OrderError(
-                    f"toobit_v1_tpsl_read_rejected:{_safe_text(payload.get('code'))}:"
-                    f"{_safe_text(payload.get('msg'))}"
+                    f"toobit_v2_tpsl_read_rejected:{_safe_text(code)}:{_safe_text(message)}"
                 )
-            rows = payload if isinstance(payload, list) else (
-                payload.get("data") if isinstance(payload, dict) else None
-            )
-            if not isinstance(rows, list):
-                raise ToobitV2OrderError("toobit_v1_tpsl_read_unexpected_shape")
-            if any(not isinstance(row, dict) for row in rows):
-                raise ToobitV2OrderError("toobit_v1_tpsl_read_invalid_row")
+            rows = payload.get("data")
+            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                raise ToobitV2OrderError("toobit_v2_tpsl_read_unexpected_shape")
             if not rows:
                 break
             all_rows.extend(rows)
+            if len(rows) < page_size:
+                break
             try:
                 next_cursor = str(min(int(row["orderId"]) for row in rows))
             except (KeyError, TypeError, ValueError):
-                raise ToobitV2OrderError("toobit_v1_tpsl_read_invalid_cursor") from None
+                raise ToobitV2OrderError("toobit_v2_tpsl_read_invalid_cursor") from None
             if next_cursor in seen_cursors or next_cursor == cursor:
-                raise ToobitV2OrderError("toobit_v1_tpsl_read_cursor_stalled")
+                raise ToobitV2OrderError("toobit_v2_tpsl_read_cursor_stalled")
             seen_cursors.add(next_cursor)
             cursor = next_cursor
         else:
-            raise ToobitV2OrderError("toobit_v1_tpsl_read_page_limit_exceeded")
+            raise ToobitV2OrderError("toobit_v2_tpsl_read_page_limit_exceeded")
 
-        normalized_rows = []
+        normalized_rows: list[dict[str, Any]] = []
         for row in all_rows:
-            raw_type = str(row.get("orderType", "")).upper()
-            if raw_type not in {
-                "STOP_LONG_PROFIT", "STOP_LONG_LOSS",
-                "STOP_SHORT_PROFIT", "STOP_SHORT_LOSS",
-            }:
-                continue
-            position_side = "LONG" if raw_type.startswith("STOP_LONG_") else "SHORT"
-            expected_raw_side = "SELL_CLOSE" if position_side == "LONG" else "BUY_CLOSE"
-            if str(row.get("side", "")).upper() != expected_raw_side:
-                raise ToobitV2OrderError("toobit_v1_tpsl_read_side_mismatch")
             if str(row.get("symbol", "")).upper() != normalized:
-                raise ToobitV2OrderError("toobit_v1_tpsl_read_symbol_mismatch")
-            normalized_row = dict(row)
-            normalized_row["positionSide"] = position_side
-            normalized_row["side"] = "SELL" if position_side == "LONG" else "BUY"
-            normalized_row["stopOrderType"] = (
-                "TAKE_PROFIT" if raw_type.endswith("_PROFIT") else "STOP_LOSS"
-            )
-            normalized_row["type"] = "STOP_PROFIT_LOSS"
-            normalized_row["triggerBy"] = row.get("triggerBy", "CONTRACT_PRICE")
-            normalized_row["status"] = str(row.get("status", "")).upper()
-            normalized_row["stopType"] = "TRAILING_STOP" if (
-                row.get("triggerType") == 1 or str(row.get("triggerType")) == "1"
-            ) else "FIXED_STOP"
-            normalized_rows.append(normalized_row)
+                raise ToobitV2OrderError("toobit_v2_tpsl_read_symbol_mismatch")
+            stop_type = str(row.get("stopOrderType", "")).upper()
+            if stop_type not in {"STOP_LOSS", "TAKE_PROFIT"}:
+                continue
+            position_side = str(row.get("positionSide", "")).upper()
+            side = str(row.get("side", "")).upper()
+            if position_side not in {"LONG", "SHORT"} or side != (
+                "SELL" if position_side == "LONG" else "BUY"
+            ):
+                raise ToobitV2OrderError("toobit_v2_tpsl_read_side_mismatch")
+            normalized = dict(row)
+            normalized["positionSide"] = position_side
+            normalized["side"] = side
+            normalized["stopOrderType"] = stop_type
+            normalized["type"] = "STOP_PROFIT_LOSS"
+            normalized["triggerBy"] = str(row.get("triggerBy", "")).upper()
+            normalized["status"] = str(row.get("status", "")).upper()
+            normalized_rows.append(normalized)
         return {
             "code": 200,
             "data": normalized_rows,
-            "source": "V1_OPEN_ORDERS",
+            "source": "V2_OPEN_ALGO_ORDERS",
         }
 
     async def set_trading_stop(

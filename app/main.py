@@ -2491,10 +2491,10 @@ def apply_paper_funding(position, funding_rows, now_ms=None):
 
 async def paper_scan_once():
     today=datetime.now(timezone.utc).date().isoformat()
-    if PAPER["day"]!=today:
+    live_execution_enabled = _live_strategy_execution_enabled()
+    if not live_execution_enabled and PAPER["day"]!=today:
         PAPER["day"]=today; PAPER["day_start"]=PAPER["equity"]; PAPER["locked"]=False
         paper_event("daily_reset","سقف ضرر روزانه بازنشانی شد")
-    live_execution_enabled = _live_strategy_execution_enabled()
     if not PAPER["enabled"] and not live_execution_enabled:
         return
     data=await toobit_get("/quote/v1/contract/ticker/24hr")
@@ -2791,6 +2791,9 @@ async def paper_scan_once():
     PAPER["scan_quality"]="degraded" if scan_errors else "ok"
     PAPER["last_scan"]=datetime.now(timezone.utc).isoformat()
     PAPER["last_error"]=f"MARKET_DATA_DEGRADED:{len(scan_errors)}" if scan_errors else None
+    if live_execution_enabled:
+        # Keep operational scan telemetry in memory only; never update or persist a paper ledger.
+        return
     paper_equity()
     paper_persist()
 
@@ -2979,20 +2982,22 @@ async def push_unsubscribe(payload: dict[str, Any]):
 
 @app.get("/api/paper/status")
 async def paper_status():
-    paper_equity()
+    live_mode_enabled = _live_strategy_execution_enabled()
+    if not live_mode_enabled:
+        paper_equity()
     last_scan = PAPER.get("last_scan")
     try:
         scan_age = max(0, int((datetime.now(timezone.utc) - datetime.fromisoformat(last_scan)).total_seconds())) if last_scan else None
     except (TypeError, ValueError):
         scan_age = None
     worker_running = PAPER_TASK is not None and not PAPER_TASK.done()
-    open_risk_amount = round(sum(float(p.get("risk_amount",0)) for p in PAPER["positions"].values()), 4)
-    portfolio_risk_cap_amount = round(PAPER["equity"] * PAPER_MAX_PORTFOLIO_RISK_PCT / 100, 4)
-    portfolio_risk_over_cap = open_risk_amount > portfolio_risk_cap_amount
-    live_enabled = bool(live_trading_readiness_report()["ready_for_live_trading"])
-    return {"mode":"LIVE_ONLY" if live_enabled else "AUTOMATED_PAPER_ONLY","enabled":PAPER["enabled"],"live_trading_enabled":live_enabled,
-            "balance":None if live_enabled else PAPER["balance"],"equity":None if live_enabled else PAPER["equity"],"initial_balance":None if live_enabled else PAPER["initial_balance"],
-            "open_positions":0 if live_enabled else len(PAPER["positions"]),"closed_trades":0 if live_enabled else len(PAPER["trades"]),"paper_trading_enabled":not live_enabled,
+    open_risk_amount = 0.0 if live_mode_enabled else round(sum(float(p.get("risk_amount",0)) for p in PAPER["positions"].values()), 4)
+    portfolio_risk_cap_amount = 0.0 if live_mode_enabled else round(PAPER["equity"] * PAPER_MAX_PORTFOLIO_RISK_PCT / 100, 4)
+    portfolio_risk_over_cap = False if live_mode_enabled else open_risk_amount > portfolio_risk_cap_amount
+    live_ready = bool(live_trading_readiness_report()["ready_for_live_trading"]) if live_mode_enabled else False
+    return {"mode":"LIVE_ONLY" if live_mode_enabled else "AUTOMATED_PAPER_ONLY","enabled":PAPER["enabled"],"live_trading_enabled":bool(live_mode_enabled and live_ready),"live_execution_mode_enabled":live_mode_enabled,
+            "balance":None if live_mode_enabled else PAPER["balance"],"equity":None if live_mode_enabled else PAPER["equity"],"initial_balance":None if live_mode_enabled else PAPER["initial_balance"],
+            "open_positions":0 if live_mode_enabled else len(PAPER["positions"]),"closed_trades":0 if live_mode_enabled else len(PAPER["trades"]),"paper_trading_enabled":not live_mode_enabled,
             "scanned_last_cycle":PAPER["scanned"],"scan_skipped_insufficient_history":PAPER.get("scan_skipped",0),"last_scan":last_scan,"last_scan_age_seconds":scan_age,
             "worker_running":worker_running,"worker_stale":scan_age is None or scan_age > 180,
             "scan_quality":PAPER.get("scan_quality","unknown"),"scan_errors":PAPER.get("scan_errors",[]),
@@ -3001,10 +3006,10 @@ async def paper_status():
             "simulated_slippage_bps":PAPER_SLIPPAGE_BPS,"last_error":PAPER["last_error"],"risk_per_trade_pct":PAPER_RISK_PCT,
             "daily_loss_limit_pct":PAPER_DAILY_LOSS_PCT,"portfolio_open_risk_cap_pct":PAPER_MAX_PORTFOLIO_RISK_PCT,"open_risk_amount":open_risk_amount,"portfolio_open_risk_cap_amount":portfolio_risk_cap_amount,"portfolio_risk_over_cap":portfolio_risk_over_cap,"new_entries_blocked_by_portfolio_risk":portfolio_risk_over_cap,"daily_locked":PAPER["locked"],
             "max_leverage":PAPER_MAX_LEVERAGE,
-            "state_storage":("SQLITE_PERSISTENT_VOLUME" if PAPER_SQLITE_PATH else (PAPER.get("storage_backend") or ("LOCAL_VOLUME_FILE" if PAPER_STATE_PATH else "GITHUB_ACTIONS_FREE_SNAPSHOT_PENDING"))),
-            "snapshot_restored":PAPER.get("state_restored",False),
-            "state_restore_required":not PAPER.get("state_restored",False),
-            "warning":"Paper only; 2 bps adverse slippage and 5 bps fees per side are modeled. Available historical Funding settlements are applied once to open paper positions; gaps in the public history feed remain possible. Funding is also an entry input; historical order-book execution impact is not modeled. A 1.5% aggregate open-risk cap is active. No live orders."}
+            "state_storage":"LIVE_ONLY_NO_PAPER_LEDGER" if live_mode_enabled else ("SQLITE_PERSISTENT_VOLUME" if PAPER_SQLITE_PATH else (PAPER.get("storage_backend") or ("LOCAL_VOLUME_FILE" if PAPER_STATE_PATH else "GITHUB_ACTIONS_FREE_SNAPSHOT_PENDING"))),
+            "snapshot_restored":False if live_mode_enabled else PAPER.get("state_restored",False),
+            "state_restore_required":False if live_mode_enabled else not PAPER.get("state_restored",False),
+            "warning":"Live-only mode: simulated trading and paper-ledger persistence are disabled." if live_mode_enabled else "Paper only; 2 bps adverse slippage and 5 bps fees per side are modeled. Available historical Funding settlements are applied once to open paper positions; gaps in the public history feed remain possible. Funding is also an entry input; historical order-book execution impact is not modeled. A 1.5% aggregate open-risk cap is active. No live orders."}
 
 @app.get("/api/paper/state")
 async def paper_state_export():

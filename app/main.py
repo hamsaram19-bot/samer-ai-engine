@@ -334,7 +334,19 @@ async def status():
         "news": (INTELLIGENCE_CACHE["news"] or {}).get("status", "INITIALIZING"),
         "whale_monitor": (INTELLIGENCE_CACHE["whales"] or {}).get("status", "INITIALIZING"),
         "intelligence_updated_at": INTELLIGENCE_CACHE["updated_at"],
-        "risk": {"per_trade_pct": 0.5, "portfolio_open_risk_cap_pct": 1.5, "daily_loss_limit_pct": 2.0, "max_leverage": 3},
+        "risk": ({
+            "source": "PAPER_ENGINE_CONFIG",
+            "per_trade_pct": PAPER_RISK_PCT,
+            "portfolio_open_risk_cap_pct": PAPER_MAX_PORTFOLIO_RISK_PCT,
+            "daily_loss_limit_pct": PAPER_DAILY_LOSS_PCT,
+            "max_leverage": PAPER_MAX_LEVERAGE,
+        } if not live_mode_enabled else {
+            "source": "LIVE_PATH_NOT_CONFIGURED",
+            "per_trade_pct": None,
+            "portfolio_open_risk_cap_pct": None,
+            "daily_loss_limit_pct": None,
+            "max_leverage": None,
+        }),
         "message": "ارسال سفارش واقعی پس از عبور از پیش‌نیازها و دریافت سیگنال معتبر انجام می‌شود." if live_enabled else ("حالت فقط زنده فعال است اما پیش‌نیاز اجرای سفارش مسدود است؛ هیچ معامله آزمایشی اجرا نمی‌شود." if live_mode_enabled else "داده عمومی بازار از Toobit دریافت می‌شود؛ سفارش واقعی غیرفعال است."),
     }
 

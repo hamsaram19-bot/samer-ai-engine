@@ -24,6 +24,7 @@ from app.live_execution import (
 from app.live_signal_bridge import prepare_live_signal, LiveSignalPreflightError
 from app.order_ledger import SQLiteOrderLedger
 from app.position_sync import PositionSnapshotError, parse_futures_positions
+from app.live_portfolio_analytics import build_live_portfolio_analytics, PortfolioAnalyticsError
 from app.toobit_contracts_readonly import parse_contract_spec
 from app.toobit_tpsl_lifecycle import (
     ProtectionVerificationError, verify_effective_stop_loss, verify_effective_take_profit,
@@ -146,6 +147,64 @@ async def get_live_open_positions_readonly() -> tuple:
     """Return a fresh authenticated Toobit positions snapshot without mutations."""
     key, secret = _credentials()
     return await _positions(key, secret)
+
+
+@router.get("/api/private/toobit/portfolio")
+async def read_live_portfolio_analytics(
+    response: Response,
+    authorization: str | None = Header(default=None),
+):
+    """Authenticated read-only portfolio exposure and capital analytics."""
+    _authorize(authorization)
+    key, secret = _credentials()
+    params = {"timestamp": int(datetime.now(timezone.utc).timestamp() * 1000), "recvWindow": 5000}
+    signed_query = _signed_v1_query(secret, params)
+    try:
+        async with httpx.AsyncClient(base_url=BASE_URL, timeout=httpx.Timeout(12.0, connect=5.0)) as http:
+            balance_response, info_response = await asyncio.gather(
+                http.get(f"/api/v1/futures/balance?{signed_query}", headers={"X-BB-APIKEY": key}),
+                http.get("/api/v1/exchangeInfo"),
+            )
+            balance_response.raise_for_status()
+            info_response.raise_for_status()
+            balance_payload = balance_response.json()
+            exchange_info = info_response.json()
+        positions = await _positions(key, secret)
+    except (httpx.RequestError, httpx.HTTPStatusError, ValueError, PositionSnapshotError) as exc:
+        raise HTTPException(status_code=502, detail="Unable to build a fresh Toobit portfolio snapshot") from exc
+
+    balance_rows = (
+        balance_payload if isinstance(balance_payload, list)
+        else balance_payload.get("data", []) if isinstance(balance_payload, dict)
+        and isinstance(balance_payload.get("data"), list)
+        else [balance_payload] if isinstance(balance_payload, dict) else []
+    )
+    usdt_rows = [row for row in balance_rows if isinstance(row, dict) and str(row.get("coin", "")).upper() == "USDT"]
+    if len(usdt_rows) != 1:
+        raise HTTPException(status_code=502, detail="USDT futures balance row missing or ambiguous")
+
+    multipliers = {}
+    unknown = []
+    for position in positions:
+        try:
+            spec = parse_contract_spec(exchange_info, position.symbol)
+            multipliers[position.symbol] = spec["contract_multiplier"]
+        except (ValueError, TypeError, KeyError):
+            unknown.append(position.symbol)
+    try:
+        result = build_live_portfolio_analytics(
+            usdt_balance=usdt_rows[0],
+            positions=positions,
+            contract_multipliers=multipliers,
+            checked_at=datetime.now(timezone.utc).isoformat(),
+        )
+    except PortfolioAnalyticsError as exc:
+        raise HTTPException(status_code=502, detail="Invalid Toobit portfolio balance snapshot") from exc
+    if unknown:
+        result["unpriced_or_unverified_symbols"] = sorted(set(result["unpriced_or_unverified_symbols"]) | set(unknown))
+        result["status"] = "partial"
+    response.headers["Cache-Control"] = "no-store"
+    return result
 
 
 def _require_openable_contract(spec: dict[str, Any]) -> None:

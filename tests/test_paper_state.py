@@ -1134,7 +1134,7 @@ class LiveExecutionRouteInventoryTests(unittest.TestCase):
             for route in main.app.routes
             if hasattr(route, "methods") and "POST" in (route.methods or set())
         }
-        self.assertEqual(post_routes, {"/api/paper/pause", "/api/paper/resume", "/api/private/live/kill-switch/stop", "/api/private/live/kill-switch/start", "/api/private/toobit/order", "/api/private/toobit/kill-switch/stop", "/api/private/toobit/position/{symbol}/{position_side}/flash-close"})
+        self.assertEqual(post_routes, {"/api/paper/pause", "/api/paper/resume", "/api/private/live/kill-switch/stop", "/api/private/live/kill-switch/start", "/api/private/toobit/order", "/api/private/toobit/kill-switch/stop", "/api/private/toobit/position/{symbol}/{position_side}/flash-close", "/api/private/toobit/protect-existing-from-stored-intents"})
 
     def test_only_authenticated_toobit_order_submission_route_is_registered(self):
         registered = [

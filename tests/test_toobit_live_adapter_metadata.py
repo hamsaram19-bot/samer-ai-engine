@@ -7,6 +7,7 @@ from app.toobit_live_adapter import (
     _get_meta,
     _save_meta,
     _save_verified_protection_ids,
+    _replace_verified_protection_ids,
 )
 from app.toobit_tpsl_lifecycle import ProtectionVerificationError
 
@@ -79,6 +80,52 @@ class VerifiedProtectionMetadataTests(unittest.TestCase):
             _save_verified_protection_ids(
                 self.db_path, "entry-123", stop=changed_stop,
                 take_profit=self.take_profit, protected_quantity=Decimal("0.7"),
+            )
+
+    def test_amended_ids_replace_previous_ids_only_with_compare_and_swap(self):
+        _save_verified_protection_ids(
+            self.db_path, "entry-123", stop=self.stop,
+            take_profit=self.take_profit, protected_quantity=Decimal("0.4"),
+        )
+        replacement_stop = {
+            "order_id": "sl-301",
+            "stop_client_order_id": "sl-client-301",
+        }
+        replacement_tp = {
+            "order_id": "tp-402",
+            "take_profit_client_order_id": "tp-client-402",
+        }
+        _replace_verified_protection_ids(
+            self.db_path, "entry-123",
+            expected_stop_order_id="sl-101",
+            expected_stop_client_order_id="sl-client-101",
+            expected_take_profit_order_id="tp-202",
+            expected_take_profit_client_order_id="tp-client-202",
+            stop=replacement_stop, take_profit=replacement_tp,
+            protected_quantity=Decimal("0.7"),
+        )
+        meta = _get_meta(self.db_path, "entry-123")
+        self.assertEqual(meta["stop_loss_order_id"], "sl-301")
+        self.assertEqual(meta["take_profit_order_id"], "tp-402")
+        self.assertEqual(meta["protected_quantity"], "0.7")
+
+    def test_amended_ids_reject_stale_expected_identity(self):
+        _save_verified_protection_ids(
+            self.db_path, "entry-123", stop=self.stop,
+            take_profit=self.take_profit, protected_quantity=Decimal("0.4"),
+        )
+        with self.assertRaisesRegex(
+            ProtectionVerificationError, "identity_stale"
+        ):
+            _replace_verified_protection_ids(
+                self.db_path, "entry-123",
+                expected_stop_order_id="old-stop",
+                expected_stop_client_order_id="sl-client-101",
+                expected_take_profit_order_id="tp-202",
+                expected_take_profit_client_order_id="tp-client-202",
+                stop={"order_id": "sl-301", "stop_client_order_id": "sl-client-301"},
+                take_profit={"order_id": "tp-402", "take_profit_client_order_id": "tp-client-402"},
+                protected_quantity=Decimal("0.7"),
             )
 
     def test_missing_entry_metadata_is_rejected(self):

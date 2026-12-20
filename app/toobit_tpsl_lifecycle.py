@@ -31,6 +31,37 @@ def _decimal(value: Any, *, allow_zero: bool = False) -> Decimal:
     return result
 
 
+def verify_position_available_for_full_protection(
+    payload: Mapping[str, Any],
+    *,
+    symbol: str,
+    position_side: str,
+    quantity: Any,
+) -> Decimal:
+    """Require one exact live position snapshot with its full quantity available."""
+    if not isinstance(payload, Mapping) or payload.get("code") not in (None, 0, "0", "SUCCESS", 200, "200"):
+        raise ProtectionVerificationError("unexpected_position_response")
+    rows = payload.get("data")
+    if not isinstance(rows, list):
+        raise ProtectionVerificationError("unexpected_position_data")
+    matches = [
+        row for row in rows
+        if isinstance(row, Mapping)
+        and str(row.get("symbol", "")).upper() == symbol.upper()
+        and str(row.get("side", "")).upper() == position_side.upper()
+    ]
+    if len(matches) != 1:
+        raise ProtectionVerificationError("open_position_missing_or_ambiguous")
+    expected = _decimal(quantity)
+    actual = _decimal(matches[0].get("position"))
+    available = _decimal(matches[0].get("available"), allow_zero=True)
+    if actual != expected:
+        raise ProtectionVerificationError("position_quantity_changed")
+    if available != expected:
+        raise ProtectionVerificationError("position_not_fully_available")
+    return available
+
+
 def verify_effective_stop_loss(
     payload: Mapping[str, Any],
     *,

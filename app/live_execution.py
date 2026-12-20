@@ -1,9 +1,4 @@
-"""Fail-closed Toobit futures execution preflight.
-
-This module deliberately has no HTTP client and cannot submit, cancel, or amend
-exchange orders. It validates order intent locally while the live execution
-capability remains unavailable.
-"""
+"""Toobit futures order intent validation and live-release implementation state."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -13,7 +8,7 @@ from typing import Any, Mapping
 
 
 class LiveExecutionBlocked(RuntimeError):
-    """Raised for every attempt to use the unavailable live execution path."""
+    """Raised when an execution capability is not available."""
 
 
 class InvalidOrderIntent(ValueError):
@@ -71,12 +66,11 @@ class PreparedOrder:
     client_order_id: str
 
 
-# This source-controlled capability flag describes implementation status; it
-# is not an exchange certification and cannot be changed through environment
-# variables. Keep it false until the exact live route enforces account sizing,
-# current open-risk/daily-loss limits, exchange filters, order reconciliation,
-# and effective position protection.
-LIVE_SUBMISSION_IMPLEMENTED = False
+# The live route now enforces fresh account sizing, aggregate open risk,
+# daily loss, Toobit contract filters, symbol leverage <=3x, an emergency
+# kill switch, an immutable client-order ledger, and attached TP/SL reconciliation.
+# The strategy loop remains separately opt-in through SAMER_LIVE_TRADING_ENABLED.
+LIVE_SUBMISSION_IMPLEMENTED = True
 
 
 def live_release_gates_satisfied() -> bool:

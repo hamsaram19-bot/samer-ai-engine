@@ -26,7 +26,10 @@ from app.live_kill_switch import DurableLiveKillSwitch, KillSwitchUnavailable, l
 from app.toobit_v2_readonly import router as toobit_v2_readonly_router
 from app.toobit_contracts_readonly import router as toobit_contracts_readonly_router
 from app.toobit_live_adapter import router as toobit_live_adapter_router, submit_toobit_live_order, get_live_open_positions_readonly
-from app.toobit_atr_protection import router as toobit_atr_protection_router
+from app.toobit_atr_protection import (
+    router as toobit_atr_protection_router,
+    protection_repair_background_worker,
+)
 from app.live_signal_bridge import LiveSignalPreflightError, prepare_live_signal
 from app.live_execution import LIVE_SUBMISSION_IMPLEMENTED
 from app.live_candidate_selector import rank_live_candidates, live_preflight_is_executable, exclude_candidates_with_open_positions
@@ -1467,6 +1470,7 @@ INTELLIGENCE_CACHE = {"news": None, "whales": None, "sentiment": None, "updated_
 # the 90-minute high-impact-news veto supplied with reasonably fresh data.
 INTELLIGENCE_REFRESH_SECONDS = 300
 INTELLIGENCE_TASK = None
+TOOBIT_PROTECTION_REPAIR_TASK = None
 
 
 NEWS_FEEDS = [
@@ -1870,21 +1874,25 @@ async def intelligence_background_worker():
 
 @app.on_event("startup")
 async def start_intelligence_worker():
-    global INTELLIGENCE_TASK
+    global INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK
     if INTELLIGENCE_TASK is None or INTELLIGENCE_TASK.done():
         INTELLIGENCE_TASK = asyncio.create_task(intelligence_background_worker())
+    if TOOBIT_PROTECTION_REPAIR_TASK is None or TOOBIT_PROTECTION_REPAIR_TASK.done():
+        TOOBIT_PROTECTION_REPAIR_TASK = asyncio.create_task(protection_repair_background_worker())
 
 
 @app.on_event("shutdown")
 async def stop_intelligence_worker():
-    global INTELLIGENCE_TASK
-    if INTELLIGENCE_TASK is not None:
-        INTELLIGENCE_TASK.cancel()
-        try:
-            await INTELLIGENCE_TASK
-        except asyncio.CancelledError:
-            pass
-        INTELLIGENCE_TASK = None
+    global INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK
+    for task in (INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK):
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+    INTELLIGENCE_TASK = None
+    TOOBIT_PROTECTION_REPAIR_TASK = None
 
 
 def groq_configuration_status():

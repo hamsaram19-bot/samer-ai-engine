@@ -1871,8 +1871,8 @@ def groq_configuration_status():
     }
 
 
-def build_groq_market_prompt(signal_data: dict) -> list[dict]:
-    # Only compact, server-generated market facts are sent; no credentials or user secrets.
+def build_groq_market_prompt(signal_data: dict, market_context: dict | None = None) -> list[dict]:
+    # Only compact, server-generated public market facts are sent; never credentials or user secrets.
     safe = {
         "symbol": signal_data.get("symbol"),
         "interval": signal_data.get("interval"),
@@ -1882,6 +1882,7 @@ def build_groq_market_prompt(signal_data: dict) -> list[dict]:
         "reasons": signal_data.get("reasons", []),
         "candles_used": signal_data.get("candles_used"),
         "generated_at": signal_data.get("generated_at"),
+        "market_intelligence": market_context or {},
     }
     return [
         {
@@ -1889,7 +1890,10 @@ def build_groq_market_prompt(signal_data: dict) -> list[dict]:
             "content": (
                 "You are a cautious market research assistant. Explain only the supplied data. "
                 "Do not invent prices, events, or indicators. Do not change the supplied signal. "
-                "State uncertainty, conflicting evidence, and missing data. Never recommend "
+                "Distinguish confirmed facts from aggregate positioning and on-chain observations. "
+                "The long/short ratio is aggregate accounts, not named top-trader positions. "
+                "BTC mempool outputs do not prove whale identity, exchange flows, or net transfers. "
+                "State uncertainty, conflicting evidence, stale feeds, and missing data. Never recommend "
                 "leverage or real-money execution. Respond in Persian with concise sections: "
                 "خلاصه، شواهد، ریسک‌ها، نتیجه آزمایشی. Explicitly say this is not financial advice."
             ),
@@ -1914,7 +1918,55 @@ async def groq_market_brief(
     if not api_key:
         raise HTTPException(status_code=503, detail="AI provider key is not configured")
     signal_data = await analysis_signal(symbol, interval)
-    messages = build_groq_market_prompt(signal_data)
+    # Enrich the commentary with current public intelligence. Every source is optional:
+    # a failed feed is represented as unavailable and must never be guessed by the model.
+    news = INTELLIGENCE_CACHE.get("news") or await collect_intelligence_news()
+    sentiment = INTELLIGENCE_CACHE.get("sentiment") or await collect_intelligence_sentiment()
+    whales = INTELLIGENCE_CACHE.get("whales") or await collect_intelligence_whales(100.0)
+    async def optional_market_context(call):
+        try:
+            return await call
+        except Exception as exc:
+            return {"status": "unavailable", "error": type(exc).__name__}
+    ratio, funding, oi = await asyncio.gather(
+        optional_market_context(long_short_ratio(symbol, interval)),
+        optional_market_context(funding_rate(symbol)),
+        optional_market_context(open_interest(symbol)),
+    )
+    market_context = {
+        "news": {
+            "status": news.get("status"),
+            "coverage": news.get("coverage"),
+            "updated_at": news.get("updated_at"),
+            "headlines": [
+                {"title": item.get("title"), "source": item.get("source"),
+                 "published": item.get("published"), "tags": item.get("tags", [])}
+                for item in news.get("items", [])[:8]
+            ],
+        },
+        "sentiment": {
+            "status": sentiment.get("status"), "value": sentiment.get("value"),
+            "classification": sentiment.get("classification"),
+            "source": sentiment.get("source"), "timestamp": sentiment.get("timestamp"),
+        },
+        "btc_mempool_observations": {
+            "status": whales.get("status"), "coverage": whales.get("coverage"),
+            "threshold_btc": whales.get("threshold_btc"),
+            "events": [
+                {"output_value_btc": item.get("output_value_btc"), "txid": item.get("txid")}
+                for item in whales.get("events", [])[:8]
+            ],
+            "warning": whales.get("warning"),
+        },
+        "aggregate_account_positioning": {
+            "status": ratio.get("status"), "source": ratio.get("source"),
+            "period": ratio.get("period"), "latest": (ratio.get("ratios") or [])[-1:] if isinstance(ratio.get("ratios"), list) else [],
+            "limitation": "Aggregate long/short account ratio; no named traders or individual positions.",
+        },
+        "funding": {"status": funding.get("status"), "funding": funding.get("funding"), "source": funding.get("source")},
+        "open_interest": {"status": oi.get("status"), "open_interest": oi.get("open_interest"), "source": oi.get("source")},
+    }
+    messages = build_groq_market_prompt(signal_data, market_context)
     model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile").strip()
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(25.0, connect=5.0)) as client:

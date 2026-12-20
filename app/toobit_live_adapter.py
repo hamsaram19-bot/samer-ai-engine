@@ -409,14 +409,13 @@ async def submit_toobit_live_order(
             ):
                 raise HTTPException(status_code=409, detail="existing_tp_sl_on_symbol_side")
             record = ledger.register_submission(prepared)
+            # Toobit V2 regular-order endpoint accepts only regular order
+            # fields. TP/SL are separate algo/protection operations and must
+            # never be injected into this request body.
             body = {
                 "category": "USDT", "symbol": prepared.symbol, "side": prepared.side,
                 "positionSide": position_side, "type": prepared.order_type,
                 "newClientOrderId": cid, "quantity": prepared.quantity,
-                "takeProfit": str(take_profit_price), "tpTriggerBy": tp_trigger_by,
-                "tpOrderType": str(intent.get("tpOrderType", "MARKET")).upper(),
-                "stopLoss": str(stop_price), "slTriggerBy": trigger_by,
-                "slOrderType": str(intent.get("slOrderType", "MARKET")).upper(),
             }
             if prepared.price is not None:
                 body["price"] = prepared.price

@@ -106,8 +106,13 @@ class ToobitV2OrderClient:
                 payload = {}
             code = payload.get("code") if isinstance(payload, dict) else None
             message = payload.get("msg") if isinstance(payload, dict) else None
+            # Include only the HTTP method and path to identify which
+            # exchange operation rejected the request. Never log query strings,
+            # signatures, request bodies, API keys, or account values.
+            request = response.request
+            endpoint = f"{request.method} {request.url.path}" if request else "UNKNOWN"
             raise ToobitV2OrderError(
-                f"toobit_http_{response.status_code}:"
+                f"toobit_http_{response.status_code}:{endpoint}:"
                 f"{_safe_text(code)}:{_safe_text(message)}"
             )
         try:

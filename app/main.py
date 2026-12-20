@@ -12,6 +12,7 @@ import hashlib
 from urllib.parse import urlencode
 import json
 import os
+import uuid
 import xml.etree.ElementTree as ET
 
 import httpx
@@ -24,7 +25,7 @@ from app.internal_auth import internal_token_is_configured, valid_internal_beare
 from app.live_kill_switch import DurableLiveKillSwitch, KillSwitchUnavailable, live_kill_switch_available
 from app.toobit_v2_readonly import router as toobit_v2_readonly_router
 from app.toobit_contracts_readonly import router as toobit_contracts_readonly_router
-from app.toobit_live_adapter import router as toobit_live_adapter_router
+from app.toobit_live_adapter import router as toobit_live_adapter_router, submit_toobit_live_order
 from app.live_signal_bridge import LiveSignalPreflightError, prepare_live_signal
 from app.live_execution import LIVE_SUBMISSION_IMPLEMENTED
 
@@ -84,6 +85,10 @@ async def toobit_get(path: str) -> Any:
         status_code=502,
         detail=f"Toobit public market API unavailable: {type(last_error).__name__ if last_error else 'UnknownError'}"
     ) from last_error
+
+
+def _live_strategy_execution_enabled() -> bool:
+    return os.getenv("SAMER_LIVE_TRADING_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def toobit_futures_symbol(symbol: str) -> str | None:
@@ -293,7 +298,7 @@ async def health():
 async def status():
     return {
         "mode": "PAPER",
-        "live_trading_enabled": False,
+        "live_trading_enabled": bool(LIVE_SUBMISSION_IMPLEMENTED and _live_strategy_execution_enabled() and not __import__("app.live_kill_switch", fromlist=["live_execution_must_be_blocked"]).live_execution_must_be_blocked()),
         "market_data": "CONNECTED_ON_REQUEST",
         "news": (INTELLIGENCE_CACHE["news"] or {}).get("status", "INITIALIZING"),
         "whale_monitor": (INTELLIGENCE_CACHE["whales"] or {}).get("status", "INITIALIZING"),
@@ -2478,7 +2483,9 @@ async def paper_scan_once():
     if PAPER["day"]!=today:
         PAPER["day"]=today; PAPER["day_start"]=PAPER["equity"]; PAPER["locked"]=False
         paper_event("daily_reset","سقف ضرر روزانه بازنشانی شد")
-    if not PAPER["enabled"]:return
+    live_execution_enabled = _live_strategy_execution_enabled()
+    if not PAPER["enabled"] and not live_execution_enabled:
+        return
     data=await toobit_get("/quote/v1/contract/ticker/24hr")
     rows=data if isinstance(data,list) else data.get("data",[]) if isinstance(data,dict) else []
     # Deduplicate exchange aliases such as TBV_ETH... and ETH... to avoid
@@ -2633,10 +2640,55 @@ async def paper_scan_once():
         if not gate["eligible"]:
             rejected_signals += 1
             continue
-        # Optional authenticated live-account sizing path. This is deliberately
-        # read-only: it never submits orders and is opt-in to avoid private API
-        # polling until the operator enables live signal preflight.
-        if os.getenv("SAMER_LIVE_SIGNAL_PREFLIGHT_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}:
+        if live_execution_enabled:
+            futures_symbol = toobit_futures_symbol(symbol)
+            internal_token = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
+            if not futures_symbol or not internal_token_is_configured(internal_token):
+                logger.error("Live strategy order blocked symbol=%s reason=invalid_symbol_or_internal_auth", symbol)
+            else:
+                live_intent = {
+                    "category": "USDT",
+                    "symbol": futures_symbol,
+                    "side": "BUY" if side == "LONG" else "SELL",
+                    "positionSide": side,
+                    "type": "MARKET",
+                    "newClientOrderId": uuid.uuid4().hex,
+                    "slTriggerBy": "MARK_PRICE",
+                    "tpTriggerBy": "MARK_PRICE",
+                    "signal": {
+                        "symbol": futures_symbol,
+                        "side": side,
+                        "entry_price": price,
+                        "atr": atr,
+                        "signal_time": datetime.now(timezone.utc).isoformat(),
+                    },
+                }
+                try:
+                    live_result = await submit_toobit_live_order(
+                        Response(), live_intent, f"Bearer {internal_token}"
+                    )
+                    if live_result.get("live_order_submitted"):
+                        logger.info(
+                            "Toobit live strategy order submitted symbol=%s side=%s client_order_id=%s protected=%s",
+                            futures_symbol, side, live_result.get("client_order_id"),
+                            live_result.get("protected"),
+                        )
+                    if live_result.get("executed_quantity") not in (None, "0", "0.0") and not live_result.get("protected"):
+                        logger.critical(
+                            "Toobit live order protection not verified symbol=%s client_order_id=%s",
+                            futures_symbol, live_result.get("client_order_id"),
+                        )
+                except HTTPException as exc:
+                    logger.warning(
+                        "Toobit live strategy order blocked symbol=%s status=%s reason=%s",
+                        futures_symbol, exc.status_code, str(exc.detail)[:160],
+                    )
+                except Exception as exc:
+                    logger.exception(
+                        "Toobit live strategy order failed symbol=%s error=%s",
+                        futures_symbol, type(exc).__name__,
+                    )
+        elif os.getenv("SAMER_LIVE_SIGNAL_PREFLIGHT_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}:
             try:
                 live_preflight = await prepare_live_signal({
                     "symbol": symbol,
@@ -2697,6 +2749,18 @@ def _require_internal_admin(authorization: str | None) -> None:
         raise HTTPException(status_code=401, detail="Unauthorized")
 
 
+@app.post("/api/private/live/kill-switch/start")
+async def live_kill_switch_start(
+    authorization: str | None = Header(default=None),
+    reason: str = Query(default="OPERATOR_ARMED", max_length=120),
+):
+    _require_internal_admin(authorization)
+    try:
+        return {"status": "armed", **DurableLiveKillSwitch().start(reason)}
+    except KillSwitchUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
 @app.get("/api/private/live/kill-switch")
 async def live_kill_switch_status(authorization: str | None = Header(default=None)):
     _require_internal_admin(authorization)
@@ -2743,6 +2807,8 @@ def live_trading_readiness_report():
             for route in app.routes
         ),
         "live_signal_account_sizing_wired": callable(prepare_live_signal),
+        "live_strategy_loop_wired": callable(submit_toobit_live_order),
+        "live_trading_environment_enabled": _live_strategy_execution_enabled(),
         "kill_switch_storage_available": kill_switch_available,
         "kill_switch_stopped": kill_switch_stopped,
         "live_submission_implemented": bool(LIVE_SUBMISSION_IMPLEMENTED),
@@ -2751,7 +2817,8 @@ def live_trading_readiness_report():
     for key in ("exchange_api_key_present", "exchange_api_secret_present",
                 "internal_api_token_present", "persistent_order_storage_configured",
                 "live_order_router_registered", "live_order_reconciliation_registered",
-                "live_signal_account_sizing_wired", "kill_switch_storage_available",
+                "live_signal_account_sizing_wired", "live_strategy_loop_wired",
+                "live_trading_environment_enabled", "kill_switch_storage_available",
                 "live_submission_implemented"):
         if not checks[key]:
             blockers.append({"code": key.upper(), "message": "پیش‌نیاز فنی این بخش هنوز برقرار نیست."})
@@ -2769,7 +2836,7 @@ def live_trading_readiness_report():
         "status": "BLOCKED",
         "mode": "TOOBIT_V2_EXECUTION_PREFLIGHT",
         "ready_for_live_trading": False,
-        "live_trading_enabled": False,
+        "live_trading_enabled": bool(checks["live_submission_implemented"] and checks["live_trading_environment_enabled"] and not checks["kill_switch_stopped"]),
         "live_orders_supported": checks["live_order_router_registered"],
         "exchange": "TOOBIT",
         "market": "USDT_M_FUTURES",

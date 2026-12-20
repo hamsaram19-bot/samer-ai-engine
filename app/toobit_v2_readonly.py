@@ -95,7 +95,7 @@ async def toobit_open_tpsl_readonly(
         # Keep the response generic; the transport logs only sanitized
         # endpoint/code/message details and never credentials or signatures.
         logger.warning("Toobit TP/SL audit request failed reason=%s", str(exc)[:220])
-        raise HTTPException(status_code=502, detail="Toobit TP/SL audit request failed") from exc
+        raise HTTPException(status_code=502, detail=f"Toobit TP/SL audit request failed: {str(exc)[:220]}") from exc
     except ValueError as exc:
         raise HTTPException(status_code=502, detail="Unexpected Toobit TP/SL response") from exc
     finally:

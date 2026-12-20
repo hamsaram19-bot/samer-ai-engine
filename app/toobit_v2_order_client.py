@@ -226,8 +226,8 @@ class ToobitV2OrderClient:
             target = Decimal(str(leverage))
         except (InvalidOperation, TypeError, ValueError):
             raise ValueError("invalid_leverage") from None
-        if not target.is_finite() or target <= 0 or target > Decimal("3"):
-            raise ValueError("leverage_must_be_between_0_and_3")
+        if not target.is_finite() or target <= 0 or target != target.to_integral_value():
+            raise ValueError("leverage_must_be_a_positive_integer")
         # Toobit's V1 Change Initial Leverage endpoint defines leverage as
         # an integer and uses the standard signed form-body request format.
         # The V2 route repeatedly returned -1130 in production despite sending

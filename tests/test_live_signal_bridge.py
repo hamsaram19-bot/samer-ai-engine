@@ -83,14 +83,28 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
     def test_exchange_minimum_accepts_exact_minimum(self):
         _validate_exchange_minimum(Decimal("1"), Decimal("1"))
 
-    def test_contract_opening_permission_is_required(self):
-        _require_openable_contract({"status": "TRADING", "can_open": True})
-        for status in ("ONLINE", "API_TRADE_FORBIDDEN", "OPEN_FORBIDDEN", "OFFLINE"):
+    def test_contract_must_allow_both_opening_and_closing(self):
+        _require_openable_contract({"status": "TRADING", "can_open": True, "can_close": True})
+        for status, can_open, can_close in (
+            ("ONLINE", False, False),
+            ("API_TRADE_FORBIDDEN", False, False),
+            ("OPEN_FORBIDDEN", False, True),
+            ("OFFLINE", False, False),
+            ("CLOSE_FORBIDDEN", True, False),
+        ):
             with self.subTest(status=status):
                 with self.assertRaisesRegex(
-                    LiveSignalPreflightError, f"toobit_contract_not_openable:{status}"
+                    LiveSignalPreflightError, f"toobit_contract_not_fully_tradable:{status}"
                 ):
-                    _require_openable_contract({"status": status, "can_open": False})
+                    _require_openable_contract({
+                        "status": status, "can_open": can_open, "can_close": can_close
+                    })
+
+    def test_missing_close_permission_fails_closed(self):
+        with self.assertRaisesRegex(
+            LiveSignalPreflightError, "toobit_contract_not_fully_tradable:TRADING"
+        ):
+            _require_openable_contract({"status": "TRADING", "can_open": True})
 
     def test_floor_step_rejects_non_positive_step(self):
         with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_exchange_quantity_step"):

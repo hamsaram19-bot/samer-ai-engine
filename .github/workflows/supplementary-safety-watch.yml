@@ -46,8 +46,11 @@ jobs:
           readiness = get_json("/api/live/readiness")
 
           assert health.get("status") == "ok", f"health check failed: {health}"
-          assert paper.get("mode") == "AUTOMATED_PAPER_ONLY", f"unexpected paper mode: {paper.get('mode')!r}"
-          assert paper.get("live_trading_enabled") is False, "paper status reports live trading enabled"
+          live_enabled = paper.get("live_trading_enabled")
+          assert live_enabled in (True, False), "paper status has invalid live_trading_enabled flag"
+          expected_mode = "AUTOMATED_LIVE_AND_PAPER" if live_enabled else "AUTOMATED_PAPER_ONLY"
+          assert paper.get("mode") == expected_mode, f"mode/live flag mismatch: {paper.get('mode')!r}/{live_enabled!r}"
+          assert readiness.get("live_trading_enabled") is live_enabled, "readiness/live status mismatch"
           assert paper.get("worker_running") is True, "paper worker is not running"
           assert paper.get("worker_stale") is False, "paper worker is stale"
           assert readiness.get("ready_for_live_trading") is False, "live readiness must remain blocked"

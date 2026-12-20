@@ -556,6 +556,7 @@ async def submit_toobit_live_order(
                 "take_profit": take_profit,
                 "protection_trigger_by": trigger_by,
                 "protection_execution": "MARKET",
+                "protected": False,
             })
             executed_quantity = Decimal(str(result.get("executed_quantity", "0")))
             if executed_quantity <= 0:
@@ -581,6 +582,7 @@ async def submit_toobit_live_order(
                             trigger_by=trigger_by,
                         )
                         result["protection_status"] = "VERIFIED"
+                        result["protected"] = True
                         result["stop_loss_order_id"] = stop_verified["order_id"]
                         result["take_profit_order_id"] = tp_verified["order_id"]
                         result["protected_quantity"] = str(executed_quantity)

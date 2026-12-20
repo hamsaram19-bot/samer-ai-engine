@@ -155,6 +155,11 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
         fake_client = FakeClient()
         with (
             patch.object(protection, "_authorize"),
+            patch.object(protection, "_acquire_protection_lease", return_value=True),
+            patch.object(protection, "_renew_protection_lease", return_value=True),
+            patch.object(protection, "_release_protection_lease"),
+            patch.object(protection, "_begin_protection_intent", return_value=True),
+            patch.object(protection, "_finish_protection_intent"),
             patch.object(protection, "get_live_open_positions_readonly", new=AsyncMock(return_value=[position])),
             patch.object(protection, "ToobitV2OrderClient", return_value=fake_client),
             patch.object(protection, "_atr_15m", new=AsyncMock(return_value=Decimal("10"))),
@@ -204,6 +209,11 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
         client = FakeClient()
         with (
             patch.object(protection, "_authorize"),
+            patch.object(protection, "_acquire_protection_lease", return_value=True),
+            patch.object(protection, "_renew_protection_lease", return_value=True),
+            patch.object(protection, "_release_protection_lease"),
+            patch.object(protection, "_begin_protection_intent", return_value=True),
+            patch.object(protection, "_finish_protection_intent"),
             patch.object(protection, "get_live_open_positions_readonly", new=AsyncMock(return_value=[position])),
             patch.object(protection, "ToobitV2OrderClient", return_value=client),
             patch.object(protection, "_atr_15m", new=AsyncMock(return_value=Decimal("10"))),
@@ -245,6 +255,11 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
         client = FakeClient()
         with (
             patch.object(protection, "_authorize"),
+            patch.object(protection, "_acquire_protection_lease", return_value=True),
+            patch.object(protection, "_renew_protection_lease", return_value=True),
+            patch.object(protection, "_release_protection_lease"),
+            patch.object(protection, "_begin_protection_intent", return_value=True),
+            patch.object(protection, "_finish_protection_intent"),
             patch.object(protection, "get_live_open_positions_readonly", new=AsyncMock(return_value=[position])),
             patch.object(protection, "ToobitV2OrderClient", return_value=client),
         ):

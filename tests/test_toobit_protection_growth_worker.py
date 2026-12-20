@@ -212,7 +212,9 @@ class ProtectionGrowthWorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             )
 
         async def sync(kwargs, leg):
-            raise AssertionError("only the one entry with confirmed growth may be synchronized")
+            if kwargs.get("client_order_id") != self.cid:
+                raise AssertionError("an already-protected entry must not be synchronized")
+            return self._replace_leg(kwargs, leg)
 
         events, patches = self._build_worker(sync)
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:

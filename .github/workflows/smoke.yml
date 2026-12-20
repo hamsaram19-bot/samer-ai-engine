@@ -41,16 +41,31 @@ jobs:
                   status = get("/api/paper/status")
                   positions = get("/api/paper/positions").get("positions", [])
                   assert health.get("status") == "ok", health
-                  assert status.get("mode") == "AUTOMATED_PAPER_ONLY", status
-                  assert status.get("live_trading_enabled") is False, status
-                  assert status.get("snapshot_restored") is True, status
-                  assert status.get("state_restore_required") is False, status
+                  assert status.get("mode") in {"AUTOMATED_PAPER_ONLY", "LIVE_ONLY"}, status
                   assert status.get("worker_running") is True, status
                   assert status.get("worker_stale") is False, status
                   assert status.get("rotation_batch_size") == 8, status
                   assert status.get("rotation_estimated_minutes") is None or isinstance(status.get("rotation_estimated_minutes"), int), status
                   assert isinstance(status.get("scan_after_symbol", ""), str), status
                   assert isinstance(status.get("scan_skipped_insufficient_history", 0), int), status
+                  if status.get("mode") == "LIVE_ONLY":
+                      assert status.get("live_execution_mode_enabled") is True, status
+                      assert status.get("paper_trading_enabled") is False, status
+                      assert status.get("balance") is None and status.get("equity") is None, status
+                      assert status.get("snapshot_restored") is False, status
+                      assert status.get("state_restore_required") is False, status
+                      assert positions == [], positions
+                      metrics = get("/api/paper/metrics")
+                      assert metrics.get("mode") == "LIVE_ONLY", metrics
+                      assert metrics.get("paper_trading_enabled") is False, metrics
+                  else:
+                      assert status.get("live_trading_enabled") is False, status
+                      assert status.get("snapshot_restored") is True, status
+                      assert status.get("state_restore_required") is False, status
+                      get("/api/paper/state")
+                  symbols = [p.get("symbol") for p in positions]
+                  canonical = [s.replace("TBV_", "") for s in symbols if isinstance(s, str)]
+                  assert len(canonical) == len(set(canonical)), symbols
                   news = get("/api/intelligence/news")
                   assert news.get("feeds_total") == 7, news
                   assert isinstance(news.get("feeds_connected"), int), news

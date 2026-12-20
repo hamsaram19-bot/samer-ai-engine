@@ -21,6 +21,7 @@ from app.internal_auth import internal_token_is_configured, valid_internal_beare
 from app.live_execution import (
     ContractFilters, PreparedOrder, prepare_order_intent, live_release_gates_satisfied,
 )
+from app.live_signal_bridge import prepare_live_signal, LiveSignalPreflightError
 from app.order_ledger import SQLiteOrderLedger
 from app.position_sync import PositionSnapshotError, parse_futures_positions
 from app.toobit_contracts_readonly import parse_contract_spec
@@ -235,8 +236,20 @@ async def submit_toobit_live_order(
         raise HTTPException(status_code=422, detail="opening_side_position_mismatch")
     if intent.get("category", "USDT") != "USDT":
         raise HTTPException(status_code=422, detail="usdtm_category_required")
-    stop_price = _positive(intent.get("stopLoss"), "stopLoss")
-    take_profit_price = _positive(intent.get("takeProfit"), "takeProfit")
+    # Never trust caller-supplied quantity or protection prices for a live
+    # entry. Rebuild them from a fresh authenticated Toobit account snapshot
+    # and the strategy signal at the final submission boundary.
+    signal = intent.get("signal")
+    if not isinstance(signal, dict):
+        raise HTTPException(status_code=422, detail="strategy_signal_required_for_account_sizing")
+    try:
+        sized = await prepare_live_signal(signal)
+    except LiveSignalPreflightError as exc:
+        raise HTTPException(status_code=409, detail=f"live_signal_preflight_blocked:{str(exc)[:120]}") from exc
+    if sized["symbol"] != symbol or sized["position_side"] != position_side:
+        raise HTTPException(status_code=422, detail="strategy_signal_order_identity_mismatch")
+    stop_price = _positive(sized["stop_loss"], "stopLoss")
+    take_profit_price = _positive(sized["take_profit"], "takeProfit")
     tp_trigger_by = str(intent.get("tpTriggerBy", "")).upper()
     if tp_trigger_by not in {"MARK_PRICE", "CONTRACT_PRICE"}:
         raise HTTPException(status_code=422, detail="invalid_tpTriggerBy")
@@ -253,11 +266,11 @@ async def submit_toobit_live_order(
     price = intent.get("price")
     prepared = prepare_order_intent(
         symbol=symbol, side=side, order_type=order_type,
-        quantity=intent.get("quantity"), price=price,
+        quantity=sized["quantity_contracts"], price=price,
         client_order_id=cid, filters=filters,
     )
-    if Decimal(str(intent.get("quantity"))) != Decimal(prepared.quantity):
-        raise HTTPException(status_code=422, detail="quantity_not_aligned_to_exchange_precision")
+    if Decimal(str(sized["quantity_contracts"])) != Decimal(prepared.quantity):
+        raise HTTPException(status_code=422, detail="sized_quantity_not_aligned_to_exchange_precision")
     if price is not None and Decimal(str(price)) != Decimal(str(prepared.price)):
         raise HTTPException(status_code=422, detail="price_not_aligned_to_exchange_tick")
     tick = filters.tick_size

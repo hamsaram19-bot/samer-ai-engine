@@ -2887,9 +2887,11 @@ async def paper_scan_once():
                             )
                         else:
                             logger.error(
-                                "LIVE POSITION PROTECTION REQUIRES ATTENTION symbol=%s side=%s client_order_id=%s protection_status=%s entry_quality_status=%s",
+                                "LIVE POSITION PROTECTION REQUIRES ATTENTION symbol=%s side=%s client_order_id=%s protection_status=%s protection_error=%s entry_quality_status=%s",
                                 futures_symbol, side, live_result.get("client_order_id"),
-                                live_result.get("protection_status"), live_result.get("entry_quality_status"),
+                                live_result.get("protection_status"),
+                                str(live_result.get("protection_error") or "none")[:120],
+                                live_result.get("entry_quality_status"),
                             )
                 except HTTPException as exc:
                     logger.warning(

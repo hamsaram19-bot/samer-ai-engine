@@ -2,6 +2,7 @@
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from app.live_kill_switch import (
     DurableLiveKillSwitch,
@@ -19,9 +20,21 @@ class DurableLiveKillSwitchTests(unittest.TestCase):
         self.temp.cleanup()
 
     def test_initial_state_is_stopped(self):
-        switch = DurableLiveKillSwitch(self.path)
+        with patch.dict(os.environ, {"SAMER_LIVE_TRADING_ENABLED": "false"}):
+            switch = DurableLiveKillSwitch(self.path)
         self.assertTrue(switch.status()["stopped"])
         self.assertEqual(switch.status()["reason"], "INITIAL_FAIL_CLOSED")
+
+    def test_live_opt_in_arms_only_initial_fail_closed_state(self):
+        with patch.dict(os.environ, {"SAMER_LIVE_TRADING_ENABLED": "true"}):
+            switch = DurableLiveKillSwitch(self.path)
+        self.assertFalse(switch.status()["stopped"])
+        self.assertEqual(switch.status()["reason"], "OPERATOR_ARMED_BY_ENV")
+        switch.stop("MANUAL_EMERGENCY_STOP")
+        with patch.dict(os.environ, {"SAMER_LIVE_TRADING_ENABLED": "true"}):
+            restarted = DurableLiveKillSwitch(self.path)
+        self.assertTrue(restarted.status()["stopped"])
+        self.assertEqual(restarted.status()["reason"], "MANUAL_EMERGENCY_STOP")
 
     def test_stop_is_durable_and_reason_is_sanitized(self):
         switch = DurableLiveKillSwitch(self.path)

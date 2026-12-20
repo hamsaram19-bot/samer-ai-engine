@@ -156,6 +156,48 @@ async function runAiBrief(){
 }
 document.getElementById('runAiBrief').addEventListener('click',runAiBrief);
 
+
+const BACKTEST_COST_QUERY='fee_bps=5&slippage_bps=2&include_funding=true';
+function metricText(value,suffix=''){return value===null||value===undefined?'—':(typeof value==='number'?value.toFixed(3):String(value))+suffix;}
+function renderBacktestMetrics(root,metrics){
+ const labels=[['تعداد معاملات','trades'],['بازده خالص کل','net_total_return_pct','%'],['شارپ به‌ازای معامله','sharpe_ratio_per_trade'],['سورتینو به‌ازای معامله','sortino_ratio_per_trade'],['امید ریاضی هر معامله','expectancy_pct_per_trade','%'],['بیشترین باخت پیاپی','max_consecutive_losses']];
+ root.innerHTML=labels.map(([label,key,suffix])=>'<div class="card"><div class="label">'+label+'</div><div class="value">'+metricText(metrics?.[key],suffix||'')+'</div></div>').join('');
+}
+async function runHistoricalBacktest(){
+ const symbol=document.getElementById('symbolSelect').value,interval=document.getElementById('signalInterval').value,limit=document.getElementById('backtestLimit').value;
+ const state=document.getElementById('backtestState'),button=document.getElementById('runBacktest');
+ if(!symbol){state.textContent='ابتدا نماد را انتخاب کنید.';return;}
+ button.disabled=true;state.textContent='در حال دریافت داده‌های تاریخی و اجرای بک‌تست؛ هیچ سفارش واقعی ارسال نمی‌شود.';
+ try{
+  const url='/api/backtest/'+encodeURIComponent(symbol)+'?interval='+encodeURIComponent(interval)+'&limit='+encodeURIComponent(limit)+'&'+BACKTEST_COST_QUERY;
+  const response=await fetch(url,{cache:'no-store'}),data=await response.json();
+  if(!response.ok)throw Error(data.detail||('HTTP '+response.status));
+  renderBacktestMetrics(document.getElementById('backtestSummary'),data.metrics||{});
+  const rolling=data.rolling_out_of_sample||{},stability=rolling.stability_summary||{};
+  document.getElementById('backtestOos').textContent='ارزیابی خارج از نمونه: '+(rolling.status||'نامشخص')+' · پنجره‌های مثبت: '+metricText(stability.positive_fold_rate_pct,'%')+' · میانه بازده پنجره: '+metricText(stability.median_window_return_pct,'%')+' · نسبت داده: '+(data.candles_used/data.candles_requested*100).toFixed(1)+'%';
+  document.getElementById('backtestFolds').textContent='rolling_out_of_sample · '+(rolling.folds_evaluated||0)+' پنجره · Sharpe: '+metricText(data.metrics?.sharpe_ratio_per_trade)+' · Sortino: '+metricText(data.metrics?.sortino_ratio_per_trade)+' · Expectancy: '+metricText(data.metrics?.expectancy_pct_per_trade,'%')+' · Max consecutive losses: '+metricText(data.metrics?.max_consecutive_losses);
+  document.getElementById('backtestTrades').textContent='معاملات تاریخی: '+(data.trades?.length||data.metrics?.trades||0)+' · هزینه‌ها: کارمزد هر سمت ۵ bps، لغزش هر سمت ۲ bps و فاندینگ در صورت دسترسی.';
+  state.textContent='بک‌تست تکمیل شد · '+data.symbol+' · '+data.interval+' · '+data.candles_used+'/'+data.candles_requested+' کندل بسته‌شده · فقط تاریخی، بدون سفارش واقعی';
+ }catch(error){state.textContent='اجرای بک‌تست ناموفق: '+error.message;}
+ finally{button.disabled=false;}
+}
+async function runHistoricalStrategyCompare(){
+ const symbol=document.getElementById('symbolSelect').value,interval=document.getElementById('signalInterval').value,limit=document.getElementById('backtestLimit').value;
+ const state=document.getElementById('strategyCompareState'),button=document.getElementById('runStrategyCompare'),root=document.getElementById('strategyCompareResults');
+ if(!symbol){state.textContent='ابتدا نماد را انتخاب کنید.';return;}
+ button.disabled=true;state.textContent='در حال مقایسه چهار استراتژی روی داده و هزینه‌های یکسان؛ فقط تحلیل تاریخی.';
+ try{
+  const url='/api/backtest/compare/'+encodeURIComponent(symbol)+'?interval='+encodeURIComponent(interval)+'&limit='+encodeURIComponent(limit)+'&'+BACKTEST_COST_QUERY;
+  const response=await fetch(url,{cache:'no-store'}),data=await response.json();
+  if(!response.ok)throw Error(data.detail||('HTTP '+response.status));
+  if(data.mode!=='HISTORICAL_BACKTEST_COMPARISON_ONLY')throw Error('حالت پاسخ مقایسه معتبر نیست');
+  root.innerHTML=(data.strategies||[]).map(item=>{const m=item.metrics||{},o=item.holdout||{},r=item.rolling_out_of_sample||{},st=r.stability_summary||{};return '<div class="notice"><strong>'+esc(item.strategy_id)+'</strong><div>بازده خالص: '+metricText(m.net_total_return_pct,'%')+' · معاملات: '+metricText(m.trades)+' · شارپ: '+metricText(m.sharpe_ratio_per_trade)+' · سورتینو: '+metricText(m.sortino_ratio_per_trade)+' · امید ریاضی: '+metricText(m.expectancy_pct_per_trade,'%')+' · باخت پیاپی: '+metricText(m.max_consecutive_losses)+'</div><div>پنجره‌های مثبت: '+metricText(st.positive_fold_rate_pct,'%')+' · میانه بازده پنجره: '+metricText(st.median_window_return_pct,'%')+' · بازده خارج از نمونه: '+metricText(o.net_compounded_return_pct,'%')+'</div><div>پوشش داده: '+(data.candles_used/data.candles_requested*100).toFixed(1)+'%</div></div>';}).join('');
+  state.textContent='مقایسه تکمیل شد · '+data.strategies.length+' استراتژی · '+data.candles_used+'/'+data.candles_requested+' کندل · '+data.mode+' · هیچ سفارش واقعی ارسال نمی‌شود.';
+ }catch(error){state.textContent='مقایسه ناموفق: '+error.message;}
+ finally{button.disabled=false;}
+}
+document.getElementById('runBacktest').addEventListener('click',runHistoricalBacktest);
+document.getElementById('runStrategyCompare').addEventListener('click',runHistoricalStrategyCompare);
 async function loadLiveEngine(){try{const [sr,rr]=await Promise.all([fetch('/api/paper/status',{cache:'no-store'}),fetch('/api/live/readiness',{cache:'no-store'})]);if(!sr.ok||!rr.ok)throw Error('HTTP '+(!sr.ok?sr.status:rr.status));const [s,r]=await Promise.all([sr.json(),rr.json()]);const liveMode=s.live_execution_mode_enabled===true||s.mode==='LIVE_ONLY';const ready=r.ready_for_live_trading===true;document.getElementById('liveModeStatus').textContent=liveMode?'فقط زنده':'غیرفعال';document.getElementById('liveExecutionStatus').textContent=ready?'آماده':liveMode?'مسدود · '+(r.blockers||[]).length+' مانع':'غیرفعال';document.getElementById('liveWorkerStatus').textContent=s.worker_running?(s.worker_stale?'فعال · اسکن قدیمی':'فعال · پایدار'):'متوقف';document.getElementById('liveUniverseStatus').textContent=fmt(s.universe_count||0);document.getElementById('paperScan').textContent='آخرین اسکن: '+(s.last_scan?new Date(s.last_scan).toLocaleString('fa-IR'):'هنوز انجام نشده')+' · نمادهای معتبر: '+fmt(s.scanned_last_cycle||0)+' · اندازه چرخه: '+fmt(s.rotation_batch_size||0)+' · گردش کامل برآوردی: '+(s.rotation_estimated_minutes??'—')+' دقیقه · کیفیت داده: '+(s.scan_quality==='ok'?'مناسب':s.scan_quality==='degraded'?'ناقص':'در انتظار');document.getElementById('paperState').textContent=ready?'مسیر زنده آماده؛ در انتظار سیگنال معتبر':liveMode?'فقط حالت زنده فعال است؛ سفارش‌گذاری تا رفع موانع متوقف است':'حالت زنده فعال نشده است';}catch(e){document.getElementById('paperState').textContent='خطا در دریافت وضعیت زنده: '+e.message;}}async function loadLiveReadiness(){
  const state=document.getElementById('liveReadinessStatus'), blockers=document.getElementById('liveReadinessBlockers');
  state.textContent='در حال بررسی قفل ایمنی…';blockers.textContent='';
@@ -163,7 +205,7 @@ async function loadLiveEngine(){try{const [sr,rr]=await Promise.all([fetch('/api
   const response=await fetch('/api/live/readiness',{cache:'no-store'}),data=await response.json();
   if(!response.ok)throw Error('HTTP '+response.status);
   const ready=data.status==='READY'&&data.live_trading_enabled===true&&data.ready_for_live_trading===true;
-  state.textContent=ready?'آماده اجرای واقعی · هنوز سفارش جدیدی ثبت نشده است':'مسدود · '+(data.blockers||[]).length+' مانع باقی‌مانده · سفارش واقعی ارسال نمی‌شود';
+  state.textContent=ready&&data.live_trading_enabled!==false?'آماده اجرای واقعی · هنوز سفارش جدیدی ثبت نشده است':'سفارش واقعی غیرفعال · مسدود · '+(data.blockers||[]).length+' مانع باقی‌مانده';
   blockers.innerHTML=(data.blockers||[]).map(x=>'<div class="depthline"><span>'+esc(x.message)+'</span><strong>'+esc(x.code)+'</strong></div>').join('')||(ready?'تمام پیش‌نیازهای فنی گزارش شده‌اند.':'وضعیت باید دستی بررسی شود.');
  }catch(error){state.textContent='بررسی ایمنی ناموفق: '+error.message;}
 }

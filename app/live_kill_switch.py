@@ -63,6 +63,24 @@ class DurableLiveKillSwitch:
         except sqlite3.Error as exc:
             raise KillSwitchUnavailable("kill_switch_storage_unavailable") from exc
 
+    def start(self, reason: str = "OPERATOR_ARMED") -> dict[str, object]:
+        """Arm live execution after an authenticated operator action."""
+        clean_reason = str(reason or "").strip()[:120] or "OPERATOR_ARMED"
+        try:
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    """UPDATE samer_live_kill_switch
+                       SET stopped=0, reason=?, updated_at=? WHERE singleton=1""",
+                    (clean_reason, self._now()),
+                )
+                if conn.total_changes == 0:
+                    raise KillSwitchUnavailable("kill_switch_state_missing")
+                conn.commit()
+        except (sqlite3.Error, OSError) as exc:
+            raise KillSwitchUnavailable("kill_switch_storage_unavailable") from exc
+        return self.status()
+
     def stop(self, reason: str = "MANUAL_EMERGENCY_STOP") -> dict[str, object]:
         clean_reason = str(reason or "").strip()[:120] or "MANUAL_EMERGENCY_STOP"
         try:

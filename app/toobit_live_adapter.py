@@ -89,7 +89,7 @@ def _meta_db(path: str) -> None:
         for column in (
             "stop_loss_order_id", "stop_loss_client_order_id",
             "take_profit_order_id", "take_profit_client_order_id",
-            "protected_quantity",
+            "protected_quantity", "amendment_state",
         ):
             if column not in columns:
                 db.execute(
@@ -163,6 +163,35 @@ def _save_verified_protection_ids(
         db.commit()
 
 
+def _set_protection_amendment_state(path: str, cid: str, *, state: str) -> None:
+    """Persist an in-flight fence before a non-idempotent exchange amendment."""
+    allowed = {"STOP_LOSS_AMENDMENT_IN_FLIGHT", "TAKE_PROFIT_AMENDMENT_IN_FLIGHT"}
+    if state not in allowed:
+        raise ProtectionVerificationError("invalid_protection_amendment_state")
+    _meta_db(path)
+    with closing(sqlite3.connect(path, timeout=10)) as db:
+        cursor = db.execute(
+            """UPDATE samer_live_order_protection SET amendment_state=?
+               WHERE client_order_id=? AND COALESCE(amendment_state, '')=''""",
+            (state, cid),
+        )
+        if cursor.rowcount != 1:
+            raise ProtectionVerificationError("protection_amendment_state_conflict")
+        db.commit()
+
+
+def _clear_protection_amendment_state(path: str, cid: str, *, expected_state: str) -> None:
+    _meta_db(path)
+    with closing(sqlite3.connect(path, timeout=10)) as db:
+        cursor = db.execute(
+            """UPDATE samer_live_order_protection SET amendment_state=NULL
+               WHERE client_order_id=? AND amendment_state=?""",
+            (cid, expected_state),
+        )
+        if cursor.rowcount != 1:
+            raise ProtectionVerificationError("protection_amendment_state_stale")
+        db.commit()
+
 def _replace_one_verified_protection_id(
     path: str, cid: str, *, leg: str,
     expected_order_id: str, expected_client_order_id: str,
@@ -209,9 +238,9 @@ def _replace_one_verified_protection_id(
         if other is None or new_order == str(other[0] or "") or new_client == str(other[1] or ""):
             raise ProtectionVerificationError("protection_amendment_identity_collision")
         db.execute(
-            f"UPDATE samer_live_order_protection SET {order_column}=?, {client_column}=? "
-            "WHERE client_order_id=?",
-            (new_order, new_client, cid),
+            f"UPDATE samer_live_order_protection SET {order_column}=?, {client_column}=?, "
+            "amendment_state=? WHERE client_order_id=?",
+            (new_order, new_client, "STOP_LOSS_VERIFY_PENDING" if normalized_leg == "STOP_LOSS" else "TAKE_PROFIT_VERIFY_PENDING", cid),
         )
         db.commit()
 
@@ -292,9 +321,17 @@ async def _sync_one_fixed_protection_leg(
     if fresh_available != available_quantity:
         raise ProtectionVerificationError("position_changed_before_protection_verification")
 
+    pending_state = "STOP_LOSS_VERIFY_PENDING" if normalized_leg == "STOP_LOSS" else "TAKE_PROFIT_VERIFY_PENDING"
+    in_flight_state = "STOP_LOSS_AMENDMENT_IN_FLIGHT" if normalized_leg == "STOP_LOSS" else "TAKE_PROFIT_AMENDMENT_IN_FLIGHT"
+    amendment_state = str(meta.get("amendment_state") or "")
+    if amendment_state == in_flight_state:
+        raise ProtectionVerificationError("protection_amendment_outcome_unknown_manual_reconciliation_required")
+    if amendment_state and amendment_state != pending_state:
+        raise ProtectionVerificationError("another_protection_amendment_requires_reconciliation")
     if configured_quantity not in (Decimal("0"), quantity):
-        # Amend only the exact persisted ID. Toobit replaces the old ID, so
-        # persist the new identity immediately before attempting the other leg.
+        if amendment_state != pending_state:
+            _set_protection_amendment_state(path, client_order_id, state=in_flight_state)
+        # Do not retry if the request outcome becomes ambiguous.
         amended = await client.amend_fixed_tpsl_order(
             order_id=saved_order_id,
             symbol=symbol,
@@ -361,6 +398,9 @@ async def _sync_one_fixed_protection_leg(
         trigger_by=trigger,
         available_quantity=available_quantity,
     )
+    current_meta = _get_meta(path, client_order_id)
+    if str(current_meta.get("amendment_state") or "") == pending_state:
+        _clear_protection_amendment_state(path, client_order_id, expected_state=pending_state)
     return verified, algo_payload
 
 
@@ -527,7 +567,8 @@ def _get_meta(path: str, cid: str) -> dict[str, str]:
             """SELECT position_side, stop_price, trigger_by, close_side,
                       take_profit_price, tp_trigger_by, stop_loss_order_id,
                       stop_loss_client_order_id, take_profit_order_id,
-                      take_profit_client_order_id, protected_quantity
+                      take_profit_client_order_id, protected_quantity,
+                      amendment_state
                FROM samer_live_order_protection WHERE client_order_id=?""",
             (cid,),
         ).fetchone()
@@ -538,6 +579,7 @@ def _get_meta(path: str, cid: str) -> dict[str, str]:
         "take_profit_price", "tp_trigger_by", "stop_loss_order_id",
         "stop_loss_client_order_id", "take_profit_order_id",
         "take_profit_client_order_id", "protected_quantity",
+        "amendment_state",
     )
     return {key: (str(value) if value is not None else "") for key, value in zip(keys, row)}
 

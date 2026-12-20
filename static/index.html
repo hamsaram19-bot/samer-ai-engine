@@ -100,10 +100,10 @@ async function loadStatus(){try{const r=await fetch('/api/status',{cache:'no-sto
   set('traderRatioMeta','منبع: نسبت تجمیعی حساب‌های بازار توبیت؛ این داده هویت یا پوزیشن اشخاص برتر را نشان نمی‌دهد.');
  }else{set('traderRatio','ناموجود');set('traderSplit','داده نسبت لانگ/شورت برای این قرارداد دریافت نشد.');set('traderRatioMeta',ratio?.source||err(3)||'منبع ناموجود');}
  const fr=funding?.funding||{};
- set('fundingValue',fr.fundingRate!==undefined?fmt(Number(fr.fundingRate)*100)+'%':'ناموجود');
+ const fundingRateValue=fr.rate??fr.fundingRate??fr.settleRate;set('fundingValue',fundingRateValue!==undefined?fmt(Number(fundingRateValue)*100)+'%':'ناموجود');
  set('fundingMeta',funding?.status==='connected'?'منبع: Toobit · زمان دریافت '+(funding.updated_at?new Date(funding.updated_at).toLocaleString('fa-IR'):'نامشخص'):'نرخ فاندینگ در دسترس نیست: '+(funding?.status||err(4)||'ناموجود'));
  const oiRow=oi?.open_interest||{};
- const oiValue=oiRow.openInterest??oiRow.open_interest??oiRow.sumOpenInterest;
+ const oiValue=oiRow.size??oiRow.openInterest??oiRow.open_interest??oiRow.sumOpenInterest;
  set('openInterestValue',oiValue!==undefined?fmt(oiValue):'ناموجود');
  set('openInterestMeta',oi?.status==='connected'?'منبع: Toobit · '+(oi.updated_at?new Date(oi.updated_at).toLocaleString('fa-IR'):'زمان نامشخص'):'OI در این قرارداد/منبع در دسترس نیست: '+(oi?.status||err(5)||'ناموجود'));
  if(state)state.textContent='آخرین بررسی داده‌های هوشمند: '+new Date().toLocaleString('fa-IR')+' · بازار مشتقات: '+symbol+' · به‌روزرسانی خودکار هر ۲ دقیقه';

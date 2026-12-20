@@ -43,7 +43,9 @@ app.include_router(toobit_v2_readonly_router)
 app.include_router(toobit_contracts_readonly_router)
 if not any(getattr(route, "path", None) == "/api/private/toobit/order" for route in app.routes):
     app.include_router(toobit_live_adapter_router)
-    app.include_router(toobit_atr_protection_router)
+# The ATR protection router is independent of the order router guard.
+# Always register it so its authenticated repair endpoint is available.
+app.include_router(toobit_atr_protection_router)
 
 
 async def toobit_get(path: str) -> Any:

@@ -84,40 +84,22 @@ async def toobit_open_tpsl_readonly(
     ):
         raise HTTPException(status_code=503, detail="Toobit API credentials are not configured correctly")
 
-    params = {
-        "symbol": normalized,
-        "stopCategory": "STOP_PROFIT_LOSS",
-        "limit": 1000,
-        "category": "USDT",
-        "timestamp": int(datetime.now(timezone.utc).timestamp() * 1000),
-        "recvWindow": 5000,
-    }
+    client = ToobitV2OrderClient(api_key, api_secret)
     try:
-        signed_query = signed_v2_query(api_secret, params)
-        async with httpx.AsyncClient(base_url=TOOBIT_BASE, timeout=httpx.Timeout(12.0, connect=5.0)) as client:
-            upstream = await client.get(
-                f"/api/v2/futures/open-algo-orders?{signed_query}",
-                headers={"X-BB-APIKEY": api_key},
-            )
-            try:
-                payload = upstream.json()
-            except ValueError:
-                payload = {}
-            if upstream.is_error:
-                exchange_code = payload.get("code") if isinstance(payload, dict) else None
-                exchange_msg = payload.get("msg") if isinstance(payload, dict) else None
-                logger.warning(
-                    "Toobit TP/SL audit upstream error http_status=%s exchange_code=%s exchange_msg=%s",
-                    upstream.status_code,
-                    str(exchange_code)[:80] if exchange_code is not None else "unavailable",
-                    str(exchange_msg)[:160] if exchange_msg is not None else "unavailable",
-                )
-                raise HTTPException(status_code=502, detail="Toobit TP/SL audit request failed")
+        # Use the same authenticated transport/signing implementation as the
+        # live adapter. This avoids a second, drifting implementation of
+        # Toobit's signed USER_DATA query format.
+        payload = await client.list_open_algo_orders(symbol=normalized)
         orders = parse_open_tpsl_payload(payload)
-    except HTTPException:
-        raise
-    except (httpx.RequestError, ValueError) as exc:
-        raise HTTPException(status_code=502, detail="Unable to verify Toobit TP/SL orders") from exc
+    except ToobitV2OrderError as exc:
+        # Keep the response generic; the transport logs only sanitized
+        # endpoint/code/message details and never credentials or signatures.
+        logger.warning("Toobit TP/SL audit request failed reason=%s", str(exc)[:220])
+        raise HTTPException(status_code=502, detail="Toobit TP/SL audit request failed") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=502, detail="Unexpected Toobit TP/SL response") from exc
+    finally:
+        await client.aclose()
 
     response.headers["Cache-Control"] = "no-store"
     response.headers["Pragma"] = "no-cache"
@@ -132,7 +114,6 @@ async def toobit_open_tpsl_readonly(
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "live_order_submission": False,
     }
-
 
 
 @router.get("/api/private/toobit/verify-stop/{symbol}")

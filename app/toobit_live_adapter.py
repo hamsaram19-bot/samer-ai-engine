@@ -180,6 +180,63 @@ async def read_live_toobit_positions(authorization: str | None = Header(default=
     }
 
 
+@router.get("/api/private/toobit/protection-intents")
+async def read_live_protection_intents(authorization: str | None = Header(default=None)):
+    """Read stored strategy TP/SL intents for reconciliation; never mutates positions."""
+    _authorize(authorization)
+    path = _db_path()
+    try:
+        _meta_db(path)
+        SQLiteOrderLedger(path)
+        with closing(sqlite3.connect(path, timeout=10)) as db:
+            db.row_factory = sqlite3.Row
+            rows = db.execute(
+                """
+                SELECT l.client_order_id, l.symbol, l.side, l.state,
+                       l.executed_quantity, l.original_quantity, l.updated_at,
+                       m.position_side, m.stop_price, m.trigger_by, m.close_side,
+                       m.take_profit_price, m.tp_trigger_by, m.created_at
+                FROM samer_order_ledger AS l
+                JOIN samer_live_order_protection AS m
+                  ON m.client_order_id = l.client_order_id
+                WHERE CAST(l.executed_quantity AS REAL) > 0
+                ORDER BY l.updated_at DESC
+                """
+            ).fetchall()
+        intents = [
+            {
+                "client_order_id": str(row["client_order_id"]),
+                "symbol": str(row["symbol"]).upper(),
+                "entry_side": str(row["side"]).upper(),
+                "position_side": str(row["position_side"]).upper(),
+                "state": str(row["state"]).upper(),
+                "executed_quantity": str(row["executed_quantity"]),
+                "original_quantity": str(row["original_quantity"]),
+                "stop_price": str(row["stop_price"]),
+                "stop_trigger_by": str(row["trigger_by"]).upper(),
+                "close_side": str(row["close_side"]).upper(),
+                "take_profit_price": str(row["take_profit_price"]),
+                "take_profit_trigger_by": str(row["tp_trigger_by"]).upper(),
+                "created_at": str(row["created_at"]),
+                "updated_at": str(row["updated_at"]),
+            }
+            for row in rows
+        ]
+    except (sqlite3.Error, OSError, HTTPException) as exc:
+        if isinstance(exc, HTTPException):
+            raise
+        logger.warning("Stored TP/SL intent read failed error=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Stored TP/SL intents are unavailable") from exc
+    return {
+        "status": "connected",
+        "mode": "READ_ONLY_STORED_PROTECTION_INTENTS",
+        "count": len(intents),
+        "intents": intents,
+        "live_order_submission": False,
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
 @router.get("/api/private/toobit/reports")
 async def read_live_toobit_reports(
     response: Response,

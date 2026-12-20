@@ -66,9 +66,9 @@ class PreparedOrder:
     client_order_id: str
 
 
-# The live route now enforces fresh account sizing, aggregate open risk,
-# daily loss, Toobit contract filters, symbol leverage <=3x, an emergency
-# kill switch, an immutable client-order ledger, and attached TP/SL reconciliation.
+# The live route enforces fresh account reads, Toobit contract filters,
+# minimum-compliant quantity, a manual emergency kill switch, and an
+# immutable client-order ledger. Leverage and position protection are manual.
 # The strategy loop remains separately opt-in through SAMER_LIVE_TRADING_ENABLED.
 LIVE_SUBMISSION_IMPLEMENTED = True
 

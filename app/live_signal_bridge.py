@@ -18,7 +18,7 @@ import httpx
 
 from app.live_execution import ContractFilters, InvalidOrderIntent, prepare_order_intent
 from app.position_sync import parse_futures_positions
-from app.toobit_contracts_readonly import parse_contract_spec
+from app.toobit_contracts_readonly import ContractSpecError, parse_contract_spec
 from app.toobit_tpsl_lifecycle import ProtectionVerificationError, verify_effective_stop_loss
 from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
 
@@ -258,7 +258,10 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     if daily_pnl <= -(equity * MAX_DAILY_LOSS):
         raise LiveSignalPreflightError("daily_loss_limit_reached")
 
-    positions = parse_futures_positions(positions_payload)
+    try:
+        positions = parse_futures_positions(positions_payload)
+    except ValueError:
+        raise LiveSignalPreflightError("existing_positions_snapshot_unverified") from None
     existing_open_risk = Decimal("0")
     if positions:
         # Count existing exposure only when Toobit reports one unique active
@@ -267,8 +270,11 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         protection_client = ToobitV2OrderClient(key, secret)
         try:
             for position in positions:
-                position_spec = parse_contract_spec(exchange_payload, position.symbol)
-                position_multiplier = _d(position_spec.get("contract_multiplier"), "position_contract_multiplier")
+                try:
+                    position_spec = parse_contract_spec(exchange_payload, position.symbol)
+                    position_multiplier = _d(position_spec.get("contract_multiplier"), "position_contract_multiplier")
+                except (ContractSpecError, LiveSignalPreflightError):
+                    raise LiveSignalPreflightError("existing_position_contract_spec_unverified") from None
                 algo_payload = await protection_client.list_open_algo_orders(symbol=position.symbol)
                 close_side = "SELL" if position.side == "LONG" else "BUY"
                 try:
@@ -314,8 +320,11 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         finally:
             await protection_client.aclose()
 
-    spec = parse_contract_spec(exchange_payload, symbol)
-    filters = ContractFilters.from_toobit_spec(spec)
+    try:
+        spec = parse_contract_spec(exchange_payload, symbol)
+        filters = ContractFilters.from_toobit_spec(spec)
+    except (ContractSpecError, InvalidOrderIntent, ValueError):
+        raise LiveSignalPreflightError("signal_contract_spec_unverified") from None
     multiplier = _d(spec.get("contract_multiplier"), "contract_multiplier")
     risk_budget = equity * RISK_PER_TRADE
     portfolio_risk_remaining = equity * MAX_PORTFOLIO_RISK - existing_open_risk

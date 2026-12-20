@@ -1,3 +1,4 @@
+# These tests exercise the opt-in repair gate and durable no-retry safety fences.
 import unittest
 import os
 import tempfile

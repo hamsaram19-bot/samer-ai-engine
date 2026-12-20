@@ -25,6 +25,7 @@ from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
 
 BASE_URL = "https://api.toobit.com"
 MAX_ACCOUNT_SNAPSHOT_FETCH_SECONDS = Decimal("15")
+MIN_NET_REWARD_RISK_RATIO = Decimal("1.5")
 
 
 class LiveSignalPreflightError(RuntimeError):
@@ -91,6 +92,18 @@ def _validate_symbol_leverage(payload: Any, symbol: str) -> Decimal:
     if leverage <= 0:
         raise LiveSignalPreflightError("invalid_configured_symbol_leverage")
     return leverage
+
+
+def _commission_rates(payload: Any) -> tuple[Decimal, Decimal]:
+    """Read the authenticated account's actual market-order commission rates."""
+    if not isinstance(payload, dict) or payload.get("code") not in (None, 0, "0", "SUCCESS", 200, "200"):
+        raise LiveSignalPreflightError("toobit_commission_rate_unavailable")
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+    open_rate = _d(data.get("openTakerFee"), "open_taker_fee")
+    close_rate = _d(data.get("closeTakerFee"), "close_taker_fee")
+    if open_rate >= 1 or close_rate >= 1:
+        raise LiveSignalPreflightError("invalid_toobit_commission_rate")
+    return open_rate, close_rate
 
 
 def _validated_snapshot_fetch_duration(started: float, completed: float) -> Decimal:
@@ -201,15 +214,17 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     timeout = httpx.Timeout(12.0, connect=5.0)
     try:
         async with httpx.AsyncClient(base_url=BASE_URL, timeout=timeout, follow_redirects=False) as client:
-            balance_response, leverage_response, exchange_response = await __import__("asyncio").gather(
+            balance_response, leverage_response, exchange_response, commission_response = await __import__("asyncio").gather(
                 client.get(_signed_path("/api/v1/futures/balance", secret), headers=headers),
                 client.get(_signed_path("/api/v1/futures/accountLeverage", secret, {"symbol": symbol}), headers=headers),
                 client.get("/api/v1/exchangeInfo"),
+                client.get(_signed_path("/api/v1/futures/commissionRate", secret, {"symbol": symbol}), headers=headers),
             )
             named_responses = (
                 ("futures_balance", balance_response),
                 ("futures_account_leverage", leverage_response),
                 ("futures_exchange_info", exchange_response),
+                ("futures_commission_rate", commission_response),
             )
             for endpoint, response in named_responses:
                 if response.is_error:
@@ -240,6 +255,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             balance_payload = balance_response.json()
             leverage_payload = leverage_response.json()
             exchange_payload = exchange_response.json()
+            commission_payload = commission_response.json()
     except LiveSignalPreflightError:
         raise
     except (httpx.RequestError, httpx.HTTPStatusError, ValueError) as exc:
@@ -265,6 +281,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     # Automatic daily-loss, aggregate-risk and leverage caps are intentionally
     # not applied; the account owner controls leverage and risk manually.
     configured_leverage = _validate_symbol_leverage(leverage_payload, symbol)
+    open_taker_fee_rate, close_taker_fee_rate = _commission_rates(commission_payload)
 
     try:
         spec = parse_contract_spec(exchange_payload, symbol)
@@ -302,6 +319,17 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     )
     notional = underlying_quantity * entry
     risk_amount = underlying_quantity * distance
+    gross_reward = underlying_quantity * abs(target - entry)
+    entry_fee_estimate = notional * open_taker_fee_rate
+    stop_exit_fee_estimate = underlying_quantity * stop * close_taker_fee_rate
+    target_exit_fee_estimate = underlying_quantity * target * close_taker_fee_rate
+    net_loss_estimate = risk_amount + entry_fee_estimate + stop_exit_fee_estimate
+    net_reward_estimate = gross_reward - entry_fee_estimate - target_exit_fee_estimate
+    if net_reward_estimate <= 0 or net_loss_estimate <= 0:
+        raise LiveSignalPreflightError("expected_net_profit_not_positive_after_taker_fees")
+    net_reward_risk_ratio = net_reward_estimate / net_loss_estimate
+    if net_reward_risk_ratio < MIN_NET_REWARD_RISK_RATIO:
+        raise LiveSignalPreflightError("net_reward_risk_ratio_below_minimum")
     required_margin = notional / configured_leverage
     if required_margin > available_margin:
         raise LiveSignalPreflightError("minimum_exchange_quantity_exceeds_available_margin")
@@ -338,6 +366,16 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         "available_margin_usdt": format(available_margin, "f"),
         "configured_symbol_leverage": format(configured_leverage, "f"),
         "risk_amount_usdt": format(risk_amount, "f"),
+        "gross_reward_usdt": format(gross_reward, "f"),
+        "estimated_entry_taker_fee_usdt": format(entry_fee_estimate, "f"),
+        "estimated_stop_exit_taker_fee_usdt": format(stop_exit_fee_estimate, "f"),
+        "estimated_target_exit_taker_fee_usdt": format(target_exit_fee_estimate, "f"),
+        "estimated_net_loss_usdt": format(net_loss_estimate, "f"),
+        "estimated_net_reward_usdt": format(net_reward_estimate, "f"),
+        "estimated_net_reward_risk_ratio": format(net_reward_risk_ratio, "f"),
+        "minimum_net_reward_risk_ratio": format(MIN_NET_REWARD_RISK_RATIO, "f"),
+        "open_taker_fee_rate": format(open_taker_fee_rate, "f"),
+        "close_taker_fee_rate": format(close_taker_fee_rate, "f"),
         "existing_open_risk_usdt": "0",
         "notional_usdt": format(notional, "f"),
         "required_margin_at_configured_leverage_usdt": format(required_margin, "f"),

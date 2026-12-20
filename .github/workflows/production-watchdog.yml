@@ -32,8 +32,15 @@ jobs:
                   positions = get("/api/paper/positions").get("positions", [])
                   metrics = get("/api/paper/metrics")
                   assert health.get("status") == "ok", health
-                  assert status.get("mode") == "AUTOMATED_PAPER_ONLY", status
-                  assert status.get("live_trading_enabled") is False, status
+                  assert status.get("mode") in {"AUTOMATED_PAPER_ONLY", "AUTOMATED_LIVE_AND_PAPER"}, status
+                  assert isinstance(status.get("live_trading_enabled"), bool), status
+                  # This endpoint reports the paper worker/ledger. Its live flag
+                  # is a separate control and must not redefine paper mode.
+                  if status.get("live_trading_enabled") is True:
+                      readiness = get("/api/live/readiness")
+                      assert readiness.get("ready_for_live_trading") is True, readiness
+                      assert readiness.get("live_orders_supported") is True, readiness
+                      assert readiness.get("blockers") == [], readiness
                   assert status.get("snapshot_restored") is True, status
                   assert status.get("state_restore_required") is False, status
                   assert status.get("worker_running") is True, status

@@ -394,15 +394,24 @@ class ToobitV2OrderClient:
         ):
             wire_body.pop(unsupported, None)
         compact_body = json.dumps(wire_body, separators=(",", ":"), ensure_ascii=True)
-        # Include the contract identifier in the signed URL query as well
-        # as in the JSON body. The documented V2 body remains authoritative,
-        # while the query copy accommodates gateways that validate mandatory
-        # routing parameters before decoding the JSON payload.
-        query_params = {
+        # Send the complete order identity and execution fields in both
+        # the signed query and compact JSON body. Production responses showed
+        # the V2 gateway validating "symbol" and then "side" from query
+        # parameters before it decoded the JSON body. Duplicating the exact
+        # validated values in both locations is supported by Toobit's mixed
+        # query/body signing rules; query values take precedence.
+        query_params: dict[str, Any] = {
             "timestamp": int(time.time() * 1000),
             "recvWindow": self._recv_window,
             "symbol": str(body["symbol"]).upper(),
+            "side": str(body["side"]).upper(),
+            "positionSide": str(body["positionSide"]).upper(),
+            "type": str(body["type"]).upper(),
+            "newClientOrderId": str(body["newClientOrderId"]),
         }
+        for field in ("quantity", "valueQuantity", "price", "timeInForce"):
+            if body.get(field) is not None:
+                query_params[field] = str(body[field])
         unsigned_query = urlencode(query_params)
         signature = hmac.new(
             self._api_secret,

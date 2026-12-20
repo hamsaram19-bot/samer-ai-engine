@@ -153,22 +153,56 @@ class ToobitV2OrderClient:
     async def list_open_orders(self, *, symbol: str) -> dict[str, Any]:
         if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", str(symbol).upper()):
             raise ValueError("invalid_futures_symbol")
-        # Use the documented USDT-M category and explicit bounded page size.
-        # Both values are included in the exact signed query string.
+        # Use Toobit's documented V1 USER_DATA openOrders endpoint for the
+        # duplicate-order preflight. V2 order submission remains unchanged.
+        # V1 returns BUY_OPEN/SELL_OPEN/BUY_CLOSE/SELL_CLOSE; normalize those
+        # values to the V2 side + positionSide shape consumed by the adapter.
         query = self._signed_query({
             "symbol": str(symbol).upper(),
-            "limit": 20,
+            "limit": 1000,
             "category": "USDT",
         })
         try:
             response = await self._http.get(
-                f"{OPEN_ORDERS_PATH}?{query}", headers=self._headers()
+                f"/api/v1/futures/openOrders?{query}", headers=self._headers()
             )
         except httpx.RequestError as exc:
             raise ToobitV2OrderError(
                 f"toobit_transport_error:{type(exc).__name__}"
             ) from None
-        return self._decode(response)
+        if response.is_error:
+            return self._decode(response)
+        try:
+            payload = response.json()
+        except ValueError:
+            raise ToobitV2OrderError("toobit_invalid_json_response") from None
+        if isinstance(payload, dict):
+            if payload.get("code") not in (None, 0, "0", "SUCCESS", 200, "200"):
+                raise ToobitV2OrderError(
+                    f"toobit_rejected_request:{_safe_text(payload.get('code'))}:"
+                    f"{_safe_text(payload.get('msg'))}"
+                )
+            rows = payload.get("data")
+        else:
+            rows = payload
+        if not isinstance(rows, list):
+            raise ToobitV2OrderError("toobit_unexpected_open_orders_shape")
+        side_map = {
+            "BUY_OPEN": ("BUY", "LONG"),
+            "SELL_OPEN": ("SELL", "SHORT"),
+            "BUY_CLOSE": ("BUY", "SHORT"),
+            "SELL_CLOSE": ("SELL", "LONG"),
+        }
+        normalized_rows = []
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ToobitV2OrderError("toobit_unexpected_open_order_row")
+            normalized = dict(row)
+            raw_side = str(normalized.get("side", "")).upper()
+            if raw_side in side_map:
+                normalized["side"], normalized["positionSide"] = side_map[raw_side]
+            normalized_rows.append(normalized)
+        return {"code": 0, "data": normalized_rows}
 
     async def list_open_algo_orders(self, *, symbol: str) -> dict[str, Any]:
         """Read attached TP/SL algo orders for one USDT-M contract."""

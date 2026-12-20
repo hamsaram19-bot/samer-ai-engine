@@ -201,6 +201,131 @@ def _replace_one_verified_protection_id(
         db.commit()
 
 
+async def _sync_one_fixed_protection_leg(
+    client: ToobitV2OrderClient, *, path: str, client_order_id: str,
+    symbol: str, meta: dict[str, str], quantity: Decimal,
+    available_quantity: Decimal, algo_payload: dict[str, Any], leg: str,
+) -> tuple[dict[str, str], dict[str, Any]]:
+    """Verify or amend exactly one previously recorded fixed TP/SL leg."""
+    normalized_leg = str(leg).upper()
+    if normalized_leg == "STOP_LOSS":
+        order_key, client_key = "stop_loss_order_id", "stop_loss_client_order_id"
+        expected_price, trigger = meta["stop_price"], meta["trigger_by"]
+        verifier = verify_effective_stop_loss
+    elif normalized_leg == "TAKE_PROFIT":
+        order_key, client_key = "take_profit_order_id", "take_profit_client_order_id"
+        expected_price, trigger = meta["take_profit_price"], meta["tp_trigger_by"]
+        verifier = verify_effective_take_profit
+    else:
+        raise ProtectionVerificationError("invalid_protection_amendment_leg")
+
+    saved_order_id = str(meta.get(order_key, "")).strip()
+    saved_client_id = str(meta.get(client_key, "")).strip()
+    if not saved_order_id or not saved_client_id:
+        raise ProtectionVerificationError("saved_protection_identity_missing")
+    rows = algo_payload.get("data") if isinstance(algo_payload, dict) else None
+    if not isinstance(rows, list):
+        raise ProtectionVerificationError("unexpected_tpsl_data")
+    matches = [
+        row for row in rows
+        if isinstance(row, dict) and str(row.get("orderId", "")).strip() == saved_order_id
+    ]
+    if len(matches) != 1:
+        raise ProtectionVerificationError("saved_protection_order_missing_or_ambiguous")
+    row = matches[0]
+    expected_row = {
+        "clientOrderId": saved_client_id,
+        "symbol": symbol.upper(),
+        "side": meta["close_side"].upper(),
+        "positionSide": meta["position_side"].upper(),
+        "stopOrderType": normalized_leg,
+        "status": "ORDER_NEW",
+    }
+    for field, value in expected_row.items():
+        if str(row.get(field, "")).upper() != value.upper():
+            raise ProtectionVerificationError(f"saved_protection_order_mismatch:{field}")
+    if str(row.get("stopType") or "FIXED_STOP").upper() != "FIXED_STOP":
+        raise ProtectionVerificationError("saved_protection_is_not_fixed_stop")
+    if str(row.get("type", "")).upper() not in {
+        "STOP_PROFIT_LOSS", "STOP_PROFIT_LOSS_MARKET",
+    }:
+        raise ProtectionVerificationError("saved_protection_wrong_order_family")
+    if Decimal(str(row.get("stopPrice", "0"))) != Decimal(str(expected_price)):
+        raise ProtectionVerificationError("saved_protection_trigger_price_changed")
+    if str(row.get("triggerBy") or "CONTRACT_PRICE").upper() != trigger.upper():
+        raise ProtectionVerificationError("saved_protection_trigger_source_changed")
+    try:
+        configured_quantity = Decimal(str(row.get("origQty")))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ProtectionVerificationError("saved_protection_quantity_invalid") from None
+    if not configured_quantity.is_finite() or configured_quantity < 0:
+        raise ProtectionVerificationError("saved_protection_quantity_invalid")
+
+    if configured_quantity not in (Decimal("0"), quantity):
+        # Amend only the exact persisted ID. Toobit replaces the old ID, so
+        # persist the new identity immediately before attempting the other leg.
+        amended = await client.amend_fixed_tpsl_order(
+            order_id=saved_order_id,
+            symbol=symbol,
+            side=meta["close_side"],
+            position_side=meta["position_side"],
+            stop_order_type=normalized_leg,
+            quantity=format(quantity, "f"),
+            stop_price=expected_price,
+            trigger_by=trigger,
+        )
+        data = amended.get("data")
+        if not isinstance(data, dict):
+            raise ProtectionVerificationError("amended_protection_response_missing_data")
+        replacement = {
+            "order_id": str(data.get("orderId") or ""),
+            ("stop_client_order_id" if normalized_leg == "STOP_LOSS"
+             else "take_profit_client_order_id"): str(data.get("clientOrderId") or ""),
+        }
+        _replace_one_verified_protection_id(
+            path, client_order_id, leg=normalized_leg,
+            expected_order_id=saved_order_id,
+            expected_client_order_id=saved_client_id,
+            replacement=replacement,
+        )
+        meta[order_key] = replacement["order_id"]
+        meta[client_key] = replacement[
+            "stop_client_order_id" if normalized_leg == "STOP_LOSS"
+            else "take_profit_client_order_id"
+        ]
+        algo_payload = await client.list_open_algo_orders(symbol=symbol)
+        rows = algo_payload.get("data")
+        matches = [
+            item for item in rows
+            if isinstance(item, dict)
+            and str(item.get("orderId", "")).strip() == meta[order_key]
+        ] if isinstance(rows, list) else []
+        if len(matches) != 1:
+            raise ProtectionVerificationError("amended_protection_not_visible_or_ambiguous")
+        row = matches[0]
+        if (
+            str(row.get("clientOrderId", "")).strip() != meta[client_key]
+            or str(row.get("status", "")).upper() != "ORDER_NEW"
+        ):
+            raise ProtectionVerificationError("amended_protection_identity_not_effective")
+
+    verified = verifier(
+        {"code": 200, "data": [row]},
+        symbol=symbol,
+        position_side=meta["position_side"],
+        close_side=meta["close_side"],
+        quantity=quantity,
+        **(
+            {"stop_price": expected_price}
+            if normalized_leg == "STOP_LOSS"
+            else {"take_profit_price": expected_price}
+        ),
+        trigger_by=trigger,
+        available_quantity=available_quantity,
+    )
+    return verified, algo_payload
+
+
 def _replace_verified_protection_ids(
     path: str, cid: str, *,
     expected_stop_order_id: str, expected_stop_client_order_id: str,

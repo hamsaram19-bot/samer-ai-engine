@@ -78,12 +78,18 @@ def build_live_portfolio_analytics(
             "margin_type": str(getattr(position, "margin_type", "UNKNOWN")),
         })
 
-    equity_estimate = wallet + unrealized
-    gross = long_notional + short_notional
-    net = long_notional - short_notional
+    complete = not unknown
+    # Account-wide totals must never look complete when even one position
+    # cannot be priced or validated. Keep exact exchange balance fields and
+    # per-position rows, but suppress aggregate estimates for partial snapshots.
+    equity_estimate = wallet + unrealized if complete else None
+    gross = long_notional + short_notional if complete else None
+    net = long_notional - short_notional if complete else None
+    total_unrealized = unrealized if complete else None
+    total_margin = estimated_margin if complete else None
     margin_utilization = None
     gross_leverage = None
-    if equity_estimate > 0:
+    if complete and equity_estimate is not None and equity_estimate > 0:
         gross_leverage = gross / equity_estimate
         if available <= equity_estimate:
             margin_utilization = (equity_estimate - available) / equity_estimate * Decimal("100")
@@ -99,13 +105,13 @@ def build_live_portfolio_analytics(
         "wallet_balance_usdt": format(wallet, "f"),
         "available_margin_usdt": format(available, "f"),
         "estimated_equity_usdt": format(equity_estimate, "f"),
-        "position_unrealized_pnl_usdt": format(unrealized, "f"),
+        "position_unrealized_pnl_usdt": format(total_unrealized, "f") if total_unrealized is not None else None,
         "exchange_cross_unrealized_pnl_usdt": format(cross_upnl, "f"),
-        "long_notional_usdt": format(long_notional, "f"),
-        "short_notional_usdt": format(short_notional, "f"),
-        "gross_notional_usdt": format(gross, "f"),
-        "net_directional_notional_usdt": format(net, "f"),
-        "estimated_initial_margin_usdt": format(estimated_margin, "f"),
+        "long_notional_usdt": format(long_notional, "f") if complete else None,
+        "short_notional_usdt": format(short_notional, "f") if complete else None,
+        "gross_notional_usdt": format(gross, "f") if gross is not None else None,
+        "net_directional_notional_usdt": format(net, "f") if net is not None else None,
+        "estimated_initial_margin_usdt": format(total_margin, "f") if total_margin is not None else None,
         "estimated_gross_leverage": format(gross_leverage, "f") if gross_leverage is not None else None,
         "estimated_margin_utilization_pct": format(margin_utilization, "f") if margin_utilization is not None else None,
         "stop_loss_risk_usdt": None,

@@ -349,6 +349,105 @@ async def _sync_one_fixed_protection_leg(
     return verified, algo_payload
 
 
+async def reconcile_live_protection_growth_once(*, limit: int = 50) -> dict[str, int]:
+    """Background-only reconciliation: resize known fixed TP/SL legs on confirmed entry growth."""
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+        raise ValueError("invalid_protection_reconciliation_limit")
+    path = _db_path()
+    _meta_db(path)
+    ledger = SQLiteOrderLedger(path)
+    with closing(sqlite3.connect(path, timeout=10)) as db:
+        rows = db.execute(
+            """SELECT l.client_order_id, l.symbol, l.executed_quantity,
+                      m.protected_quantity
+               FROM samer_order_ledger AS l
+               JOIN samer_live_order_protection AS m
+                 ON m.client_order_id=l.client_order_id
+               WHERE m.stop_loss_order_id IS NOT NULL
+                 AND m.stop_loss_client_order_id IS NOT NULL
+                 AND m.take_profit_order_id IS NOT NULL
+                 AND m.take_profit_client_order_id IS NOT NULL
+               ORDER BY l.updated_at ASC LIMIT ?""",
+            (limit,),
+        ).fetchall()
+    key, secret = _credentials()
+    client = ToobitV2OrderClient(key, secret, mutations_enabled=True)
+    stats = {"scanned": 0, "growth_detected": 0, "verified": 0, "attention": 0}
+    try:
+        for cid, symbol, raw_executed, raw_protected in rows:
+            stats["scanned"] += 1
+            try:
+                executed_hint = Decimal(str(raw_executed))
+                protected_hint = Decimal(str(raw_protected or "0"))
+                if (
+                    not executed_hint.is_finite()
+                    or not protected_hint.is_finite()
+                    or executed_hint <= protected_hint
+                    or protected_hint <= 0
+                ):
+                    continue
+                stats["growth_detected"] += 1
+                async with _SUBMIT_LOCK:
+                    record = ledger.get(str(cid))
+                    result = await _reconcile(
+                        client, ledger, path, str(cid), str(symbol)
+                    )
+                    quantity = Decimal(str(result["executed_quantity"]))
+                    meta = _get_meta(path, str(cid))
+                    protected = Decimal(meta["protected_quantity"])
+                    if quantity <= protected:
+                        continue
+                    position_payload = await client.get_positions(
+                        symbol=str(symbol), side=meta["position_side"],
+                    )
+                    available = verify_position_available_for_full_protection(
+                        position_payload, symbol=str(symbol),
+                        position_side=meta["position_side"], quantity=quantity,
+                    )
+                    algo_payload = await client.list_open_algo_orders(symbol=str(symbol))
+                    stop_verified, algo_payload = await _sync_one_fixed_protection_leg(
+                        client, path=path, client_order_id=str(cid), symbol=str(symbol),
+                        meta=meta, quantity=quantity, available_quantity=available,
+                        algo_payload=algo_payload, leg="STOP_LOSS",
+                    )
+                    # Re-read the live position between the two independent exchange mutations.
+                    position_payload = await client.get_positions(
+                        symbol=str(symbol), side=meta["position_side"],
+                    )
+                    available = verify_position_available_for_full_protection(
+                        position_payload, symbol=str(symbol),
+                        position_side=meta["position_side"], quantity=quantity,
+                    )
+                    tp_verified, algo_payload = await _sync_one_fixed_protection_leg(
+                        client, path=path, client_order_id=str(cid), symbol=str(symbol),
+                        meta=meta, quantity=quantity, available_quantity=available,
+                        algo_payload=algo_payload, leg="TAKE_PROFIT",
+                    )
+                    # Final fresh snapshot before the durable quantity baseline is advanced.
+                    position_payload = await client.get_positions(
+                        symbol=str(symbol), side=meta["position_side"],
+                    )
+                    available = verify_position_available_for_full_protection(
+                        position_payload, symbol=str(symbol),
+                        position_side=meta["position_side"], quantity=quantity,
+                    )
+                    _save_verified_protection_ids(
+                        path, str(cid), stop=stop_verified,
+                        take_profit=tp_verified, protected_quantity=quantity,
+                    )
+                    stats["verified"] += 1
+            except (ProtectionVerificationError, ToobitV2OrderError, HTTPException,
+                    InvalidOperation, ValueError, sqlite3.Error) as exc:
+                stats["attention"] += 1
+                logger.warning(
+                    "Automatic TP/SL growth reconciliation requires attention cid=%s error=%s",
+                    str(cid)[:48], type(exc).__name__,
+                )
+    finally:
+        await client.aclose()
+    return stats
+
+
 def _replace_verified_protection_ids(
     path: str, cid: str, *,
     expected_stop_order_id: str, expected_stop_client_order_id: str,

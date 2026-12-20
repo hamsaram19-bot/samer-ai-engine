@@ -2805,8 +2805,20 @@ async def paper_worker():
 @app.on_event("startup")
 async def start_paper_worker():
     global PAPER_TASK
-    await paper_restore()
-    if PAPER_TASK is None or PAPER_TASK.done():PAPER_TASK=asyncio.create_task(paper_worker())
+    if _live_strategy_execution_enabled():
+        # Production live-only mode: never restore or resume virtual positions.
+        PAPER.update({
+            "enabled": False, "positions": {}, "trades": [], "events": [],
+            "balance": 0.0, "equity": 0.0, "initial_balance": 0.0,
+            "day_start": 0.0, "locked": False,
+        })
+        PAPER["state_restored"] = False
+        PAPER["storage_backend"] = "LIVE_ONLY_NO_PAPER_LEDGER"
+        logger.info("LIVE_ONLY mode: paper ledger restore and simulated trading are disabled")
+    else:
+        await paper_restore()
+    if PAPER_TASK is None or PAPER_TASK.done():
+        PAPER_TASK = asyncio.create_task(paper_worker())
 
 @app.on_event("shutdown")
 async def stop_paper_worker():
@@ -2978,9 +2990,9 @@ async def paper_status():
     portfolio_risk_cap_amount = round(PAPER["equity"] * PAPER_MAX_PORTFOLIO_RISK_PCT / 100, 4)
     portfolio_risk_over_cap = open_risk_amount > portfolio_risk_cap_amount
     live_enabled = bool(live_trading_readiness_report()["ready_for_live_trading"])
-    return {"mode":"AUTOMATED_LIVE_AND_PAPER" if live_enabled else "AUTOMATED_PAPER_ONLY","enabled":PAPER["enabled"],"live_trading_enabled":live_enabled,
-            "balance":PAPER["balance"],"equity":PAPER["equity"],"initial_balance":PAPER["initial_balance"],
-            "open_positions":len(PAPER["positions"]),"closed_trades":len(PAPER["trades"]),
+    return {"mode":"LIVE_ONLY" if live_enabled else "AUTOMATED_PAPER_ONLY","enabled":PAPER["enabled"],"live_trading_enabled":live_enabled,
+            "balance":None if live_enabled else PAPER["balance"],"equity":None if live_enabled else PAPER["equity"],"initial_balance":None if live_enabled else PAPER["initial_balance"],
+            "open_positions":0 if live_enabled else len(PAPER["positions"]),"closed_trades":0 if live_enabled else len(PAPER["trades"]),"paper_trading_enabled":not live_enabled,
             "scanned_last_cycle":PAPER["scanned"],"scan_skipped_insufficient_history":PAPER.get("scan_skipped",0),"last_scan":last_scan,"last_scan_age_seconds":scan_age,
             "worker_running":worker_running,"worker_stale":scan_age is None or scan_age > 180,
             "scan_quality":PAPER.get("scan_quality","unknown"),"scan_errors":PAPER.get("scan_errors",[]),
@@ -3037,6 +3049,8 @@ def paper_performance_metrics():
 
 @app.get("/api/paper/metrics")
 async def paper_metrics():
+    if _live_strategy_execution_enabled():
+        return {"mode": "LIVE_ONLY", "paper_trading_enabled": False, "metrics_available": False}
     return {"mode": "PAPER_ONLY", **paper_performance_metrics()}
 
 
@@ -3349,15 +3363,21 @@ async def news_risk_endpoint(symbol: str):
 
 @app.get("/api/paper/positions")
 async def paper_positions():
+    if _live_strategy_execution_enabled():
+        return {"mode": "LIVE_ONLY", "paper_trading_enabled": False, "positions": []}
     paper_equity()
     return {"mode":"PAPER_ONLY","positions":list(PAPER["positions"].values())}
 
 @app.get("/api/paper/trades")
 async def paper_trades(limit:int=Query(50,ge=1,le=500)):
+    if _live_strategy_execution_enabled():
+        return {"mode": "LIVE_ONLY", "paper_trading_enabled": False, "trades": []}
     return {"mode":"PAPER_ONLY","trades":PAPER["trades"][:limit]}
 
 @app.get("/api/paper/events")
 async def paper_events(limit:int=Query(50,ge=1,le=200)):
+    if _live_strategy_execution_enabled():
+        return {"mode": "LIVE_ONLY", "paper_trading_enabled": False, "events": []}
     return {"events":PAPER["events"][:limit]}
 
 @app.post("/api/paper/pause")

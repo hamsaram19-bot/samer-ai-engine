@@ -286,11 +286,22 @@ async def protect_uncovered_positions_from_atr(
                         "reason": str(getattr(exc, "detail", None) or str(exc))[:140],
                     })
         response.headers["Cache-Control"] = "no-store"
-        return {
-            "status": "completed_with_exchange_readback",
+        status_counts: dict[str, int] = {}
+        for item in results:
+            item_status = str(item.get("status", "UNKNOWN"))
+            status_counts[item_status] = status_counts.get(item_status, 0) + 1
+        repair_summary = {
             "processed": len(results),
             "verified": sum(r["status"] in {"VERIFIED", "ALREADY_VERIFIED"} for r in results),
             "skipped": sum(r["status"] == "SKIPPED" for r in results),
+            "status_counts": status_counts,
+        }
+        logging.getLogger("samer.toobit.protection").info(
+            "TOOBIT_UNCOVERED_PROTECTION_REPAIR %s", repair_summary
+        )
+        return {
+            "status": "completed_with_exchange_readback",
+            **repair_summary,
             "results": results,
         }
     finally:

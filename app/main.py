@@ -1459,6 +1459,9 @@ async def compare_backtest_strategies(
 
 
 INTELLIGENCE_CACHE = {"news": None, "whales": None, "sentiment": None, "updated_at": None}
+# A five-minute cadence reduces repeated load on public publishers while keeping
+# the 90-minute high-impact-news veto supplied with reasonably fresh data.
+INTELLIGENCE_REFRESH_SECONDS = 300
 INTELLIGENCE_TASK = None
 
 
@@ -1851,7 +1854,7 @@ async def intelligence_background_worker():
                         news.get("feeds_connected", 0), news.get("feeds_total", 0), whales.get("status"))
         except Exception as exc:
             logger.warning("Background intelligence refresh failed error=%s", type(exc).__name__)
-        await asyncio.sleep(120)
+        await asyncio.sleep(INTELLIGENCE_REFRESH_SECONDS)
 
 
 @app.on_event("startup")

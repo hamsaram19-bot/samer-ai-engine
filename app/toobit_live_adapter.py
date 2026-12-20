@@ -193,6 +193,21 @@ def _replace_one_verified_protection_id(
         ).fetchone()
         if row is None or tuple(map(str, row)) != (expected_order_id, expected_client_order_id):
             raise ProtectionVerificationError("protection_amendment_identity_stale")
+        other_order_column = (
+            "take_profit_order_id" if normalized_leg == "STOP_LOSS"
+            else "stop_loss_order_id"
+        )
+        other_client_column = (
+            "take_profit_client_order_id" if normalized_leg == "STOP_LOSS"
+            else "stop_loss_client_order_id"
+        )
+        other = db.execute(
+            f"SELECT {other_order_column}, {other_client_column} "
+            "FROM samer_live_order_protection WHERE client_order_id=?",
+            (cid,),
+        ).fetchone()
+        if other is None or new_order == str(other[0] or "") or new_client == str(other[1] or ""):
+            raise ProtectionVerificationError("protection_amendment_identity_collision")
         db.execute(
             f"UPDATE samer_live_order_protection SET {order_column}=?, {client_column}=? "
             "WHERE client_order_id=?",

@@ -66,7 +66,7 @@ class LiveCandidateSelectorTests(unittest.TestCase):
         data["risk_limits"] = {"max_leverage": "3", "daily_loss_pct": "2"}
         self.assertTrue(live_preflight_is_executable(data))
         data["required_margin_at_configured_leverage_usdt"] = "500.01"
-        self.assertFalse(live_preflight_is_executable(data)))
+        self.assertFalse(live_preflight_is_executable(data))
 
     def test_invalid_or_missing_preflight_data_fails_closed(self):
         self.assertFalse(live_preflight_is_executable({}))

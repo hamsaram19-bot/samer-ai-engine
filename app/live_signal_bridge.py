@@ -277,13 +277,13 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     if daily_pnl <= -(equity * MAX_DAILY_LOSS):
         raise LiveSignalPreflightError("daily_loss_limit_reached")
 
+    configured_leverage = _validate_symbol_leverage(leverage_payload, symbol)
     try:
-        configured_leverage = _validate_symbol_leverage(leverage_payload, symbol)
         positions = parse_futures_positions(positions_payload)
-    if any(position.leverage > MAX_LEVERAGE for position in positions):
-        raise LiveSignalPreflightError("existing_position_leverage_above_3x")
     except ValueError:
         raise LiveSignalPreflightError("existing_positions_snapshot_unverified") from None
+    if any(position.leverage > MAX_LEVERAGE for position in positions):
+        raise LiveSignalPreflightError("existing_position_leverage_above_3x")
     existing_open_risk = Decimal("0")
     if positions:
         # Count existing exposure only when Toobit reports one unique active

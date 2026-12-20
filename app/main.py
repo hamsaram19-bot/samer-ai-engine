@@ -2755,11 +2755,6 @@ async def paper_scan_once():
                             futures_symbol, side, live_result.get("client_order_id"),
                             live_result.get("protected"),
                         )
-                    if live_result.get("executed_quantity") not in (None, "0", "0.0") and not live_result.get("protected"):
-                        logger.critical(
-                            "Toobit live order protection not verified symbol=%s client_order_id=%s",
-                            futures_symbol, live_result.get("client_order_id"),
-                        )
                 except HTTPException as exc:
                     logger.warning(
                         "Toobit live strategy order blocked symbol=%s status=%s reason=%s",

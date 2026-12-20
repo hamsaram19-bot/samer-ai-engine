@@ -52,7 +52,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
             client = ToobitV2OrderClient("key", "secret", http_client=http, mutations_enabled=True)
             result = await client.set_symbol_leverage(symbol="BTC-SWAP-USDT", leverage="3")
-            self.assertEqual(result["leverage"], 3)
+            self.assertEqual(result["data"]["leverage"], 3)
             with self.assertRaisesRegex(ValueError, "leverage_must_be_between_0_and_3"):
                 await client.set_symbol_leverage(symbol="BTC-SWAP-USDT", leverage="5")
         self.assertEqual(len(seen), 1)

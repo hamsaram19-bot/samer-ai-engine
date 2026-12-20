@@ -265,6 +265,11 @@ async def read_live_portfolio_analytics(
             exchange_info = info_response.json()
         positions = await _positions(key, secret)
     except (httpx.RequestError, httpx.HTTPStatusError, ValueError, PositionSnapshotError) as exc:
+        upstream_status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+        logger.warning(
+            "Live portfolio upstream snapshot failed type=%s status=%s",
+            type(exc).__name__, upstream_status,
+        )
         raise HTTPException(status_code=502, detail="Unable to build a fresh Toobit portfolio snapshot") from exc
 
     balance_rows = (
@@ -275,6 +280,10 @@ async def read_live_portfolio_analytics(
     )
     usdt_rows = [row for row in balance_rows if isinstance(row, dict) and str(row.get("coin", "")).upper() == "USDT"]
     if len(usdt_rows) != 1:
+        logger.warning(
+            "Live portfolio balance schema mismatch payload_shape=%s row_count=%s usdt_row_count=%s",
+            type(balance_payload).__name__, len(balance_rows), len(usdt_rows),
+        )
         raise HTTPException(status_code=502, detail="USDT futures balance row missing or ambiguous")
 
     multipliers = {}
@@ -293,6 +302,7 @@ async def read_live_portfolio_analytics(
             checked_at=datetime.now(timezone.utc).isoformat(),
         )
     except PortfolioAnalyticsError as exc:
+        logger.warning("Live portfolio balance validation failed reason=%s", str(exc))
         raise HTTPException(status_code=502, detail="Invalid Toobit portfolio balance snapshot") from exc
     if unknown:
         result["unpriced_or_unverified_symbols"] = sorted(set(result["unpriced_or_unverified_symbols"]) | set(unknown))

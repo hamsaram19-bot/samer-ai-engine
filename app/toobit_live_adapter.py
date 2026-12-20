@@ -406,6 +406,7 @@ async def _reconcile(
         "executed_quantity": str(updated.executed_quantity),
         "original_quantity": str(original),
         "remaining_quantity": str(remaining),
+        "average_price": str(data.get("avgPrice") or "0"),
         "fully_filled": updated.state.value == "FILLED",
     }
 
@@ -583,6 +584,30 @@ async def submit_toobit_live_order(
                         result["stop_loss_order_id"] = stop_verified["order_id"]
                         result["take_profit_order_id"] = tp_verified["order_id"]
                         result["protected_quantity"] = str(executed_quantity)
+                        fill_price = Decimal(str(result.get("average_price", "0")))
+                        multiplier = Decimal(str(sized["contract_multiplier"]))
+                        underlying_filled = executed_quantity * multiplier
+                        if fill_price <= 0:
+                            result["entry_quality_status"] = "FILL_PRICE_UNAVAILABLE"
+                            response.status_code = 202
+                        else:
+                            if position_side == "LONG":
+                                geometry_ok = Decimal(stop_loss) < fill_price < Decimal(take_profit)
+                            else:
+                                geometry_ok = Decimal(take_profit) < fill_price < Decimal(stop_loss)
+                            actual_entry_fee = underlying_filled * fill_price * Decimal(str(sized["open_taker_fee_rate"]))
+                            actual_stop_fee = underlying_filled * Decimal(stop_loss) * Decimal(str(sized["close_taker_fee_rate"]))
+                            actual_target_fee = underlying_filled * Decimal(take_profit) * Decimal(str(sized["close_taker_fee_rate"]))
+                            actual_net_loss = underlying_filled * abs(fill_price - Decimal(stop_loss)) + actual_entry_fee + actual_stop_fee
+                            actual_net_reward = underlying_filled * abs(Decimal(take_profit) - fill_price) - actual_entry_fee - actual_target_fee
+                            actual_net_rr = actual_net_reward / actual_net_loss if actual_net_loss > 0 else Decimal("0")
+                            result["actual_fill_price"] = str(fill_price)
+                            result["actual_net_reward_risk_ratio"] = format(actual_net_rr, "f")
+                            if not geometry_ok or actual_net_reward <= 0 or actual_net_rr < Decimal("1.5"):
+                                result["entry_quality_status"] = "DEGRADED_AFTER_SLIPPAGE"
+                                response.status_code = 202
+                            else:
+                                result["entry_quality_status"] = "PASSED_AT_ACTUAL_FILL"
                         break
                     except (ProtectionVerificationError, ToobitV2OrderError) as exc:
                         protection_error = str(exc)[:120]

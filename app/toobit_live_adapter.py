@@ -142,6 +142,12 @@ async def _positions(key: str, secret: str) -> tuple:
         raise HTTPException(status_code=502, detail="Unable to reconcile Toobit positions") from exc
 
 
+async def get_live_open_positions_readonly() -> tuple:
+    """Return a fresh authenticated Toobit positions snapshot without mutations."""
+    key, secret = _credentials()
+    return await _positions(key, secret)
+
+
 def _require_openable_contract(spec: dict[str, Any]) -> None:
     if spec.get("can_open") is not True:
         status = str(spec.get("status") or "UNKNOWN").upper()

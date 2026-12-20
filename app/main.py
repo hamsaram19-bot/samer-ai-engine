@@ -25,10 +25,10 @@ from app.internal_auth import internal_token_is_configured, valid_internal_beare
 from app.live_kill_switch import DurableLiveKillSwitch, KillSwitchUnavailable, live_kill_switch_available
 from app.toobit_v2_readonly import router as toobit_v2_readonly_router
 from app.toobit_contracts_readonly import router as toobit_contracts_readonly_router
-from app.toobit_live_adapter import router as toobit_live_adapter_router, submit_toobit_live_order
+from app.toobit_live_adapter import router as toobit_live_adapter_router, submit_toobit_live_order, get_live_open_positions_readonly
 from app.live_signal_bridge import LiveSignalPreflightError, prepare_live_signal
 from app.live_execution import LIVE_SUBMISSION_IMPLEMENTED
-from app.live_candidate_selector import rank_live_candidates, live_preflight_is_executable
+from app.live_candidate_selector import rank_live_candidates, live_preflight_is_executable, exclude_candidates_with_open_positions
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOBIT_BASE = "https://api.toobit.com"
@@ -2686,6 +2686,26 @@ async def paper_scan_once():
                 "gate": candidate_gate,
                 "market_context": market_context,
             })
+        try:
+            existing_live_positions = await get_live_open_positions_readonly()
+            before_filter_count = len(selector_candidates)
+            selector_candidates = exclude_candidates_with_open_positions(
+                selector_candidates, existing_live_positions
+            )
+            skipped_existing = before_filter_count - len(selector_candidates)
+            if skipped_existing:
+                logger.info(
+                    "Live candidates skipped because the same symbol/side already has an open Toobit position count=%s",
+                    skipped_existing,
+                )
+        except Exception as exc:
+            # Never choose a live entry when the current account-position snapshot
+            # cannot be verified. The final order route retains its own guard too.
+            logger.error(
+                "Live candidate selection blocked: current Toobit positions unavailable error=%s",
+                type(exc).__name__,
+            )
+            selector_candidates = []
         for candidate in rank_live_candidates(selector_candidates):
             candidate_signal = candidate["signal"]
             try:

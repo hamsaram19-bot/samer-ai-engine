@@ -5,6 +5,7 @@ from app.live_candidate_selector import (
     candidate_quality_score,
     live_preflight_is_executable,
     rank_live_candidates,
+    exclude_candidates_with_open_positions,
 )
 
 
@@ -27,6 +28,27 @@ class LiveCandidateSelectorTests(unittest.TestCase):
             "notional_usdt": "100",
             "required_margin_at_configured_leverage_usdt": "20",
         }
+
+    def test_open_same_side_position_is_filtered_but_opposite_side_is_kept(self):
+        candidates = [
+            self._candidate("AAA-SWAP-USDT", 3),
+            self._candidate("BBB-SWAP-USDT", 2),
+        ]
+        candidates[1]["signal"]["side"] = "SHORT"
+        positions = [
+            {"symbol": "AAAUSDT", "side": "LONG", "contracts": "2"},
+            {"symbol": "BBB-SWAP-USDT", "side": "LONG", "contracts": "1"},
+        ]
+        filtered = exclude_candidates_with_open_positions(candidates, positions)
+        self.assertEqual([x["signal"]["symbol"] for x in filtered], ["BBB-SWAP-USDT"])
+
+    def test_zero_contract_position_does_not_block_candidate(self):
+        candidate = self._candidate("AAA-SWAP-USDT", 3)
+        filtered = exclude_candidates_with_open_positions(
+            [candidate],
+            [{"symbol": "AAA-SWAP-USDT", "side": "LONG", "contracts": "0"}],
+        )
+        self.assertEqual(filtered, [candidate])
 
     def test_quality_ranking_prefers_more_independent_confirmations(self):
         weaker = self._candidate("AAA-SWAP-USDT", 1)

@@ -75,6 +75,50 @@ def candidate_quality_score(candidate: Mapping[str, Any]) -> Decimal:
     return result
 
 
+def _normalize_position_symbol(value: Any) -> str:
+    symbol = str(value or "").strip().upper()
+    if symbol.startswith("TBV_"):
+        symbol = symbol[4:]
+    if symbol.endswith("USDT") and "-SWAP-" not in symbol:
+        symbol = f"{symbol[:-4]}-SWAP-USDT"
+    return symbol
+
+
+def exclude_candidates_with_open_positions(
+    candidates: list[Mapping[str, Any]], positions: list[Any]
+) -> list[Mapping[str, Any]]:
+    """Exclude only candidates whose exact symbol and position side are already open.
+
+    This is a read-only pre-selection filter. The final exchange submission route
+    still performs its own fresh duplicate-position check before any order write.
+    """
+    occupied: set[tuple[str, str]] = set()
+    for position in positions:
+        if isinstance(position, Mapping):
+            symbol = position.get("symbol")
+            side = position.get("side")
+            contracts = position.get("contracts")
+        else:
+            symbol = getattr(position, "symbol", None)
+            side = getattr(position, "side", None)
+            contracts = getattr(position, "contracts", None)
+        quantity = _decimal(contracts)
+        normalized_symbol = _normalize_position_symbol(symbol)
+        normalized_side = str(side or "").strip().upper()
+        if normalized_symbol and normalized_side in {"LONG", "SHORT"} and quantity is not None and quantity > 0:
+            occupied.add((normalized_symbol, normalized_side))
+
+    return [
+        candidate for candidate in candidates
+        if isinstance(candidate, Mapping)
+        and isinstance(candidate.get("signal"), Mapping)
+        and (
+            _normalize_position_symbol(candidate["signal"].get("symbol")),
+            str(candidate["signal"].get("side") or "").strip().upper(),
+        ) not in occupied
+    ]
+
+
 def rank_live_candidates(candidates: list[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     """Sort eligible candidates by quality, with symbol as a stable tie-breaker."""
     valid = [

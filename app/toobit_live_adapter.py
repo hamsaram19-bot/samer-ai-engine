@@ -151,6 +151,35 @@ async def get_live_open_positions_readonly() -> tuple:
     return await _positions(key, secret)
 
 
+@router.get("/api/private/toobit/positions")
+async def read_live_toobit_positions(authorization: str | None = Header(default=None)):
+    """Return current open Toobit positions for the authenticated dashboard."""
+    _authorize(authorization)
+    positions = await get_live_open_positions_readonly()
+    checked_at = datetime.now(timezone.utc).isoformat()
+    return {
+        "status": "connected",
+        "mode": "READ_ONLY_PRIVATE_POSITIONS",
+        "source": "Toobit authenticated GET /api/v1/futures/positions",
+        "count": len(positions),
+        "checked_at": checked_at,
+        "positions": [
+            {
+                "symbol": p.symbol,
+                "side": p.side,
+                "contracts": str(p.contracts),
+                "available_contracts": str(p.available_contracts),
+                "average_price": str(p.average_price),
+                "mark_price": str(p.mark_price),
+                "unrealized_pnl": str(p.unrealized_pnl),
+                "leverage": str(p.leverage),
+                "margin_type": p.margin_type,
+            }
+            for p in positions
+        ],
+    }
+
+
 @router.get("/api/private/toobit/reports")
 async def read_live_toobit_reports(
     response: Response,

@@ -238,102 +238,74 @@ class ToobitV2OrderClient:
         return {"code": 0, "data": normalized_rows}
 
     async def list_open_algo_orders(self, *, symbol: str) -> dict[str, Any]:
-        """Read attached TP/SL algo orders for one USDT-M contract."""
+        """Read every active TP/SL order for one USDT-M contract via documented V1 pagination."""
         normalized = str(symbol).upper()
         if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
             raise ValueError("invalid_futures_symbol")
-        # Send every documented USDT-M selector explicitly. Although the
-        # API documents category as optional/default-USDT and limit as optional,
-        # explicit values avoid relying on account/product inference at the
-        # exchange gateway. Keep symbol omitted so this is a complete TP/SL
-        # snapshot and filter locally; no trading mutation is performed.
-        query = self._signed_query({
-            "stopCategory": "STOP_PROFIT_LOSS",
-            "category": "USDT",
-            "limit": 1000,
-        })
-        try:
-            response = await self._http.get(
-                f"/api/v2/futures/open-algo-orders?{query}",
-                headers=self._headers(),
-            )
-        except httpx.RequestError as exc:
-            raise ToobitV2OrderError(
-                f"toobit_transport_error:{type(exc).__name__}"
-            ) from None
-        try:
-            payload = self._decode(response)
-            payload["source"] = "V2_OPEN_ALGO_ORDERS"
-            return payload
-        except ToobitV2OrderError as exc:
-            # Toobit's documented V1 openOrders endpoint also returns active
-            # STOP_PROFIT_LOSS orders (orderType STOP_LONG_PROFIT/LOSS etc.).
-            # Use it only for V2's generic invalid-parameter response (-1130);
-            # never mask authentication, signature, rate-limit or transport
-            # failures. Both calls are signed read-only USER_DATA requests.
-            if ":-1130:" not in str(exc):
-                raise
+
+        # Toobit V1 openOrders is the proven account-compatible USER_DATA route
+        # for STOP_PROFIT_LOSS. Without orderId it returns only the latest
+        # outstanding order; subsequent pages must pass the smallest orderId.
+        # Avoid the account's V2 -1130 response entirely and exhaust every page.
         all_rows: list[dict[str, Any]] = []
         cursor: str | None = None
         seen_cursors: set[str] = set()
         page_size = 1000
         for _ in range(1000):
-            fallback_params: dict[str, Any] = {
+            params: dict[str, Any] = {
                 "symbol": normalized,
                 "type": "STOP_PROFIT_LOSS",
                 "category": "USDT",
                 "limit": page_size,
             }
             if cursor is not None:
-                fallback_params["orderId"] = cursor
-            fallback_query = self._signed_query(fallback_params)
+                params["orderId"] = cursor
+            query = self._signed_query(params)
             try:
-                fallback_response = await self._http.get(
-                    f"/api/v1/futures/openOrders?{fallback_query}",
+                response = await self._http.get(
+                    f"/api/v1/futures/openOrders?{query}",
                     headers=self._headers(),
                 )
             except httpx.RequestError as exc:
                 raise ToobitV2OrderError(
-                    f"toobit_v1_tpsl_fallback_transport:{type(exc).__name__}"
+                    f"toobit_v1_tpsl_read_transport:{type(exc).__name__}"
                 ) from None
-            if fallback_response.is_error:
-                return self._decode(fallback_response)
+            if response.is_error:
+                return self._decode(response)
             try:
-                fallback_payload = fallback_response.json()
+                payload = response.json()
             except ValueError:
-                raise ToobitV2OrderError("toobit_v1_tpsl_fallback_invalid_json") from None
-            if isinstance(fallback_payload, dict) and fallback_payload.get("code") not in (
+                raise ToobitV2OrderError("toobit_v1_tpsl_read_invalid_json") from None
+            if isinstance(payload, dict) and payload.get("code") not in (
                 None, 0, "0", "SUCCESS", 200, "200"
             ):
                 raise ToobitV2OrderError(
-                    f"toobit_v1_tpsl_fallback_rejected:{_safe_text(fallback_payload.get('code'))}:"
-                    f"{_safe_text(fallback_payload.get('msg'))}"
+                    f"toobit_v1_tpsl_read_rejected:{_safe_text(payload.get('code'))}:"
+                    f"{_safe_text(payload.get('msg'))}"
                 )
-            rows = fallback_payload if isinstance(fallback_payload, list) else (
-                fallback_payload.get("data") if isinstance(fallback_payload, dict) else None
+            rows = payload if isinstance(payload, list) else (
+                payload.get("data") if isinstance(payload, dict) else None
             )
             if not isinstance(rows, list):
-                raise ToobitV2OrderError("toobit_v1_tpsl_fallback_unexpected_shape")
+                raise ToobitV2OrderError("toobit_v1_tpsl_read_unexpected_shape")
             if any(not isinstance(row, dict) for row in rows):
-                raise ToobitV2OrderError("toobit_v1_tpsl_fallback_invalid_row")
+                raise ToobitV2OrderError("toobit_v1_tpsl_read_invalid_row")
             if not rows:
                 break
             all_rows.extend(rows)
             try:
                 next_cursor = str(min(int(row["orderId"]) for row in rows))
             except (KeyError, TypeError, ValueError):
-                raise ToobitV2OrderError("toobit_v1_tpsl_fallback_invalid_cursor") from None
+                raise ToobitV2OrderError("toobit_v1_tpsl_read_invalid_cursor") from None
             if next_cursor in seen_cursors or next_cursor == cursor:
-                raise ToobitV2OrderError("toobit_v1_tpsl_fallback_cursor_stalled")
+                raise ToobitV2OrderError("toobit_v1_tpsl_read_cursor_stalled")
             seen_cursors.add(next_cursor)
             cursor = next_cursor
         else:
-            raise ToobitV2OrderError("toobit_v1_tpsl_fallback_page_limit_exceeded")
+            raise ToobitV2OrderError("toobit_v1_tpsl_read_page_limit_exceeded")
 
         normalized_rows = []
         for row in all_rows:
-            if not isinstance(row, dict):
-                raise ToobitV2OrderError("toobit_v1_tpsl_fallback_invalid_row")
             raw_type = str(row.get("orderType", "")).upper()
             if raw_type not in {
                 "STOP_LONG_PROFIT", "STOP_LONG_LOSS",
@@ -343,9 +315,9 @@ class ToobitV2OrderClient:
             position_side = "LONG" if raw_type.startswith("STOP_LONG_") else "SHORT"
             expected_raw_side = "SELL_CLOSE" if position_side == "LONG" else "BUY_CLOSE"
             if str(row.get("side", "")).upper() != expected_raw_side:
-                raise ToobitV2OrderError("toobit_v1_tpsl_fallback_side_mismatch")
+                raise ToobitV2OrderError("toobit_v1_tpsl_read_side_mismatch")
             if str(row.get("symbol", "")).upper() != normalized:
-                raise ToobitV2OrderError("toobit_v1_tpsl_fallback_symbol_mismatch")
+                raise ToobitV2OrderError("toobit_v1_tpsl_read_symbol_mismatch")
             normalized_row = dict(row)
             normalized_row["positionSide"] = position_side
             normalized_row["side"] = "SELL" if position_side == "LONG" else "BUY"
@@ -359,7 +331,11 @@ class ToobitV2OrderClient:
                 row.get("triggerType") == 1 or str(row.get("triggerType")) == "1"
             ) else "FIXED_STOP"
             normalized_rows.append(normalized_row)
-        return {"code": 200, "data": normalized_rows, "source": "V1_OPEN_ORDERS_FALLBACK"}
+        return {
+            "code": 200,
+            "data": normalized_rows,
+            "source": "V1_OPEN_ORDERS",
+        }
 
     async def set_trading_stop(
         self,

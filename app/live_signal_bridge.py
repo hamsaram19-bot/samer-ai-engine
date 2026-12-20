@@ -18,7 +18,9 @@ import httpx
 
 from app.live_execution import ContractFilters, InvalidOrderIntent, prepare_order_intent
 from app.position_sync import parse_futures_positions
-from app.toobit_contracts_readonly import parse_contract_spec
+from app.toobit_contracts_readonly import ContractSpecError, parse_contract_spec
+from app.toobit_tpsl_lifecycle import ProtectionVerificationError, verify_effective_stop_loss
+from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
 
 
 BASE_URL = "https://api.toobit.com"
@@ -80,6 +82,22 @@ def _rows(payload: Any, field: str) -> list[dict[str, Any]]:
     if any(not isinstance(row, dict) for row in rows):
         raise LiveSignalPreflightError(f"invalid_{field}_row")
     return rows
+
+
+def _validate_symbol_leverage(payload: Any, symbol: str) -> Decimal:
+    rows = _rows(payload, "futures_account_leverage")
+    matching = [
+        row for row in rows
+        if str(row.get("symbolId", row.get("symbol", ""))).strip().upper() == symbol
+    ]
+    if len(matching) != 1:
+        raise LiveSignalPreflightError("symbol_leverage_setting_missing_or_ambiguous")
+    leverage = _d(matching[0].get("leverage"), "configured_symbol_leverage")
+    if leverage <= 0:
+        raise LiveSignalPreflightError("invalid_configured_symbol_leverage")
+    if leverage > MAX_LEVERAGE:
+        raise LiveSignalPreflightError("symbol_leverage_above_3x")
+    return leverage
 
 
 def _validated_snapshot_fetch_duration(started: float, completed: float) -> Decimal:
@@ -183,16 +201,18 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     timeout = httpx.Timeout(12.0, connect=5.0)
     try:
         async with httpx.AsyncClient(base_url=BASE_URL, timeout=timeout, follow_redirects=False) as client:
-            balance_response, pnl_response, positions_response, exchange_response = await __import__("asyncio").gather(
+            balance_response, pnl_response, positions_response, leverage_response, exchange_response = await __import__("asyncio").gather(
                 client.get(_signed_path("/api/v1/futures/balance", secret), headers=headers),
                 client.get(_signed_path("/api/v1/futures/todayPnl", secret), headers=headers),
                 client.get(_signed_path("/api/v1/futures/positions", secret), headers=headers),
+                client.get(_signed_path("/api/v1/futures/accountLeverage", secret, {"symbol": symbol}), headers=headers),
                 client.get("/api/v1/exchangeInfo"),
             )
             named_responses = (
                 ("futures_balance", balance_response),
                 ("futures_today_pnl", pnl_response),
                 ("futures_positions", positions_response),
+                ("futures_account_leverage", leverage_response),
                 ("futures_exchange_info", exchange_response),
             )
             for endpoint, response in named_responses:
@@ -224,13 +244,14 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             balance_payload = balance_response.json()
             pnl_payload = pnl_response.json()
             positions_payload = positions_response.json()
+            leverage_payload = leverage_response.json()
             exchange_payload = exchange_response.json()
     except LiveSignalPreflightError:
         raise
     except (httpx.RequestError, httpx.HTTPStatusError, ValueError) as exc:
         raise LiveSignalPreflightError(f"toobit_account_snapshot_unavailable:{type(exc).__name__}") from None
 
-    # This measures how long the four fresh exchange reads took, not the age of
+    # This measures how long the five fresh exchange reads took, not the age of
     # a cached account record. All account endpoints are fetched on this request.
     fetch_duration = _validated_snapshot_fetch_duration(started, time.monotonic())
     balances = _rows(balance_payload, "futures_balance")
@@ -256,16 +277,84 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     if daily_pnl <= -(equity * MAX_DAILY_LOSS):
         raise LiveSignalPreflightError("daily_loss_limit_reached")
 
+    try:
+        configured_leverage = _validate_symbol_leverage(leverage_payload, symbol)
     positions = parse_futures_positions(positions_payload)
-    if any(position.contracts > 0 for position in positions):
-        # Existing position stop distances cannot safely be inferred from position
-        # records alone; don't invent portfolio open-risk from the paper account.
-        raise LiveSignalPreflightError("existing_live_position_requires_risk_reconciliation")
+    if any(position.leverage > MAX_LEVERAGE for position in positions):
+        raise LiveSignalPreflightError("existing_position_leverage_above_3x")
+    except ValueError:
+        raise LiveSignalPreflightError("existing_positions_snapshot_unverified") from None
+    existing_open_risk = Decimal("0")
+    if positions:
+        # Count existing exposure only when Toobit reports one unique active
+        # native stop-loss with the exact current position quantity and side.
+        # Missing or ambiguous protection blocks additional exposure.
+        protection_client = ToobitV2OrderClient(key, secret)
+        try:
+            for position in positions:
+                try:
+                    position_spec = parse_contract_spec(exchange_payload, position.symbol)
+                    position_multiplier = _d(position_spec.get("contract_multiplier"), "position_contract_multiplier")
+                except (ContractSpecError, LiveSignalPreflightError):
+                    raise LiveSignalPreflightError("existing_position_contract_spec_unverified") from None
+                algo_payload = await protection_client.list_open_algo_orders(symbol=position.symbol)
+                close_side = "SELL" if position.side == "LONG" else "BUY"
+                try:
+                    algo_rows = algo_payload.get("data") if isinstance(algo_payload, dict) else None
+                    if not isinstance(algo_rows, list):
+                        raise ProtectionVerificationError("unexpected_tpsl_data")
+                    candidates = [
+                        row for row in algo_rows
+                        if isinstance(row, dict)
+                        and str(row.get("stopOrderType", "")).upper() == "STOP_LOSS"
+                        and str(row.get("stopType", "FIXED_STOP")).upper() == "FIXED_STOP"
+                        and str(row.get("triggerBy", "")).upper() in {"MARK_PRICE", "CONTRACT_PRICE"}
+                        and str(row.get("status", "")).upper() == "ORDER_NEW"
+                        and str(row.get("symbol", "")).upper() == position.symbol
+                        and str(row.get("positionSide", "")).upper() == position.side
+                        and str(row.get("side", "")).upper() == close_side
+                        and _d(row.get("origQty"), "existing_stop_quantity") == position.contracts
+                    ]
+                    if len(candidates) != 1:
+                        raise ProtectionVerificationError("effective_stop_loss_missing_or_ambiguous")
+                    candidate = candidates[0]
+                    effective_stop = verify_effective_stop_loss(
+                        algo_payload,
+                        symbol=position.symbol,
+                        position_side=position.side,
+                        close_side=close_side,
+                        quantity=position.contracts,
+                        stop_price=candidate.get("stopPrice"),
+                        trigger_by=str(candidate.get("triggerBy", "")).upper(),
+                    )
+                except (ProtectionVerificationError, AttributeError, TypeError, LiveSignalPreflightError):
+                    raise LiveSignalPreflightError("existing_position_stop_loss_unverified") from None
+                stop = _d(effective_stop.get("stop_price"), "existing_stop_price")
+                if position.side == "LONG":
+                    if stop >= position.mark_price:
+                        raise LiveSignalPreflightError("existing_position_stop_not_below_mark")
+                    distance_to_stop = position.mark_price - stop
+                else:
+                    if stop <= position.mark_price:
+                        raise LiveSignalPreflightError("existing_position_stop_not_above_mark")
+                    distance_to_stop = stop - position.mark_price
+                existing_open_risk += distance_to_stop * position.contracts * position_multiplier
+        except ToobitV2OrderError:
+            raise LiveSignalPreflightError("existing_position_protection_unavailable") from None
+        finally:
+            await protection_client.aclose()
 
-    spec = parse_contract_spec(exchange_payload, symbol)
-    filters = ContractFilters.from_toobit_spec(spec)
+    try:
+        spec = parse_contract_spec(exchange_payload, symbol)
+        filters = ContractFilters.from_toobit_spec(spec)
+    except (ContractSpecError, InvalidOrderIntent, ValueError):
+        raise LiveSignalPreflightError("signal_contract_spec_unverified") from None
     multiplier = _d(spec.get("contract_multiplier"), "contract_multiplier")
     risk_budget = equity * RISK_PER_TRADE
+    portfolio_risk_remaining = equity * MAX_PORTFOLIO_RISK - existing_open_risk
+    if portfolio_risk_remaining <= 0:
+        raise LiveSignalPreflightError("portfolio_open_risk_limit_reached")
+    risk_budget = min(risk_budget, portfolio_risk_remaining)
     notional_budget = equity * MAX_SINGLE_NOTIONAL
     leverage_budget = min(available_margin, equity) * MAX_LEVERAGE
     max_underlying_quantity = min(
@@ -326,8 +415,10 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         "contract_multiplier": format(multiplier, "f"),
         "equity_usdt": format(equity, "f"),
         "available_margin_usdt": format(available_margin, "f"),
+        "configured_symbol_leverage": format(configured_leverage, "f"),
         "daily_pnl_usdt": format(daily_pnl, "f"),
         "risk_amount_usdt": format(risk_amount, "f"),
+        "existing_open_risk_usdt": format(existing_open_risk, "f"),
         "notional_usdt": format(notional, "f"),
         "required_margin_at_3x_usdt": format(required_margin, "f"),
         "risk_limits": {

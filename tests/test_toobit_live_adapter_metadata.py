@@ -9,6 +9,7 @@ from app.toobit_live_adapter import (
     _save_verified_protection_ids,
     _replace_verified_protection_ids,
     _replace_one_verified_protection_id,
+    _sync_one_fixed_protection_leg,
 )
 from app.toobit_tpsl_lifecycle import ProtectionVerificationError
 
@@ -165,6 +166,89 @@ class VerifiedProtectionMetadataTests(unittest.TestCase):
                 take_profit={"order_id": "tp-402", "take_profit_client_order_id": "tp-client-402"},
                 protected_quantity=Decimal("0.7"),
             )
+
+    async def test_partial_fill_amends_exact_saved_stop_and_persists_new_identity(self):
+        _save_verified_protection_ids(
+            self.db_path, "entry-123", stop=self.stop,
+            take_profit=self.take_profit, protected_quantity=Decimal("0.4"),
+        )
+        old_row = {
+            "orderId": "sl-101", "clientOrderId": "sl-client-101",
+            "symbol": "BTC-SWAP-USDT", "side": "SELL", "positionSide": "LONG",
+            "stopOrderType": "STOP_LOSS", "stopType": "FIXED_STOP",
+            "status": "ORDER_NEW", "type": "STOP_PROFIT_LOSS_MARKET",
+            "origQty": "0.4", "stopPrice": "90", "triggerBy": "MARK_PRICE",
+        }
+        new_row = {**old_row, "orderId": "sl-301", "clientOrderId": "sl-client-301",
+                   "origQty": "0.7"}
+        class FakeClient:
+            calls = []
+            async def amend_fixed_tpsl_order(self, **kwargs):
+                self.calls.append(kwargs)
+                return {"code": 200, "data": {
+                    "orderId": "sl-301", "clientOrderId": "sl-client-301",
+                    "status": "ORDER_NEW", "origQty": "0.7",
+                    "stopPrice": "90", "triggerBy": "MARK_PRICE",
+                    "symbol": "BTC-SWAP-USDT", "side": "SELL",
+                    "positionSide": "LONG", "stopOrderType": "STOP_LOSS",
+                }}
+            async def list_open_algo_orders(self, *, symbol):
+                return {"code": 200, "data": [new_row], "source": "TEST"}
+        client = FakeClient()
+        meta = {
+            "stop_loss_order_id": "sl-101",
+            "stop_loss_client_order_id": "sl-client-101",
+            "take_profit_order_id": "tp-202",
+            "take_profit_client_order_id": "tp-client-202",
+            "position_side": "LONG", "close_side": "SELL",
+            "stop_price": "90", "trigger_by": "MARK_PRICE",
+            "take_profit_price": "120", "tp_trigger_by": "MARK_PRICE",
+        }
+        verified, _ = await _sync_one_fixed_protection_leg(
+            client, path=self.db_path, client_order_id="entry-123",
+            symbol="BTC-SWAP-USDT", meta=meta, quantity=Decimal("0.7"),
+            available_quantity=Decimal("0.7"),
+            algo_payload={"code": 200, "data": [old_row]},
+            leg="STOP_LOSS",
+        )
+        self.assertEqual(client.calls[0]["order_id"], "sl-101")
+        self.assertEqual(client.calls[0]["quantity"], "0.7")
+        self.assertEqual(verified["order_id"], "sl-301")
+        saved = _get_meta(self.db_path, "entry-123")
+        self.assertEqual(saved["stop_loss_order_id"], "sl-301")
+        self.assertEqual(saved["take_profit_order_id"], "tp-202")
+        self.assertEqual(saved["protected_quantity"], "0.4")
+
+    async def test_partial_fill_does_not_amend_when_saved_order_is_missing(self):
+        _save_verified_protection_ids(
+            self.db_path, "entry-123", stop=self.stop,
+            take_profit=self.take_profit, protected_quantity=Decimal("0.4"),
+        )
+        class FakeClient:
+            called = False
+            async def amend_fixed_tpsl_order(self, **kwargs):
+                self.called = True
+                raise AssertionError("must not amend a missing order")
+        client = FakeClient()
+        meta = {
+            "stop_loss_order_id": "sl-101",
+            "stop_loss_client_order_id": "sl-client-101",
+            "take_profit_order_id": "tp-202",
+            "take_profit_client_order_id": "tp-client-202",
+            "position_side": "LONG", "close_side": "SELL",
+            "stop_price": "90", "trigger_by": "MARK_PRICE",
+            "take_profit_price": "120", "tp_trigger_by": "MARK_PRICE",
+        }
+        with self.assertRaisesRegex(
+            ProtectionVerificationError, "missing_or_ambiguous"
+        ):
+            await _sync_one_fixed_protection_leg(
+                client, path=self.db_path, client_order_id="entry-123",
+                symbol="BTC-SWAP-USDT", meta=meta, quantity=Decimal("0.7"),
+                available_quantity=Decimal("0.7"),
+                algo_payload={"code": 200, "data": []}, leg="STOP_LOSS",
+            )
+        self.assertFalse(client.called)
 
     def test_missing_entry_metadata_is_rejected(self):
         with self.assertRaisesRegex(

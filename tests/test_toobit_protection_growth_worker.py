@@ -7,6 +7,7 @@ from unittest.mock import patch
 from app.live_execution import PreparedOrder
 from app.order_ledger import SQLiteOrderLedger
 from app.toobit_live_adapter import (
+    _clear_protection_amendment_state,
     _get_meta,
     _replace_one_verified_protection_id,
     _save_meta,
@@ -76,9 +77,10 @@ class ProtectionGrowthWorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
         def verify_position(*args, **kwargs):
             events.append(("verify_position",))
-            if position_side_effect:
-                return position_side_effect()
-            return Decimal("0.7")
+            available = position_side_effect() if position_side_effect else Decimal("0.7")
+            if available != Decimal("0.7"):
+                raise ProtectionVerificationError("position_not_fully_available")
+            return available
 
         patches = [
             patch("app.toobit_live_adapter._db_path", return_value=self.path),
@@ -102,6 +104,9 @@ class ProtectionGrowthWorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             )
             meta["stop_loss_order_id"] = replacement["order_id"]
             meta["stop_loss_client_order_id"] = replacement["stop_client_order_id"]
+            _clear_protection_amendment_state(
+                self.path, self.cid, expected_state="STOP_LOSS_VERIFY_PENDING"
+            )
             return replacement, {"code": 200, "data": []}
         replacement = {"order_id": "tp-new", "take_profit_client_order_id": "tp-client-new"}
         _replace_one_verified_protection_id(
@@ -112,6 +117,9 @@ class ProtectionGrowthWorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         )
         meta["take_profit_order_id"] = replacement["order_id"]
         meta["take_profit_client_order_id"] = replacement["take_profit_client_order_id"]
+        _clear_protection_amendment_state(
+            self.path, self.cid, expected_state="TAKE_PROFIT_VERIFY_PENDING"
+        )
         return replacement, {"code": 200, "data": []}
 
     async def test_worker_resizes_sl_then_tp_and_advances_baseline_only_after_final_checks(self):

@@ -81,9 +81,9 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.headers["X-BB-APIKEY"], "key")
             self.assertEqual(
                 request.content,
-                b'{"category":"USDT","symbol":"BTC-SWAP-USDT","side":"BUY",'
-                b'"positionSide":"LONG","type":"MARKET","tpTriggerBy":"MARK_PRICE","takeProfit":"68000",'
-                b'"slTriggerBy":"MARK_PRICE","stopLoss":"64000","newClientOrderId":"samer-test-2","quantity":"1"}',
+                b'{"symbol":"BTC-SWAP-USDT","side":"BUY","positionSide":"LONG","type":"MARKET",'
+                b'"tpTriggerBy":"MARK_PRICE","takeProfit":"68000","slTriggerBy":"MARK_PRICE",'
+                b'"stopLoss":"64000","newClientOrderId":"samer-test-2","quantity":"1"}',
             )
             self.assertRegex(str(request.url), r"signature=[0-9a-f]{64}$")
             return httpx.Response(200, json={"code": 0, "orderId": "fake-123"})

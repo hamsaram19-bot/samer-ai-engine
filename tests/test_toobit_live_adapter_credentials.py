@@ -32,8 +32,8 @@ class ToobitLiveAdapterReconciliationTests(unittest.IsolatedAsyncioTestCase):
 
             class FakeClient:
                 async def get_order(self, *, symbol, orig_client_order_id):
-                    self.assertEqual(symbol, "BTC-SWAP-USDT")
-                    self.assertEqual(orig_client_order_id, intent.client_order_id)
+                    assert symbol == "BTC-SWAP-USDT"
+                    assert orig_client_order_id == intent.client_order_id
                     return {"code": 200, "data": {
                         "symbol": "BTC-SWAP-USDT",
                         "clientOrderId": intent.client_order_id,

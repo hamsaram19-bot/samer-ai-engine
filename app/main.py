@@ -25,7 +25,12 @@ from app.internal_auth import internal_token_is_configured, valid_internal_beare
 from app.live_kill_switch import DurableLiveKillSwitch, KillSwitchUnavailable, live_kill_switch_available
 from app.toobit_v2_readonly import router as toobit_v2_readonly_router
 from app.toobit_contracts_readonly import router as toobit_contracts_readonly_router
-from app.toobit_live_adapter import router as toobit_live_adapter_router, submit_toobit_live_order, get_live_open_positions_readonly
+from app.toobit_live_adapter import (
+    router as toobit_live_adapter_router,
+    submit_toobit_live_order,
+    get_live_open_positions_readonly,
+    reconcile_live_protection_growth_once,
+)
 from app.toobit_atr_protection import router as toobit_atr_protection_router
 from app.live_signal_bridge import LiveSignalPreflightError, prepare_live_signal
 from app.live_execution import LIVE_SUBMISSION_IMPLEMENTED
@@ -2933,10 +2938,25 @@ async def paper_scan_once():
 
 async def paper_worker():
     while True:
-        try:await paper_scan_once()
+        try:
+            await paper_scan_once()
         except Exception as exc:
-            PAPER["last_error"]=type(exc).__name__
-            logger.warning("Paper scan failed: %s",type(exc).__name__)
+            PAPER["last_error"] = type(exc).__name__
+            logger.warning("Paper scan failed: %s", type(exc).__name__)
+        if _live_strategy_execution_enabled():
+            try:
+                protection_stats = await reconcile_live_protection_growth_once(limit=50)
+                if protection_stats["growth_detected"]:
+                    logger.info(
+                        "Automatic TP/SL growth reconciliation scanned=%s growth=%s verified=%s attention=%s",
+                        protection_stats["scanned"], protection_stats["growth_detected"],
+                        protection_stats["verified"], protection_stats["attention"],
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "Automatic TP/SL growth worker unavailable error=%s",
+                    type(exc).__name__,
+                )
         await asyncio.sleep(60)
 
 @app.on_event("startup")

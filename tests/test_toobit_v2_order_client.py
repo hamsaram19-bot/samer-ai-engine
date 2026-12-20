@@ -117,6 +117,11 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("timestamp", query)
             self.assertEqual(query["recvWindow"], ["5000"])
             self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
+            self.assertEqual(query["side"], ["BUY"])
+            self.assertEqual(query["positionSide"], ["LONG"])
+            self.assertEqual(query["type"], ["MARKET"])
+            self.assertEqual(query["newClientOrderId"], ["samer-test-2"])
+            self.assertEqual(query["quantity"], ["1"])
             self.assertRegex(query["signature"][0], r"^[0-9a-f]{64}$")
             payload = json.loads(request.content)
             self.assertEqual(payload["symbol"], "BTC-SWAP-USDT")
@@ -126,7 +131,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(payload["newClientOrderId"], "samer-test-2")
             self.assertEqual(payload["quantity"], "1")
             self.assertNotIn("category", payload)
-            unsigned_query = f"timestamp={query['timestamp'][0]}&recvWindow=5000&symbol=BTC-SWAP-USDT"
+            unsigned_query = request.url.query.decode("ascii").split("&signature=", 1)[0]
             expected = hmac.new(
                 b"secret", (unsigned_query + request.content.decode("utf-8")).encode("utf-8"),
                 hashlib.sha256,

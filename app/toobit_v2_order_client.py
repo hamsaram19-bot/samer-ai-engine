@@ -1,9 +1,8 @@
-"""Fail-closed Toobit Futures V2 order transport.
+"""Authenticated Toobit Futures V2 transport used by the live order adapter.
 
-The client is not wired into the production app. Mutating methods require an
-explicit constructor opt-in and never retry, because retrying a timed-out
-create/cancel request can produce ambiguous exchange state. Use only a mocked
-transport in automated tests until the complete lifecycle is certified.
+Mutating methods require explicit constructor opt-in and never retry because a
+timed-out write can leave exchange state ambiguous. Production calls are made
+only by the adapter after account sizing, leverage, risk, and kill-switch checks.
 """
 from __future__ import annotations
 
@@ -40,8 +39,8 @@ def _safe_text(value: Any, limit: int = 180) -> str:
 class ToobitV2OrderClient:
     """Authenticated V2 order client; mutations are disabled by default.
 
-    http_client is injectable for deterministic tests. Do not pass an
-    unmocked client with mutations_enabled=True until a reviewed release.
+    http_client is injectable for deterministic tests. Production mutation
+    opt-in is confined to the authenticated live adapter.
     """
 
     def __init__(

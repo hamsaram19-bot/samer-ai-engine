@@ -314,9 +314,12 @@ async def read_live_portfolio_analytics(
 
 
 def _require_openable_contract(spec: dict[str, Any]) -> None:
-    if spec.get("can_open") is not True:
+    # A protected position must be both openable and closeable. Toobit can
+    # expose CLOSE_FORBIDDEN while allowing new entries; opening in that state
+    # would make attached TP/SL exits ineffective, so fail closed.
+    if spec.get("can_open") is not True or spec.get("can_close") is not True:
         status = str(spec.get("status") or "UNKNOWN").upper()
-        raise HTTPException(status_code=409, detail=f"toobit_contract_not_openable:{status}")
+        raise HTTPException(status_code=409, detail=f"toobit_contract_not_fully_tradable:{status}")
 
 
 async def _contract_filters(symbol: str) -> ContractFilters:
@@ -418,7 +421,7 @@ async def submit_toobit_live_order(
     intent: dict[str, Any] = Body(...),
     authorization: str | None = Header(default=None),
 ):
-    """Submit one Toobit opening order; position protection remains under manual control."""
+    """Submit one Toobit opening order with attached TP/SL and verify both exits."""
     _authorize(authorization)
     if live_execution_must_be_blocked() or not live_release_gates_satisfied():
         raise HTTPException(status_code=503, detail="Live execution release gates are not fully certified")

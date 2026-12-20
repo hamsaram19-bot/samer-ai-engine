@@ -1264,6 +1264,100 @@ async def submit_toobit_live_order(
             await client.aclose()
 
 
+@router.post("/api/private/toobit/order/{client_order_id}/sync-protection")
+async def sync_toobit_live_order_protection(
+    client_order_id: str,
+    response: Response,
+    confirm: bool = Query(False),
+    authorization: str | None = Header(default=None),
+):
+    """Explicitly resize the saved fixed TP/SL orders for a uniquely matched live position."""
+    _authorize(authorization)
+    if confirm is not True:
+        raise HTTPException(status_code=400, detail="explicit_protection_sync_confirmation_required")
+    key, secret = _credentials()
+    path = _db_path()
+    ledger = SQLiteOrderLedger(path)
+    record = ledger.get(client_order_id)
+    client = ToobitV2OrderClient(key, secret, mutations_enabled=True)
+    leg_status: dict[str, str] = {
+        "STOP_LOSS": "NOT_STARTED",
+        "TAKE_PROFIT": "NOT_STARTED",
+    }
+    try:
+        async with _SUBMIT_LOCK:
+            result = await _reconcile(
+                client, ledger, path, client_order_id, record.intent.symbol
+            )
+            quantity = Decimal(str(result.get("executed_quantity", "0")))
+            if not quantity.is_finite() or quantity <= 0:
+                raise ProtectionVerificationError("entry_has_no_confirmed_fill")
+            meta = _get_meta(path, client_order_id)
+            if not all(meta.get(key) for key in (
+                "stop_loss_order_id", "stop_loss_client_order_id",
+                "take_profit_order_id", "take_profit_client_order_id",
+            )):
+                raise ProtectionVerificationError("saved_protection_identity_missing")
+            position_payload = await client.get_positions(
+                symbol=record.intent.symbol, side=meta["position_side"],
+            )
+            available = verify_position_available_for_full_protection(
+                position_payload,
+                symbol=record.intent.symbol,
+                position_side=meta["position_side"],
+                quantity=quantity,
+            )
+            algo_payload = await client.list_open_algo_orders(
+                symbol=record.intent.symbol,
+            )
+            stop_verified, algo_payload = await _sync_one_fixed_protection_leg(
+                client, path=path, client_order_id=client_order_id,
+                symbol=record.intent.symbol, meta=meta, quantity=quantity,
+                available_quantity=available, algo_payload=algo_payload,
+                leg="STOP_LOSS",
+            )
+            leg_status["STOP_LOSS"] = "VERIFIED"
+            tp_verified, algo_payload = await _sync_one_fixed_protection_leg(
+                client, path=path, client_order_id=client_order_id,
+                symbol=record.intent.symbol, meta=meta, quantity=quantity,
+                available_quantity=available, algo_payload=algo_payload,
+                leg="TAKE_PROFIT",
+            )
+            leg_status["TAKE_PROFIT"] = "VERIFIED"
+            _save_verified_protection_ids(
+                path, client_order_id, stop=stop_verified,
+                take_profit=tp_verified, protected_quantity=quantity,
+            )
+            response.headers["Cache-Control"] = "no-store"
+            return {
+                "client_order_id": client_order_id,
+                "symbol": record.intent.symbol,
+                "protection_status": "VERIFIED",
+                "protected": True,
+                "protected_quantity": str(quantity),
+                "stop_loss_order_id": stop_verified["order_id"],
+                "take_profit_order_id": tp_verified["order_id"],
+                "legs": leg_status,
+                "live_mutations_enabled": True,
+            }
+    except (ProtectionVerificationError, ToobitV2OrderError, HTTPException) as exc:
+        detail = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
+        response.status_code = 202
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            "client_order_id": client_order_id,
+            "symbol": record.intent.symbol,
+            "protection_status": "PARTIAL_OR_PENDING_REQUIRES_ATTENTION",
+            "protected": False,
+            "protected_quantity": _get_meta(path, client_order_id).get("protected_quantity", "0"),
+            "legs": leg_status,
+            "protection_error": detail[:180],
+            "do_not_repeat_if_exchange_outcome_is_ambiguous": True,
+        }
+    finally:
+        await client.aclose()
+
+
 @router.get("/api/private/toobit/order/{client_order_id}")
 async def reconcile_toobit_live_order(
     client_order_id: str,

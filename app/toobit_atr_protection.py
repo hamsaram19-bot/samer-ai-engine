@@ -56,6 +56,29 @@ def _covers_full_position_protection(
         return False
 
 
+def _protection_audit_detail(
+    *, sl: list[dict[str, Any]], tp: list[dict[str, Any]],
+    sl_full: list[dict[str, Any]], tp_full: list[dict[str, Any]],
+    quantity: Any, available_quantity: Any,
+) -> str:
+    """Return a precise read-only coverage classification without changing orders."""
+    expected = _d(quantity)
+    available = _d(available_quantity)
+    if available != expected:
+        return "POSITION_NOT_FULLY_AVAILABLE"
+    if len(sl_full) > 1 or len(tp_full) > 1:
+        return "AMBIGUOUS_DUPLICATE_PROTECTION"
+    if len(sl_full) == 1 and len(tp_full) == 1:
+        return "FULLY_PROTECTED"
+    if not sl_full and not tp_full:
+        if sl or tp:
+            return "PARTIAL_OR_INVALID_QUANTITY"
+        return "BOTH_MISSING"
+    if not sl_full:
+        return "MISSING_STOP_LOSS"
+    return "MISSING_TAKE_PROFIT"
+
+
 async def _atr_15m(symbol: str) -> Decimal:
     now = int(datetime.now(timezone.utc).timestamp() * 1000)
     params = {"symbol": symbol, "interval": "15m", "from": now - 60 * 15 * 1000 * 60, "to": now, "limit": 60}
@@ -349,14 +372,23 @@ async def audit_live_position_protection(
                     row, quantity=qty, available_quantity=available
                 )
             ]
+            detail = _protection_audit_detail(
+                sl=sl, tp=tp, sl_full=sl_full, tp_full=tp_full,
+                quantity=qty, available_quantity=available,
+            )
             results.append({
                 "symbol": symbol, "side": side,
                 "contracts": str(qty), "available_contracts": str(available),
                 "stop_loss_active": len(sl_full) == 1,
                 "take_profit_active": len(tp_full) == 1,
+                "stop_loss_active_count": len(sl),
+                "take_profit_active_count": len(tp),
+                "stop_loss_full_coverage_count": len(sl_full),
+                "take_profit_full_coverage_count": len(tp_full),
                 "stop_loss_price": str(sl_full[0].get("stopPrice")) if len(sl_full) == 1 else None,
                 "take_profit_price": str(tp_full[0].get("stopPrice")) if len(tp_full) == 1 else None,
-                "status": "FULLY_PROTECTED" if len(sl_full) == 1 and len(tp_full) == 1 else "UNPROTECTED_OR_AMBIGUOUS",
+                "protection_detail": detail,
+                "status": "FULLY_PROTECTED" if detail == "FULLY_PROTECTED" else "UNPROTECTED_OR_AMBIGUOUS",
             })
         summary = {
             "status": "read_only_exchange_audit",

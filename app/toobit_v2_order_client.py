@@ -276,6 +276,71 @@ class ToobitV2OrderClient:
             "source": "V2_OPEN_ALGO_ORDERS",
         }
 
+    async def amend_fixed_tpsl_order(
+        self,
+        *,
+        order_id: str,
+        quantity: str,
+        stop_price: str,
+        trigger_by: str,
+    ) -> dict[str, Any]:
+        """Amend one exact fixed TP/SL order and return its replacement identity.
+
+        Toobit replaces the original algo order during amendment. Callers must
+        persist the returned orderId/clientOrderId and must not reuse old IDs.
+        This method deliberately accepts only a positive explicit quantity;
+        it never changes an order to full-position quantity implicitly.
+        """
+        if not self._mutations_enabled:
+            raise LiveMutationDisabled("live_tpsl_amendment_disabled")
+        normalized_id = str(order_id).strip()
+        if not re.fullmatch(r"[0-9]{1,32}", normalized_id):
+            raise ValueError("invalid_tpsl_order_id")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", normalized_id) and not normalized_id.isdigit():
+            raise ValueError("invalid_tpsl_order_id")
+        try:
+            qty = Decimal(str(quantity))
+            price = Decimal(str(stop_price))
+        except (InvalidOperation, TypeError, ValueError):
+            raise ValueError("invalid_tpsl_amendment_numeric") from None
+        if not qty.is_finite() or qty <= 0:
+            raise ValueError("tpsl_amendment_quantity_must_be_positive")
+        if not price.is_finite() or price <= 0:
+            raise ValueError("tpsl_amendment_stop_price_must_be_positive")
+        if trigger_by not in {"MARK_PRICE", "CONTRACT_PRICE"}:
+            raise ValueError("invalid_tpsl_amendment_trigger_by")
+
+        query = self._signed_query({"category": "USDT"})
+        body = {
+            "orderId": normalized_id,
+            "type": "STOP_PROFIT_LOSS",
+            "quantity": format(qty, "f"),
+            "stopPrice": format(price, "f"),
+            "triggerBy": trigger_by,
+            "executionType": "MARKET",
+        }
+        try:
+            response = await self._http.post(
+                f"/api/v2/futures/algo-order/update?{query}",
+                headers=self._headers(),
+                json=body,
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_tpsl_amendment_state_unknown:{type(exc).__name__}"
+            ) from None
+        payload = self._decode(response)
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            raise ToobitV2OrderError("toobit_tpsl_amendment_response_missing_data")
+        returned_id = str(data.get("orderId") or "").strip()
+        returned_client_id = str(data.get("clientOrderId") or "").strip()
+        if not returned_id or not returned_client_id:
+            raise ToobitV2OrderError("toobit_tpsl_amendment_response_missing_identity")
+        if returned_id == normalized_id:
+            raise ToobitV2OrderError("toobit_tpsl_amendment_identity_not_replaced")
+        return payload
+
     async def set_trading_stop(
         self,
         *,

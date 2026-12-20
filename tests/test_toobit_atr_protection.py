@@ -65,14 +65,14 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
             average_price=Decimal("100"), mark_price=Decimal("105"),
         )
         existing_stop = {
-            "orderId": "sl-1", "symbol": "BTC-SWAP-USDT",
+            "orderId": "sl-1", "clientOrderId": "sl-client-1", "symbol": "BTC-SWAP-USDT",
             "positionSide": "LONG", "side": "SELL",
             "status": "ORDER_NEW", "stopOrderType": "STOP_LOSS",
             "origQty": "1", "stopPrice": "90",
             # triggerBy intentionally omitted: Toobit default is CONTRACT_PRICE.
         }
         take_profit = {
-            "orderId": "tp-1", "symbol": "BTC-SWAP-USDT",
+            "orderId": "tp-1", "clientOrderId": "tp-client-1", "symbol": "BTC-SWAP-USDT",
             "positionSide": "LONG", "side": "SELL",
             "status": "ORDER_NEW", "stopOrderType": "TAKE_PROFIT",
             "triggerBy": "MARK_PRICE", "origQty": "1", "stopPrice": "130",
@@ -137,10 +137,10 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
             async def set_trading_stop(self, **kwargs):
                 self.set_calls.append(kwargs)
                 self.rows.extend([
-                    {"orderId":"sl-2","symbol":kwargs["symbol"],"positionSide":"LONG",
+                    {"orderId":"sl-2","clientOrderId":"sl-client-2","symbol":kwargs["symbol"],"positionSide":"LONG",
                      "side":"SELL","status":"ORDER_NEW","stopOrderType":"STOP_LOSS",
                      "triggerBy":"MARK_PRICE","origQty":"1","stopPrice":kwargs["stop_loss"]},
-                    {"orderId":"tp-2","symbol":kwargs["symbol"],"positionSide":"LONG",
+                    {"orderId":"tp-2","clientOrderId":"tp-client-2","symbol":kwargs["symbol"],"positionSide":"LONG",
                      "side":"SELL","status":"ORDER_NEW","stopOrderType":"TAKE_PROFIT",
                      "triggerBy":"MARK_PRICE","origQty":"1","stopPrice":kwargs["take_profit"]},
                 ])
@@ -173,10 +173,10 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
             average_price=Decimal("100"), mark_price=Decimal("105"),
         )
         rows = [
-            {"orderId":"sl-3","symbol":"BTC-SWAP-USDT","positionSide":"LONG",
+            {"orderId":"sl-3","clientOrderId":"sl-client-3","symbol":"BTC-SWAP-USDT","positionSide":"LONG",
              "side":"SELL","status":"ORDER_NEW","stopOrderType":"STOP_LOSS",
              "triggerBy":"MARK_PRICE","origQty":"1","stopPrice":"90"},
-            {"orderId":"tp-3","symbol":"BTC-SWAP-USDT","positionSide":"LONG",
+            {"orderId":"tp-3","clientOrderId":"tp-client-3","symbol":"BTC-SWAP-USDT","positionSide":"LONG",
              "side":"SELL","status":"ORDER_NEW","stopOrderType":"TAKE_PROFIT",
              "triggerBy":"MARK_PRICE","origQty":"1","stopPrice":"130"},
         ]

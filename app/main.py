@@ -2902,7 +2902,8 @@ async def paper_status():
     open_risk_amount = round(sum(float(p.get("risk_amount",0)) for p in PAPER["positions"].values()), 4)
     portfolio_risk_cap_amount = round(PAPER["equity"] * PAPER_MAX_PORTFOLIO_RISK_PCT / 100, 4)
     portfolio_risk_over_cap = open_risk_amount > portfolio_risk_cap_amount
-    return {"mode":"AUTOMATED_PAPER_ONLY","enabled":PAPER["enabled"],"live_trading_enabled":False,
+    live_enabled = bool(live_trading_readiness_report()["ready_for_live_trading"])
+    return {"mode":"AUTOMATED_LIVE_AND_PAPER" if live_enabled else "AUTOMATED_PAPER_ONLY","enabled":PAPER["enabled"],"live_trading_enabled":live_enabled,
             "balance":PAPER["balance"],"equity":PAPER["equity"],"initial_balance":PAPER["initial_balance"],
             "open_positions":len(PAPER["positions"]),"closed_trades":len(PAPER["trades"]),
             "scanned_last_cycle":PAPER["scanned"],"scan_skipped_insufficient_history":PAPER.get("scan_skipped",0),"last_scan":last_scan,"last_scan_age_seconds":scan_age,
@@ -3287,7 +3288,7 @@ async def paper_events(limit:int=Query(50,ge=1,le=200)):
 @app.post("/api/paper/pause")
 async def paper_pause():
     PAPER["enabled"]=False; paper_event("paused","موتور معاملات آزمایشی متوقف شد")
-    return {"enabled":False,"live_trading_enabled":False}
+    return {"enabled":False,"live_trading_enabled":bool(live_trading_readiness_report()["ready_for_live_trading"])}
 
 @app.post("/api/paper/resume")
 async def paper_resume():
@@ -3295,4 +3296,4 @@ async def paper_resume():
         raise HTTPException(status_code=503, detail="A valid paper-state snapshot must be restored before resuming.")
     PAPER["enabled"]=True
     paper_event("resumed","موتور معاملات آزمایشی فعال شد")
-    return {"enabled":True,"live_trading_enabled":False}
+    return {"enabled":True,"live_trading_enabled":bool(live_trading_readiness_report()["ready_for_live_trading"])}

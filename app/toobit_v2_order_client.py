@@ -394,9 +394,14 @@ class ToobitV2OrderClient:
         ):
             wire_body.pop(unsupported, None)
         compact_body = json.dumps(wire_body, separators=(",", ":"), ensure_ascii=True)
+        # Include the contract identifier in the signed URL query as well
+        # as in the JSON body. The documented V2 body remains authoritative,
+        # while the query copy accommodates gateways that validate mandatory
+        # routing parameters before decoding the JSON payload.
         query_params = {
             "timestamp": int(time.time() * 1000),
             "recvWindow": self._recv_window,
+            "symbol": str(body["symbol"]).upper(),
         }
         unsigned_query = urlencode(query_params)
         signature = hmac.new(

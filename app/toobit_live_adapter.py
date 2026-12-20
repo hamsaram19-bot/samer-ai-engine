@@ -20,7 +20,7 @@ from fastapi import APIRouter, Body, Header, HTTPException, Query, Response
 
 from app.internal_auth import internal_token_is_configured, valid_internal_bearer
 from app.live_execution import (
-    ContractFilters, PreparedOrder, LiveMutationDisabled,
+    ContractFilters, PreparedOrder,
     prepare_order_intent, live_release_gates_satisfied,
 )
 from app.live_signal_bridge import prepare_live_signal, LiveSignalPreflightError
@@ -31,7 +31,9 @@ from app.toobit_contracts_readonly import parse_contract_spec
 from app.toobit_tpsl_lifecycle import (
     ProtectionVerificationError, verify_effective_stop_loss, verify_effective_take_profit,
 )
-from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
+from app.toobit_v2_order_client import (
+    LiveMutationDisabled, ToobitV2OrderClient, ToobitV2OrderError,
+)
 from app.live_kill_switch import DurableLiveKillSwitch, live_execution_must_be_blocked
 
 router = APIRouter()

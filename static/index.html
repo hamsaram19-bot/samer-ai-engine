@@ -273,7 +273,7 @@ async function refreshLivePortfolioWithToken(token){
   if(!response.ok)throw Error(response.status===401?'توکن نامعتبر است.':(data.detail||('HTTP '+response.status)));
   if(data.mode!=='READ_ONLY_LIVE_PORTFOLIO_ANALYTICS'||!Array.isArray(data.positions))throw Error('پاسخ تحلیل سرمایه معتبر نیست.');
   renderLivePortfolio(data);
- }catch(error){['portfolioEquity','portfolioAvailable','portfolioGross','portfolioNet','portfolioLeverage','portfolioMarginUse','portfolioUpnl'].forEach(id=>{const el=document.getElementById(id);if(el)el.textContent='نامشخص';});state.textContent='تحلیل سرمایه تازه دریافت نشد؛ اعداد قبلی پاک شدند: '+error.message;document.getElementById('livePortfolioRows').innerHTML='<tr><td colspan="6">داده تحلیلی حساب در دسترس نیست؛ مقدار قبلی نمایش داده نمی‌شود.</td></tr>';}
+ }catch(error){if(String(error.message).includes('توکن نامعتبر'))sessionStorage.removeItem('samer_positions_token');['portfolioEquity','portfolioAvailable','portfolioGross','portfolioNet','portfolioLeverage','portfolioMarginUse','portfolioUpnl'].forEach(id=>{const el=document.getElementById(id);if(el)el.textContent='نامشخص';});state.textContent='تحلیل سرمایه تازه دریافت نشد؛ اعداد قبلی پاک شدند: '+error.message;document.getElementById('livePortfolioRows').innerHTML='<tr><td colspan="6">داده تحلیلی حساب در دسترس نیست؛ مقدار قبلی نمایش داده نمی‌شود.</td></tr>';}
 }
 function renderLivePositions(data){
  const rows=Array.isArray(data.positions)?data.positions:[];
@@ -295,13 +295,15 @@ async function refreshLivePositions(){
   if(data.status!=='connected'||data.mode!=='READ_ONLY_PRIVATE_POSITIONS'||!Array.isArray(data.positions))throw Error('پاسخ پوزیشن‌های صرافی معتبر نیست.');
   renderLivePositions(data);
   await refreshLivePortfolioWithToken(token);
- }catch(error){state.textContent='دریافت ناموفق: '+error.message;document.getElementById('livePositionCount').textContent='نامشخص';document.getElementById('livePositionsUpdated').textContent='زمان آخرین داده معتبر مشخص نیست؛ داده قبلی منقضی شد.';document.getElementById('livePositionRows').innerHTML='<tr><td colspan="7">اطلاعات پوزیشن قابل دریافت نیست؛ مقدار قبلی نمایش داده نمی‌شود.</td></tr>';['portfolioEquity','portfolioAvailable','portfolioGross','portfolioNet','portfolioLeverage','portfolioMarginUse','portfolioUpnl'].forEach(id=>{const el=document.getElementById(id);if(el)el.textContent='نامشخص';});document.getElementById('livePortfolioState').textContent='تحلیل سرمایه به‌دلیل ناموفق بودن دریافت پوزیشن‌ها نامعتبر شد؛ اعداد قبلی پاک شدند.';document.getElementById('livePortfolioRows').innerHTML='<tr><td colspan="6">داده زنده حساب در دسترس نیست.</td></tr>';}
+ }catch(error){if(String(error.message).includes('توکن نامعتبر')){sessionStorage.removeItem('samer_positions_token');state.textContent='کلید داخلی رد شد؛ مقدار صحیح SAMER_INTERNAL_API_TOKEN را دوباره وارد کنید.';}else{state.textContent='دریافت ناموفق: '+error.message;}document.getElementById('livePositionCount').textContent='نامشخص';document.getElementById('livePositionsUpdated').textContent='زمان آخرین داده معتبر مشخص نیست؛ داده قبلی منقضی شد.';document.getElementById('livePositionRows').innerHTML='<tr><td colspan="7">اطلاعات پوزیشن قابل دریافت نیست؛ مقدار قبلی نمایش داده نمی‌شود.</td></tr>';['portfolioEquity','portfolioAvailable','portfolioGross','portfolioNet','portfolioLeverage','portfolioMarginUse','portfolioUpnl'].forEach(id=>{const el=document.getElementById(id);if(el)el.textContent='نامشخص';});document.getElementById('livePortfolioState').textContent='تحلیل سرمایه به‌دلیل ناموفق بودن دریافت پوزیشن‌ها نامعتبر شد؛ اعداد قبلی پاک شدند.';document.getElementById('livePortfolioRows').innerHTML='<tr><td colspan="6">داده زنده حساب در دسترس نیست.</td></tr>';}
  finally{livePositionsBusy=false;}
 }
 document.getElementById('savePositionsToken').addEventListener('click',()=>{
- const input=document.getElementById('positionsAccessToken'),token=input.value.trim();
+ const input=document.getElementById('positionsAccessToken');
+ let token=input.value.trim().replace(/^Bearer\\s+/i,'').trim();
  if(!token){document.getElementById('livePositionsState').textContent='توکن خالی است.';return;}
- sessionStorage.setItem('samer_positions_token',token);input.value='';document.getElementById('livePositionsState').textContent='توکن فقط تا پایان نشست مرورگر نگهداری شد؛ در حال اتصال…';refreshLivePositions();refreshLiveReportsWithToken(token);
+ if(token.length<32){document.getElementById('livePositionsState').textContent='کلید داخلی ناقص است؛ مقدار کامل SAMER_INTERNAL_API_TOKEN را وارد کنید.';return;}
+ sessionStorage.setItem('samer_positions_token',token);input.value='';document.getElementById('livePositionsState').textContent='توکن فقط تا پایان نشست مرورگر نگهداری شد؛ در حال اعتبارسنجی و اتصال…';refreshLivePositions();refreshLiveReportsWithToken(token);
 });
 document.getElementById('refreshLivePositions').addEventListener('click',refreshLivePositions);
 document.getElementById('refreshLivePortfolio').addEventListener('click',()=>refreshLivePortfolioWithToken(sessionStorage.getItem('samer_positions_token')||''));
@@ -322,7 +324,7 @@ async function refreshLiveReportsWithToken(token){
   document.getElementById('reportFees').textContent=fmt(data.reported_open_and_close_fees_usdt);
   document.getElementById('liveReportRows').innerHTML=data.positions.map(p=>'<tr><td>'+esc(p.symbol)+'</td><td>'+esc(p.side)+'</td><td>'+fmt(p.open_avg_price)+'</td><td>'+fmt(p.close_avg_price)+'</td><td>'+esc(p.leverage??'—')+'×</td><td>'+fmt(p.realized_pnl_usdt)+'</td><td>'+(p.close_time?new Date(Number(p.close_time)).toLocaleString('fa-IR'):'—')+'</td></tr>').join('')||'<tr><td colspan="7">در بازه انتخاب‌شده پوزیشن بسته‌شده‌ای از توبیت دریافت نشد.</td></tr>';
   state.textContent='منبع: تاریخچه واقعی Toobit · بازه '+fmt(data.period_days)+' روز · '+(data.checked_at?new Date(data.checked_at).toLocaleString('fa-IR'):'زمان نامشخص')+' · '+data.scope;
- }catch(error){clear();state.textContent='دریافت گزارش واقعی ناموفق: '+error.message;}
+ }catch(error){if(String(error.message).includes('توکن نامعتبر'))sessionStorage.removeItem('samer_positions_token');clear();state.textContent='دریافت گزارش واقعی ناموفق: '+error.message;}
 }
 document.getElementById('refreshLiveReports').addEventListener('click',()=>refreshLiveReportsWithToken(sessionStorage.getItem('samer_positions_token')||''));
 async function loadLiveReadiness(){

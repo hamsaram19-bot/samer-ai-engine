@@ -331,7 +331,7 @@ class ToobitV2OrderClient:
             raise ToobitV2OrderError("toobit_v1_tpsl_fallback_page_limit_exceeded")
 
         normalized_rows = []
-        for row in rows:
+        for row in all_rows:
             if not isinstance(row, dict):
                 raise ToobitV2OrderError("toobit_v1_tpsl_fallback_invalid_row")
             raw_type = str(row.get("orderType", "")).upper()

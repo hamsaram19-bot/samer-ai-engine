@@ -176,10 +176,15 @@ async def verify_toobit_effective_stop_readonly(
 
     response.headers["Cache-Control"] = "no-store"
     response.headers["Pragma"] = "no-cache"
+    exchange_source = verified.pop("source", "V2_OPEN_ALGO_ORDERS")
     return {
         "status": "verified",
         "mode": "READ_ONLY_EFFECTIVE_STOP_VERIFICATION",
-        "source": "Toobit V2 signed GET /api/v2/futures/open-algo-orders",
+        "source": (
+            "Toobit V1 GET /api/v1/futures/openOrders"
+            if exchange_source == "V1_OPEN_ORDERS_FALLBACK"
+            else "Toobit V2 signed GET /api/v2/futures/open-algo-orders"
+        ),
         **verified,
         "live_order_submission": False,
         "checked_at": datetime.now(timezone.utc).isoformat(),

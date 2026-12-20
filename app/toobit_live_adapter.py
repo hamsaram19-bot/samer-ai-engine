@@ -284,6 +284,14 @@ async def _sync_one_fixed_protection_leg(
     if configured_quantity > 0 and configured_quantity != previously_protected:
         raise ProtectionVerificationError("exchange_protection_quantity_differs_from_saved_baseline")
 
+    fresh_position = await client.get_positions(symbol=symbol, side=meta["position_side"])
+    fresh_available = verify_position_available_for_full_protection(
+        fresh_position, symbol=symbol,
+        position_side=meta["position_side"], quantity=quantity,
+    )
+    if fresh_available != available_quantity:
+        raise ProtectionVerificationError("position_changed_before_protection_verification")
+
     if configured_quantity not in (Decimal("0"), quantity):
         fresh_position = await client.get_positions(symbol=symbol, side=meta["position_side"])
         fresh_available = verify_position_available_for_full_protection(
@@ -382,9 +390,20 @@ async def reconcile_live_protection_growth_once(*, limit: int = 50) -> dict[str,
                  AND m.take_profit_order_id IS NOT NULL
                  AND m.take_profit_client_order_id IS NOT NULL
                  AND l.executed_quantity <> COALESCE(m.protected_quantity, '0')
-               ORDER BY l.updated_at ASC LIMIT ?""",
-            (limit,),
+               ORDER BY l.updated_at ASC""",
         ).fetchall()
+    candidates = []
+    for candidate in rows:
+        try:
+            executed_value = Decimal(str(candidate[2]))
+            protected_value = Decimal(str(candidate[3] or "0"))
+            if executed_value > protected_value:
+                candidates.append(candidate)
+        except (InvalidOperation, TypeError, ValueError):
+            candidates.append(candidate)
+        if len(candidates) >= limit:
+            break
+    rows = candidates
     stats = {"scanned": 0, "growth_detected": 0, "verified": 0, "attention": 0}
     if not rows:
         return stats

@@ -66,6 +66,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.url.path, "/api/v2/futures/open-algo-orders")
             query = parse_qs(request.url.query.decode("ascii"))
             self.assertEqual(query["stopCategory"], ["STOP_PROFIT_LOSS"])
+            self.assertEqual(query["limit"], ["1000"])
             self.assertNotIn("symbol", query)
             self.assertNotIn("category", query)
             self.assertIn("timestamp", query)

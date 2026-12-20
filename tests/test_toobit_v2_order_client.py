@@ -227,7 +227,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
 
         def handler(request):
             seen.append(request)
-            query = parse_qs(request.url.query)
+            query = parse_qs(request.url.query.decode("ascii"))
             self.assertEqual(query["origClientOrderId"], ["samer-fallback-1"])
             self.assertEqual(query["category"], ["USDT"])
             self.assertIn("timestamp", query)

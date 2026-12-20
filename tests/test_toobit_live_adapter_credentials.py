@@ -71,11 +71,12 @@ class ToobitLiveAdapterReconciliationTests(unittest.IsolatedAsyncioTestCase):
                         "executedQty": "0",
                     }}
 
-            with self.assertRaisesRegex(Exception, "exchange_order_identity_mismatch"):
+            with self.assertRaises(Exception) as raised:
                 await _reconcile(
                     FakeClient(), ledger, os.path.join(directory, "orders.db"),
                     intent.client_order_id, intent.symbol,
                 )
+            self.assertEqual(raised.exception.detail, "exchange_order_identity_mismatch")
 
 
 if __name__ == "__main__":

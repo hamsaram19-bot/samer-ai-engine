@@ -135,6 +135,13 @@ def _validate_exchange_minimum(quantity: Decimal, minimum: Decimal) -> None:
         raise LiveSignalPreflightError("quantity_below_exchange_minimum")
 
 
+def _require_openable_contract(spec: dict[str, Any]) -> None:
+    """Only permit new positions when Toobit explicitly allows opening."""
+    if spec.get("can_open") is not True:
+        status = str(spec.get("status") or "UNKNOWN").upper()
+        raise LiveSignalPreflightError(f"toobit_contract_not_openable:{status}")
+
+
 def _floor_step(value: Decimal, step: Decimal) -> Decimal:
     if not step.is_finite() or step <= 0:
         raise LiveSignalPreflightError("invalid_exchange_quantity_step")
@@ -353,6 +360,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
 
     try:
         spec = parse_contract_spec(exchange_payload, symbol)
+        _require_openable_contract(spec)
         filters = ContractFilters.from_toobit_spec(spec)
     except (ContractSpecError, InvalidOrderIntent, ValueError):
         raise LiveSignalPreflightError("signal_contract_spec_unverified") from None

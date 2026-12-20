@@ -272,6 +272,7 @@ class ToobitV2OrderClient:
             if ":-1130:" not in str(exc):
                 raise
         fallback_query = self._signed_query({
+            "symbol": normalized,
             "type": "STOP_PROFIT_LOSS",
             "category": "USDT",
             "limit": 1000,
@@ -307,6 +308,11 @@ class ToobitV2OrderClient:
             }:
                 continue
             position_side = "LONG" if raw_type.startswith("STOP_LONG_") else "SHORT"
+            expected_raw_side = "SELL_CLOSE" if position_side == "LONG" else "BUY_CLOSE"
+            if str(row.get("side", "")).upper() != expected_raw_side:
+                raise ToobitV2OrderError("toobit_v1_tpsl_fallback_side_mismatch")
+            if str(row.get("symbol", "")).upper() != normalized:
+                raise ToobitV2OrderError("toobit_v1_tpsl_fallback_symbol_mismatch")
             normalized_row = dict(row)
             normalized_row["positionSide"] = position_side
             normalized_row["side"] = "SELL" if position_side == "LONG" else "BUY"

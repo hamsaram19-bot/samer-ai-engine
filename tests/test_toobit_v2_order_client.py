@@ -104,11 +104,18 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(query["category"], ["USDT"])
             self.assertEqual(query["limit"], ["1000"])
             if "orderId" in query:
+                if query["orderId"] == ["456"]:
+                    return httpx.Response(200, json=[{
+                        "symbol": "BTC-SWAP-USDT", "orderId": "123",
+                        "status": "ORDER_NEW", "side": "SELL_CLOSE",
+                        "orderType": "STOP_LONG_LOSS", "origQty": "1",
+                        "stopPrice": "80000", "triggerBy": "CONTRACT_PRICE",
+                    }])
                 self.assertEqual(query["orderId"], ["123"])
                 return httpx.Response(200, json=[])
             return httpx.Response(200, json=[
                 {
-                    "symbol": "BTC-SWAP-USDT", "orderId": "123", "clientOrderId": "tp-1",
+                    "symbol": "BTC-SWAP-USDT", "orderId": "789", "clientOrderId": "tp-1",
                     "status": "ORDER_NEW", "type": "STOP_PROFIT_LOSS",
                     "side": "SELL_CLOSE", "origQty": "0", "stopPrice": "110000",
                     "triggerBy": "MARK_PRICE", "orderType": "STOP_LONG_PROFIT",
@@ -128,12 +135,12 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             result = await client.list_open_algo_orders(symbol="BTC-SWAP-USDT")
         self.assertEqual(result["code"], 200)
         self.assertEqual(result["source"], "V1_OPEN_ORDERS_FALLBACK")
-        self.assertEqual(len(result["data"]), 2)
+        self.assertEqual(len(result["data"]), 3)
         self.assertEqual(result["data"][0]["positionSide"], "LONG")
         self.assertEqual(result["data"][0]["side"], "SELL")
         self.assertEqual(result["data"][0]["stopOrderType"], "TAKE_PROFIT")
         self.assertEqual(result["data"][0]["origQty"], "0")
-        self.assertEqual(len(seen), 3)
+        self.assertEqual(len(seen), 4)
 
     async def test_set_trading_stop_uses_documented_v1_endpoint_and_signed_query(self):
         seen = []

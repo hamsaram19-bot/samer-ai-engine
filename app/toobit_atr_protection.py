@@ -1,0 +1,167 @@
+"""Apply fresh ATR-based TP/SL to uncovered live Toobit positions only."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from decimal import Decimal, ROUND_FLOOR, ROUND_CEILING
+from typing import Any
+
+import httpx
+from fastapi import APIRouter, Header, HTTPException, Query, Response
+
+from app.toobit_live_adapter import (
+    BASE_URL, _SUBMIT_LOCK, _authorize, _contract_filters, get_live_open_positions_readonly,
+)
+from app.toobit_tpsl_lifecycle import (
+    ProtectionVerificationError, verify_effective_stop_loss, verify_effective_take_profit,
+)
+from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
+
+router = APIRouter()
+
+
+def _d(value: Any) -> Decimal:
+    result = Decimal(str(value))
+    if not result.is_finite():
+        raise ValueError("non_finite_market_value")
+    return result
+
+
+def _floor_tick(value: Decimal, tick: Decimal) -> Decimal:
+    return (value / tick).to_integral_value(rounding=ROUND_FLOOR) * tick
+
+
+def _ceil_tick(value: Decimal, tick: Decimal) -> Decimal:
+    return (value / tick).to_integral_value(rounding=ROUND_CEILING) * tick
+
+
+async def _atr_15m(symbol: str) -> Decimal:
+    now = int(datetime.now(timezone.utc).timestamp() * 1000)
+    params = {"symbol": symbol, "interval": "15m", "from": now - 60 * 15 * 1000 * 60, "to": now, "limit": 60}
+    try:
+        async with httpx.AsyncClient(base_url=BASE_URL, timeout=httpx.Timeout(12.0, connect=5.0), follow_redirects=False) as http:
+            response = await http.get("/quote/v1/markPrice/klines", params=params)
+            response.raise_for_status()
+            payload = response.json()
+    except (httpx.RequestError, httpx.HTTPStatusError, ValueError) as exc:
+        raise ValueError("fresh_15m_candles_unavailable") from exc
+    rows = payload.get("data") if isinstance(payload, dict) else payload
+    if isinstance(rows, dict):
+        rows = rows.get("list") or rows.get("rows") or rows.get("klines")
+    if not isinstance(rows, list) or len(rows) < 16:
+        raise ValueError("insufficient_15m_candles")
+    candles: list[tuple[Decimal, Decimal, Decimal]] = []
+    for row in rows:
+        try:
+            if isinstance(row, dict):
+                high = _d(row.get("high", row.get("h")))
+                low = _d(row.get("low", row.get("l")))
+                close = _d(row.get("close", row.get("c")))
+            elif isinstance(row, (list, tuple)) and len(row) >= 5:
+                high, low, close = _d(row[2]), _d(row[3]), _d(row[4])
+            else:
+                raise ValueError("invalid_candle_shape")
+            if low <= 0 or high < low or close <= 0:
+                raise ValueError("invalid_candle_ohlc")
+            candles.append((high, low, close))
+        except (ValueError, TypeError, ArithmeticError, KeyError):
+            raise ValueError("invalid_15m_candle_data") from None
+    true_ranges = []
+    for i in range(1, len(candles)):
+        high, low, _ = candles[i]
+        previous_close = candles[i - 1][2]
+        true_ranges.append(max(high - low, abs(high - previous_close), abs(low - previous_close)))
+    if len(true_ranges) < 14:
+        raise ValueError("insufficient_atr_samples")
+    atr = sum(true_ranges[-14:], Decimal("0")) / Decimal("14")
+    if atr <= 0:
+        raise ValueError("non_positive_atr")
+    return atr
+
+
+@router.post("/api/private/toobit/protect-uncovered-from-atr")
+async def protect_uncovered_positions_from_atr(
+    response: Response,
+    confirm: bool = Query(False),
+    authorization: str | None = Header(default=None),
+):
+    """Protect only positions with zero active TP/SL; never open or close positions."""
+    _authorize(authorization)
+    if confirm is not True:
+        raise HTTPException(status_code=400, detail="explicit_protection_confirmation_required")
+    positions = await get_live_open_positions_readonly()
+    key, secret = __import__("os").getenv("TOOBIT_LIVE_API_KEY", ""), __import__("os").getenv("TOOBIT_LIVE_API_SECRET", "")
+    client = ToobitV2OrderClient(key, secret, mutations_enabled=True)
+    results: list[dict[str, Any]] = []
+    try:
+        async with _SUBMIT_LOCK:
+            # Refresh positions inside the mutation lock to avoid acting on a stale snapshot.
+            positions = await get_live_open_positions_readonly()
+            for position in positions:
+                symbol, side = position.symbol, position.side
+                result = {"symbol": symbol, "side": side}
+                if position.contracts <= 0 or position.available_contracts != position.contracts:
+                    results.append({**result, "status": "SKIPPED", "reason": "position_not_fully_available"})
+                    continue
+                try:
+                    before = await client.list_open_algo_orders(symbol=symbol)
+                    rows = before.get("data") if isinstance(before, dict) else None
+                    if not isinstance(rows, list):
+                        raise ValueError("unexpected_open_algo_orders")
+                    active = [
+                        row for row in rows if isinstance(row, dict)
+                        and str(row.get("symbol", "")).upper() == symbol
+                        and str(row.get("positionSide", "")).upper() == side
+                        and str(row.get("status", "")).upper() == "ORDER_NEW"
+                        and str(row.get("stopOrderType", "")).upper() in {"STOP_LOSS", "TAKE_PROFIT"}
+                    ]
+                    if active:
+                        results.append({**result, "status": "SKIPPED", "reason": "existing_protection_preserved"})
+                        continue
+                    atr = await _atr_15m(symbol)
+                    filters = await _contract_filters(symbol)
+                    tick = filters.tick_size
+                    if tick <= 0:
+                        raise ValueError("invalid_exchange_tick")
+                    entry, mark = position.average_price, position.mark_price
+                    distance = max(atr * Decimal("1.5"), entry * Decimal("0.001"))
+                    if side == "LONG":
+                        stop = _floor_tick(entry - distance, tick)
+                        target = _ceil_tick(entry + distance * 2, tick)
+                        safe = Decimal("0") < stop < entry < target and stop < mark < target
+                    else:
+                        stop = _ceil_tick(entry + distance, tick)
+                        target = _floor_tick(entry - distance * 2, tick)
+                        safe = Decimal("0") < target < entry < stop and target < mark < stop
+                    if not safe:
+                        results.append({**result, "status": "SKIPPED", "reason": "atr_levels_do_not_bracket_live_mark"})
+                        continue
+                    await client.set_trading_stop(
+                        symbol=symbol, side=side,
+                        stop_loss=format(stop, "f"), take_profit=format(target, "f"),
+                        sl_trigger_by="MARK_PRICE", tp_trigger_by="MARK_PRICE",
+                    )
+                    verified_payload = await client.list_open_algo_orders(symbol=symbol)
+                    verify_effective_stop_loss(
+                        verified_payload, symbol=symbol, position_side=side,
+                        close_side="SELL" if side == "LONG" else "BUY",
+                        quantity=position.contracts, stop_price=stop,
+                        trigger_by="MARK_PRICE", available_quantity=position.available_contracts,
+                    )
+                    verify_effective_take_profit(
+                        verified_payload, symbol=symbol, position_side=side,
+                        close_side="SELL" if side == "LONG" else "BUY",
+                        quantity=position.contracts, take_profit_price=target,
+                        trigger_by="MARK_PRICE", available_quantity=position.available_contracts,
+                    )
+                    fresh = await client.get_positions(symbol=symbol, side=side)
+                    fresh_rows = fresh.get("data", [])
+                    matching = [r for r in fresh_rows if str(r.get("symbol", "")).upper() == symbol and str(r.get("side", "")).upper() == side]
+                    if len(matching) != 1 or _d(matching[0].get("position")) != position.contracts or _d(matching[0].get("available")) != position.contracts:
+                        raise ProtectionVerificationError("position_changed_during_protection")
+                    results.append({**result, "status": "VERIFIED", "stop_loss": format(stop, "f"), "take_profit": format(target, "f"), "atr_15m": format(atr, "f")})
+                except (ValueError, ArithmeticError, ToobitV2OrderError, ProtectionVerificationError, HTTPException) as exc:
+                    results.append({**result, "status": "SKIPPED", "reason": str(getattr(exc, "detail", None) or str(exc))[:140]})
+        response.headers["Cache-Control"] = "no-store"
+        return {"status": "completed_with_exchange_readback", "processed": len(results), "verified": sum(r["status"] == "VERIFIED" for r in results), "skipped": sum(r["status"] != "VERIFIED" for r in results), "results": results}
+    finally:
+        await client.aclose()

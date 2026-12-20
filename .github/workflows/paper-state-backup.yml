@@ -24,7 +24,15 @@ jobs:
           PAPER_STATE_URL: https://samer-ai-engine-production.up.railway.app/api/paper/state
         run: |
           mkdir -p runtime
-          curl --fail --silent --show-error --retry 3 --retry-all-errors --retry-delay 2 --max-time 25 "$PAPER_STATE_URL" -o runtime/paper_state.json
+          http_status="$(curl --silent --show-error --retry 3 --retry-all-errors --retry-delay 2 --max-time 25 --output runtime/paper_state.json --write-out '%{http_code}' "$PAPER_STATE_URL")"
+          if [ "$http_status" = "409" ]; then
+            echo "SKIP: production is LIVE_ONLY; paper-state export is intentionally disabled. Existing paper-state snapshot is preserved."
+            exit 0
+          fi
+          if [ "$http_status" != "200" ]; then
+            echo "Paper-state export failed with HTTP $http_status; refusing to alter the last good snapshot."
+            exit 1
+          fi
           python - <<'PY'
           import json
           from pathlib import Path

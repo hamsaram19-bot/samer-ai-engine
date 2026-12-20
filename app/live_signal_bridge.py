@@ -185,16 +185,18 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     timeout = httpx.Timeout(12.0, connect=5.0)
     try:
         async with httpx.AsyncClient(base_url=BASE_URL, timeout=timeout, follow_redirects=False) as client:
-            balance_response, pnl_response, positions_response, exchange_response = await __import__("asyncio").gather(
+            balance_response, pnl_response, positions_response, leverage_response, exchange_response = await __import__("asyncio").gather(
                 client.get(_signed_path("/api/v1/futures/balance", secret), headers=headers),
                 client.get(_signed_path("/api/v1/futures/todayPnl", secret), headers=headers),
                 client.get(_signed_path("/api/v1/futures/positions", secret), headers=headers),
+                client.get(_signed_path("/api/v1/futures/accountLeverage", secret, {"symbol": symbol}), headers=headers),
                 client.get("/api/v1/exchangeInfo"),
             )
             named_responses = (
                 ("futures_balance", balance_response),
                 ("futures_today_pnl", pnl_response),
                 ("futures_positions", positions_response),
+                ("futures_account_leverage", leverage_response),
                 ("futures_exchange_info", exchange_response),
             )
             for endpoint, response in named_responses:
@@ -226,6 +228,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             balance_payload = balance_response.json()
             pnl_payload = pnl_response.json()
             positions_payload = positions_response.json()
+            leverage_payload = leverage_response.json()
             exchange_payload = exchange_response.json()
     except LiveSignalPreflightError:
         raise
@@ -259,7 +262,19 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         raise LiveSignalPreflightError("daily_loss_limit_reached")
 
     try:
-        positions = parse_futures_positions(positions_payload)
+        leverage_rows = _rows(leverage_payload, "futures_account_leverage")
+    matching_leverage = [
+        row for row in leverage_rows
+        if str(row.get("symbolId", row.get("symbol", ""))).strip().upper() == symbol
+    ]
+    if len(matching_leverage) != 1:
+        raise LiveSignalPreflightError("symbol_leverage_setting_missing_or_ambiguous")
+    configured_leverage = _d(matching_leverage[0].get("leverage"), "configured_symbol_leverage")
+    if configured_leverage > MAX_LEVERAGE:
+        raise LiveSignalPreflightError("symbol_leverage_above_3x")
+    positions = parse_futures_positions(positions_payload)
+    if any(position.leverage > MAX_LEVERAGE for position in positions):
+        raise LiveSignalPreflightError("existing_position_leverage_above_3x")
     except ValueError:
         raise LiveSignalPreflightError("existing_positions_snapshot_unverified") from None
     existing_open_risk = Decimal("0")
@@ -391,6 +406,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         "contract_multiplier": format(multiplier, "f"),
         "equity_usdt": format(equity, "f"),
         "available_margin_usdt": format(available_margin, "f"),
+        "configured_symbol_leverage": format(configured_leverage, "f"),
         "daily_pnl_usdt": format(daily_pnl, "f"),
         "risk_amount_usdt": format(risk_amount, "f"),
         "existing_open_risk_usdt": format(existing_open_risk, "f"),

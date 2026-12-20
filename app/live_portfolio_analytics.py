@@ -104,7 +104,7 @@ def build_live_portfolio_analytics(
         "unpriced_or_unverified_symbols": sorted(set(unknown)),
         "wallet_balance_usdt": format(wallet, "f"),
         "available_margin_usdt": format(available, "f"),
-        "estimated_equity_usdt": format(equity_estimate, "f"),
+        "estimated_equity_usdt": format(equity_estimate, "f") if equity_estimate is not None else None,
         "position_unrealized_pnl_usdt": format(total_unrealized, "f") if total_unrealized is not None else None,
         "exchange_cross_unrealized_pnl_usdt": format(cross_upnl, "f"),
         "long_notional_usdt": format(long_notional, "f") if complete else None,

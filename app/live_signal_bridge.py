@@ -168,10 +168,10 @@ def _minimum_compliant_quantity(
 
 
 async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
-    """Fetch live account/equity, daily PnL, positions and exchange filters, then size.
+    """Read fresh Toobit account settings and size at the exchange minimum.
 
-    A successful result is a preflight only. The caller must not interpret it as
-    an exchange order acknowledgement or proof of effective TP/SL protection.
+    A successful result is only a preflight, not an order acknowledgement.
+    Leverage and position protection remain under the account owner's control.
     """
     if not isinstance(signal, dict):
         raise LiveSignalPreflightError("invalid_signal")

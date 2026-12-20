@@ -230,10 +230,17 @@ class ToobitV2OrderClient:
             "leverage": str(int(target)),
             "category": "USDT",
         })
+        # Toobit's signed POST examples send parameters as an
+        # application/x-www-form-urlencoded body (not a JSON empty body).
+        # The signature covers this exact ordered form string.
         try:
             response = await self._http.post(
-                f"/api/v2/futures/leverage?{query}",
-                headers=self._headers(),
+                "/api/v2/futures/leverage",
+                content=query.encode("ascii"),
+                headers={
+                    "X-BB-APIKEY": self._api_key,
+                    "Content-Type": "application/x-www-form-urlencoded",
+                },
             )
         except httpx.RequestError as exc:
             raise ToobitV2OrderError(

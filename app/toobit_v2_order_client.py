@@ -135,8 +135,11 @@ class ToobitV2OrderClient:
             raise ValueError("invalid_futures_symbol")
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", str(orig_client_order_id)):
             raise ValueError("invalid_client_order_id")
+        # Toobit's documented GET /api/v2/futures/order accepts
+        # origClientOrderId (or orderId), category, timestamp and recvWindow.
+        # It does NOT accept a symbol parameter; sending symbol causes -1130,
+        # which previously made post-submit reconciliation look ambiguous.
         query = self._signed_query({
-            "symbol": str(symbol).upper(),
             "origClientOrderId": str(orig_client_order_id),
             "category": "USDT",
         })

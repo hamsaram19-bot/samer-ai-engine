@@ -84,7 +84,7 @@ async def protect_uncovered_positions_from_atr(
     confirm: bool = Query(False),
     authorization: str | None = Header(default=None),
 ):
-    """Protect only positions with zero active TP/SL; never open or close positions."""
+    """Add only missing TP/SL legs; preserve and verify any existing active leg."""
     _authorize(authorization)
     if confirm is not True:
         raise HTTPException(status_code=400, detail="explicit_protection_confirmation_required")
@@ -114,9 +114,56 @@ async def protect_uncovered_positions_from_atr(
                         and str(row.get("status", "")).upper() == "ORDER_NEW"
                         and str(row.get("stopOrderType", "")).upper() in {"STOP_LOSS", "TAKE_PROFIT"}
                     ]
-                    if active:
-                        results.append({**result, "status": "SKIPPED", "reason": "existing_protection_preserved"})
+                    close_side = "SELL" if side == "LONG" else "BUY"
+                    existing_sl = [r for r in active if str(r.get("stopOrderType", "")).upper() == "STOP_LOSS"]
+                    existing_tp = [r for r in active if str(r.get("stopOrderType", "")).upper() == "TAKE_PROFIT"]
+                    if len(existing_sl) > 1 or len(existing_tp) > 1:
+                        results.append({**result, "status": "SKIPPED", "reason": "duplicate_existing_protection"})
                         continue
+
+                    sl_price_existing = None
+                    sl_trigger_existing = None
+                    tp_price_existing = None
+                    tp_trigger_existing = None
+                    if existing_sl:
+                        sl_price_existing = _d(existing_sl[0].get("stopPrice"))
+                        sl_trigger_existing = str(existing_sl[0].get("triggerBy", "")).upper()
+                        if sl_trigger_existing not in {"MARK_PRICE", "CONTRACT_PRICE"}:
+                            raise ValueError("existing_stop_loss_trigger_invalid")
+                        verify_effective_stop_loss(
+                            before, symbol=symbol, position_side=side, close_side=close_side,
+                            quantity=position.contracts, stop_price=sl_price_existing,
+                            trigger_by=sl_trigger_existing,
+                            available_quantity=position.available_contracts,
+                        )
+                        if (side == "LONG" and sl_price_existing >= position.mark_price) or (
+                            side == "SHORT" and sl_price_existing <= position.mark_price
+                        ):
+                            raise ValueError("existing_stop_loss_not_safe_vs_mark")
+                    if existing_tp:
+                        tp_price_existing = _d(existing_tp[0].get("stopPrice"))
+                        tp_trigger_existing = str(existing_tp[0].get("triggerBy", "")).upper()
+                        if tp_trigger_existing not in {"MARK_PRICE", "CONTRACT_PRICE"}:
+                            raise ValueError("existing_take_profit_trigger_invalid")
+                        verify_effective_take_profit(
+                            before, symbol=symbol, position_side=side, close_side=close_side,
+                            quantity=position.contracts, take_profit_price=tp_price_existing,
+                            trigger_by=tp_trigger_existing,
+                            available_quantity=position.available_contracts,
+                        )
+                        if (side == "LONG" and tp_price_existing <= position.mark_price) or (
+                            side == "SHORT" and tp_price_existing >= position.mark_price
+                        ):
+                            raise ValueError("existing_take_profit_not_safe_vs_mark")
+
+                    if sl_price_existing is not None and tp_price_existing is not None:
+                        results.append({
+                            **result, "status": "ALREADY_VERIFIED",
+                            "stop_loss": format(sl_price_existing, "f"),
+                            "take_profit": format(tp_price_existing, "f"),
+                        })
+                        continue
+
                     atr = await _atr_15m(symbol)
                     filters = await _contract_filters(symbol)
                     tick = filters.tick_size
@@ -124,45 +171,83 @@ async def protect_uncovered_positions_from_atr(
                         raise ValueError("invalid_exchange_tick")
                     entry, mark = position.average_price, position.mark_price
                     distance = max(atr * Decimal("1.5"), entry * Decimal("0.001"))
-                    if side == "LONG":
-                        stop = _floor_tick(entry - distance, tick)
-                        target = _ceil_tick(entry + distance * 2, tick)
-                        safe = Decimal("0") < stop < entry < target and stop < mark < target
-                    else:
-                        stop = _ceil_tick(entry + distance, tick)
-                        target = _floor_tick(entry - distance * 2, tick)
-                        safe = Decimal("0") < target < entry < stop and target < mark < stop
-                    if not safe:
-                        results.append({**result, "status": "SKIPPED", "reason": "atr_levels_do_not_bracket_live_mark"})
-                        continue
+                    stop = sl_price_existing
+                    target = tp_price_existing
+                    if stop is None:
+                        if side == "LONG":
+                            stop = _floor_tick(entry - distance, tick)
+                            safe_stop = Decimal("0") < stop < entry and stop < mark
+                        else:
+                            stop = _ceil_tick(entry + distance, tick)
+                            safe_stop = stop > entry and stop > mark
+                        if not safe_stop:
+                            results.append({**result, "status": "SKIPPED", "reason": "atr_stop_does_not_bracket_live_mark"})
+                            continue
+                    if target is None:
+                        if side == "LONG":
+                            target = _ceil_tick(entry + distance * 2, tick)
+                            safe_target = target > entry and target > mark
+                        else:
+                            target = _floor_tick(entry - distance * 2, tick)
+                            safe_target = Decimal("0") < target < entry and target < mark
+                        if not safe_target:
+                            results.append({**result, "status": "SKIPPED", "reason": "atr_target_does_not_bracket_live_mark"})
+                            continue
+
+                    stop_to_apply = None if sl_price_existing is not None else format(stop, "f")
+                    target_to_apply = None if tp_price_existing is not None else format(target, "f")
                     await client.set_trading_stop(
                         symbol=symbol, side=side,
-                        stop_loss=format(stop, "f"), take_profit=format(target, "f"),
+                        stop_loss=stop_to_apply, take_profit=target_to_apply,
                         sl_trigger_by="MARK_PRICE", tp_trigger_by="MARK_PRICE",
                     )
                     verified_payload = await client.list_open_algo_orders(symbol=symbol)
                     verify_effective_stop_loss(
                         verified_payload, symbol=symbol, position_side=side,
-                        close_side="SELL" if side == "LONG" else "BUY",
-                        quantity=position.contracts, stop_price=stop,
-                        trigger_by="MARK_PRICE", available_quantity=position.available_contracts,
+                        close_side=close_side, quantity=position.contracts,
+                        stop_price=stop, trigger_by=sl_trigger_existing or "MARK_PRICE",
+                        available_quantity=position.available_contracts,
                     )
                     verify_effective_take_profit(
                         verified_payload, symbol=symbol, position_side=side,
-                        close_side="SELL" if side == "LONG" else "BUY",
-                        quantity=position.contracts, take_profit_price=target,
-                        trigger_by="MARK_PRICE", available_quantity=position.available_contracts,
+                        close_side=close_side, quantity=position.contracts,
+                        take_profit_price=target, trigger_by=tp_trigger_existing or "MARK_PRICE",
+                        available_quantity=position.available_contracts,
                     )
                     fresh = await client.get_positions(symbol=symbol, side=side)
                     fresh_rows = fresh.get("data", [])
-                    matching = [r for r in fresh_rows if str(r.get("symbol", "")).upper() == symbol and str(r.get("side", "")).upper() == side]
-                    if len(matching) != 1 or _d(matching[0].get("position")) != position.contracts or _d(matching[0].get("available")) != position.contracts:
+                    matching = [
+                        r for r in fresh_rows
+                        if str(r.get("symbol", "")).upper() == symbol
+                        and str(r.get("side", "")).upper() == side
+                    ]
+                    if (
+                        len(matching) != 1
+                        or _d(matching[0].get("position")) != position.contracts
+                        or _d(matching[0].get("available")) != position.contracts
+                    ):
                         raise ProtectionVerificationError("position_changed_during_protection")
-                    results.append({**result, "status": "VERIFIED", "stop_loss": format(stop, "f"), "take_profit": format(target, "f"), "atr_15m": format(atr, "f")})
+                    results.append({
+                        **result, "status": "VERIFIED",
+                        "stop_loss": format(stop, "f"),
+                        "take_profit": format(target, "f"),
+                        "stop_loss_preserved": sl_price_existing is not None,
+                        "take_profit_preserved": tp_price_existing is not None,
+                        "atr_15m": format(atr, "f"),
+                    })
                 except (ValueError, ArithmeticError, ToobitV2OrderError, ProtectionVerificationError, HTTPException) as exc:
-                    results.append({**result, "status": "SKIPPED", "reason": str(getattr(exc, "detail", None) or str(exc))[:140]})
+                    results.append({
+                        **result, "status": "SKIPPED",
+                        "reason": str(getattr(exc, "detail", None) or str(exc))[:140],
+                    })
         response.headers["Cache-Control"] = "no-store"
-        return {"status": "completed_with_exchange_readback", "processed": len(results), "verified": sum(r["status"] == "VERIFIED" for r in results), "skipped": sum(r["status"] != "VERIFIED" for r in results), "results": results}
+        return {
+            "status": "completed_with_exchange_readback",
+            "processed": len(results),
+            "verified": sum(r["status"] in {"VERIFIED", "ALREADY_VERIFIED"} for r in results),
+            "skipped": sum(r["status"] == "SKIPPED" for r in results),
+            "results": results,
+        }
     finally:
         await client.aclose()
 

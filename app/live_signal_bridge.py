@@ -54,8 +54,8 @@ def _clean_credential(value: str) -> str:
 
 
 def _credentials() -> tuple[str, str]:
-    key = _clean_credential(os.getenv("TOOBIT_API_KEY", ""))
-    secret = _clean_credential(os.getenv("TOOBIT_API_SECRET", ""))
+    key = _clean_credential(os.getenv("TOOBIT_LIVE_API_KEY", ""))
+    secret = _clean_credential(os.getenv("TOOBIT_LIVE_API_SECRET", ""))
     if not key or not secret or not key.isascii() or not secret.isascii():
         raise LiveSignalPreflightError("toobit_credentials_unavailable")
     if any(ord(ch) < 33 or ord(ch) > 126 for ch in key) or any(ord(ch) < 32 or ord(ch) == 127 for ch in secret):

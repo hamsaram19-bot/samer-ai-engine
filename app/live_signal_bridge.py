@@ -313,7 +313,13 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
                         and str(row.get("symbol", "")).upper() == position.symbol
                         and str(row.get("positionSide", "")).upper() == position.side
                         and str(row.get("side", "")).upper() == close_side
-                        and _d(row.get("origQty"), "existing_stop_quantity") == position.contracts
+                        and (
+                            _d(row.get("origQty"), "existing_stop_quantity") == position.contracts
+                            or (
+                                _d(row.get("origQty"), "existing_stop_quantity") == 0
+                                and position.available_contracts == position.contracts
+                            )
+                        )
                     ]
                     if len(candidates) != 1:
                         raise ProtectionVerificationError("effective_stop_loss_missing_or_ambiguous")
@@ -326,6 +332,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
                         quantity=position.contracts,
                         stop_price=candidate.get("stopPrice"),
                         trigger_by=str(candidate.get("triggerBy", "")).upper(),
+                        available_quantity=position.available_contracts,
                     )
                 except (ProtectionVerificationError, AttributeError, TypeError, LiveSignalPreflightError):
                     raise LiveSignalPreflightError("existing_position_stop_loss_unverified") from None

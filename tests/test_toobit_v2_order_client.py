@@ -199,6 +199,8 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
         def handler(request):
             seen.append(request)
             self.assertIn("origClientOrderId=samer-test-3", str(request.url))
+            self.assertNotIn("symbol=", str(request.url))
+            self.assertIn("category=USDT", str(request.url))
             self.assertRegex(str(request.url), r"signature=[0-9a-f]{64}$")
             return httpx.Response(200, json={"code": 0, "data": {"status": "NEW"}})
 

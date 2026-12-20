@@ -1,6 +1,7 @@
 import unittest
 
 from app.main import live_candidate_is_selected
+from app.live_candidate_selector import live_preflight_is_executable
 
 
 class LiveCandidateSelectionTests(unittest.TestCase):
@@ -10,6 +11,19 @@ class LiveCandidateSelectionTests(unittest.TestCase):
 
     def test_non_usdt_contract_cannot_match_live_selection(self):
         self.assertFalse(live_candidate_is_selected("BTC-SWAP-USDC", "BTC-SWAP-USDT"))
+
+
+    def test_minimum_exchange_quantity_is_not_blocked_by_application_risk_caps(self):
+        self.assertTrue(live_preflight_is_executable({
+            "status": "PREPARED",
+            "live_order_submitted": False,
+            "quantity_contracts": "0.01",
+            "equity_usdt": "1000",
+            "available_margin_usdt": "100",
+            "configured_symbol_leverage": "20",
+            "notional_usdt": "500",
+            "required_margin_at_configured_leverage_usdt": "25",
+        }))
 
     def test_only_exact_selected_usdt_contract_is_allowed(self):
         self.assertTrue(live_candidate_is_selected("BTCUSDT", "BTC-SWAP-USDT"))

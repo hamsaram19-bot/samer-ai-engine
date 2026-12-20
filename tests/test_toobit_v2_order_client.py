@@ -34,25 +34,24 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             result = await client.get_symbol_leverage(symbol="BTC-SWAP-USDT")
         self.assertEqual(result["data"][0]["leverage"], "3")
 
-    async def test_set_symbol_leverage_posts_signed_compact_json_and_is_capped(self):
+    async def test_set_symbol_leverage_posts_signed_v1_query_and_is_capped(self):
         seen = []
 
         def handler(request):
             seen.append(request)
             self.assertEqual(request.method, "POST")
-            self.assertEqual(request.url.path, "/api/v2/futures/leverage")
-            self.assertEqual(
-                request.content,
-                b'{"symbol":"BTC-SWAP-USDT","leverage":"3","category":"USDT"}',
-            )
-            self.assertRegex(str(request.url), r"signature=[0-9a-f]{64}$")
-            return httpx.Response(200, json={"code": 200, "data": {"symbolId": "BTC-SWAP-USDT", "leverage": 3}})
+            self.assertEqual(request.url.path, "/api/v1/futures/leverage")
+            self.assertEqual(request.url.params["symbol"], "BTC-SWAP-USDT")
+            self.assertEqual(request.url.params["leverage"], "3")
+            self.assertRegex(request.url.params["signature"], r"^[0-9a-f]{64}$")
+            self.assertEqual(request.content, b"")
+            return httpx.Response(200, json={"code": 200, "symbolId": "BTC-SWAP-USDT", "leverage": 3})
 
         transport = httpx.MockTransport(handler)
         async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
             client = ToobitV2OrderClient("key", "secret", http_client=http, mutations_enabled=True)
             result = await client.set_symbol_leverage(symbol="BTC-SWAP-USDT", leverage="3")
-            self.assertEqual(result["data"]["leverage"], 3)
+            self.assertEqual(result["leverage"], 3)
             with self.assertRaisesRegex(ValueError, "leverage_must_be_between_0_and_3"):
                 await client.set_symbol_leverage(symbol="BTC-SWAP-USDT", leverage="5")
         self.assertEqual(len(seen), 1)

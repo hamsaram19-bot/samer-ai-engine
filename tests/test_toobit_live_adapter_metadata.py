@@ -243,6 +243,50 @@ class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved["take_profit_order_id"], "tp-202")
         self.assertEqual(saved["protected_quantity"], "0.4")
 
+    async def test_ambiguous_amendment_timeout_is_fenced_from_automatic_retry(self):
+        _save_verified_protection_ids(
+            self.db_path, "entry-123", stop=self.stop,
+            take_profit=self.take_profit, protected_quantity=Decimal("0.4"),
+        )
+        old_row = {
+            "orderId": "sl-101", "clientOrderId": "sl-client-101",
+            "symbol": "BTC-SWAP-USDT", "side": "SELL", "positionSide": "LONG",
+            "stopOrderType": "STOP_LOSS", "stopType": "FIXED_STOP",
+            "status": "ORDER_NEW", "type": "STOP_PROFIT_LOSS_MARKET",
+            "origQty": "0.4", "stopPrice": "90", "triggerBy": "MARK_PRICE",
+        }
+        class TimeoutClient:
+            calls = 0
+            async def get_positions(self, *, symbol, side):
+                return {"code": 200, "data": [{
+                    "symbol": symbol, "side": side,
+                    "position": "0.7", "available": "0.7",
+                }]}
+            async def amend_fixed_tpsl_order(self, **kwargs):
+                self.calls += 1
+                raise TimeoutError("simulated ambiguous network timeout")
+        client = TimeoutClient()
+        meta = _get_meta(self.db_path, "entry-123")
+        with self.assertRaises(TimeoutError):
+            await _sync_one_fixed_protection_leg(
+                client, path=self.db_path, client_order_id="entry-123",
+                symbol="BTC-SWAP-USDT", meta=meta, quantity=Decimal("0.7"),
+                available_quantity=Decimal("0.7"),
+                algo_payload={"code": 200, "data": [old_row]}, leg="STOP_LOSS",
+            )
+        fenced = _get_meta(self.db_path, "entry-123")
+        self.assertEqual(fenced["amendment_state"], "STOP_LOSS_AMENDMENT_IN_FLIGHT")
+        with self.assertRaisesRegex(
+            ProtectionVerificationError, "outcome_unknown_manual_reconciliation_required"
+        ):
+            await _sync_one_fixed_protection_leg(
+                client, path=self.db_path, client_order_id="entry-123",
+                symbol="BTC-SWAP-USDT", meta=fenced, quantity=Decimal("0.7"),
+                available_quantity=Decimal("0.7"),
+                algo_payload={"code": 200, "data": [old_row]}, leg="STOP_LOSS",
+            )
+        self.assertEqual(client.calls, 1)
+
     async def test_fixed_protection_leg_rejects_exchange_qty_not_matching_saved_baseline(self):
         _save_verified_protection_ids(
             self.db_path, "entry-123", stop=self.stop,

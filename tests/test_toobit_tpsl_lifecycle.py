@@ -55,6 +55,21 @@ class EffectiveStopLossTests(unittest.TestCase):
         with self.assertRaisesRegex(ProtectionVerificationError, "effective_stop_loss_ambiguous"):
             verify_effective_stop_loss(self.payload, **self.expected)
 
+    def test_toobit_full_position_stop_is_verified_when_all_contracts_are_available(self):
+        self.payload["data"][0]["origQty"] = "0"
+        result = verify_effective_stop_loss(
+            self.payload, **self.expected, available_quantity="0.01"
+        )
+        self.assertEqual(result["verified"], "true")
+        self.assertEqual(result["full_position_close"], "true")
+
+    def test_full_position_stop_is_rejected_when_some_contracts_are_unavailable(self):
+        self.payload["data"][0]["origQty"] = "0"
+        with self.assertRaisesRegex(ProtectionVerificationError, "effective_stop_loss_missing"):
+            verify_effective_stop_loss(
+                self.payload, **self.expected, available_quantity="0.009"
+            )
+
     def test_non_active_stop_fails(self):
         self.payload["data"][0]["status"] = "ORDER_PENDING"
         with self.assertRaisesRegex(ProtectionVerificationError, "effective_stop_loss_missing"):

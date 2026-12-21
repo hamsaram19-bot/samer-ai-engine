@@ -74,6 +74,36 @@ async def open_algo_query_diagnostic(authorization: str | None = Header(default=
         await client.aclose()
 
 
+def protection_audit_worker_enabled() -> bool:
+    return os.getenv("SAMER_TOOBIT_PROTECTION_AUDIT_ENABLED", "false").strip().lower() in {"1", "true", "yes"}
+
+
+async def protection_audit_background_worker() -> None:
+    """Periodic read-only exchange audit; never submits or amends orders."""
+    while True:
+        await asyncio.sleep(60)
+        if not protection_audit_worker_enabled():
+            continue
+        token = os.getenv("SAMER_INTERNAL_API_TOKEN", "").strip()
+        if not token:
+            logger.error("Read-only Toobit protection audit skipped: internal authorization is not configured")
+            continue
+        try:
+            result = await audit_live_position_protection(authorization=f"Bearer {token}")
+            counts: dict[str, int] = {}
+            for item in result.get("results", []):
+                status = str(item.get("status", "UNKNOWN"))
+                counts[status] = counts.get(status, 0) + 1
+            logger.info(
+                "TOOBIT_PROTECTION_AUDIT_WORKER positions=%s fully_protected=%s needs_attention=%s status_counts=%s",
+                result.get("positions"), result.get("fully_protected"), result.get("needs_attention"), counts,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.error("Read-only Toobit protection audit failed error=%s", type(exc).__name__)
+
+
 def protection_repair_worker_enabled() -> bool:
     return os.getenv("SAMER_TOOBIT_PROTECTION_REPAIR_ENABLED", "").strip().lower() in {"1", "true", "yes"}
 

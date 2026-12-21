@@ -57,6 +57,7 @@ class LiveCandidateSelectorTests(unittest.TestCase):
         self.assertTrue(candidate_symbol_is_selected("TBV_BBBUSDT", selected))
         self.assertFalse(candidate_symbol_is_selected("CCCUSDT", selected))
         self.assertFalse(candidate_symbol_is_selected("AAAUSDT", set()))
+        self.assertTrue(candidate_symbol_is_selected("BTCUSDT", "BTC-SWAP-USDT"))
 
     def test_quality_ranking_prefers_more_independent_confirmations(self):
         weaker = self._candidate("AAA-SWAP-USDT", 1)

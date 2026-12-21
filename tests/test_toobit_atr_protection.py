@@ -135,10 +135,10 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
                 self.rows = [existing_stop]
                 self.set_calls = []
 
-            async def list_open_algo_orders(self, *, symbol):
+            async def list_open_tpsl_orders(self, *, symbol):
                 return {"code": 0, "data": list(self.rows)}
 
-            async def list_open_algo_orders_all(self, *, symbol=None, page_size=20, max_pages=20):
+            async def list_open_tpsl_orders_all(self, *, symbol=None, page_size=20, max_pages=20):
                 return {"code": 0, "data": list(self.rows)}
 
             async def set_trading_stop(self, **kwargs):
@@ -192,9 +192,9 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
             def __init__(self, *args, **kwargs):
                 self.rows = []
                 self.set_calls = []
-            async def list_open_algo_orders(self, *, symbol):
+            async def list_open_tpsl_orders(self, *, symbol):
                 return {"code": 0, "data": list(self.rows)}
-            async def list_open_algo_orders_all(self, *, symbol=None, page_size=20, max_pages=20):
+            async def list_open_tpsl_orders_all(self, *, symbol=None, page_size=20, max_pages=20):
                 return {"code": 0, "data": list(self.rows)}
             async def set_trading_stop(self, **kwargs):
                 self.set_calls.append(kwargs)
@@ -250,9 +250,9 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
         class FakeClient:
             def __init__(self, *args, **kwargs):
                 self.set_calls = []
-            async def list_open_algo_orders(self, *, symbol):
+            async def list_open_tpsl_orders(self, *, symbol):
                 return {"code":0,"data":rows}
-            async def list_open_algo_orders_all(self, *, symbol=None, page_size=20, max_pages=20):
+            async def list_open_tpsl_orders_all(self, *, symbol=None, page_size=20, max_pages=20):
                 return {"code":0,"data":rows}
             async def set_trading_stop(self, **kwargs):
                 self.set_calls.append(kwargs)

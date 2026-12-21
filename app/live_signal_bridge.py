@@ -324,7 +324,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
                 key, secret, http_client=client, mutations_enabled=False, timeout=12.0
             )
             open_tpsl_payload = await algo_client.list_open_algo_orders_all(
-                page_size=1000, max_pages=20
+                page_size=20, max_pages=20
             )
             open_orders_payload = await algo_client.list_open_orders_all()
             for payload, field in (

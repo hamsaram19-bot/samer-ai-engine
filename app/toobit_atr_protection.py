@@ -95,6 +95,7 @@ _APPROVED_PROTECTION_REPAIR_TARGETS = frozenset({
     ("AERO-SWAP-USDT", "SHORT"),
     ("ARKM-SWAP-USDT", "SHORT"),
     ("BABY-SWAP-USDT", "SHORT"),
+    ("CETUS-SWAP-USDT", "SHORT"),
 })
 
 

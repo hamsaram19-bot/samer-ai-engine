@@ -111,11 +111,16 @@ async def protection_repair_background_worker() -> None:
                 if str(item.get("status", "")).upper() == "SKIPPED":
                     reason = str(item.get("reason", "unknown"))[:120]
                     skip_reasons[reason] = skip_reasons.get(reason, 0) + 1
-            logger.info(
-                "Automatic Toobit protection repair completed processed=%s verified=%s skipped=%s status_counts=%s skip_reason_counts=%s",
-                result.get("processed"), result.get("verified"), result.get("skipped"),
-                result.get("status_counts"), skip_reasons,
+            repair_result_summary = (
+                "TOOBIT_PROTECTION_REPAIR_RESULT "
+                f"processed={result.get('processed')} "
+                f"verified={result.get('verified')} "
+                f"skipped={result.get('skipped')} "
+                f"status_counts={result.get('status_counts')} "
+                f"skip_reason_counts={skip_reasons}"
             )
+            print(repair_result_summary, flush=True)
+            logger.info("%s", repair_result_summary)
         except asyncio.CancelledError:
             raise
         except Exception as exc:

@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import json
 import re
+# Read-only API contract tests for the paginated open-algo snapshot.
 import unittest
 from urllib.parse import parse_qs
 

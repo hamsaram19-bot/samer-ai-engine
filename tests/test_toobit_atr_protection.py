@@ -109,6 +109,53 @@ class ProtectionAuditClassificationTests(unittest.TestCase):
         ), "POSITION_NOT_FULLY_AVAILABLE")
 
 
+class ProtectionAuditExchangeReadTests(unittest.IsolatedAsyncioTestCase):
+    async def test_audit_reads_each_live_symbol_separately(self):
+        positions = [
+            SimpleNamespace(symbol="BTC-SWAP-USDT", side="LONG",
+                contracts=Decimal("1"), available_contracts=Decimal("1")),
+            SimpleNamespace(symbol="ETH-SWAP-USDT", side="SHORT",
+                contracts=Decimal("2"), available_contracts=Decimal("2")),
+        ]
+        rows = {
+            "BTC-SWAP-USDT": [
+                {"symbol":"BTC-SWAP-USDT","positionSide":"LONG","side":"SELL","status":"ORDER_NEW",
+                 "stopOrderType":"STOP_LOSS","origQty":"1","stopPrice":"90"},
+                {"symbol":"BTC-SWAP-USDT","positionSide":"LONG","side":"SELL","status":"ORDER_NEW",
+                 "stopOrderType":"TAKE_PROFIT","origQty":"1","stopPrice":"120"},
+            ],
+            "ETH-SWAP-USDT": [
+                {"symbol":"ETH-SWAP-USDT","positionSide":"SHORT","side":"BUY","status":"ORDER_NEW",
+                 "stopOrderType":"STOP_LOSS","origQty":"2","stopPrice":"110"},
+                {"symbol":"ETH-SWAP-USDT","positionSide":"SHORT","side":"BUY","status":"ORDER_NEW",
+                 "stopOrderType":"TAKE_PROFIT","origQty":"2","stopPrice":"80"},
+            ],
+        }
+        calls = []
+
+        class FakeClient:
+            def __init__(self, *args, **kwargs):
+                pass
+            async def list_open_algo_orders_all(self, *, symbol, page_size=20, max_pages=20):
+                calls.append(symbol)
+                return {"code":200,"data":rows[symbol]}
+            async def aclose(self):
+                return None
+
+        with (
+            patch.object(protection, "_authorize"),
+            patch.object(protection, "get_live_open_positions_readonly", new=AsyncMock(return_value=positions)),
+            patch.object(protection, "ToobitV2OrderClient", return_value=FakeClient()),
+            patch.object(protection, "_read_protection_intent_state_counts", return_value={"status":"READ_ONLY_OK"}),
+        ):
+            result = await protection.audit_live_position_protection(authorization="Bearer test")
+
+        self.assertEqual(set(calls), {"BTC-SWAP-USDT", "ETH-SWAP-USDT"})
+        self.assertEqual(result["positions"], 2)
+        self.assertEqual(result["fully_protected"], 2)
+        self.assertEqual(result["needs_attention"], 0)
+
+
 class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
     async def test_existing_stop_is_preserved_and_only_missing_take_profit_is_added(self):
         position = SimpleNamespace(

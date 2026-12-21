@@ -737,19 +737,26 @@ async def audit_live_position_protection(
     results: list[dict[str, Any]] = []
     try:
         exchange_order_diagnostics: dict[str, Any] = {}
-        snapshot_error = None
-        snapshot_rows: list[dict[str, Any]] = []
-        try:
-            snapshot = await client.list_open_algo_orders_all(symbol=None, page_size=20, max_pages=20)
-            raw_snapshot = snapshot.get("data") if isinstance(snapshot, dict) else None
-            if not isinstance(raw_snapshot, list):
-                raise ProtectionVerificationError("unexpected_open_algo_orders")
-            snapshot_rows = raw_snapshot
-        except (ToobitV2OrderError, ValueError, ProtectionVerificationError) as exc:
-            snapshot_error = str(exc)[:140]
+        snapshots_by_symbol: dict[str, list[dict[str, Any]]] = {}
+        snapshot_errors: dict[str, str] = {}
+        # Query each live symbol directly. The account-wide V1 openOrders
+        # response can be a moving/latest-order snapshot; symbol-scoped reads
+        # prevent unrelated or omitted pages from being mistaken for missing TP/SL.
+        for normalized_symbol in sorted({str(p.symbol).upper() for p in positions}):
+            try:
+                snapshot = await client.list_open_algo_orders_all(
+                    symbol=normalized_symbol, page_size=20, max_pages=20
+                )
+                raw_snapshot = snapshot.get("data") if isinstance(snapshot, dict) else None
+                if not isinstance(raw_snapshot, list):
+                    raise ProtectionVerificationError("unexpected_open_algo_orders")
+                snapshots_by_symbol[normalized_symbol] = raw_snapshot
+            except (ToobitV2OrderError, ValueError, ProtectionVerificationError) as exc:
+                snapshot_errors[normalized_symbol] = str(exc)[:140]
 
         for position in positions:
             symbol, side = position.symbol, position.side
+            snapshot_error = snapshot_errors.get(symbol.upper())
             if snapshot_error:
                 exchange_order_diagnostics[symbol] = {"error": snapshot_error}
                 results.append({
@@ -760,10 +767,7 @@ async def audit_live_position_protection(
                     "status": "AUDIT_ERROR", "reason": snapshot_error,
                 })
                 continue
-            symbol_rows = [
-                row for row in snapshot_rows
-                if isinstance(row, dict) and str(row.get("symbol", "")).upper() == symbol.upper()
-            ]
+            symbol_rows = snapshots_by_symbol.get(symbol.upper(), [])
             payload = {"data": symbol_rows}
             exchange_order_diagnostics[symbol] = {
                 "rows": len(symbol_rows),

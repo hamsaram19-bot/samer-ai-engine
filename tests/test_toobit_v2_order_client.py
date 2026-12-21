@@ -69,7 +69,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(query["stopCategory"], ["STOP_PROFIT_LOSS"])
             self.assertEqual(query["limit"], ["20"])
             self.assertEqual(query["category"], ["USDT"])
-            self.assertNotIn("symbol", query)
+            self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
             self.assertIn("timestamp", query)
             self.assertIn("recvWindow", query)
             self.assertRegex(query["signature"][0], r"^[0-9a-f]{64}$")
@@ -112,6 +112,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(query["stopCategory"], ["STOP_PROFIT_LOSS"])
             self.assertEqual(query["limit"], ["2"])
             self.assertEqual(query["category"], ["USDT"])
+            self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
             rows = [
                 {"orderId": str(i + 1), "symbol": "BTC-SWAP-USDT"}
                 for i in range(2)
@@ -140,6 +141,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(query["type"], ["STOP_PROFIT_LOSS"])
             self.assertEqual(query["limit"], ["1000"])
             self.assertEqual(query["category"], ["USDT"])
+            self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
             return httpx.Response(200, json=[{
                 "symbol": "BTC-SWAP-USDT",
                 "orderType": "STOP_LONG_LOSS",
@@ -238,6 +240,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(query["stopCategory"], ["STOP_PROFIT_LOSS"])
             self.assertEqual(query["limit"], ["2"])
             self.assertEqual(query["category"], ["USDT"])
+            self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
             if len(calls) == 1:
                 rows = [row("10", "BTC-SWAP-USDT"), row("20", "ETH-SWAP-USDT")]
             else:

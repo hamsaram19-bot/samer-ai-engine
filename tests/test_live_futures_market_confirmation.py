@@ -104,4 +104,4 @@ class LiveFuturesMarketConfirmationTests(unittest.IsolatedAsyncioTestCase):
             result = await main.fetch_paper_market_confirmation("BTC-SWAP-USDT")
 
         self.assertIsNone(result["orderbook_imbalance"])
-        self.assertEqual(result["orderbook_source"], "DEPTH")
+        self.assertEqual(result["orderbook_source"], "UNAVAILABLE")

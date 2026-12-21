@@ -281,13 +281,19 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_exact_position_side_targets_leave_same_symbol_opposite_side_untouched(self):
         positions = [
-            SimpleNamespace(symbol="AKT-SWAP-USDT", side="SHORT",
+            SimpleNamespace(symbol=symbol, side="SHORT",
                 contracts=Decimal("2"), available_contracts=Decimal("2"),
-                average_price=Decimal("100"), mark_price=Decimal("100")),
-            SimpleNamespace(symbol="AKT-SWAP-USDT", side="LONG",
-                contracts=Decimal("3"), available_contracts=Decimal("3"),
-                average_price=Decimal("100"), mark_price=Decimal("100")),
+                average_price=Decimal("100"), mark_price=Decimal("100"))
+            for symbol in (
+                "ALICE-SWAP-USDT", "ACT-SWAP-USDT", "AXL-SWAP-USDT",
+                "AKT-SWAP-USDT", "AERO-SWAP-USDT",
+            )
         ]
+        positions.append(SimpleNamespace(
+            symbol="AKT-SWAP-USDT", side="LONG",
+            contracts=Decimal("3"), available_contracts=Decimal("3"),
+            average_price=Decimal("100"), mark_price=Decimal("100"),
+        ))
 
         class FakeClient:
             def __init__(self, *args, **kwargs):
@@ -322,15 +328,16 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
         ):
             result = await protection.protect_uncovered_positions_from_atr(
                 response=Response(), symbols="",
-                position_sides="AKT-SWAP-USDT:SHORT",
+                position_sides="ALICE-SWAP-USDT:SHORT,ACT-SWAP-USDT:SHORT,AXL-SWAP-USDT:SHORT,AKT-SWAP-USDT:SHORT,AERO-SWAP-USDT:SHORT",
                 confirm=True, authorization="Bearer test",
             )
 
-        self.assertEqual(result["processed"], 1)
-        self.assertEqual(result["verified"], 1)
-        self.assertEqual(len(client.set_calls), 1)
-        self.assertEqual(client.set_calls[0]["symbol"], "AKT-SWAP-USDT")
-        self.assertEqual(client.set_calls[0]["side"], "SHORT")
+        self.assertEqual(result["processed"], 5)
+        self.assertEqual(result["verified"], 5)
+        self.assertEqual(len(client.set_calls), 5)
+        akt_calls = [call for call in client.set_calls if call["symbol"] == "AKT-SWAP-USDT"]
+        self.assertEqual(len(akt_calls), 1)
+        self.assertEqual(akt_calls[0]["side"], "SHORT")
 
 
 class DurableProtectionIntentFenceTests(unittest.TestCase):

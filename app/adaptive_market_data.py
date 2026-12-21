@@ -30,3 +30,18 @@ def build_adaptive_market_snapshot(
         "source": "TOOBIT_PUBLIC_CLOSED_KLINES",
         "read_only": True,
     }
+
+
+def toobit_quote_kline_symbol(futures_symbol: str) -> str:
+    """Convert canonical Toobit futures contract IDs to quote-kline symbols.
+
+    The private position/protection APIs use BASE-SWAP-USDT while the public
+    quote klines endpoint uses BASEUSDT. Unknown formats fail closed.
+    """
+    import re
+
+    normalized = str(futures_symbol or "").strip().upper()
+    match = re.fullmatch(r"([A-Z0-9]+)-SWAP-USDT", normalized)
+    if not match:
+        raise ValueError("unsupported_toobit_futures_symbol_for_klines")
+    return f"{match.group(1)}USDT"

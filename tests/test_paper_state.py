@@ -220,6 +220,38 @@ class MarketConfirmationTests(unittest.TestCase):
         self.assertFalse(result["eligible"])
         self.assertEqual(result["oi_signal"], "POSITION_BUILDUP_OPPOSES")
 
+    def test_open_interest_parser_accepts_supported_response_envelopes(self):
+        symbol = "BTC-SWAP-USDT"
+        payloads = [
+            {"openInterestList": [{"symbol": symbol, "size": "123.45"}]},
+            {"symbol": symbol, "size": "123.45"},
+            {"data": {"symbol": symbol, "size": "123.45"}},
+            {"data": [{"symbol": symbol, "size": "123.45"}]},
+            [{"symbol": symbol, "size": "123.45"}],
+        ]
+        for payload in payloads:
+            with self.subTest(payload=payload):
+                self.assertEqual(main.parse_open_interest_value(payload, symbol), 123.45)
+
+    def test_open_interest_parser_rejects_mismatched_or_ambiguous_data(self):
+        symbol = "BTC-SWAP-USDT"
+        self.assertIsNone(main.parse_open_interest_value(
+            {"openInterestList": [{"symbol": "ETH-SWAP-USDT", "size": "123.45"}]}, symbol
+        ))
+        self.assertIsNone(main.parse_open_interest_value(
+            {"openInterestList": [
+                {"symbol": symbol, "size": "123.45"},
+                {"symbol": symbol, "size": "124.00"},
+            ]}, symbol
+        ))
+        self.assertIsNone(main.parse_open_interest_value(
+            {"symbol": symbol, "size": "0"}, symbol
+        ))
+        self.assertIsNone(main.parse_open_interest_value(
+            {"symbol": symbol, "size": "NaN"}, symbol
+        ))
+        self.assertIsNone(main.parse_open_interest_value(None, symbol))
+
     def test_open_interest_history_requires_two_samples_and_minimum_gap(self):
         old = main.PAPER.get("oi_history", {})
         try:

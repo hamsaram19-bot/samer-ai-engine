@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.adaptive_market_analysis import derive_closed_candle_trend
+from app.adaptive_market_analysis import derive_closed_candle_trend, validate_closed_candle_sequence
 from app.adaptive_position_management import build_adaptive_position_decision
 
 
@@ -13,8 +13,8 @@ def audit_adaptive_positions(
 ) -> dict[str, Any]:
     """Evaluate supplied live snapshots without placing or amending orders.
 
-    Each market record must contain normalized closed candles, ATR and a
-    caller-computed freshness boolean. Missing or invalid data fails closed.
+    Each market record must contain normalized candles, ATR, interval_ms and
+    now_ms. Freshness and continuity are validated here; missing data fails closed.
     """
     if not isinstance(positions, list) or not isinstance(market_by_symbol, dict):
         raise ValueError("invalid_audit_inputs")
@@ -28,10 +28,15 @@ def audit_adaptive_positions(
             results.append({"symbol": symbol, "action": "HOLD", "reason": "invalid_position_identity"})
             continue
         market = market_by_symbol.get(symbol)
-        if not isinstance(market, dict) or not market.get("fresh", False):
+        if not isinstance(market, dict):
             results.append({"symbol": symbol, "side": side, "action": "HOLD", "reason": "market_data_stale_or_unavailable"})
             continue
         try:
+            validate_closed_candle_sequence(
+                market.get("candles"),
+                interval_ms=market.get("interval_ms"),
+                now_ms=market.get("now_ms"),
+            )
             trend = derive_closed_candle_trend(market.get("candles"), market.get("atr"))
             decision = build_adaptive_position_decision(
                 side=side,

@@ -410,6 +410,8 @@ class ToobitV2OrderClient:
                 "limit": int(page_size),
                 "category": "USDT",
             }
+            if normalized is not None:
+                params["symbol"] = normalized
             if cursor is not None:
                 params["orderId"] = cursor
             query = self._signed_query(params)
@@ -473,6 +475,8 @@ class ToobitV2OrderClient:
                 "limit": int(page_size),
                 "category": "USDT",
             }
+            if normalized is not None:
+                params["symbol"] = normalized
             if cursor is not None:
                 params["orderId"] = cursor
             query = self._signed_query(params)

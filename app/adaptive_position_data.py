@@ -93,7 +93,19 @@ async def run_read_only_adaptive_position_audit(
             position["take_profit"] = item.get("take_profit_price")
             position["protection_verified"] = True
 
-    symbols = sorted({str(item["symbol"]).upper() for item in positions})
+    from decimal import Decimal, InvalidOperation
+    eligible_symbols = set()
+    for item in positions:
+        if item.get("protection_verified") is not True:
+            continue
+        try:
+            contracts = Decimal(str(item.get("contracts")))
+            available = Decimal(str(item.get("available_contracts")))
+            if contracts.is_finite() and available.is_finite() and contracts > 0 and contracts == available:
+                eligible_symbols.add(str(item["symbol"]).upper())
+        except (InvalidOperation, ValueError, TypeError):
+            continue
+    symbols = sorted(eligible_symbols)
 
     async def read_market(symbol: str) -> tuple[str, dict[str, Any] | None]:
         try:

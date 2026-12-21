@@ -23,6 +23,7 @@ class AdaptivePositionDataTests(unittest.IsolatedAsyncioTestCase):
         position = SimpleNamespace(
             symbol="BTCUSDT", side="LONG", average_price="100",
             mark_price="130", unrealized_pnl="30",
+            stop_loss="120", take_profit="150",
         )
         positions_reader = AsyncMock(return_value=[position])
         market_reader = AsyncMock(return_value={
@@ -36,6 +37,29 @@ class AdaptivePositionDataTests(unittest.IsolatedAsyncioTestCase):
         positions_reader.assert_awaited_once()
         market_reader.assert_awaited_once_with("BTCUSDT")
         self.assertEqual(result["mode"], "READ_ONLY_ADAPTIVE_AUDIT")
+        self.assertEqual(result["exchange_mutations"], 0)
+
+    async def test_existing_protection_legs_are_preserved_in_snapshot(self):
+        now_ms = 1_800_000_000_000
+        position = SimpleNamespace(
+            symbol="BTCUSDT", side="LONG", average_price="100",
+            mark_price="101", unrealized_pnl="1",
+            stop_loss="105", take_profit="110",
+        )
+        positions_reader = AsyncMock(return_value=[position])
+        market_reader = AsyncMock(return_value={
+            "candles": self._candles(now_ms), "atr": "2",
+        })
+        with patch("app.adaptive_position_data.time.time", return_value=now_ms / 1000):
+            result = await run_read_only_adaptive_position_audit(
+                positions_reader=positions_reader,
+                market_reader=market_reader,
+            )
+        self.assertEqual(result["hold"], 1)
+        self.assertEqual(
+            result["results"][0]["reason"],
+            "invalid_or_incomplete_market_or_position_data",
+        )
         self.assertEqual(result["exchange_mutations"], 0)
 
     async def test_market_reader_failure_fails_closed(self):

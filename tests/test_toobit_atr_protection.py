@@ -313,3 +313,42 @@ class DurableProtectionIntentFenceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReadOnlyProtectionIntentAuditTests(unittest.TestCase):
+    def test_reads_intent_counts_without_mutating_database(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = os.path.join(directory, "samer.db")
+            import sqlite3
+            db = sqlite3.connect(database)
+            db.execute(
+                "CREATE TABLE samer_protection_intents "
+                "(intent_key TEXT PRIMARY KEY, state TEXT NOT NULL, created_at REAL NOT NULL, "
+                "updated_at REAL NOT NULL, detail TEXT)"
+            )
+            db.executemany(
+                "INSERT INTO samer_protection_intents "
+                "(intent_key, state, created_at, updated_at, detail) VALUES (?, ?, 1, 1, NULL)",
+                [("a", "VERIFIED"), ("b", "AMBIGUOUS"), ("c", "SUBMITTING"),
+                 ("d", "VERIFIED")],
+            )
+            db.commit()
+            before = db.execute("PRAGMA schema_version").fetchone()[0]
+            db.close()
+            with patch.dict(os.environ, {"SAMER_SQLITE_PATH": database}):
+                result = protection._read_protection_intent_state_counts()
+            self.assertEqual(result, {
+                "status": "READ_ONLY_OK", "SUBMITTING": 1, "AMBIGUOUS": 1,
+                "VERIFIED": 2, "other": 0,
+            })
+            db = sqlite3.connect(database)
+            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0], before)
+            db.close()
+
+    def test_missing_database_is_not_created(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = os.path.join(directory, "missing.db")
+            with patch.dict(os.environ, {"SAMER_SQLITE_PATH": database}):
+                result = protection._read_protection_intent_state_counts()
+            self.assertEqual(result["status"], "UNAVAILABLE")
+            self.assertFalse(os.path.exists(database))

@@ -720,20 +720,38 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
 
 
     async def test_list_open_orders_all_reads_account_wide_and_fails_if_saturated(self):
-        payload = {"code": 200, "data": [{
-            "symbol": "BTC-SWAP-USDT", "side": "BUY_OPEN", "status": "NEW",
-        }]}
-        client, requests = self.make_client([payload])
-        result = await client.list_open_orders_all()
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(request.url.path, "/api/v1/futures/openOrders")
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertNotIn("symbol", query)
+            self.assertEqual(query["limit"], ["1000"])
+            self.assertEqual(query["category"], ["USDT"])
+            return httpx.Response(200, json=[{
+                "symbol": "BTC-SWAP-USDT", "side": "BUY_OPEN", "status": "NEW",
+            }])
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client.list_open_orders_all()
         self.assertEqual(result["source"], "V1_ACCOUNT_OPEN_ORDERS")
         self.assertEqual(result["data"][0]["side"], "BUY")
         self.assertEqual(result["data"][0]["positionSide"], "LONG")
-        self.assertNotIn("symbol", requests[0].url.params)
+        self.assertEqual(len(seen), 1)
 
-        saturated = {"code": 200, "data": [{"symbol": "BTC-SWAP-USDT"}] * 1000}
-        client, _ = self.make_client([saturated])
-        with self.assertRaisesRegex(ToobitV2OrderError, "snapshot_may_be_truncated"):
-            await client.list_open_orders_all()
+        saturated_transport = httpx.MockTransport(
+            lambda request: httpx.Response(
+                200, json={"code": 200, "data": [{"symbol": "BTC-SWAP-USDT"}] * 1000}
+            )
+        )
+        async with httpx.AsyncClient(transport=saturated_transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            with self.assertRaisesRegex(ToobitV2OrderError, "snapshot_may_be_truncated"):
+                await client.list_open_orders_all()
 
 
 if __name__ == "__main__":

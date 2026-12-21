@@ -1010,7 +1010,6 @@ async def analysis_signal(
         book_ticker_data = await optional_toobit_get(
             f"/quote/v1/contract/ticker/bookTicker?symbol={futures_symbol}"
         )
-        ticker_received_at_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
         ticker_now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
         ticker_rows = (
             book_ticker_data if isinstance(book_ticker_data, list)
@@ -2850,14 +2849,13 @@ async def fetch_paper_market_confirmation(symbol):
         except (TypeError, ValueError, IndexError, OverflowError):
             imbalance = None
 
-    # A best-bid/ask response is also a current snapshot. Its "t" field is
-    # transaction time, so it must not be used as a proxy for snapshot age.
+    # Keep the REST book-ticker "t" timestamp under its existing 30-second
+    # freshness check; unlike depth, the REST docs label it only as "Time".
     if imbalance is None and futures_symbol:
         orderbook_fallback_status = "NO_RESPONSE"
         book_ticker_data = await optional_toobit_get(
             f"/quote/v1/contract/ticker/bookTicker?symbol={futures_symbol}"
         )
-        ticker_received_at_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
         ticker_now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
         ticker_rows = (
             book_ticker_data if isinstance(book_ticker_data, list)

@@ -1,0 +1,36 @@
+name: Toobit regression tests
+
+on:
+  pull_request:
+    paths:
+      - "app/**"
+      - "tests/**"
+      - "requirements.txt"
+      - ".github/workflows/toobit-regression-tests.yml"
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "tests/**"
+      - "requirements.txt"
+      - ".github/workflows/toobit-regression-tests.yml"
+
+jobs:
+  toobit-regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install runtime dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run Toobit regression tests
+        run: |
+          python -m unittest -v \
+            tests.test_oi_history_sampling \
+            tests.test_toobit_open_interest_normalization \
+            tests.test_toobit_open_interest \
+            tests.test_toobit_atr_protection

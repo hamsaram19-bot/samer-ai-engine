@@ -3338,12 +3338,20 @@ async def paper_scan_once():
     # parallel, collect only OI for the next 24 symbols, using the already
     # fetched live ticker prices. This halves OI-history rotation time without
     # multiplying depth, funding, ratio, and trade-flow requests.
+    oi_sampling_candidates = [(symbol, price) for _, symbol, price in oi_sample_batch]
+    # Retry OI-only for any full-context symbol whose OI field was unavailable,
+    # including a transient context-fetch failure, so a failed candle/context
+    # read does not create a hole in the independent OI rotation.
+    for _, symbol, price in scan_batch:
+        context = contexts.get(symbol)
+        if context is None or context.get("open_interest") is None:
+            oi_sampling_candidates.append((symbol, price))
     oi_only_results = await asyncio.gather(
         *(
             optional_toobit_get(
                 f"/quote/v1/openInterest?symbol={toobit_futures_symbol(symbol)}"
             )
-            for _, symbol, _ in oi_sample_batch
+            for symbol, _ in oi_sampling_candidates
         ),
         return_exceptions=True,
     )
@@ -3351,7 +3359,7 @@ async def paper_scan_once():
         1 for context in contexts.values() if context.get("open_interest") is not None
     )
     oi_samples_unavailable = 0
-    for (_, symbol, market_price), oi_payload in zip(oi_sample_batch, oi_only_results):
+    for (symbol, market_price), oi_payload in zip(oi_sampling_candidates, oi_only_results):
         if isinstance(oi_payload, Exception) or oi_payload is None:
             oi_samples_unavailable += 1
             continue

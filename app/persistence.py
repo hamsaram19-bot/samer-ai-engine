@@ -66,7 +66,6 @@ def verify_volume_round_trip() -> dict[str, bool]:
     os.close(fd)
     nonce = uuid.uuid4().hex
     round_trip = False
-    cleaned = False
     try:
         with sqlite3.connect(probe_path, timeout=5) as conn:
             conn.execute("CREATE TABLE probe (value TEXT NOT NULL)")
@@ -75,15 +74,15 @@ def verify_volume_round_trip() -> dict[str, bool]:
         with sqlite3.connect(probe_path, timeout=5) as conn:
             row = conn.execute("SELECT value FROM probe").fetchone()
             round_trip = row is not None and row[0] == nonce
-        return {"configured": True, "writable": True, "round_trip": round_trip, "cleaned": False}
     finally:
         for suffix in ("", "-journal", "-wal", "-shm"):
             try:
                 os.unlink(probe_path + suffix)
             except FileNotFoundError:
                 pass
-        cleaned = not os.path.exists(probe_path)
-        # Cleanup status is intentionally not returned from inside the try.
+
+    cleaned = not os.path.exists(probe_path)
+    return {"configured": True, "writable": True, "round_trip": round_trip, "cleaned": cleaned}
 
 def sqlite_enabled() -> bool:
     return database_path() is not None

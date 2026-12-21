@@ -156,7 +156,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
             client = ToobitV2OrderClient("key", "secret", http_client=http)
             result = await client.list_open_algo_orders_all(symbol="BTC-SWAP-USDT")
-        self.assertEqual(result["source"], "V1_OPEN_TPSL_ORDERS_FALLBACK")
+        self.assertEqual(result["source"], "V1_OPEN_TPSL_ORDERS_PAGED_FALLBACK")
         self.assertEqual(len(result["data"]), 1)
         self.assertEqual(result["data"][0]["stopOrderType"], "STOP_LOSS")
         self.assertEqual(result["data"][0]["positionSide"], "LONG")

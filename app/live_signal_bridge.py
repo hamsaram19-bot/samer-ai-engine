@@ -716,6 +716,17 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         raise LiveSignalPreflightError("expected_net_profit_not_positive_after_taker_fees")
     net_reward_risk_ratio = net_reward_estimate / net_loss_estimate
     if net_reward_risk_ratio < MIN_NET_REWARD_RISK_RATIO:
+        logger.warning(
+            "LIVE_NET_REWARD_RISK_BLOCKED symbol=%s side=%s net_rr=%.6f required_net_rr=%.2f "
+            "net_reward_usdt=%.8f net_loss_usdt=%.8f gross_reward_usdt=%.8f "
+            "entry_fee_usdt=%.8f target_exit_fee_usdt=%.8f funding_cost_usdt=%.8f "
+            "slippage_rate=%.8f stop_distance=%.8f target_distance=%.8f",
+            symbol, side, float(net_reward_risk_ratio), float(MIN_NET_REWARD_RISK_RATIO),
+            float(net_reward_estimate), float(net_loss_estimate), float(gross_reward),
+            float(entry_fee_estimate), float(target_exit_fee_estimate),
+            float(funding_cost_estimate), float(slippage_rate),
+            float(abs(entry - stop)), float(abs(target - entry)),
+        )
         raise LiveSignalPreflightError("net_reward_risk_ratio_below_minimum")
     required_margin = notional / configured_leverage
     if required_margin > available_margin:

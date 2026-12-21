@@ -28,61 +28,6 @@ router = APIRouter()
 logger = logging.getLogger("samer.toobit.protection")
 
 
-@router.get("/api/private/toobit/open-algo-query-diagnostic")
-async def open_algo_query_diagnostic(authorization: str | None = Header(default=None)):
-    """Read-only diagnostic for isolating Toobit -1130 on open TP/SL queries."""
-    _authorize(authorization)
-    key = os.getenv("TOOBIT_LIVE_API_KEY", "")
-    secret = os.getenv("TOOBIT_LIVE_API_SECRET", "")
-    client = ToobitV2OrderClient(key, secret)
-    variants = [
-        ("tp_sl_full_doc", "/api/v2/futures/open-algo-orders", {"stopCategory": "STOP_PROFIT_LOSS", "limit": 20, "category": "USDT"}, True),
-        ("tp_sl_no_recv", "/api/v2/futures/open-algo-orders", {"stopCategory": "STOP_PROFIT_LOSS", "limit": 20, "category": "USDT"}, False),
-        ("tp_sl_no_limit", "/api/v2/futures/open-algo-orders", {"stopCategory": "STOP_PROFIT_LOSS", "category": "USDT"}, True),
-        ("tp_sl_minimal", "/api/v2/futures/open-algo-orders", {"stopCategory": "STOP_PROFIT_LOSS"}, True),
-        ("plan_full_doc", "/api/v2/futures/open-algo-orders", {"stopCategory": "STOP", "limit": 20, "category": "USDT"}, True),
-        ("category_only", "/api/v2/futures/open-algo-orders", {"category": "USDT"}, True),
-        ("category_limit", "/api/v2/futures/open-algo-orders", {"category": "USDT", "limit": 20}, True),
-        ("tp_sl_with_symbol", "/api/v2/futures/open-algo-orders", {"symbol": "LA-SWAP-USDT", "stopCategory": "STOP_PROFIT_LOSS", "limit": 20, "category": "USDT"}, True),
-        ("v2_regular_open_orders", "/api/v2/futures/open-orders", {"limit": 20, "category": "USDT"}, True),
-        ("v1_open_orders", "/api/v1/futures/openOrders", {"symbol": "LA-SWAP-USDT", "limit": 20, "category": "USDT"}, True),
-        ("v1_tp_sl_type", "/api/v1/futures/openOrders", {"type": "STOP_PROFIT_LOSS", "limit": 1000, "category": "USDT"}, True),
-        ("v1_stop_type", "/api/v1/futures/openOrders", {"type": "STOP", "limit": 1000, "category": "USDT"}, True),
-        ("v1_limit_type", "/api/v1/futures/openOrders", {"type": "LIMIT", "limit": 1000, "category": "USDT"}, True),
-        ("v1_tp_sl_symbol", "/api/v1/futures/openOrders", {"symbol": "LA-SWAP-USDT", "type": "STOP_PROFIT_LOSS", "limit": 1000, "category": "USDT"}, True),
-        ("v1_positions", "/api/v1/futures/positions", {"symbol": "LA-SWAP-USDT", "side": "SHORT", "category": "USDT"}, True),
-    ]
-    results = []
-    try:
-        for name, path, params, include_recv_window in variants:
-            query = client._signed_query(params, include_recv_window=include_recv_window)
-            try:
-                response = await client._http.get(
-                    f"{path}?{query}",
-                    headers=client._headers(),
-                )
-                try:
-                    payload = response.json()
-                except ValueError:
-                    payload = {}
-                data = payload if isinstance(payload, list) else (
-                    payload.get("data") if isinstance(payload, dict) else None
-                )
-                results.append({
-                    "variant": name,
-                    "http_status": response.status_code,
-                    "api_code": payload.get("code") if isinstance(payload, dict) else None,
-                    "message": str(payload.get("msg", payload.get("message", "")))[:120] if isinstance(payload, dict) else "",
-                    "rows": len(data) if isinstance(data, list) else None,
-                })
-            except httpx.RequestError as exc:
-                results.append({"variant": name, "transport_error": type(exc).__name__})
-        logger.warning("TOOBIT_OPEN_ALGO_QUERY_DIAGNOSTIC %s", results)
-        return {"status": "diagnostic_complete", "results": results}
-    finally:
-        await client.aclose()
-
-
 def protection_audit_worker_enabled() -> bool:
     return os.getenv("SAMER_TOOBIT_PROTECTION_AUDIT_ENABLED", "false").strip().lower() in {"1", "true", "yes"}
 

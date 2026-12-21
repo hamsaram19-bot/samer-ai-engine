@@ -1,6 +1,7 @@
 """Read-only construction of validated Toobit adaptive market snapshots."""
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 

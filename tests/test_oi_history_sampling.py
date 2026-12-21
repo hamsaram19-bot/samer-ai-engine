@@ -23,6 +23,53 @@ class OpenInterestHistorySamplingTests(unittest.TestCase):
         self.assertEqual(result["price_15m_change_pct"], 2.0)
         self.assertEqual(result["sample_gap_15m_ms"], 17 * 60 * 1000)
 
+    def test_market_and_oi_batches_cover_distinct_symbols(self):
+        candidates = [
+            (1000 - i, f"SYM{i:03d}-SWAP-USDT", 100.0 + i)
+            for i in range(100)
+        ]
+        market, oi_only, next_symbol = main.paper_select_market_and_oi_batches(
+            candidates, "", market_limit=24, oi_limit=24
+        )
+        market_symbols = {item[1] for item in market}
+        oi_symbols = {item[1] for item in oi_only}
+        self.assertEqual(len(market), 24)
+        self.assertEqual(len(oi_only), 24)
+        self.assertFalse(market_symbols & oi_symbols)
+        self.assertEqual(next_symbol, "SYM047-SWAP-USDT")
+
+    def test_market_and_oi_batches_advance_full_rotation_without_gaps(self):
+        candidates = [
+            (1000 - i, f"SYM{i:03d}-SWAP-USDT", 100.0 + i)
+            for i in range(100)
+        ]
+        cursor = ""
+        visited = []
+        for _ in range(3):
+            market, oi_only, cursor = main.paper_select_market_and_oi_batches(
+                candidates, cursor, market_limit=24, oi_limit=24
+            )
+            visited.extend(item[1] for item in market)
+            visited.extend(item[1] for item in oi_only)
+        self.assertEqual(len(visited), 144)
+        # Two complete 48-symbol cycles cover 96 symbols; the third cycle
+        # wraps and must include the remaining four before revisiting earlier ones.
+        self.assertEqual(len(set(visited[:96])), 96)
+        self.assertEqual(len(set(visited)), 100)
+
+    def test_small_universe_does_not_duplicate_symbols_between_batches(self):
+        candidates = [
+            (100 - i, f"SYM{i:03d}-SWAP-USDT", 100.0 + i)
+            for i in range(30)
+        ]
+        market, oi_only, next_symbol = main.paper_select_market_and_oi_batches(
+            candidates, "", market_limit=24, oi_limit=24
+        )
+        self.assertEqual(len(market), 24)
+        self.assertEqual(len(oi_only), 6)
+        self.assertFalse({x[1] for x in market} & {x[1] for x in oi_only})
+        self.assertEqual(next_symbol, "SYM029-SWAP-USDT")
+
     def test_selects_sample_closest_to_fifteen_minutes(self):
         start = 1_800_000_000_000
         samples = [

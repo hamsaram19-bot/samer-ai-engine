@@ -2390,12 +2390,12 @@ async def dashboard():
 
 
 # Automated paper engine. State is restored from the free GitHub snapshot on startup; no live order API is called.
-PAPER={"enabled":True,"initial_balance":10000.0,"balance":10000.0,"equity":10000.0,"positions":{},"trades":[],"events":[],"day":datetime.now(timezone.utc).date().isoformat(),"day_start":10000.0,"locked":False,"last_scan":None,"last_error":None,"scanned":0,"scan_skipped":0,"scan_errors":[],"scan_quality":"unknown","scan_cursor":0,"scan_after_symbol":"","universe_count":0,"signals_considered":0,"signals_rejected":0,"confirmation_errors":0,"news_blocked":0,"flow_confirmed":0,"funding_settlements":0,"funding_pnl":0.0,"oi_history":{}}
+PAPER={"enabled":True,"initial_balance":10000.0,"balance":10000.0,"equity":10000.0,"positions":{},"trades":[],"events":[],"day":datetime.now(timezone.utc).date().isoformat(),"day_start":10000.0,"locked":False,"last_scan":None,"last_error":None,"scanned":0,"scan_skipped":0,"scan_errors":[],"scan_quality":"unknown","scan_cursor":0,"scan_after_symbol":"","universe_count":0,"signals_considered":0,"signals_rejected":0,"confirmation_errors":0,"news_blocked":0,"flow_confirmed":0,"funding_settlements":0,"funding_pnl":0.0,"oi_history":{},"oi_scan_samples_last_cycle":0,"oi_scan_unavailable_last_cycle":0}
 PAPER_TASK=None
 PAPER_STATE_PATH=os.getenv("SAMER_STATE_PATH","").strip()
 PAPER_SQLITE_PATH=str(persistence.database_path() or "").strip()
 PAPER_SNAPSHOT_URL="https://raw.githubusercontent.com/hamsaram19-bot/samer-ai-engine/paper-state/runtime/paper_state.json"
-PAPER_STATE_KEYS=("enabled","initial_balance","balance","equity","positions","trades","events","day","day_start","locked","last_scan","last_error","scanned","scan_skipped","scan_errors","scan_quality","scan_cursor","scan_after_symbol","universe_count","signals_considered","signals_rejected","confirmation_errors","news_blocked","flow_confirmed","funding_settlements","funding_pnl","oi_history")
+PAPER_STATE_KEYS=("enabled","initial_balance","balance","equity","positions","trades","events","day","day_start","locked","last_scan","last_error","scanned","scan_skipped","scan_errors","scan_quality","scan_cursor","scan_after_symbol","universe_count","signals_considered","signals_rejected","confirmation_errors","news_blocked","flow_confirmed","funding_settlements","funding_pnl","oi_history","oi_scan_samples_last_cycle","oi_scan_unavailable_last_cycle")
 
 def paper_state_payload():
     return {k:PAPER[k] for k in PAPER_STATE_KEYS}
@@ -2570,6 +2570,10 @@ PAPER_DAILY_LOSS_PCT=2.0
 PAPER_MAX_LEVERAGE=3.0
 PAPER_MAX_PORTFOLIO_RISK_PCT=1.5
 PAPER_SCAN_LIMIT=24
+# Sample OI independently for the next 24 symbols each cycle. Together with
+# the 24 full market-context symbols this refreshes the 899-symbol universe
+# in about 19 minutes without tripling depth/trade/ratio API traffic.
+OI_SCAN_LIMIT=24
 PAPER_SLIPPAGE_BPS=2.0
 
 def paper_execution_price(reference_price, side, is_entry):
@@ -2643,6 +2647,19 @@ def paper_select_batch_after_symbol(candidates, last_symbol, limit):
         selected.extend(ordered[:count - len(selected)])
     next_symbol = str(selected[-1][1])
     return paper_rank_candidates(selected), next_symbol
+
+
+def paper_select_market_and_oi_batches(candidates, last_symbol, market_limit=PAPER_SCAN_LIMIT, oi_limit=OI_SCAN_LIMIT):
+    """Split each rotation into full-context and OI-only batches without overlap."""
+    market_batch, market_cursor = paper_select_batch_after_symbol(
+        candidates, last_symbol, market_limit
+    )
+    market_symbols = {str(item[1]) for item in market_batch}
+    remaining = [item for item in candidates if str(item[1]) not in market_symbols]
+    oi_batch, next_cursor = paper_select_batch_after_symbol(
+        remaining, market_cursor, oi_limit
+    )
+    return market_batch, oi_batch, next_cursor if oi_batch else market_cursor
 
 
 def paper_open(symbol,side,entry,atr,market_context=None):
@@ -3210,11 +3227,13 @@ async def paper_scan_once():
         if (live_execution_enabled or x[1] not in PAPER["positions"])
         and x[1] not in closed_this_scan
     ]
-    scan_batch, next_symbol = paper_select_batch_after_symbol(
-        free_candidates, PAPER.get("scan_after_symbol", ""), PAPER_SCAN_LIMIT
+    scan_batch, oi_sample_batch, next_symbol = paper_select_market_and_oi_batches(
+        free_candidates, PAPER.get("scan_after_symbol", "")
     )
     PAPER["scan_after_symbol"] = next_symbol
-    PAPER["scan_cursor"] = (PAPER.get("scan_cursor", 0) + len(scan_batch)) % max(1, len(free_candidates))
+    PAPER["scan_cursor"] = (
+        PAPER.get("scan_cursor", 0) + len(scan_batch) + len(oi_sample_batch)
+    ) % max(1, len(free_candidates))
     candidates=active_candidates+scan_batch
     results=await asyncio.gather(*(fetch_closed_futures_mark_price_candles(s,"15m",limit=80) for _,s,_ in candidates),return_exceptions=True)
     scan_errors=[]
@@ -3314,6 +3333,53 @@ async def paper_scan_once():
         oi_trend = update_oi_history(symbol, market_context.get("open_interest"), market_price, now_ms)
         market_context["oi_trend"] = oi_trend
         contexts[symbol] = market_context
+
+    # Full market context covers the current 24-symbol strategy batch. In
+    # parallel, collect only OI for the next 24 symbols, using the already
+    # fetched live ticker prices. This halves OI-history rotation time without
+    # multiplying depth, funding, ratio, and trade-flow requests.
+    oi_sampling_candidates = [(symbol, price) for _, symbol, price in oi_sample_batch]
+    # Retry OI-only for any full-context symbol whose OI field was unavailable,
+    # including a transient context-fetch failure, so a failed candle/context
+    # read does not create a hole in the independent OI rotation.
+    for _, symbol, price in scan_batch:
+        context = contexts.get(symbol)
+        if context is None or context.get("open_interest") is None:
+            oi_sampling_candidates.append((symbol, price))
+    oi_only_results = await asyncio.gather(
+        *(
+            optional_toobit_get(
+                f"/quote/v1/openInterest?symbol={toobit_futures_symbol(symbol)}"
+            )
+            for symbol, _ in oi_sampling_candidates
+        ),
+        return_exceptions=True,
+    )
+    oi_samples_valid = sum(
+        1 for context in contexts.values() if context.get("open_interest") is not None
+    )
+    oi_samples_unavailable = 0
+    for (symbol, market_price), oi_payload in zip(oi_sampling_candidates, oi_only_results):
+        if isinstance(oi_payload, Exception) or oi_payload is None:
+            oi_samples_unavailable += 1
+            continue
+        futures_symbol = toobit_futures_symbol(symbol)
+        open_interest = parse_open_interest_value(oi_payload, futures_symbol) if futures_symbol else None
+        if open_interest is None:
+            oi_samples_unavailable += 1
+            continue
+        update_oi_history(symbol, open_interest, market_price, now_ms)
+        oi_samples_valid += 1
+    PAPER["oi_scan_samples_last_cycle"] = oi_samples_valid
+    PAPER["oi_scan_unavailable_last_cycle"] = oi_samples_unavailable
+    logger.info(
+        "OI_HISTORY_SAMPLER full_context=%s oi_only=%s valid=%s unavailable=%s "
+        "universe=%s refresh_rotation_minutes=%s",
+        len(contexts), len(oi_sample_batch), oi_samples_valid,
+        oi_samples_unavailable, len(free_candidates),
+        math.ceil(len(free_candidates) / max(1, PAPER_SCAN_LIMIT + OI_SCAN_LIMIT)),
+    )
+
     live_selected_symbols: set[str] = set()
     live_selected_order: list[str] = []
     live_gate_eligible_count = 0
@@ -3917,7 +3983,7 @@ async def paper_status():
             "worker_running":worker_running,"worker_stale":scan_age is None or scan_age > 180,
             "scan_quality":PAPER.get("scan_quality","unknown"),"scan_errors":PAPER.get("scan_errors",[]),
             "universe_count":PAPER.get("universe_count",0),"scan_cursor":PAPER.get("scan_cursor",0),"scan_after_symbol":PAPER.get("scan_after_symbol",""),
-            "rotation_batch_size":PAPER_SCAN_LIMIT,"rotation_estimated_minutes":math.ceil(PAPER.get("universe_count",0)/PAPER_SCAN_LIMIT) if PAPER.get("universe_count",0) else None,"signals_considered":PAPER.get("signals_considered",0),"signals_rejected":PAPER.get("signals_rejected",0),"confirmation_errors":PAPER.get("confirmation_errors",0),"news_blocked":PAPER.get("news_blocked",0),"flow_confirmed":PAPER.get("flow_confirmed",0),"funding_settlements":PAPER.get("funding_settlements",0),"funding_pnl":PAPER.get("funding_pnl",0.0),"oi_history_symbols":len(PAPER.get("oi_history",{})),"oi_history_samples":sum(len(v) for v in PAPER.get("oi_history",{}).values()),
+            "rotation_batch_size":PAPER_SCAN_LIMIT,"rotation_estimated_minutes":math.ceil(PAPER.get("universe_count",0)/PAPER_SCAN_LIMIT) if PAPER.get("universe_count",0) else None,"oi_scan_batch_size":OI_SCAN_LIMIT,"oi_history_refresh_rotation_estimated_minutes":math.ceil(PAPER.get("universe_count",0)/max(1,PAPER_SCAN_LIMIT+OI_SCAN_LIMIT)) if PAPER.get("universe_count",0) else None,"oi_scan_samples_last_cycle":PAPER.get("oi_scan_samples_last_cycle",0),"oi_scan_unavailable_last_cycle":PAPER.get("oi_scan_unavailable_last_cycle",0),"signals_considered":PAPER.get("signals_considered",0),"signals_rejected":PAPER.get("signals_rejected",0),"confirmation_errors":PAPER.get("confirmation_errors",0),"news_blocked":PAPER.get("news_blocked",0),"flow_confirmed":PAPER.get("flow_confirmed",0),"funding_settlements":PAPER.get("funding_settlements",0),"funding_pnl":PAPER.get("funding_pnl",0.0),"oi_history_symbols":len(PAPER.get("oi_history",{})),"oi_history_samples":sum(len(v) for v in PAPER.get("oi_history",{}).values()),
             "simulated_slippage_bps":PAPER_SLIPPAGE_BPS,"last_error":PAPER["last_error"],"risk_per_trade_pct":PAPER_RISK_PCT,
             "daily_loss_limit_pct":PAPER_DAILY_LOSS_PCT,"portfolio_open_risk_cap_pct":PAPER_MAX_PORTFOLIO_RISK_PCT,"open_risk_amount":open_risk_amount,"portfolio_open_risk_cap_amount":portfolio_risk_cap_amount,"portfolio_risk_over_cap":portfolio_risk_over_cap,"new_entries_blocked_by_portfolio_risk":portfolio_risk_over_cap,"daily_locked":PAPER["locked"],
             "max_leverage":PAPER_MAX_LEVERAGE,

@@ -146,6 +146,7 @@ class ProtectionAuditExchangeReadTests(unittest.IsolatedAsyncioTestCase):
             patch.object(protection, "_authorize"),
             patch.object(protection, "get_live_open_positions_readonly", new=AsyncMock(return_value=positions)),
             patch.object(protection, "ToobitV2OrderClient", return_value=FakeClient()),
+            patch.object(protection, "_read_protection_intent_state_counts", return_value={"status":"READ_ONLY_OK"}),
         ):
             result = await protection.audit_live_position_protection(authorization="Bearer test")
 

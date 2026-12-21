@@ -45,6 +45,7 @@ from app.adaptive_position_data import run_read_only_adaptive_position_audit
 from app.adaptive_shadow_evaluator import record_adaptive_shadow_audit_result
 from app.adaptive_audit_worker import adaptive_readonly_audit_background_worker
 from app.adaptive_shadow_worker import adaptive_shadow_background_worker
+from app.adaptive_paper_management import manage_paper_position
 from app.live_signal_bridge import LiveSignalPreflightError, prepare_live_signal
 from app.live_execution import LIVE_SUBMISSION_IMPLEMENTED
 from app.live_candidate_selector import rank_live_candidates, live_preflight_is_executable, exclude_candidates_with_open_positions
@@ -2849,9 +2850,41 @@ async def paper_scan_once():
         closes=[c["close"] for c in candles]; fast=ema(closes[-60:],9); slow=ema(closes[-60:],21); momentum=rsi(closes,14)
         side="LONG" if fast>slow and closes[-1]>fast and momentum>=55 else ("SHORT" if fast<slow and closes[-1]<fast and momentum<=45 else None)
         current=None if live_execution_enabled else PAPER["positions"].get(symbol)
-        if current and side and side!=current["side"]:
-            paper_close(symbol,price,"TREND_REVERSAL");continue
-        if current or not side:continue
+        if current:
+            # Adaptive management is confined to the Paper ledger. It consumes
+            # validated closed candles and never calls an exchange mutation API.
+            adaptive = manage_paper_position(
+                current, mark_price=price, candles=candles, now_ms=now_ms,
+            )
+            if adaptive["action"] == "UPDATE_PROTECTION":
+                next_stop = float(adaptive["stop_loss"])
+                next_target = float(adaptive["take_profit"])
+                current["stop_loss"] = next_stop
+                current["take_profit"] = next_target
+                current["adaptive_last_action"] = "UPDATE_PROTECTION"
+                current["adaptive_last_reason"] = adaptive["reason"]
+                paper_event(
+                    "adaptive_protection_updated",
+                    f"حفاظت آزمایشی {symbol} به‌صورت تطبیقی به‌روزرسانی شد",
+                    symbol=symbol, stop_loss=next_stop, take_profit=next_target,
+                    trend=adaptive.get("trend"),
+                    trend_strength=adaptive.get("trend_strength"),
+                    closed_candle_confirmations=adaptive.get("closed_candle_confirmations"),
+                    exchange_mutations=0,
+                )
+            elif adaptive["action"] == "CLOSE_AND_REEVALUATE":
+                # paper_close removes and realizes the complete simulated
+                # position first. A reverse entry can only be considered by a
+                # later scan after the position is absent from the ledger.
+                paper_close(symbol,price,"ADAPTIVE_CONFIRMED_TREND_REVERSAL")
+                closed_this_scan.add(symbol)
+            else:
+                current["adaptive_last_action"] = "HOLD"
+                current["adaptive_last_reason"] = adaptive.get("reason")
+            # Never fall through to the legacy one-signal reversal close.
+            # Unverified adaptive inputs therefore fail closed to HOLD.
+            continue
+        if not side:continue
         ranges=[]
         for j in range(max(1,len(candles)-14),len(candles)):
             prev=candles[j-1]["close"]; c=candles[j]

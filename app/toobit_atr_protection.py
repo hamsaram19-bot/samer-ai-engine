@@ -73,6 +73,35 @@ async def protection_audit_background_worker() -> None:
         await asyncio.sleep(60)
 
 
+_APPROVED_PROTECTION_REPAIR_TARGETS = frozenset({
+    ("ALICE-SWAP-USDT", "SHORT"),
+    ("ACT-SWAP-USDT", "SHORT"),
+    ("AXL-SWAP-USDT", "SHORT"),
+    ("AKT-SWAP-USDT", "SHORT"),
+    ("AERO-SWAP-USDT", "SHORT"),
+})
+
+
+def approved_protection_repair_targets(positions: Any) -> tuple[tuple[str, str], ...] | None:
+    """Return unique currently-open members of the fixed repair allowlist.
+
+    None means the snapshot is ambiguous and the worker must fail closed;
+    an empty tuple means there is nothing in the allowlist to repair.
+    """
+    if not isinstance(positions, list):
+        return None
+    counts: dict[tuple[str, str], int] = {}
+    for position in positions:
+        symbol = str(getattr(position, "symbol", "") or "").strip().upper()
+        side = str(getattr(position, "side", "") or "").strip().upper()
+        target = (symbol, side)
+        if target in _APPROVED_PROTECTION_REPAIR_TARGETS:
+            counts[target] = counts.get(target, 0) + 1
+    if any(count != 1 for count in counts.values()):
+        return None
+    return tuple(sorted(counts))
+
+
 def protection_repair_worker_enabled() -> bool:
     return os.getenv("SAMER_TOOBIT_PROTECTION_REPAIR_ENABLED", "").strip().lower() in {"1", "true", "yes"}
 
@@ -99,11 +128,30 @@ async def protection_repair_background_worker() -> None:
         print("TOOBIT_PROTECTION_REPAIR_STAGE stage=cycle_start", flush=True)
         logger.info("Automatic Toobit protection repair cycle starting")
         try:
+            stage = "read_only_target_preflight"
+            current_positions = await get_live_open_positions_readonly()
+            targets = approved_protection_repair_targets(current_positions)
+            if targets is None:
+                line = "TOOBIT_PROTECTION_REPAIR_RESULT skipped=1 reason=ambiguous_allowlisted_position_snapshot"
+                print(line, flush=True)
+                logger.warning("%s", line)
+                await asyncio.sleep(60)
+                continue
+            if not targets:
+                line = "TOOBIT_PROTECTION_REPAIR_RESULT processed=0 verified=0 skipped=0 reason=no_open_allowlisted_targets"
+                print(line, flush=True)
+                logger.info("%s", line)
+                await asyncio.sleep(60)
+                continue
             stage = "repair_function_entered"
-            print("TOOBIT_PROTECTION_REPAIR_STAGE stage=repair_function_entered", flush=True)
+            print(
+                "TOOBIT_PROTECTION_REPAIR_STAGE stage=repair_function_entered "
+                f"approved_targets={len(targets)}",
+                flush=True,
+            )
             result = await protect_uncovered_positions_from_atr(
                 response=Response(),
-                position_sides="ALICE-SWAP-USDT:SHORT,ACT-SWAP-USDT:SHORT,AXL-SWAP-USDT:SHORT,AKT-SWAP-USDT:SHORT,AERO-SWAP-USDT:SHORT",
+                position_sides=",".join(f"{symbol}:{side}" for symbol, side in targets),
                 confirm=True, authorization=f"Bearer {token}"
             )
             stage = "repair_function_returned"

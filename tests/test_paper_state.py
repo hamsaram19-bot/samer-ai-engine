@@ -1,6 +1,6 @@
 import unittest
 import math
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 from fastapi import HTTPException
 import httpx
 
@@ -768,6 +768,39 @@ class PaperResumeSafetyTests(unittest.IsolatedAsyncioTestCase):
         finally:
             main.PAPER["state_restored"] = old
             main.PAPER["enabled"] = old_enabled
+
+
+
+class LiveOnlyOiHistoryStartupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_live_only_startup_restores_only_public_oi_history(self):
+        old_paper = dict(main.PAPER)
+        old_task = main.PAPER_TASK
+        history = {
+            "BTC-SWAP-USDT": [
+                {"time_ms": 1_800_000_000_000, "open_interest": 100.0, "price": 50000.0}
+            ]
+        }
+        running_task = Mock()
+        running_task.done.return_value = False
+        main.PAPER_TASK = running_task
+        main.PAPER["positions"] = {"SIMULATED": {"symbol": "SIMULATED"}}
+        main.PAPER["trades"] = [{"symbol": "SIMULATED"}]
+        try:
+            with patch.object(main, "_live_strategy_execution_enabled", return_value=True), \
+                 patch.object(main.persistence, "load_oi_history", return_value=history) as load_oi, \
+                 patch.object(main, "paper_restore", new_callable=AsyncMock) as restore_paper:
+                await main.start_paper_worker()
+                load_oi.assert_called_once_with()
+                restore_paper.assert_not_awaited()
+            self.assertEqual(main.PAPER["oi_history"], history)
+            self.assertEqual(main.PAPER["positions"], {})
+            self.assertEqual(main.PAPER["trades"], [])
+            self.assertFalse(main.PAPER["state_restored"])
+            self.assertEqual(main.PAPER["storage_backend"], "LIVE_ONLY_NO_PAPER_LEDGER")
+        finally:
+            main.PAPER.clear()
+            main.PAPER.update(old_paper)
+            main.PAPER_TASK = old_task
 
 
 if __name__ == "__main__":

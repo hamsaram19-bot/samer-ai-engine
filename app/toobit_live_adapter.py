@@ -403,7 +403,7 @@ async def _sync_one_fixed_protection_leg(
             "stop_client_order_id" if normalized_leg == "STOP_LOSS"
             else "take_profit_client_order_id"
         ]
-        algo_payload = await client.list_open_algo_orders(symbol=symbol)
+        algo_payload = await client.list_open_tpsl_orders(symbol=symbol)
         rows = algo_payload.get("data")
         matches = [
             item for item in rows
@@ -525,7 +525,7 @@ async def _recover_ambiguous_protection_amendment(
         raise ProtectionVerificationError("amendment_recovery_original_quantity_invalid") from None
     if str(old_row.get("status", "")).upper() != "ORDER_CANCELED":
         raise ProtectionVerificationError("amendment_recovery_original_not_replaced")
-    open_payload = await client.list_open_algo_orders_all(symbol=symbol)
+    open_payload = await client.list_open_tpsl_orders_all(symbol=symbol)
     history_payload = await client.list_history_algo_orders(
         symbol=symbol, start_time_ms=max(1, started_ms - 10000), end_time_ms=now_ms + 5000,
     )
@@ -646,7 +646,7 @@ async def reconcile_live_protection_growth_once(*, limit: int = 50) -> dict[str,
                         position_payload, symbol=str(symbol),
                         position_side=meta["position_side"], quantity=quantity,
                     )
-                    algo_payload = await client.list_open_algo_orders_all(symbol=str(symbol))
+                    algo_payload = await client.list_open_tpsl_orders_all(symbol=str(symbol))
                     stop_verified, algo_payload = await _sync_one_fixed_protection_leg(
                         client, path=path, client_order_id=str(cid), symbol=str(symbol),
                         meta=meta, quantity=quantity, available_quantity=available,
@@ -1005,7 +1005,7 @@ async def protect_existing_positions_from_stored_intents(
                     continue
 
                 try:
-                    before = await client.list_open_algo_orders(symbol=position.symbol)
+                    before = await client.list_open_tpsl_orders(symbol=position.symbol)
                     before_rows = before.get("data")
                     if not isinstance(before_rows, list):
                         raise ToobitV2OrderError("unexpected_preexisting_tpsl_response")
@@ -1094,7 +1094,7 @@ async def protect_existing_positions_from_stored_intents(
                     mutation_error = str(exc)[:140]
 
                 try:
-                    after = await client.list_open_algo_orders(symbol=position.symbol)
+                    after = await client.list_open_tpsl_orders(symbol=position.symbol)
                     verify_effective_stop_loss(
                         after, symbol=position.symbol,
                         position_side=position.side, close_side=close_side,
@@ -1570,7 +1570,7 @@ async def submit_toobit_live_order(
                             position_payload, symbol=symbol,
                             position_side=position_side, quantity=executed_quantity,
                         )
-                        algo_payload = await client.list_open_algo_orders(symbol=symbol)
+                        algo_payload = await client.list_open_tpsl_orders(symbol=symbol)
                         stop_verified = verify_effective_stop_loss(
                             algo_payload, symbol=symbol,
                             position_side=position_side, close_side=close_side,
@@ -1692,7 +1692,7 @@ async def sync_toobit_live_order_protection(
                 position_side=meta["position_side"],
                 quantity=quantity,
             )
-            algo_payload = await client.list_open_algo_orders(
+            algo_payload = await client.list_open_tpsl_orders(
                 symbol=record.intent.symbol,
             )
             leg_status["STOP_LOSS"] = "CHECKING_OR_AMENDING"
@@ -1780,7 +1780,7 @@ async def reconcile_toobit_live_order(
                             position_side=meta["position_side"],
                             quantity=executed_quantity,
                         )
-                        algo_payload = await client.list_open_algo_orders(
+                        algo_payload = await client.list_open_tpsl_orders(
                             symbol=record.intent.symbol
                         )
                         stop_verified = verify_effective_stop_loss(

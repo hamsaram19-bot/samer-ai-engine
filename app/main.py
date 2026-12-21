@@ -2787,6 +2787,10 @@ async def paper_scan_once():
         try:
             if isinstance(r, dict) and r.get("s") and float(r.get("qv") or 0) > 0 and float(r.get("c") or 0) > 0:
                 symbol = str(r["s"])
+                # This engine executes USDT-M futures only. Exclude USDC-M
+                # contracts before liquidity ranking and candle/market scans.
+                if not toobit_futures_symbol(symbol):
+                    continue
                 canonical = symbol.replace("TBV_", "")
                 candidate = (float(r["qv"]), symbol, float(r["c"]))
                 previous = ranked_by_symbol.get(canonical)
@@ -2951,11 +2955,19 @@ async def paper_scan_once():
         market_context["oi_trend"] = oi_trend
         contexts[symbol] = market_context
     live_selected_symbol = None
+    live_gate_eligible_count = 0
+    live_gate_rejections: dict[str, int] = {}
+    live_missing_context_count = 0
+    live_existing_position_skipped = 0
+    live_preflight_rejections: dict[str, int] = {}
+    live_ranked_candidate_count = 0
+    live_position_snapshot_error = None
     if live_execution_enabled:
         selector_candidates = []
         for candidate_symbol, candidate_side, candidate_price, candidate_atr in pending_entries:
             market_context = contexts.get(candidate_symbol)
             if market_context is None:
+                live_missing_context_count += 1
                 continue
             candidate_gate = market_confirmation_decision(
                 candidate_side, market_context.get("orderbook_imbalance"),
@@ -2966,7 +2978,10 @@ async def paper_scan_once():
             )
             market_context["decision"] = candidate_gate
             if not candidate_gate.get("eligible"):
+                reason = str(candidate_gate.get("reason") or "UNKNOWN")
+                live_gate_rejections[reason] = live_gate_rejections.get(reason, 0) + 1
                 continue
+            live_gate_eligible_count += 1
             futures_symbol = toobit_futures_symbol(candidate_symbol)
             if not futures_symbol:
                 continue
@@ -2986,6 +3001,7 @@ async def paper_scan_once():
                 selector_candidates, existing_live_positions
             )
             skipped_existing = before_filter_count - len(selector_candidates)
+            live_existing_position_skipped = skipped_existing
             if skipped_existing:
                 logger.info(
                     "Live candidates skipped because the same symbol/side already has an open Toobit position count=%s",
@@ -2994,22 +3010,30 @@ async def paper_scan_once():
         except Exception as exc:
             # Never choose a live entry when the current account-position snapshot
             # cannot be verified. The final order route retains its own guard too.
+            live_position_snapshot_error = type(exc).__name__
             logger.error(
                 "Live candidate selection blocked: current Toobit positions unavailable error=%s",
                 type(exc).__name__,
             )
             selector_candidates = []
-        for candidate in rank_live_candidates(selector_candidates):
+        ranked_selector_candidates = rank_live_candidates(selector_candidates)
+        live_ranked_candidate_count = len(ranked_selector_candidates)
+        for candidate in ranked_selector_candidates:
             candidate_signal = candidate["signal"]
             try:
                 sizing = await prepare_live_signal(candidate_signal)
             except LiveSignalPreflightError as exc:
-                logger.info(
+                reason = str(exc)[:120]
+                live_preflight_rejections[reason] = live_preflight_rejections.get(reason, 0) + 1
+                logger.warning(
                     "Live candidate not executable symbol=%s reason=%s",
-                    candidate_signal["symbol"], str(exc)[:160],
+                    candidate_signal["symbol"], reason,
                 )
                 continue
             if not live_preflight_is_executable(sizing):
+                live_preflight_rejections["INDEPENDENT_PREFLIGHT_REJECTED"] = (
+                    live_preflight_rejections.get("INDEPENDENT_PREFLIGHT_REJECTED", 0) + 1
+                )
                 logger.warning(
                     "Live candidate failed independent preflight validation symbol=%s",
                     candidate_signal["symbol"],
@@ -3024,8 +3048,19 @@ async def paper_scan_once():
             )
             break
         if live_selected_symbol is None:
-            logger.info(
-                "No live candidate passed strategy ranking and Toobit account/minimum-quantity preflight"
+            logger.warning(
+                "LIVE_SCAN_NO_ENTRY pending=%s market_contexts=%s missing_context=%s "
+                "gate_eligible=%s gate_rejections=%s existing_position_skips=%s "
+                "ranked=%s preflight_rejections=%s position_snapshot_error=%s",
+                len(pending_entries), len(contexts), live_missing_context_count,
+                live_gate_eligible_count, live_gate_rejections,
+                live_existing_position_skipped, live_ranked_candidate_count,
+                live_preflight_rejections, live_position_snapshot_error,
+            )
+        else:
+            logger.warning(
+                "LIVE_SCAN_CANDIDATE_SELECTED symbol=%s gate_eligible=%s ranked=%s",
+                live_selected_symbol, live_gate_eligible_count, live_ranked_candidate_count,
             )
 
     rejected_signals = 0
@@ -3072,6 +3107,12 @@ async def paper_scan_once():
                     live_result = await submit_toobit_live_order(
                         Response(), live_intent, f"Bearer {internal_token}"
                     )
+                    if not live_result.get("live_order_submitted"):
+                        logger.warning(
+                            "LIVE_ENTRY_NOT_SUBMITTED symbol=%s status=%s reason=%s",
+                            futures_symbol, live_result.get("status"),
+                            str(live_result.get("reason") or live_result.get("detail") or "unknown")[:160],
+                        )
                     if live_result.get("live_order_submitted"):
                         if live_result.get("protection_status") == "VERIFIED" and live_result.get("protected") is True:
                             logger.info(

@@ -294,6 +294,10 @@ async def protect_uncovered_positions_from_atr(
         async with _SUBMIT_LOCK:
             # Refresh positions inside the mutation lock to avoid acting on a stale snapshot.
             positions = await get_live_open_positions_readonly()
+            snapshot = await client.list_open_algo_orders_all(symbol=None, page_size=20, max_pages=20)
+            snapshot_rows = snapshot.get("data") if isinstance(snapshot, dict) else None
+            if not isinstance(snapshot_rows, list):
+                raise ToobitV2OrderError("unexpected_open_algo_orders_snapshot")
             for position in positions:
                 symbol, side = position.symbol, position.side
                 intent_key = None
@@ -304,10 +308,8 @@ async def protect_uncovered_positions_from_atr(
                     results.append({**result, "status": "SKIPPED", "reason": "position_not_fully_available"})
                     continue
                 try:
-                    before = await client.list_open_algo_orders(symbol=symbol)
-                    rows = before.get("data") if isinstance(before, dict) else None
-                    if not isinstance(rows, list):
-                        raise ValueError("unexpected_open_algo_orders")
+                    rows = [row for row in snapshot_rows if isinstance(row, dict) and str(row.get("symbol", "")).upper() == symbol.upper()]
+                    before = {"code": 200, "data": rows}
                     active = [
                         row for row in rows if isinstance(row, dict)
                         and str(row.get("symbol", "")).upper() == symbol
@@ -395,8 +397,9 @@ async def protect_uncovered_positions_from_atr(
                             results.append({**result, "status": "SKIPPED", "reason": "atr_target_does_not_bracket_live_mark"})
                             continue
 
-                    stop_to_apply = None if sl_price_existing is not None else format(stop, "f")
-                    target_to_apply = None if tp_price_existing is not None else format(target, "f")
+                    # Reapply both levels for partial coverage; do not rely on undocumented omission semantics.
+                    stop_to_apply = format(stop, "f")
+                    target_to_apply = format(target, "f")
                     intent_key = f"{symbol}|{side}|{format(position.contracts, 'f')}"
                     if not _begin_protection_intent(intent_key):
                         results.append({**result, "status": "SKIPPED", "reason": "prior_or_ambiguous_protection_intent_exists"})
@@ -437,8 +440,8 @@ async def protect_uncovered_positions_from_atr(
                         **result, "status": "VERIFIED",
                         "stop_loss": format(stop, "f"),
                         "take_profit": format(target, "f"),
-                        "stop_loss_preserved": sl_price_existing is not None,
-                        "take_profit_preserved": tp_price_existing is not None,
+                        "stop_loss_price_reused": sl_price_existing is not None,
+                        "take_profit_price_reused": tp_price_existing is not None,
                         "atr_15m": format(atr, "f"),
                     })
                 except (ValueError, ArithmeticError, ToobitV2OrderError, ProtectionVerificationError, HTTPException) as exc:
@@ -495,41 +498,45 @@ async def audit_live_position_protection(
     client = ToobitV2OrderClient(key, secret, mutations_enabled=False)
     results: list[dict[str, Any]] = []
     try:
-        by_symbol: dict[str, dict[str, Any]] = {}
         exchange_order_diagnostics: dict[str, Any] = {}
+        snapshot_error = None
+        snapshot_rows: list[dict[str, Any]] = []
+        try:
+            snapshot = await client.list_open_algo_orders_all(symbol=None, page_size=20, max_pages=20)
+            raw_snapshot = snapshot.get("data") if isinstance(snapshot, dict) else None
+            if not isinstance(raw_snapshot, list):
+                raise ProtectionVerificationError("unexpected_open_algo_orders")
+            snapshot_rows = raw_snapshot
+        except (ToobitV2OrderError, ValueError, ProtectionVerificationError) as exc:
+            snapshot_error = str(exc)[:140]
+
         for position in positions:
             symbol, side = position.symbol, position.side
-            if symbol not in by_symbol:
-                try:
-                    payload = await client.list_open_algo_orders(symbol=symbol)
-                    if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
-                        raise ProtectionVerificationError("unexpected_open_algo_orders")
-                    by_symbol[symbol] = payload
-                    raw_rows = payload["data"]
-                    exchange_order_diagnostics[symbol] = {
-                        "rows": len(raw_rows),
-                        "statuses": sorted({str(r.get("status", ""))[:40] for r in raw_rows if isinstance(r, dict)}),
-                        "types": sorted({str(r.get("orderType", r.get("stopOrderType", "")))[:40] for r in raw_rows if isinstance(r, dict)}),
-                        "trigger_by": sorted({str(r.get("triggerBy", ""))[:40] for r in raw_rows if isinstance(r, dict)}),
-                        "samples": [
-                            {k: str(r.get(k, ""))[:48] for k in ("orderId", "side", "orderType", "status", "triggerBy", "origQty", "quantity", "stopPrice")}
-                            for r in raw_rows[:12] if isinstance(r, dict)
-                        ],
-                    }
-                except (ToobitV2OrderError, ValueError, ProtectionVerificationError) as exc:
-                    reason = str(exc)[:140]
-                    exchange_order_diagnostics[symbol] = {"error": reason}
-                    by_symbol[symbol] = {"data": [], "error": reason}
-            payload = by_symbol[symbol]
-            if payload.get("error"):
+            if snapshot_error:
+                exchange_order_diagnostics[symbol] = {"error": snapshot_error}
                 results.append({
                     "symbol": symbol, "side": side,
                     "contracts": str(position.contracts),
                     "available_contracts": str(position.available_contracts),
                     "stop_loss_active": False, "take_profit_active": False,
-                    "status": "AUDIT_ERROR", "reason": payload["error"],
+                    "status": "AUDIT_ERROR", "reason": snapshot_error,
                 })
                 continue
+            symbol_rows = [
+                row for row in snapshot_rows
+                if isinstance(row, dict) and str(row.get("symbol", "")).upper() == symbol.upper()
+            ]
+            payload = {"data": symbol_rows}
+            exchange_order_diagnostics[symbol] = {
+                "rows": len(symbol_rows),
+                "statuses": sorted({str(r.get("status", ""))[:40] for r in symbol_rows}),
+                "types": sorted({str(r.get("orderType", r.get("stopOrderType", "")))[:40] for r in symbol_rows}),
+                "trigger_by": sorted({str(r.get("triggerBy", ""))[:40] for r in symbol_rows}),
+                "samples": [
+                    {k: str(r.get(k, ""))[:48] for k in ("orderId", "side", "orderType", "status", "triggerBy", "origQty", "quantity", "stopPrice")}
+                    for r in symbol_rows[:12]
+                ],
+            }
             close_side = "SELL" if side == "LONG" else "BUY"
             rows = [
                 row for row in payload["data"]

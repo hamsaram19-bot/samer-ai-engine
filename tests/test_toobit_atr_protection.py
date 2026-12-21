@@ -138,6 +138,9 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
             async def list_open_algo_orders(self, *, symbol):
                 return {"code": 0, "data": list(self.rows)}
 
+            async def list_open_algo_orders_all(self, *, symbol=None, page_size=20, max_pages=20):
+                return {"code": 0, "data": list(self.rows)}
+
             async def set_trading_stop(self, **kwargs):
                 self.set_calls.append(kwargs)
                 self.rows.append(take_profit)
@@ -174,7 +177,7 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["results"][0]["status"], "VERIFIED")
         self.assertEqual(len(fake_client.set_calls), 1)
         call = fake_client.set_calls[0]
-        self.assertIsNone(call["stop_loss"])
+        self.assertEqual(call["stop_loss"], "90")
         self.assertEqual(call["take_profit"], "130.0")
         self.assertEqual(call["symbol"], "BTC-SWAP-USDT")
 
@@ -190,6 +193,8 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
                 self.rows = []
                 self.set_calls = []
             async def list_open_algo_orders(self, *, symbol):
+                return {"code": 0, "data": list(self.rows)}
+            async def list_open_algo_orders_all(self, *, symbol=None, page_size=20, max_pages=20):
                 return {"code": 0, "data": list(self.rows)}
             async def set_trading_stop(self, **kwargs):
                 self.set_calls.append(kwargs)
@@ -246,6 +251,8 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
             def __init__(self, *args, **kwargs):
                 self.set_calls = []
             async def list_open_algo_orders(self, *, symbol):
+                return {"code":0,"data":rows}
+            async def list_open_algo_orders_all(self, *, symbol=None, page_size=20, max_pages=20):
                 return {"code":0,"data":rows}
             async def set_trading_stop(self, **kwargs):
                 self.set_calls.append(kwargs)

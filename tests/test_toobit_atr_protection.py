@@ -143,7 +143,7 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
 
             async def set_trading_stop(self, **kwargs):
                 self.set_calls.append(kwargs)
-                self.rows.append(take_profit)
+                self.rows.append({**take_profit, "stopPrice": kwargs["take_profit"]})
                 return {"code": 0}
 
             async def get_positions(self, *, symbol, side):

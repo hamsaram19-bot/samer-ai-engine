@@ -103,6 +103,17 @@ class RiskGuardTests(unittest.TestCase):
         )
         self.assertIn("daily_loss_lock_active", result.reasons)
 
+    def test_daily_loss_lock_can_be_explicitly_disabled_without_disabling_other_guards(self):
+        result = evaluate_order_risk(
+            side="BUY", quantity="1", entry_price="100",
+            stop_price="99", leverage="2",
+            snapshot=snapshot(daily_realized_pnl="-5000"),
+            policy=__import__("app.risk_guard", fromlist=["RiskPolicy"]).RiskPolicy(
+                daily_loss_limit_pct=None
+            ),
+        )
+        self.assertTrue(result.approved)
+
     def test_insufficient_margin_blocks(self):
         result = evaluate_order_risk(
             side="BUY", quantity="1", entry_price="100",

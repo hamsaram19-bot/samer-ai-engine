@@ -566,8 +566,33 @@ async def open_interest(symbol: str):
             "source": "Toobit GET /quote/v1/openInterest",
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
-    rows = data.get("openInterestList", []) if isinstance(data, dict) else []
-    match = next((x for x in rows if x.get("symbol") == futures_symbol), None)
+    rows = []
+    if isinstance(data, list):
+        rows = data
+    elif isinstance(data, dict):
+        listed = data.get("openInterestList")
+        nested = data.get("data")
+        if isinstance(listed, list):
+            rows = listed
+        elif isinstance(nested, list):
+            rows = nested
+        elif isinstance(nested, dict):
+            nested_list = nested.get("openInterestList")
+            rows = nested_list if isinstance(nested_list, list) else [nested]
+        else:
+            rows = [data]
+    matches = [
+        item for item in rows
+        if isinstance(item, dict)
+        and str(item.get("symbol") or item.get("symbolId") or "").strip().upper() == futures_symbol
+    ]
+    match = matches[0] if len(matches) == 1 else None
+    normalized_value = parse_open_interest_value(data, futures_symbol)
+    if match is not None and normalized_value is not None:
+        match = dict(match)
+        match.setdefault("size", str(normalized_value))
+    else:
+        match = None
     return {"status": "connected" if match else "no_data", "symbol": symbol, "contract_symbol": futures_symbol, "open_interest": match,
             "source": "Toobit GET /quote/v1/openInterest",
             "updated_at": datetime.now(timezone.utc).isoformat()}

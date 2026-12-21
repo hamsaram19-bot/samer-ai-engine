@@ -26,6 +26,13 @@ class ToobitOpenInterestTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "connected")
         self.assertEqual(result["open_interest"]["size"], "12.5")
 
+    async def test_open_interest_alias_and_nested_envelope_are_normalized(self):
+        payload = {"data": {"symbolId": "BTC-SWAP-USDT", "openInterest": "21.75"}}
+        with patch.object(main, "optional_toobit_get", new=AsyncMock(return_value=payload)):
+            result = await main.open_interest("BTCUSDT")
+        self.assertEqual(result["status"], "connected")
+        self.assertEqual(result["open_interest"]["size"], "21.75")
+
     async def test_non_futures_symbol_is_explicitly_unsupported(self):
         result = await main.open_interest("BTC-USDT")
         self.assertEqual(result["status"], "unsupported_symbol")

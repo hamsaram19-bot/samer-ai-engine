@@ -3111,6 +3111,16 @@ def _require_internal_admin(authorization: str | None) -> None:
         raise HTTPException(status_code=401, detail="Unauthorized")
 
 
+@app.post("/api/private/storage/volume-check")
+async def private_storage_volume_check(authorization: str | None = Header(default=None)):
+    """Run an isolated SQLite write/read/delete probe beside the configured database."""
+    _require_internal_admin(authorization)
+    result = persistence.verify_volume_round_trip()
+    if not result["configured"] or not result["round_trip"] or not result["cleaned"]:
+        raise HTTPException(status_code=503, detail="persistent_volume_check_failed")
+    return result
+
+
 @app.post("/api/private/live/kill-switch/start")
 async def live_kill_switch_start(
     authorization: str | None = Header(default=None),

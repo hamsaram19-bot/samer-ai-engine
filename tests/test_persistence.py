@@ -32,6 +32,24 @@ class SQLitePersistenceTests(unittest.TestCase):
         }, clear=True):
             self.assertEqual(persistence.database_path(), persistence.Path("/custom/db.sqlite3"))
 
+
+    def test_volume_round_trip_uses_temporary_file_and_cleans_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = os.path.join(directory, "samer.sqlite3")
+            with patch.dict(os.environ, {"SAMER_SQLITE_PATH": database}, clear=True):
+                result = persistence.verify_volume_round_trip()
+                self.assertEqual(result, {
+                    "configured": True, "writable": True, "round_trip": True, "cleaned": True
+                })
+                self.assertEqual(os.listdir(directory), ["samer.sqlite3"] if os.path.exists(database) else [])
+                self.assertFalse(os.path.exists(database))
+
+    def test_volume_round_trip_reports_missing_configuration(self):
+        with patch.dict(os.environ, {"SAMER_SQLITE_PATH": ""}, clear=True):
+            self.assertEqual(persistence.verify_volume_round_trip(), {
+                "configured": False, "writable": False, "round_trip": False, "cleaned": True
+            })
+
     def test_push_subscriptions_are_deduplicated_and_removable(self):
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "samer.sqlite3")

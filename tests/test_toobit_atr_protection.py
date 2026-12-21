@@ -271,7 +271,7 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
             patch.object(protection, "ToobitV2OrderClient", return_value=client),
         ):
             result = await protection.protect_uncovered_positions_from_atr(
-                response=Response(), confirm=True, authorization="Bearer test",
+                response=Response(), symbols="BTC-SWAP-USDT", confirm=True, authorization="Bearer test",
             )
         self.assertEqual(result["verified"], 1)
         self.assertEqual(result["results"][0]["status"], "ALREADY_VERIFIED")

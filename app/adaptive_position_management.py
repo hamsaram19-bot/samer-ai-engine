@@ -61,10 +61,13 @@ def build_adaptive_position_decision(
     trend = str(confirmed_trend).strip().upper()
     if trend not in {"LONG", "SHORT", "NEUTRAL"}:
         raise ValueError("invalid_confirmed_trend")
-    strength = Decimal(str(trend_strength))
+    try:
+        strength = Decimal(str(trend_strength))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError("invalid_trend_strength") from None
     if not strength.is_finite() or strength < 0 or strength > 1:
         raise ValueError("invalid_trend_strength")
-    if not isinstance(closed_candle_confirmations, int) or closed_candle_confirmations < 0:
+    if not isinstance(closed_candle_confirmations, int) or isinstance(closed_candle_confirmations, bool) or closed_candle_confirmations < 0:
         raise ValueError("invalid_closed_candle_confirmations")
 
     base = {
@@ -84,6 +87,23 @@ def build_adaptive_position_decision(
             "action": "CLOSE_AND_REEVALUATE",
             **{**base, "reason": "confirmed_opposite_trend"},
             "allow_reverse_entry": False,
+        }
+
+    # If an existing protection leg is already on the wrong side of the
+    # current mark, its exchange state may be triggered, stale, or ambiguous.
+    # Do not amend either leg until a separate reconciliation confirms state.
+    invalid_stop_geometry = stop is not None and (
+        (direction == "LONG" and stop >= mark)
+        or (direction == "SHORT" and stop <= mark)
+    )
+    invalid_target_geometry = target is not None and (
+        (direction == "LONG" and target <= mark)
+        or (direction == "SHORT" and target >= mark)
+    )
+    if invalid_stop_geometry or invalid_target_geometry:
+        return {
+            "action": "HOLD",
+            **{**base, "reason": "existing_protection_not_bracketing_live_mark"},
         }
 
     signed_move = mark - entry if direction == "LONG" else entry - mark
@@ -110,8 +130,6 @@ def build_adaptive_position_decision(
                 else min(candidate_target, extended)
             )
 
-    # Reject any proposal that would loosen an existing stop or move a target
-    # in the adverse direction.
     changed = candidate_stop != stop or candidate_target != target
     if not changed:
         return {"action": "HOLD", **{**base, "reason": "no_safe_protection_improvement"}}

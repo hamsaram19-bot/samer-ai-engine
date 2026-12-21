@@ -96,7 +96,15 @@ async def protection_repair_background_worker() -> None:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            logger.error("Automatic Toobit protection repair cycle failed error=%s", type(exc).__name__)
+            # HTTPException.detail is a sanitized API error code/message, not a credential.
+            # Include it so production failures can be diagnosed without exposing headers or secrets.
+            if isinstance(exc, HTTPException):
+                logger.error(
+                    "Automatic Toobit protection repair cycle failed error=%s status_code=%s detail=%s",
+                    type(exc).__name__, exc.status_code, str(exc.detail)[:160],
+                )
+            else:
+                logger.error("Automatic Toobit protection repair cycle failed error=%s", type(exc).__name__)
 
 
 

@@ -3174,7 +3174,8 @@ async def paper_scan_once():
             side, market_context.get("orderbook_imbalance"),
             market_context.get("funding_rate"), market_context.get("long_account"),
             oi_trend.get("oi_change_pct"), oi_trend.get("price_change_pct"),
-            market_context.get("trade_flow_imbalance"), market_context.get("news_risk")
+            market_context.get("trade_flow_imbalance"), market_context.get("news_risk"),
+            market_context.get("orderbook_source", "DEPTH")
         )
         market_context["decision"] = gate
         if not gate["eligible"]:
@@ -3277,7 +3278,7 @@ async def paper_worker():
             await paper_scan_once()
         except Exception as exc:
             PAPER["last_error"] = type(exc).__name__
-            logger.warning("Paper scan failed: %s", type(exc).__name__)
+            logger.exception("Paper scan failed: %s", type(exc).__name__)
         if _live_strategy_execution_enabled():
             try:
                 protection_stats = await reconcile_live_protection_growth_once(limit=50)

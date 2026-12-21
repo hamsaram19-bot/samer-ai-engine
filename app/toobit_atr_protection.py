@@ -36,22 +36,25 @@ async def open_algo_query_diagnostic(authorization: str | None = Header(default=
     secret = os.getenv("TOOBIT_LIVE_API_SECRET", "")
     client = ToobitV2OrderClient(key, secret)
     variants = [
-        ("tp_sl_full_doc", {"stopCategory": "STOP_PROFIT_LOSS", "limit": 20, "category": "USDT"}, True),
-        ("tp_sl_no_recv", {"stopCategory": "STOP_PROFIT_LOSS", "limit": 20, "category": "USDT"}, False),
-        ("tp_sl_no_limit", {"stopCategory": "STOP_PROFIT_LOSS", "category": "USDT"}, True),
-        ("tp_sl_minimal", {"stopCategory": "STOP_PROFIT_LOSS"}, True),
-        ("plan_full_doc", {"stopCategory": "STOP", "limit": 20, "category": "USDT"}, True),
-        ("category_only", {"category": "USDT"}, True),
-        ("category_limit", {"category": "USDT", "limit": 20}, True),
-        ("tp_sl_with_symbol", {"symbol": "LA-SWAP-USDT", "stopCategory": "STOP_PROFIT_LOSS", "limit": 20, "category": "USDT"}, True),
+        ("tp_sl_full_doc", "/api/v2/futures/open-algo-orders", {"stopCategory": "STOP_PROFIT_LOSS", "limit": 20, "category": "USDT"}, True),
+        ("tp_sl_no_recv", "/api/v2/futures/open-algo-orders", {"stopCategory": "STOP_PROFIT_LOSS", "limit": 20, "category": "USDT"}, False),
+        ("tp_sl_no_limit", "/api/v2/futures/open-algo-orders", {"stopCategory": "STOP_PROFIT_LOSS", "category": "USDT"}, True),
+        ("tp_sl_minimal", "/api/v2/futures/open-algo-orders", {"stopCategory": "STOP_PROFIT_LOSS"}, True),
+        ("plan_full_doc", "/api/v2/futures/open-algo-orders", {"stopCategory": "STOP", "limit": 20, "category": "USDT"}, True),
+        ("category_only", "/api/v2/futures/open-algo-orders", {"category": "USDT"}, True),
+        ("category_limit", "/api/v2/futures/open-algo-orders", {"category": "USDT", "limit": 20}, True),
+        ("tp_sl_with_symbol", "/api/v2/futures/open-algo-orders", {"symbol": "LA-SWAP-USDT", "stopCategory": "STOP_PROFIT_LOSS", "limit": 20, "category": "USDT"}, True),
+        ("v2_regular_open_orders", "/api/v2/futures/open-orders", {"limit": 20, "category": "USDT"}, True),
+        ("v1_open_orders", "/api/v1/futures/openOrders", {"symbol": "LA-SWAP-USDT", "limit": 20, "category": "USDT"}, True),
+        ("v1_positions", "/api/v1/futures/positions", {"symbol": "LA-SWAP-USDT", "side": "SHORT", "category": "USDT"}, True),
     ]
     results = []
     try:
-        for name, params, include_recv_window in variants:
+        for name, path, params, include_recv_window in variants:
             query = client._signed_query(params, include_recv_window=include_recv_window)
             try:
                 response = await client._http.get(
-                    f"/api/v2/futures/open-algo-orders?{query}",
+                    f"{path}?{query}",
                     headers=client._headers(),
                 )
                 try:

@@ -5,6 +5,7 @@ from fastapi import HTTPException, Response
 
 from app import live_execution as gates
 from app import toobit_live_adapter as adapter
+from app import main
 
 
 class LiveReleaseGateTests(unittest.TestCase):
@@ -50,6 +51,21 @@ class LiveOrderRouteGateTests(unittest.IsolatedAsyncioTestCase):
                 )
         self.assertEqual(raised.exception.status_code, 503)
         credentials.assert_not_called()
+
+
+
+class LiveKillSwitchArmGateTests(unittest.IsolatedAsyncioTestCase):
+    async def test_kill_switch_cannot_be_armed_while_live_flag_is_disabled(self):
+        with (
+            patch.dict("os.environ", {"SAMER_LIVE_TRADING_ENABLED": "false"}),
+            patch.object(main, "_require_internal_admin"),
+            patch.object(main, "DurableLiveKillSwitch") as switch,
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                await main.live_kill_switch_start(authorization=None, reason="test")
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertEqual(raised.exception.detail, "live_trading_environment_disabled")
+        switch.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -20,6 +20,46 @@ def _ema(values: list[float], period: int) -> float:
     return result
 
 
+def calculate_atr_from_closed_candles(
+    candles: list[dict[str, Any]], period: int = 14
+) -> float:
+    """Calculate a simple-mean ATR from fully closed OHLC candles.
+
+    Requires period+1 candles so each true range has a previous close.
+    Candle freshness/continuity must be validated by the caller first.
+    """
+    if not isinstance(period, int) or isinstance(period, bool) or period < 1:
+        raise ValueError("invalid_atr_period")
+    if not isinstance(candles, list) or len(candles) < period + 1:
+        raise ValueError("insufficient_candles_for_atr")
+    true_ranges: list[float] = []
+    previous_close = None
+    for candle in candles:
+        if not isinstance(candle, dict):
+            raise ValueError("invalid_candle")
+        try:
+            high = float(candle["high"])
+            low = float(candle["low"])
+            close = float(candle["close"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            raise ValueError("invalid_atr_ohlc") from None
+        if (
+            not all(math.isfinite(value) and value > 0 for value in (high, low, close))
+            or high < low or close < low or close > high
+        ):
+            raise ValueError("invalid_atr_ohlc")
+        if previous_close is not None:
+            true_range = max(high - low, abs(high - previous_close), abs(low - previous_close))
+            if not math.isfinite(true_range) or true_range <= 0:
+                raise ValueError("invalid_true_range")
+            true_ranges.append(true_range)
+        previous_close = close
+    value = sum(true_ranges[-period:]) / period
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError("invalid_calculated_atr")
+    return value
+
+
 def derive_closed_candle_trend(candles: list[dict[str, Any]], atr: Any) -> dict[str, Any]:
     """Return LONG/SHORT/NEUTRAL, 0..1 EMA-spread score and last-two confirmations."""
     try:

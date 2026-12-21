@@ -57,10 +57,10 @@ class ProtectionGrowthWorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     "position": "0.7", "available": "0.7",
                 }]}
 
-            async def list_open_algo_orders(self, *, symbol):
+            async def list_open_tpsl_orders(self, *, symbol):
                 events.append(("list_algo", symbol))
                 return {"code": 200, "data": []}
-            async def list_open_algo_orders_all(self, *, symbol):
+            async def list_open_tpsl_orders_all(self, *, symbol):
                 events.append(("list_algo_all", symbol))
                 return {"code": 200, "data": []}
 

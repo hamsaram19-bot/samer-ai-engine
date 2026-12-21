@@ -35,7 +35,7 @@ class AdaptivePositionAuditTests(unittest.TestCase):
         result = audit_adaptive_positions(
             [{"symbol": "BTCUSDT", "side": "LONG", "average_price": "100",
               "mark_price": "104", "stop_loss": "99", "take_profit": "110"}],
-            {"BTCUSDT": {"candles": rising_candles(), "atr": "1", "fresh": True}},
+            {"BTCUSDT": {"candles": rising_candles(), "atr": "1", "interval_ms": 900000, "now_ms": 40 * 900000 + 1000}},
         )
         self.assertEqual(result["update_protection_candidates"], 1)
         self.assertEqual(result["exchange_mutations"], 0)

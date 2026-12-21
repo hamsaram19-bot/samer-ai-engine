@@ -15,7 +15,12 @@ from typing import Any
 
 def database_path() -> Path | None:
     raw = os.getenv("SAMER_SQLITE_PATH", "").strip()
-    return Path(raw) if raw else None
+    if raw:
+        return Path(raw)
+    # Railway injects this only when a volume is attached. Keep local/dev
+    # environments opt-in, but default production storage to that durable mount.
+    volume_mount = os.getenv("RAILWAY_VOLUME_MOUNT_PATH", "").strip()
+    return Path(volume_mount) / "samer.sqlite3" if volume_mount else None
 
 
 def _connect() -> sqlite3.Connection | None:

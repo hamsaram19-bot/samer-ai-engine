@@ -526,22 +526,41 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             minimum_order_risk_pct = (
                 minimum_underlying * fee_adjusted_risk_per_underlying / equity
             ) * Decimal("100")
+            minimum_order_notional_pct = (
+                minimum_underlying * entry / equity
+            ) * Decimal("100")
             remaining_portfolio_risk_pct = (
                 portfolio_budget / equity
             ) * Decimal("100")
+            sizing_ceilings = {
+                "PER_TRADE_RISK": max_underlying_by_trade,
+                "PORTFOLIO_OPEN_RISK": max_underlying_by_portfolio,
+                "SINGLE_POSITION_NOTIONAL": max_underlying_by_notional,
+                "EXCHANGE_MAX_QUANTITY": exchange_max_underlying,
+            }
+            binding_limit = min(sizing_ceilings, key=sizing_ceilings.get)
             logger.warning(
                 "LIVE_SIZING_BLOCKED_BY_EXCHANGE_MINIMUM symbol=%s side=%s "
-                "minimum_order_risk_pct=%.6f per_trade_limit_pct=%.6f "
+                "binding_limit=%s minimum_order_risk_pct=%.6f "
+                "minimum_order_notional_pct=%.6f per_trade_limit_pct=%.6f "
                 "remaining_portfolio_limit_pct=%.6f "
                 "single_position_notional_limit_pct=%.6f "
+                "trade_ceiling_underlying=%s portfolio_ceiling_underlying=%s "
+                "notional_ceiling_underlying=%s exchange_max_underlying=%s "
                 "risk_ceiling_underlying=%s exchange_min_underlying=%s "
                 "configured_symbol_leverage=%s",
                 symbol,
                 side,
+                binding_limit,
                 minimum_order_risk_pct,
+                minimum_order_notional_pct,
                 policy.per_trade_risk_pct * Decimal("100"),
                 remaining_portfolio_risk_pct,
                 policy.max_single_position_notional_pct * Decimal("100"),
+                format(max_underlying_by_trade, "f"),
+                format(max_underlying_by_portfolio, "f"),
+                format(max_underlying_by_notional, "f"),
+                format(exchange_max_underlying, "f"),
                 format(risk_quantity_ceiling, "f"),
                 format(minimum_underlying, "f"),
                 format(configured_leverage, "f"),

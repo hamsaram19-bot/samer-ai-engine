@@ -6,6 +6,7 @@ from app.live_candidate_selector import (
     live_preflight_is_executable,
     rank_live_candidates,
     exclude_candidates_with_open_positions,
+    candidate_symbol_is_selected,
 )
 
 
@@ -49,6 +50,13 @@ class LiveCandidateSelectorTests(unittest.TestCase):
             [{"symbol": "AAA-SWAP-USDT", "side": "LONG", "contracts": "0"}],
         )
         self.assertEqual(filtered, [candidate])
+
+    def test_selected_symbols_allow_multiple_preflight_approved_entries(self):
+        selected = {"AAA-SWAP-USDT", "BBB-SWAP-USDT"}
+        self.assertTrue(candidate_symbol_is_selected("AAAUSDT", selected))
+        self.assertTrue(candidate_symbol_is_selected("TBV_BBBUSDT", selected))
+        self.assertFalse(candidate_symbol_is_selected("CCCUSDT", selected))
+        self.assertFalse(candidate_symbol_is_selected("AAAUSDT", set()))
 
     def test_quality_ranking_prefers_more_independent_confirmations(self):
         weaker = self._candidate("AAA-SWAP-USDT", 1)

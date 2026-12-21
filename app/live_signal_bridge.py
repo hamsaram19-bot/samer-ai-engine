@@ -23,6 +23,7 @@ from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
 from app.live_risk_snapshot import (
     LiveRiskSnapshotError, calculate_daily_realized_pnl,
     calculate_verified_open_risk, validate_existing_position_leverage,
+    require_no_open_regular_orders,
 )
 from app.risk_guard import RiskPolicy, RiskSnapshot, RiskRejected, require_risk_approval
 from app.live_kill_switch import DurableLiveKillSwitch, KillSwitchUnavailable
@@ -325,12 +326,14 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             open_tpsl_payload = await algo_client.list_open_algo_orders_all(
                 page_size=1000, max_pages=20
             )
+            open_orders_payload = await algo_client.list_open_orders_all()
             for payload, field in (
                 (balance_payload, "futures_balance"),
                 (leverage_payload, "futures_account_leverage"),
                 (positions_payload, "futures_positions"),
                 (history_payload, "futures_history_positions"),
                 (open_tpsl_payload, "open_tpsl"),
+                (open_orders_payload, "open_orders"),
             ):
                 _require_exchange_success(payload, field)
     except LiveSignalPreflightError:
@@ -359,6 +362,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     try:
         position_rows = _rows(positions_payload, "futures_positions")
         positions = parse_futures_positions(position_rows)
+        require_no_open_regular_orders(open_orders_payload)
         daily_realized_pnl = calculate_daily_realized_pnl(history_payload)
         existing_open_risk = calculate_verified_open_risk(
             positions=positions,

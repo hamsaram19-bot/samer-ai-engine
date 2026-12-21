@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import asyncio
 import hashlib
 import logging
 import hmac
 import os
 import re
+import time
+from typing import Any
 from urllib.parse import urlencode
 
 import httpx
@@ -24,6 +27,36 @@ TOOBIT_BASE = "https://api.toobit.com"
 router = APIRouter()
 logger = logging.getLogger("samer.toobit.readonly")
 SYMBOL_RE = re.compile(r"^[A-Z0-9]+-SWAP-USDT$")
+_OPEN_TPSL_CACHE_TTL_SECONDS = 1.5
+_OPEN_TPSL_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_OPEN_TPSL_CACHE_LOCK = asyncio.Lock()
+
+
+async def _cached_open_tpsl_payload(
+    client: ToobitV2OrderClient, api_key: str, api_secret: str
+) -> dict[str, Any]:
+    """Share one short-lived all-symbol exchange snapshot across dashboard reads."""
+    cache_key = hashlib.sha256((api_key + "\\0" + api_secret).encode("utf-8")).hexdigest()
+    cached = _OPEN_TPSL_CACHE.get(cache_key)
+    if cached is not None and cached[0] > time.monotonic():
+        return {**cached[1], "data": [dict(row) for row in cached[1]["data"]]}
+
+    async with _OPEN_TPSL_CACHE_LOCK:
+        cached = _OPEN_TPSL_CACHE.get(cache_key)
+        if cached is not None and cached[0] > time.monotonic():
+            return {**cached[1], "data": [dict(row) for row in cached[1]["data"]]}
+        payload = await client.list_open_algo_orders_all(
+            symbol=None, page_size=1000, max_pages=20
+        )
+        # Validate the full snapshot before caching; partial or malformed data
+        # must never be presented as a successful protection audit.
+        rows = parse_open_tpsl_payload(payload)
+        normalized = {**payload, "data": rows}
+        _OPEN_TPSL_CACHE[cache_key] = (
+            time.monotonic() + _OPEN_TPSL_CACHE_TTL_SECONDS,
+            normalized,
+        )
+        return {**normalized, "data": [dict(row) for row in rows]}
 
 
 def signed_v2_query(api_secret: str, params: dict[str, object]) -> str:
@@ -93,11 +126,11 @@ async def toobit_open_tpsl_readonly(
         # Use the same authenticated transport/signing implementation as the
         # live adapter. This avoids a second, drifting implementation of
         # Toobit's signed USER_DATA query format.
-        payload = await client.list_open_algo_orders(symbol=normalized)
+        payload = await _cached_open_tpsl_payload(client, api_key, api_secret)
         orders = [
-        order for order in parse_open_tpsl_payload(payload)
-        if str(order.get("symbol", "")).upper() == normalized
-    ]
+            order for order in payload["data"]
+            if str(order.get("symbol", "")).upper() == normalized
+        ]
     except ToobitV2OrderError as exc:
         # Keep the response generic; the transport logs only sanitized
         # endpoint/code/message details and never credentials or signatures.

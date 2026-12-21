@@ -772,6 +772,28 @@ class PaperResumeSafetyTests(unittest.IsolatedAsyncioTestCase):
 
 
 class LiveOnlyOiHistoryStartupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_live_only_startup_does_not_overwrite_history_when_restore_fails(self):
+        old_paper = dict(main.PAPER)
+        old_task = main.PAPER_TASK
+        running_task = Mock()
+        running_task.done.return_value = False
+        main.PAPER_TASK = running_task
+        try:
+            with patch.object(main, "_live_strategy_execution_enabled", return_value=True), \
+                 patch.object(main.persistence, "sqlite_enabled", return_value=True), \
+                 patch.object(main.persistence, "load_oi_history", side_effect=OSError("storage unavailable")), \
+                 patch.object(main, "paper_restore", new_callable=AsyncMock) as restore_paper:
+                await main.start_paper_worker()
+                restore_paper.assert_not_awaited()
+            self.assertEqual(main.PAPER["oi_history"], {})
+            self.assertFalse(main.PAPER["oi_history_persistence_ready"])
+            self.assertEqual(main.PAPER["positions"], {})
+            self.assertEqual(main.PAPER["trades"], [])
+        finally:
+            main.PAPER.clear()
+            main.PAPER.update(old_paper)
+            main.PAPER_TASK = old_task
+
     async def test_live_only_startup_restores_only_public_oi_history(self):
         old_paper = dict(main.PAPER)
         old_task = main.PAPER_TASK
@@ -787,6 +809,7 @@ class LiveOnlyOiHistoryStartupTests(unittest.IsolatedAsyncioTestCase):
         main.PAPER["trades"] = [{"symbol": "SIMULATED"}]
         try:
             with patch.object(main, "_live_strategy_execution_enabled", return_value=True), \
+                 patch.object(main.persistence, "sqlite_enabled", return_value=True), \
                  patch.object(main.persistence, "load_oi_history", return_value=history) as load_oi, \
                  patch.object(main, "paper_restore", new_callable=AsyncMock) as restore_paper:
                 await main.start_paper_worker()
@@ -796,6 +819,7 @@ class LiveOnlyOiHistoryStartupTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(main.PAPER["positions"], {})
             self.assertEqual(main.PAPER["trades"], [])
             self.assertFalse(main.PAPER["state_restored"])
+            self.assertTrue(main.PAPER["oi_history_persistence_ready"])
             self.assertEqual(main.PAPER["storage_backend"], "LIVE_ONLY_NO_PAPER_LEDGER")
         finally:
             main.PAPER.clear()

@@ -718,5 +718,23 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                 await client.amend_fixed_tpsl_order(**args)
 
 
+
+    async def test_list_open_orders_all_reads_account_wide_and_fails_if_saturated(self):
+        payload = {"code": 200, "data": [{
+            "symbol": "BTC-SWAP-USDT", "side": "BUY_OPEN", "status": "NEW",
+        }]}
+        client, requests = self.make_client([payload])
+        result = await client.list_open_orders_all()
+        self.assertEqual(result["source"], "V1_ACCOUNT_OPEN_ORDERS")
+        self.assertEqual(result["data"][0]["side"], "BUY")
+        self.assertEqual(result["data"][0]["positionSide"], "LONG")
+        self.assertNotIn("symbol", requests[0].url.params)
+
+        saturated = {"code": 200, "data": [{"symbol": "BTC-SWAP-USDT"}] * 1000}
+        client, _ = self.make_client([saturated])
+        with self.assertRaisesRegex(ToobitV2OrderError, "snapshot_may_be_truncated"):
+            await client.list_open_orders_all()
+
+
 if __name__ == "__main__":
     unittest.main()

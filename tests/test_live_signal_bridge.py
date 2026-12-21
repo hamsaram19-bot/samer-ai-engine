@@ -18,6 +18,7 @@ from app.live_signal_bridge import (
     _validate_exchange_minimum,
     _risk_compliant_quantity,
     _commission_rates,
+    _net_trade_cost_estimates,
     prepare_live_signal,
 )
 
@@ -204,6 +205,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                     },
                     "/api/v1/futures/positions": [],
                     "/api/v1/futures/historyPositions": {"code": 200, "data": []},
+                    "/api/v1/futures/fundingRate": [{"symbol": "BTC-SWAP-USDT", "rate": "0.0001", "period": 8}],
                     "/api/v1/futures/openOrders": {"code": 200, "data": []},
                     "/api/v2/futures/open-algo-orders": {"code": 200, "data": []},
                 }
@@ -227,7 +229,11 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                 "symbol": "BTC-SWAP-USDT",
                 "side": "LONG",
                 "entry_price": "50000",
-                "atr": "100",
+                # Keep the fixture's stop distance large enough that the
+                # conservative 10 bps-per-side slippage model still clears
+                # the unchanged 1.5 minimum net reward/risk gate.
+                "atr": "500",
+                "funding_rate": "0.00001",
             })
 
         self.assertEqual(result["mode"], "READ_ONLY_LIVE_SIGNAL_PREFLIGHT")
@@ -260,6 +266,35 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
             }),
             (Decimal("0.0001"), Decimal("0.0004")),
         )
+
+    def test_net_trade_cost_estimates_include_fees_slippage_and_funding(self):
+        common = dict(
+            entry=Decimal("100"), stop=Decimal("95"), target=Decimal("110"),
+            quantity=Decimal("2"), open_fee_rate=Decimal("0.001"),
+            close_fee_rate=Decimal("0.001"), funding_rate=Decimal("0.0001"),
+            funding_periods=3, slippage_rate=Decimal("0.001"),
+        )
+        long = _net_trade_cost_estimates(side="LONG", **common)
+        short = _net_trade_cost_estimates(side="SHORT", **common)
+        self.assertGreater(long["funding_cost_usdt"], Decimal("0"))
+        self.assertLess(short["funding_cost_usdt"], Decimal("0"))
+        self.assertLess(long["net_reward_usdt"], long["gross_reward_usdt"])
+        self.assertGreater(long["net_loss_usdt"], long["gross_loss_usdt"])
+        short_without_funding = _net_trade_cost_estimates(
+            side="SHORT", **{**common, "funding_rate": Decimal("0")}
+        )
+        self.assertGreater(short["net_reward_usdt"], short_without_funding["net_reward_usdt"])
+        self.assertLess(short["net_reward_usdt"], short["gross_reward_usdt"])
+
+    def test_net_trade_cost_estimates_reject_invalid_funding_and_slippage(self):
+        common = dict(
+            side="LONG", entry=Decimal("100"), stop=Decimal("95"),
+            target=Decimal("110"), quantity=Decimal("1"),
+            open_fee_rate=Decimal("0.001"), close_fee_rate=Decimal("0.001"),
+            funding_rate=Decimal("0"), funding_periods=2,
+        )
+        with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_slippage_rate"):
+            _net_trade_cost_estimates(**common, slippage_rate=Decimal("1"))
 
     def test_commission_rates_fail_closed_when_missing_or_invalid(self):
         with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_open_taker_fee"):

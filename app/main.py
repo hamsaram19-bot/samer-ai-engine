@@ -42,6 +42,7 @@ from app.adaptive_market_data import (
     toobit_quote_kline_symbol,
 )
 from app.adaptive_position_data import run_read_only_adaptive_position_audit
+from app.adaptive_shadow_evaluator import record_adaptive_shadow_audit_result
 from app.adaptive_audit_worker import adaptive_readonly_audit_background_worker
 from app.live_signal_bridge import LiveSignalPreflightError, prepare_live_signal
 from app.live_execution import LIVE_SUBMISSION_IMPLEMENTED
@@ -810,6 +811,29 @@ async def toobit_adaptive_position_audit_readonly(
         "market_interval": "15m",
         "exchange_mutations": 0,
         "live_order_submission": False,
+    }
+
+
+@app.get("/api/private/toobit/adaptive-shadow")
+async def toobit_adaptive_shadow_readonly(
+    authorization: str | None = Header(default=None),
+):
+    """Authenticated read-only shadow log from the same live audit snapshot."""
+    _require_internal_admin(authorization)
+    audit_result = await toobit_adaptive_position_audit_readonly(
+        authorization=authorization
+    )
+    shadow_result = record_adaptive_shadow_audit_result(
+        audit_result,
+        event_id=f"live-audit-{uuid.uuid4().hex}",
+        observed_at=datetime.now(timezone.utc).isoformat(),
+    )
+    return {
+        **shadow_result,
+        "market_interval": "15m",
+        "exchange_mutations": 0,
+        "live_order_submission": False,
+        "reverse_entries_allowed": False,
     }
 
 

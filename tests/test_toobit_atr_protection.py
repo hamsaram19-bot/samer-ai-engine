@@ -607,5 +607,56 @@ class AmbiguousProtectionIntentReconciliationTests(unittest.TestCase):
         )
 
 
+
+class SupersededProtectionIntentTests(unittest.TestCase):
+    def test_only_exchange_confirmed_exact_ambiguous_intents_can_be_superseded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = os.path.join(directory, "samer.db")
+            with patch.dict(os.environ, {"SAMER_SQLITE_PATH": database}):
+                db = protection._protection_db_connect()
+                try:
+                    db.executemany(
+                        "INSERT INTO samer_protection_intents "
+                        "(intent_key, state, created_at, updated_at, detail) VALUES (?, ?, 1, 1, NULL)",
+                        [
+                            ("BTC-SWAP-USDT|LONG|1", "AMBIGUOUS"),
+                            ("BTC-SWAP-USDT|LONG|2", "AMBIGUOUS"),
+                            ("ETH-SWAP-USDT|SHORT|1", "SUBMITTING"),
+                        ],
+                    )
+                finally:
+                    db.close()
+
+                self.assertEqual(
+                    protection._read_ambiguous_protection_intent_keys(),
+                    ["BTC-SWAP-USDT|LONG|1", "BTC-SWAP-USDT|LONG|2"],
+                )
+                changed = protection._supersede_closed_ambiguous_protection_intents(
+                    ["BTC-SWAP-USDT|LONG|1"]
+                )
+                self.assertEqual(changed, 1)
+
+                db = protection._protection_db_connect()
+                try:
+                    states = {
+                        row[0]: (row[1], row[2])
+                        for row in db.execute(
+                            "SELECT intent_key, state, detail FROM samer_protection_intents"
+                        )
+                    }
+                finally:
+                    db.close()
+
+                self.assertEqual(
+                    states["BTC-SWAP-USDT|LONG|1"],
+                    ("SUPERSEDED", "exchange_verified_position_absent_no_active_protection"),
+                )
+                self.assertEqual(states["BTC-SWAP-USDT|LONG|2"][0], "AMBIGUOUS")
+                self.assertEqual(states["ETH-SWAP-USDT|SHORT|1"][0], "SUBMITTING")
+
+    def test_empty_superseded_snapshot_does_not_change_any_intent(self):
+        self.assertEqual(protection._supersede_closed_ambiguous_protection_intents([]), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

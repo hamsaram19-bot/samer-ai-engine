@@ -350,6 +350,37 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_funding_observation_timestamp"):
             bridge._validated_funding_observation_age(120001, 110000)
 
+    async def test_live_preflight_rejects_missing_funding_timestamp_before_network(self):
+        with patch.object(bridge.httpx, "AsyncClient", side_effect=AssertionError("network must not be called")):
+            with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_funding_observed_at_ms"):
+                await prepare_live_signal({
+                    "symbol": "BTC-SWAP-USDT", "side": "LONG",
+                    "entry_price": "50000", "atr": "500",
+                    "funding_rate": "0.0001",
+                })
+
+    async def test_live_preflight_rejects_stale_funding_timestamp_before_network(self):
+        stale_ms = int(__import__("time").time() * 1000) - 31000
+        with patch.object(bridge.httpx, "AsyncClient", side_effect=AssertionError("network must not be called")):
+            with self.assertRaisesRegex(LiveSignalPreflightError, "stale_funding_observation"):
+                await prepare_live_signal({
+                    "symbol": "BTC-SWAP-USDT", "side": "LONG",
+                    "entry_price": "50000", "atr": "500",
+                    "funding_rate": "0.0001",
+                    "funding_observed_at_ms": stale_ms,
+                })
+
+    async def test_live_preflight_rejects_future_funding_timestamp_before_network(self):
+        future_ms = int(__import__("time").time() * 1000) + 6000
+        with patch.object(bridge.httpx, "AsyncClient", side_effect=AssertionError("network must not be called")):
+            with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_funding_observation_timestamp"):
+                await prepare_live_signal({
+                    "symbol": "BTC-SWAP-USDT", "side": "LONG",
+                    "entry_price": "50000", "atr": "500",
+                    "funding_rate": "0.0001",
+                    "funding_observed_at_ms": future_ms,
+                })
+
     def test_snapshot_fetch_duration_accepts_fresh_exchange_reads(self):
         self.assertEqual(_validated_snapshot_fetch_duration(10.0, 18.5), Decimal("8.5"))
 

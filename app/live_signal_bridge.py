@@ -392,6 +392,13 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     if stop <= 0 or target <= 0:
         raise LiveSignalPreflightError("invalid_signal_protection_prices")
 
+    # Reject missing/stale funding before opening authenticated account reads.
+    # Revalidate later as well, because the account snapshot itself may take time.
+    _validated_funding_observation_age(
+        signal.get("funding_observed_at_ms"),
+        int(datetime.now(timezone.utc).timestamp() * 1000),
+    )
+
     key, secret = _credentials()
     headers = {"X-BB-APIKEY": key}
     started = time.monotonic()

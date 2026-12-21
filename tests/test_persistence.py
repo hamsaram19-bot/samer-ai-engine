@@ -62,6 +62,15 @@ class SQLitePersistenceTests(unittest.TestCase):
                 self.assertFalse(persistence.verify_volume_restart_marker(marker_id))
                 self.assertFalse(os.path.exists(os.path.join(directory, ".samer-volume-restart-marker.json")))
 
+    def test_volume_restart_marker_can_be_verified_and_cleaned_without_returning_id(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = os.path.join(directory, "samer.sqlite3")
+            with patch.dict(os.environ, {"SAMER_SQLITE_PATH": database}, clear=True):
+                persistence.create_volume_restart_marker()
+                self.assertTrue(persistence.verify_volume_restart_marker())
+                self.assertTrue(persistence.cleanup_volume_restart_marker())
+                self.assertFalse(persistence.verify_volume_restart_marker())
+
     def test_volume_restart_marker_requires_configured_storage(self):
         with patch.dict(os.environ, {"SAMER_SQLITE_PATH": ""}, clear=True):
             with self.assertRaisesRegex(RuntimeError, "not_configured"):

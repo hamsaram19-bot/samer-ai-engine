@@ -33,18 +33,20 @@ def build_adaptive_market_snapshot(
     }
 
 
-def toobit_quote_kline_symbol(symbol: str) -> str:
-    """Normalize Toobit contract aliases to the public quote-market symbol.
+def toobit_quote_kline_symbol(futures_symbol: str) -> str:
+    """Convert canonical BASE-SWAP-USDT futures IDs to public BASEUSDT."""
+    normalized = str(futures_symbol or "").strip().upper()
+    match = re.fullmatch(r"([A-Z0-9]+)-SWAP-USDT", normalized)
+    if not match:
+        raise ValueError("unsupported_toobit_futures_symbol_for_klines")
+    return f"{match.group(1)}USDT"
 
-    Private futures APIs use BASE-SWAP-USDT, while public quote endpoints use
-    BASEUSDT. The ticker feed may also prefix a quote symbol with TBV_.
-    """
+
+def toobit_public_quote_symbol(symbol: str) -> str:
+    """Normalize canonical contracts, quote symbols, and TBV_ ticker aliases."""
     normalized = str(symbol or "").strip().upper()
     if normalized.startswith("TBV_"):
         normalized = normalized[4:]
     if re.fullmatch(r"[A-Z0-9]+USDT", normalized):
         return normalized
-    match = re.fullmatch(r"([A-Z0-9]+)-SWAP-USDT", normalized)
-    if match:
-        return f"{match.group(1)}USDT"
-    raise ValueError("unsupported_toobit_symbol_for_quote_klines")
+    return toobit_quote_kline_symbol(normalized)

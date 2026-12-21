@@ -2789,6 +2789,42 @@ def market_confirmation_decision(side, orderbook_imbalance, funding_rate=None, l
             "reason": rejection_reason}
 
 
+def parse_open_interest_value(payload, futures_symbol):
+    """Normalize documented/observed Toobit OI response envelopes without guessing a symbol."""
+    if not isinstance(futures_symbol, str) or not futures_symbol.strip():
+        return None
+
+    candidates = []
+    if isinstance(payload, list):
+        candidates = payload
+    elif isinstance(payload, dict):
+        rows = payload.get("openInterestList")
+        if isinstance(rows, list):
+            candidates = rows
+        elif isinstance(payload.get("data"), list):
+            candidates = payload["data"]
+        elif isinstance(payload.get("data"), dict):
+            nested = payload["data"]
+            nested_rows = nested.get("openInterestList")
+            candidates = nested_rows if isinstance(nested_rows, list) else [nested]
+        else:
+            candidates = [payload]
+
+    matches = [
+        item for item in candidates
+        if isinstance(item, dict)
+        and str(item.get("symbol") or "").strip().upper() == futures_symbol.strip().upper()
+    ]
+    # Duplicate matches are ambiguous; never select an arbitrary OI value.
+    if len(matches) != 1:
+        return None
+    try:
+        value = float(matches[0].get("size"))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return value if math.isfinite(value) and value > 0 else None
+
+
 def update_oi_history(symbol, open_interest, price, now_ms=None):
     if open_interest is None or price is None:
         return None
@@ -2947,12 +2983,7 @@ async def fetch_paper_market_confirmation(symbol):
         funding_rate = float(funding["rate"]) if funding and funding.get("rate") is not None else None
     except (TypeError, ValueError):
         funding_rate = None
-    oi_rows = oi_data.get("openInterestList", []) if isinstance(oi_data, dict) else []
-    oi_item = next((x for x in oi_rows if isinstance(x, dict) and x.get("symbol") == futures_symbol), None) if futures_symbol else None
-    try:
-        open_interest = float(oi_item["size"]) if oi_item and oi_item.get("size") is not None else None
-    except (TypeError, ValueError):
-        open_interest = None
+    open_interest = parse_open_interest_value(oi_data, futures_symbol) if futures_symbol else None
     ratio_rows = ratio_data if isinstance(ratio_data, list) else ratio_data.get("data", []) if isinstance(ratio_data, dict) else []
     latest_ratio = ratio_rows[-1] if ratio_rows and isinstance(ratio_rows[-1], dict) else None
     long_account = None

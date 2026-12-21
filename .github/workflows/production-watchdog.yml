@@ -66,8 +66,14 @@ jobs:
                       open_risk = status.get("open_risk_amount")
                       risk_cap = status.get("portfolio_open_risk_cap_amount")
                       assert isinstance(open_risk, (int, float)), status
-                      assert isinstance(risk_cap, (int, float)) and risk_cap > 0, status
-                      expected_lock = open_risk > risk_cap
+                      assert isinstance(risk_cap, (int, float)) and risk_cap >= 0, status
+                      if risk_cap == 0:
+                          # A zero paper balance has a zero monetary risk cap.
+                          # It is valid only while no paper risk or positions exist.
+                          assert open_risk == 0 and status.get("open_positions") == 0 and positions == [], status
+                          expected_lock = False
+                      else:
+                          expected_lock = open_risk > risk_cap
                       assert status.get("portfolio_risk_over_cap") is expected_lock, status
                       assert status.get("new_entries_blocked_by_portfolio_risk") is expected_lock, status
                       assert metrics.get("mode") == "PAPER_ONLY", metrics

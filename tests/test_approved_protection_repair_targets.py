@@ -17,7 +17,7 @@ class ApprovedProtectionRepairTargetsTests(unittest.TestCase):
         ]
         self.assertEqual(
             approved_protection_repair_targets(positions),
-            (("BTC-SWAP-USDT", "SHORT"), ("ASR-SWAP-USDT", "SHORT")),
+            (("ASR-SWAP-USDT", "SHORT"), ("BTC-SWAP-USDT", "SHORT")),
         )
 
     def test_accepts_tuple_snapshot_returned_by_exchange_adapter(self):

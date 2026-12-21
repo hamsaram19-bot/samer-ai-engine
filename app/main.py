@@ -775,7 +775,8 @@ async def fetch_closed_candles(symbol: str, interval: str, limit: int = 100):
         )
     return candles[-limit:]
 
-\n
+
+
 @app.get("/api/private/toobit/adaptive-audit")
 async def toobit_adaptive_position_audit_readonly(
     authorization: str | None = Header(default=None),

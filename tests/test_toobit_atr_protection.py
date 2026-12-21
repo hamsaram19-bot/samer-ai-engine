@@ -340,6 +340,64 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(akt_calls[0]["side"], "SHORT")
 
 
+    async def test_allowlisted_subset_targets_are_accepted_and_opposite_side_is_untouched(self):
+        positions = [
+            SimpleNamespace(
+                symbol="ACT-SWAP-USDT", side="SHORT",
+                contracts=Decimal("2"), available_contracts=Decimal("2"),
+                average_price=Decimal("100"), mark_price=Decimal("100"),
+            ),
+            SimpleNamespace(
+                symbol="AKT-SWAP-USDT", side="LONG",
+                contracts=Decimal("3"), available_contracts=Decimal("3"),
+                average_price=Decimal("100"), mark_price=Decimal("100"),
+            ),
+        ]
+
+        class FakeClient:
+            def __init__(self, *args, **kwargs):
+                self.set_calls = []
+            async def list_open_algo_orders_all(self, *, symbol=None, page_size=20, max_pages=20):
+                return {"code": 0, "data": []}
+            async def list_open_algo_orders(self, *, symbol):
+                return {"code": 0, "data": []}
+            async def set_trading_stop(self, **kwargs):
+                self.set_calls.append(kwargs)
+                return {"code": 0}
+            async def get_positions(self, *, symbol, side):
+                qty = "2" if side == "SHORT" else "3"
+                return {"code": 0, "data": [{"symbol": symbol, "side": side, "position": qty, "available": qty}]}
+            async def aclose(self):
+                return None
+
+        client = FakeClient()
+        with (
+            patch.object(protection, "_authorize"),
+            patch.object(protection, "_acquire_protection_lease", return_value=True),
+            patch.object(protection, "_renew_protection_lease", return_value=True),
+            patch.object(protection, "_release_protection_lease"),
+            patch.object(protection, "_begin_protection_intent", return_value=True),
+            patch.object(protection, "_finish_protection_intent"),
+            patch.object(protection, "get_live_open_positions_readonly", new=AsyncMock(return_value=positions)),
+            patch.object(protection, "ToobitV2OrderClient", return_value=client),
+            patch.object(protection, "_atr_15m", new=AsyncMock(return_value=Decimal("10"))),
+            patch.object(protection, "_contract_filters", new=AsyncMock(return_value=SimpleNamespace(tick_size=Decimal("0.1")))),
+            patch.object(protection, "verify_effective_stop_loss"),
+            patch.object(protection, "verify_effective_take_profit"),
+        ):
+            result = await protection.protect_uncovered_positions_from_atr(
+                response=Response(), symbols="",
+                position_sides="ACT-SWAP-USDT:SHORT",
+                confirm=True, authorization="Bearer test",
+            )
+
+        self.assertEqual(result["processed"], 1)
+        self.assertEqual(result["verified"], 1)
+        self.assertEqual(len(client.set_calls), 1)
+        self.assertEqual(client.set_calls[0]["symbol"], "ACT-SWAP-USDT")
+        self.assertEqual(client.set_calls[0]["side"], "SHORT")
+
+
 class DurableProtectionIntentFenceTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()

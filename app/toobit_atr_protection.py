@@ -89,6 +89,7 @@ _APPROVED_PROTECTION_REPAIR_TARGETS = frozenset({
     ("AVAAI-SWAP-USDT", "SHORT"),
     ("ATOM-SWAP-USDT", "SHORT"),
     ("ACU-SWAP-USDT", "SHORT"),
+    ("EIGEN-SWAP-USDT", "SHORT"),
 })
 
 

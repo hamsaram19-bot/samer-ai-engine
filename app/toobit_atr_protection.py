@@ -280,8 +280,8 @@ def _release_protection_lease(owner: str) -> None:
 def _begin_protection_intent(intent_key: str) -> bool:
     db = _protection_db_connect()
     now = time.time()
-    # Unknown/in-flight outcomes remain fenced. A previously VERIFIED key may
-    # be retried only after the caller's fresh exchange snapshot proved a leg
+    # Unknown/in-flight outcomes remain fenced. A previously VERIFIED or
+    # SUPERSEDED key (same symbol/side/size reopened) may be claimed only after the caller's fresh exchange snapshot proved a leg
     # is currently missing; the caller invokes this function only after that check.
     position_prefix = intent_key.rsplit("|", 1)[0] + "|"
     try:
@@ -298,7 +298,7 @@ def _begin_protection_intent(intent_key: str) -> bool:
             cursor = db.execute(
                 """UPDATE samer_protection_intents
                    SET state='SUBMITTING', updated_at=?, detail=NULL
-                   WHERE intent_key=? AND state='VERIFIED'""",
+                   WHERE intent_key=? AND state IN ('VERIFIED', 'SUPERSEDED')""",
                 (now, intent_key),
             )
             if cursor.rowcount == 1:

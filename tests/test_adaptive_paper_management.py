@@ -137,7 +137,7 @@ class ToobitMarkPriceKlineNormalizationTests(unittest.TestCase):
             interval_ms=900_000, now_ms=1_800_000_900_000, limit=10,
         )
         self.assertEqual(len(result), 1)
-        self.assertEqual(result[0]["symbol"] if "symbol" in result[0] else result[0]["close"], 102.0)
+        self.assertEqual(result[0]["close"], 102.0)
 
     def test_excludes_current_unclosed_mark_price_candle(self):
         from app.adaptive_market_data import normalize_toobit_mark_price_klines

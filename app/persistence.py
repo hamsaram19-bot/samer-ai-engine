@@ -389,3 +389,47 @@ async def send_web_push(payload: dict[str, str]) -> dict[str, int]:
         if endpoint:
             delete_push_subscription(endpoint)
     return counts
+
+
+def inspect_paper_state_storage() -> dict[str, Any]:
+    """Read-only aggregate inspection of the persisted paper ledger; never returns trade data."""
+    path = database_path()
+    result: dict[str, Any] = {
+        "sqlite_configured": path is not None,
+        "record_exists": False,
+        "schema_valid": False,
+        "updated_at": None,
+        "open_positions": None,
+        "closed_trades": None,
+        "events": None,
+    }
+    if path is None:
+        return result
+    conn = _connect()
+    if conn is None:
+        return result
+    try:
+        row = conn.execute(
+            "SELECT schema_version, payload, updated_at FROM paper_state WHERE singleton = 1"
+        ).fetchone()
+        if row is None:
+            return result
+        result["record_exists"] = True
+        result["updated_at"] = row[2]
+        if row[0] != 1:
+            return result
+        payload = json.loads(row[1])
+        if not isinstance(payload, dict):
+            return result
+        required = {"positions", "trades", "events", "balance", "equity", "initial_balance"}
+        if not required.issubset(payload):
+            return result
+        if not all(isinstance(payload.get(key), dict if key == "positions" else list if key in ("trades", "events") else (int, float)) for key in required):
+            return result
+        result["schema_valid"] = True
+        result["open_positions"] = len(payload["positions"])
+        result["closed_trades"] = len(payload["trades"])
+        result["events"] = len(payload["events"])
+        return result
+    finally:
+        conn.close()

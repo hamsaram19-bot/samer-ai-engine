@@ -527,7 +527,7 @@ async def protect_uncovered_positions_from_atr(
                 if set(selected_symbols) != target_symbols or len(selected_symbols) != len(target_symbols):
                     raise HTTPException(status_code=409, detail="target_positions_changed_or_not_unique")
             positions = selected_positions
-            snapshot = await client.list_open_algo_orders_all(symbol=None, page_size=1000, max_pages=20)
+            snapshot = await client.list_open_algo_orders_all(symbol=None, page_size=20, max_pages=20)
             snapshot_rows = snapshot.get("data") if isinstance(snapshot, dict) else None
             print(f"TOOBIT_PROTECTION_REPAIR_FUNCTION stage=orders_snapshot_read rows={len(snapshot_rows) if isinstance(snapshot_rows, list) else -1}", flush=True)
             if not isinstance(snapshot_rows, list):
@@ -740,7 +740,7 @@ async def audit_live_position_protection(
         snapshot_error = None
         snapshot_rows: list[dict[str, Any]] = []
         try:
-            snapshot = await client.list_open_algo_orders_all(symbol=None, page_size=1000, max_pages=20)
+            snapshot = await client.list_open_algo_orders_all(symbol=None, page_size=20, max_pages=20)
             raw_snapshot = snapshot.get("data") if isinstance(snapshot, dict) else None
             if not isinstance(raw_snapshot, list):
                 raise ProtectionVerificationError("unexpected_open_algo_orders")

@@ -2886,15 +2886,22 @@ def update_oi_history(symbol, open_interest, price, now_ms=None):
     price_change = (px / float(previous["price"]) - 1) * 100
     result = {"oi_change_pct": round(oi_change, 4), "price_change_pct": round(price_change, 4),
               "sample_gap_ms": stamp - int(previous["time_ms"])}
-    # Keep a rolling two-hour window (samples are collected at >=5-minute intervals).
-    # Compare against the sample roughly 15 minutes earlier when the spacing is sane.
-    if len(samples) >= 4:
-        reference = samples[-4]
+    # Keep a rolling two-hour window. Universe rotation and active-position
+    # prioritization make per-symbol sample spacing irregular, so choose the
+    # stored sample nearest 15 minutes ago instead of assuming samples[-4].
+    reference_candidates = [
+        sample for sample in samples[:-1]
+        if 10 * 60 * 1000 <= stamp - int(sample["time_ms"]) <= 25 * 60 * 1000
+    ]
+    if reference_candidates:
+        reference = min(
+            reference_candidates,
+            key=lambda sample: abs((stamp - int(sample["time_ms"])) - 15 * 60 * 1000),
+        )
         reference_gap = stamp - int(reference["time_ms"])
-        if 10 * 60 * 1000 <= reference_gap <= 25 * 60 * 1000:
-            result["oi_15m_change_pct"] = round((oi / float(reference["open_interest"]) - 1) * 100, 4)
-            result["price_15m_change_pct"] = round((px / float(reference["price"]) - 1) * 100, 4)
-            result["sample_gap_15m_ms"] = reference_gap
+        result["oi_15m_change_pct"] = round((oi / float(reference["open_interest"]) - 1) * 100, 4)
+        result["price_15m_change_pct"] = round((px / float(reference["price"]) - 1) * 100, 4)
+        result["sample_gap_15m_ms"] = reference_gap
     return result
 
 

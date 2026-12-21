@@ -50,6 +50,25 @@ class SQLitePersistenceTests(unittest.TestCase):
                 "configured": False, "writable": False, "round_trip": False, "cleaned": True
             })
 
+    def test_volume_restart_marker_survives_reopen_and_is_cleaned(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = os.path.join(directory, "samer.sqlite3")
+            with patch.dict(os.environ, {"SAMER_SQLITE_PATH": database}, clear=True):
+                marker_id = persistence.create_volume_restart_marker()
+                self.assertEqual(len(marker_id), 32)
+                self.assertTrue(persistence.verify_volume_restart_marker(marker_id))
+                self.assertFalse(persistence.verify_volume_restart_marker("0" * 32))
+                self.assertTrue(persistence.cleanup_volume_restart_marker(marker_id))
+                self.assertFalse(persistence.verify_volume_restart_marker(marker_id))
+                self.assertFalse(os.path.exists(os.path.join(directory, ".samer-volume-restart-marker.json")))
+
+    def test_volume_restart_marker_requires_configured_storage(self):
+        with patch.dict(os.environ, {"SAMER_SQLITE_PATH": ""}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "not_configured"):
+                persistence.create_volume_restart_marker()
+            self.assertFalse(persistence.verify_volume_restart_marker("0" * 32))
+            self.assertFalse(persistence.cleanup_volume_restart_marker("0" * 32))
+
     def test_push_subscriptions_are_deduplicated_and_removable(self):
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "samer.sqlite3")

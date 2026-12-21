@@ -84,6 +84,52 @@ def verify_volume_round_trip() -> dict[str, bool]:
     cleaned = not os.path.exists(probe_path)
     return {"configured": True, "writable": True, "round_trip": round_trip, "cleaned": cleaned}
 
+
+def _volume_restart_marker_path() -> Path | None:
+    configured = database_path()
+    return configured.parent / ".samer-volume-restart-marker.json" if configured else None
+
+
+def create_volume_restart_marker() -> str:
+    """Create one isolated marker file for a controlled volume restart check."""
+    path = _volume_restart_marker_path()
+    if path is None:
+        raise RuntimeError("persistent_sqlite_storage_not_configured")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    marker_id = uuid.uuid4().hex
+    payload = json.dumps({
+        "marker_id": marker_id,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }, separators=(",", ":"))
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    fd = os.open(path, flags, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(payload)
+        handle.flush()
+        os.fsync(handle.fileno())
+    return marker_id
+
+
+def verify_volume_restart_marker(marker_id: str) -> bool:
+    """Verify only the fixed diagnostic marker; never inspect application tables."""
+    path = _volume_restart_marker_path()
+    if path is None or not path.is_file():
+        return False
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(payload, dict) and payload.get("marker_id") == marker_id
+
+
+def cleanup_volume_restart_marker(marker_id: str) -> bool:
+    """Remove the diagnostic marker only when its unguessable ID matches."""
+    path = _volume_restart_marker_path()
+    if path is None or not verify_volume_restart_marker(marker_id):
+        return False
+    path.unlink()
+    return not path.exists()
+
 def sqlite_enabled() -> bool:
     return database_path() is not None
 

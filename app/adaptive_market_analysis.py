@@ -86,3 +86,47 @@ def derive_closed_candle_trend(candles: list[dict[str, Any]], atr: Any) -> dict[
         "last_closed_candle_time": timestamps[-1],
         "candle_count": len(closes),
     }
+
+def validate_closed_candle_sequence(
+    candles: list[dict[str, Any]],
+    *,
+    interval_ms: int,
+    now_ms: int,
+    max_age_intervals: int = 2,
+) -> dict[str, Any]:
+    """Fail closed unless candles are aligned, contiguous, closed and fresh."""
+    if (not isinstance(interval_ms, int) or isinstance(interval_ms, bool) or interval_ms <= 0
+            or not isinstance(now_ms, int) or isinstance(now_ms, bool) or now_ms < 0
+            or not isinstance(max_age_intervals, int) or isinstance(max_age_intervals, bool)
+            or max_age_intervals < 1):
+        raise ValueError("invalid_candle_validation_parameters")
+    if not isinstance(candles, list) or not candles:
+        raise ValueError("missing_closed_candles")
+    stamps = []
+    for candle in candles:
+        if not isinstance(candle, dict):
+            raise ValueError("invalid_candle")
+        stamp = candle.get("time")
+        if isinstance(stamp, bool) or not isinstance(stamp, int) or stamp < 0:
+            raise ValueError("invalid_candle_timestamp")
+        stamps.append(stamp)
+    if any(right <= left for left, right in zip(stamps, stamps[1:])):
+        raise ValueError("candles_not_strictly_chronological")
+    if any(stamp % interval_ms for stamp in stamps):
+        raise ValueError("misaligned_candle_timestamp")
+    if any(right - left != interval_ms for left, right in zip(stamps, stamps[1:])):
+        raise ValueError("candle_sequence_has_gap")
+    last_closed_end = stamps[-1] + interval_ms
+    if last_closed_end > now_ms:
+        raise ValueError("candle_not_closed")
+    age_ms = now_ms - last_closed_end
+    if age_ms > interval_ms * max_age_intervals:
+        raise ValueError("closed_candles_stale")
+    return {
+        "valid": True,
+        "candle_count": len(stamps),
+        "last_closed_candle_end_ms": last_closed_end,
+        "age_ms": age_ms,
+        "interval_ms": interval_ms,
+    }
+

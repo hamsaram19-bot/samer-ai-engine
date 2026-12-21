@@ -101,7 +101,12 @@ def record_adaptive_shadow_audit_result(
     The caller must supply the output of the authenticated read-only audit
     adapter. This function performs no exchange I/O and cannot mutate orders.
     """
-    if not isinstance(audit_result, dict) or not isinstance(audit_result.get("results"), list):
+    if (
+        not isinstance(audit_result, dict)
+        or audit_result.get("mode") != "READ_ONLY_ADAPTIVE_AUDIT"
+        or audit_result.get("exchange_mutations") != 0
+        or not isinstance(audit_result.get("results"), list)
+    ):
         raise ValueError("invalid_shadow_audit_result")
     if not isinstance(event_id, str) or not event_id.strip():
         raise ValueError("invalid_shadow_event_id")
@@ -110,9 +115,9 @@ def record_adaptive_shadow_audit_result(
     rows = audit_result["results"]
     if len(rows) > MAX_SHADOW_EVENTS:
         raise ValueError("invalid_shadow_event_count")
-    decisions = [
-        _decision_record(item) for item in rows if isinstance(item, dict)
-    ]
+    if any(not isinstance(item, dict) for item in rows):
+        raise ValueError("invalid_shadow_audit_result")
+    decisions = [_decision_record(item) for item in rows]
     log = [{
         "sequence": 0, "event_id": event_id, "observed_at": observed_at,
         "positions_evaluated": len(decisions), "decisions": decisions,

@@ -2643,6 +2643,7 @@ async def fetch_paper_market_confirmation(symbol):
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     imbalance = None
     depth_age_ms = None
+    bid_qty = ask_qty = total = None
     if isinstance(depth_data, dict) and isinstance(depth_data.get("b"), list) and isinstance(depth_data.get("a"), list):
         try:
             def valid_depth_quantity(level):
@@ -2662,6 +2663,18 @@ async def fetch_paper_market_confirmation(symbol):
                 imbalance = (bid_qty - ask_qty) / total
         except (TypeError, ValueError, IndexError, OverflowError):
             imbalance = None
+    if imbalance is None:
+        logger.warning(
+            "LIVE_ORDERBOOK_CONTEXT_UNAVAILABLE symbol=%s response_shape_ok=%s "
+            "bid_levels=%s ask_levels=%s depth_timestamp=%s depth_age_ms=%s "
+            "bid_qty=%s ask_qty=%s total_qty=%s",
+            futures_symbol,
+            isinstance(depth_data, dict) and isinstance(depth_data.get("b"), list) and isinstance(depth_data.get("a"), list),
+            len(depth_data.get("b", [])) if isinstance(depth_data, dict) and isinstance(depth_data.get("b"), list) else None,
+            len(depth_data.get("a", [])) if isinstance(depth_data, dict) and isinstance(depth_data.get("a"), list) else None,
+            depth_data.get("t") if isinstance(depth_data, dict) else None,
+            depth_age_ms, bid_qty, ask_qty, total,
+        )
     funding_rows = funding_data if isinstance(funding_data, list) else [funding_data] if isinstance(funding_data, dict) else []
     funding = next((x for x in funding_rows if isinstance(x, dict) and x.get("symbol") == futures_symbol), None) if futures_symbol else None
     try:

@@ -156,12 +156,56 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
             client = ToobitV2OrderClient("key", "secret", http_client=http)
             result = await client.list_open_algo_orders_all(symbol="BTC-SWAP-USDT")
-        self.assertEqual(result["source"], "V1_OPEN_TPSL_ORDERS_FALLBACK")
+        self.assertEqual(result["source"], "V1_OPEN_TPSL_ORDERS_PAGED_FALLBACK")
         self.assertEqual(len(result["data"]), 1)
         self.assertEqual(result["data"][0]["stopOrderType"], "STOP_LOSS")
         self.assertEqual(result["data"][0]["positionSide"], "LONG")
         self.assertEqual(result["data"][0]["side"], "SELL")
         self.assertEqual(len(seen), 2)
+
+    async def test_v1_tpsl_fallback_paginates_all_open_orders_by_order_id(self):
+        calls = []
+
+        def handler(request):
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertEqual(request.url.path, "/api/v1/futures/openOrders")
+            self.assertEqual(query["type"], ["STOP_PROFIT_LOSS"])
+            self.assertEqual(query["limit"], ["1000"])
+            self.assertEqual(query["category"], ["USDT"])
+            if len(calls) == 0:
+                self.assertNotIn("orderId", query)
+                page = [{
+                    "orderId": str(2000 - i),
+                    "symbol": "BTC-SWAP-USDT",
+                    "orderType": "STOP_LONG_LOSS",
+                    "side": "SELL_CLOSE",
+                    "status": "ORDER_NEW",
+                    "origQty": "0",
+                    "stopPrice": "90000",
+                } for i in range(1000)]
+            else:
+                self.assertEqual(query["orderId"], ["1001"])
+                page = [{
+                    "orderId": "1000",
+                    "symbol": "ETH-SWAP-USDT",
+                    "orderType": "STOP_SHORT_PROFIT",
+                    "side": "BUY_CLOSE",
+                    "status": "ORDER_NEW",
+                    "origQty": "0",
+                    "stopPrice": "4000",
+                }]
+            calls.append(query)
+            return httpx.Response(200, json=page)
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client._list_open_tpsl_orders_v1(normalized=None)
+        self.assertEqual(len(result["data"]), 1001)
+        self.assertEqual(result["source"], "V1_OPEN_TPSL_ORDERS_PAGED_FALLBACK")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(result["data"][-1]["positionSide"], "SHORT")
+        self.assertEqual(result["data"][-1]["stopOrderType"], "TAKE_PROFIT")
 
     async def test_get_algo_order_queries_exact_exchange_id_read_only(self):
         def handler(request):

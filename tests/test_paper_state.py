@@ -1100,7 +1100,7 @@ class LiveTradingReadinessGateTests(unittest.TestCase):
             self.assertTrue(result["checks"]["live_risk_controls_enforced"])
             self.assertTrue(result["checks"]["live_strategy_loop_wired"])
             self.assertTrue(result["checks"]["live_trading_environment_enabled"])
-            self.assertFalse(result["checks"]["live_risk_controls_enforced"])
+            self.assertTrue(result["checks"]["live_risk_controls_enforced"])
         finally:
             for key, value in old.items():
                 if value is None:

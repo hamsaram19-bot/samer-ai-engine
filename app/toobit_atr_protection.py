@@ -379,7 +379,7 @@ async def protect_uncovered_positions_from_atr(
         async with _SUBMIT_LOCK:
             # Refresh positions inside the mutation lock to avoid acting on a stale snapshot.
             positions = await get_live_open_positions_readonly()
-            snapshot = await client.list_open_tpsl_orders_all(symbol=None, page_size=20, max_pages=20)
+            snapshot = await client.list_open_tpsl_orders_all(symbol=None)
             snapshot_rows = snapshot.get("data") if isinstance(snapshot, dict) else None
             if not isinstance(snapshot_rows, list):
                 raise ToobitV2OrderError("unexpected_open_algo_orders_snapshot")
@@ -589,7 +589,7 @@ async def audit_live_position_protection(
         snapshot_error = None
         snapshot_rows: list[dict[str, Any]] = []
         try:
-            snapshot = await client.list_open_tpsl_orders_all(symbol=None, page_size=20, max_pages=20)
+            snapshot = await client.list_open_tpsl_orders_all(symbol=None)
             raw_snapshot = snapshot.get("data") if isinstance(snapshot, dict) else None
             if not isinstance(raw_snapshot, list):
                 raise ProtectionVerificationError("unexpected_open_algo_orders")

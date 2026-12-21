@@ -5,6 +5,7 @@ and exchange contract data. It never submits, cancels, or amends exchange orders
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 import logging
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_DOWN
@@ -87,6 +88,55 @@ def _rows(payload: Any, field: str) -> list[dict[str, Any]]:
     if any(not isinstance(row, dict) for row in rows):
         raise LiveSignalPreflightError(f"invalid_{field}_row")
     return rows
+
+
+async def _fetch_open_tpsl_snapshot_for_positions(
+    algo_client: ToobitV2OrderClient, positions_payload: Any
+) -> dict[str, Any]:
+    """Build the live risk snapshot from the same symbol-scoped TP/SL reads used by protection audit.
+
+    Account-wide algo-order pagination can omit or misrepresent a position's
+    active protection. Read each currently-open symbol independently, then
+    aggregate the verified rows. This is read-only and preserves fail-closed
+    behavior when any symbol snapshot is unavailable or inconsistent.
+    """
+    position_rows = _rows(positions_payload, "futures_positions")
+    symbols: set[str] = set()
+    for row in position_rows:
+        quantity = _d(row.get("position"), "position_quantity")
+        if quantity == 0:
+            continue
+        symbol = str(row.get("symbol") or "").strip().upper()
+        if not __import__("re").fullmatch(r"[A-Z0-9]+-SWAP-USDT", symbol):
+            raise LiveSignalPreflightError("invalid_open_position_symbol")
+        symbols.add(symbol)
+
+    if not symbols:
+        return {
+            "code": 200,
+            "data": [],
+            "source": "V2_SYMBOL_SCOPED_OPEN_ALGO_ORDERS",
+        }
+
+    ordered_symbols = sorted(symbols)
+    snapshots = await asyncio.gather(*(
+        algo_client.list_open_algo_orders_all(
+            symbol=symbol, page_size=20, max_pages=20
+        )
+        for symbol in ordered_symbols
+    ))
+    combined_rows: list[dict[str, Any]] = []
+    for symbol, payload in zip(ordered_symbols, snapshots):
+        _require_exchange_success(payload, "open_tpsl")
+        rows = _rows(payload, "open_tpsl")
+        if any(str(row.get("symbol") or "").strip().upper() != symbol for row in rows):
+            raise LiveSignalPreflightError("open_tpsl_symbol_mismatch")
+        combined_rows.extend(rows)
+    return {
+        "code": 200,
+        "data": combined_rows,
+        "source": "V2_SYMBOL_SCOPED_OPEN_ALGO_ORDERS",
+    }
 
 
 def _require_exchange_success(payload: Any, field: str) -> None:
@@ -326,8 +376,8 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             algo_client = ToobitV2OrderClient(
                 key, secret, http_client=client, mutations_enabled=False, timeout=12.0
             )
-            open_tpsl_payload = await algo_client.list_open_algo_orders_all(
-                page_size=20, max_pages=20
+            open_tpsl_payload = await _fetch_open_tpsl_snapshot_for_positions(
+                algo_client, positions_payload
             )
             open_orders_payload = await algo_client.list_open_orders_all()
             for payload, field in (

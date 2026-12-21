@@ -47,6 +47,7 @@ from app.adaptive_shadow_evaluator import record_adaptive_shadow_audit_result
 from app.adaptive_audit_worker import adaptive_readonly_audit_background_worker
 from app.adaptive_shadow_worker import adaptive_shadow_background_worker
 from app.adaptive_paper_management import manage_paper_position
+from app.paper_sample_quality import assess_paper_sample
 from app.live_signal_bridge import LiveSignalPreflightError, prepare_live_signal
 from app.live_execution import LIVE_SUBMISSION_IMPLEMENTED
 from app.live_candidate_selector import rank_live_candidates, live_preflight_is_executable, exclude_candidates_with_open_positions
@@ -3448,7 +3449,12 @@ def paper_performance_metrics():
 async def paper_metrics():
     if _live_strategy_execution_enabled():
         return {"mode": "LIVE_ONLY", "paper_trading_enabled": False, "metrics_available": False}
-    return {"mode": "PAPER_ONLY", **paper_performance_metrics()}
+    metrics = paper_performance_metrics()
+    return {
+        "mode": "PAPER_ONLY",
+        **metrics,
+        "sample_assessment": assess_paper_sample(metrics["closed_trades"]),
+    }
 
 
 def summarize_symbol_risk(trades, positions, equity):

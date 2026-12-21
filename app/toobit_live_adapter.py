@@ -1516,9 +1516,6 @@ async def submit_toobit_live_order(
     _positive(signal.get("entry_price"), "entry_price")
     _positive(signal.get("atr"), "atr")
     key, secret = _credentials()
-    # Check Toobit's current contract status before any account-setting write.
-    # A non-openable/offline contract must never receive a leverage mutation.
-    filters = await _contract_filters(symbol)
     # Leverage is configured by the account owner in Toobit; never change it here.
     try:
         sized = await prepare_live_signal(signal)
@@ -1526,6 +1523,10 @@ async def submit_toobit_live_order(
         raise HTTPException(status_code=409, detail=f"live_signal_preflight_blocked:{str(exc)[:120]}") from exc
     if sized["symbol"] != symbol or sized["position_side"] != position_side:
         raise HTTPException(status_code=422, detail="strategy_signal_order_identity_mismatch")
+    # Re-read exchangeInfo after account sizing, immediately before local order
+    # validation. This makes the final quantity check use the newest available
+    # minimum, maximum, multiplier, precision and LOT_SIZE step.
+    filters = await _contract_filters(symbol)
     price = intent.get("price")
     prepared = prepare_order_intent(
         symbol=symbol, side=side, order_type=order_type,

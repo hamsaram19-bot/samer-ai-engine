@@ -527,3 +527,27 @@ class ReadOnlyProtectionIntentAuditTests(unittest.TestCase):
                 result = protection._read_protection_intent_state_counts()
             self.assertEqual(result["status"], "UNAVAILABLE")
             self.assertFalse(os.path.exists(database))
+
+
+class ApprovedRepairTargetTests(unittest.TestCase):
+    def test_exact_fifteen_approved_positions_are_allowlisted(self):
+        expected = {
+            ("BTC-SWAP-USDT", "SHORT"), ("ASR-SWAP-USDT", "SHORT"),
+            ("AKT-SWAP-USDT", "LONG"), ("AT-SWAP-USDT", "SHORT"),
+            ("CRCL-SWAP-USDT", "SHORT"), ("G-SWAP-USDT", "SHORT"),
+            ("BEAMX-SWAP-USDT", "SHORT"), ("ETH-SWAP-USDT", "SHORT"),
+            ("FOGO-SWAP-USDT", "SHORT"), ("GTC-SWAP-USDT", "SHORT"),
+            ("NXPC-SWAP-USDT", "SHORT"), ("PEOPLE-SWAP-USDT", "SHORT"),
+            ("AVAAI-SWAP-USDT", "SHORT"), ("ATOM-SWAP-USDT", "SHORT"),
+            ("ACU-SWAP-USDT", "SHORT"),
+        }
+        self.assertEqual(protection._APPROVED_PROTECTION_REPAIR_TARGETS, expected)
+        positions = [SimpleNamespace(symbol=symbol, side=side) for symbol, side in expected]
+        self.assertEqual(set(protection.approved_protection_repair_targets(positions)), expected)
+
+    def test_ambiguous_duplicate_target_snapshot_fails_closed(self):
+        positions = [
+            SimpleNamespace(symbol="BTC-SWAP-USDT", side="SHORT"),
+            SimpleNamespace(symbol="BTC-SWAP-USDT", side="SHORT"),
+        ]
+        self.assertIsNone(protection.approved_protection_repair_targets(positions))

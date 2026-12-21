@@ -40,6 +40,7 @@ from app.toobit_atr_protection import (
 from app.adaptive_market_data import (
     build_adaptive_market_snapshot,
     toobit_public_quote_symbol,
+    normalize_toobit_mark_price_klines,
 )
 from app.adaptive_position_data import run_read_only_adaptive_position_audit
 from app.adaptive_shadow_evaluator import record_adaptive_shadow_audit_result
@@ -784,6 +785,38 @@ async def fetch_closed_candles(symbol: str, interval: str, limit: int = 100):
 
 
 
+async def fetch_closed_futures_mark_price_candles(symbol: str, interval: str, limit: int = 100):
+    """Read closed futures mark-price candles using the contract symbol namespace."""
+    interval_ms = {
+        "1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000,
+        "30m": 1_800_000, "1h": 3_600_000, "2h": 7_200_000,
+        "4h": 14_400_000, "6h": 21_600_000, "8h": 28_800_000,
+        "12h": 43_200_000, "1d": 86_400_000,
+    }
+    contract_symbol = toobit_futures_symbol(symbol)
+    if not contract_symbol or interval not in interval_ms or not isinstance(limit, int) or limit < 1:
+        raise HTTPException(status_code=400, detail="Invalid futures mark-price candle request")
+    candle_ms = interval_ms[interval]
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    start_ms = max(0, ((now_ms // candle_ms) - limit - 3) * candle_ms)
+    request_limit = min(limit + 3, 2000)
+    raw = await toobit_get(
+        f"/quote/v1/markPrice/klines?symbol={contract_symbol}&interval={interval}"
+        f"&from={start_ms}&to={now_ms}&limit={request_limit}"
+    )
+    try:
+        candles = normalize_toobit_mark_price_klines(
+            raw, interval_ms=candle_ms, now_ms=now_ms, limit=limit
+        )
+    except ValueError as exc:
+        logger.warning(
+            "Toobit futures mark-price candles rejected symbol=%s interval=%s reason=%s",
+            contract_symbol, interval, str(exc)
+        )
+        raise HTTPException(status_code=502, detail="Invalid Toobit futures mark-price candles") from exc
+    return candles
+
+
 @app.get("/api/private/toobit/adaptive-audit")
 async def toobit_adaptive_position_audit_readonly(
     authorization: str | None = Header(default=None),
@@ -792,10 +825,9 @@ async def toobit_adaptive_position_audit_readonly(
     _require_internal_admin(authorization)
 
     async def read_market(symbol: str) -> dict[str, Any]:
-        # Private position APIs return BASE-SWAP-USDT; public quote klines
-        # require BASEUSDT. Never pass an unnormalized contract ID upstream.
-        quote_symbol = toobit_public_quote_symbol(symbol)
-        candles = await fetch_closed_candles(quote_symbol, "15m", limit=100)
+        # Use the futures mark-price candle endpoint with the contract symbol.
+        # Spot quote klines do not exist for every listed futures contract.
+        candles = await fetch_closed_futures_mark_price_candles(symbol, "15m", limit=100)
         now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
         return build_adaptive_market_snapshot(
             candles, interval_ms=900_000, now_ms=now_ms, atr_period=14
@@ -2808,7 +2840,7 @@ async def paper_scan_once():
     PAPER["scan_after_symbol"] = next_symbol
     PAPER["scan_cursor"] = (PAPER.get("scan_cursor", 0) + len(scan_batch)) % max(1, len(free_candidates))
     candidates=active_candidates+scan_batch
-    results=await asyncio.gather(*(fetch_closed_candles(toobit_public_quote_symbol(s),"15m",limit=80) for _,s,_ in candidates),return_exceptions=True)
+    results=await asyncio.gather(*(fetch_closed_futures_mark_price_candles(s,"15m",limit=80) for _,s,_ in candidates),return_exceptions=True)
     scan_errors=[]
     scan_skipped=0
     successful_symbols=0

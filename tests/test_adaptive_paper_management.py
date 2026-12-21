@@ -124,3 +124,38 @@ class ToobitQuoteKlineSymbolTests(unittest.TestCase):
             with self.subTest(symbol=symbol):
                 with self.assertRaises(ValueError):
                     toobit_public_quote_symbol(symbol)
+
+class ToobitMarkPriceKlineNormalizationTests(unittest.TestCase):
+    def test_normalizes_contract_mark_price_candles(self):
+        from app.adaptive_market_data import normalize_toobit_mark_price_klines
+        result = normalize_toobit_mark_price_klines(
+            {"code": 200, "data": [{
+                "symbol": "BTC-SWAP-USDT", "time": 1_800_000_000_000,
+                "open": "100", "high": "103", "low": "99", "close": "102",
+                "volume": "0", "klineType": "15m",
+            }]},
+            interval_ms=900_000, now_ms=1_800_000_900_000, limit=10,
+        )
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["close"], 102.0)
+
+    def test_excludes_current_unclosed_mark_price_candle(self):
+        from app.adaptive_market_data import normalize_toobit_mark_price_klines
+        result = normalize_toobit_mark_price_klines(
+            {"code": 200, "data": [
+                {"time": 1_800_000_000_000, "open": "100", "high": "101", "low": "99", "close": "100", "volume": "0"},
+                {"time": 1_800_000_900_000, "open": "100", "high": "102", "low": "99", "close": "101", "volume": "0"},
+            ]},
+            interval_ms=900_000, now_ms=1_800_001_000_000, limit=10,
+        )
+        self.assertEqual([row["time"] for row in result], [1_800_000_000_000])
+
+    def test_rejects_bad_envelope_and_invalid_ohlc(self):
+        from app.adaptive_market_data import normalize_toobit_mark_price_klines
+        with self.assertRaises(ValueError):
+            normalize_toobit_mark_price_klines({"code": 400, "data": []}, interval_ms=900_000, now_ms=1_800_000_000_000, limit=10)
+        result = normalize_toobit_mark_price_klines(
+            {"code": 200, "data": [{"time": 1_800_000_000_000, "open": "100", "high": "90", "low": "99", "close": "100", "volume": "0"}]},
+            interval_ms=900_000, now_ms=1_800_001_000_000, limit=10,
+        )
+        self.assertEqual(result, [])

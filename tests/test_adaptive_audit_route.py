@@ -7,7 +7,7 @@ from app import main
 
 
 class AdaptiveAuditRouteTests(unittest.IsolatedAsyncioTestCase):
-    async def test_authenticated_route_uses_quote_symbol_and_stays_read_only(self):
+    async def test_authenticated_route_uses_futures_mark_price_candles_and_stays_read_only(self):
         candles = [{"time": 1, "open": 1, "high": 2, "low": 1, "close": 2, "volume": 1}]
         snapshot = {"candles": candles, "atr": "1", "read_only": True}
         audit = {
@@ -30,7 +30,7 @@ class AdaptiveAuditRouteTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(main, "_require_internal_admin") as auth,
-            patch.object(main, "fetch_closed_candles", new=AsyncMock(return_value=candles)) as fetch,
+            patch.object(main, "fetch_closed_futures_mark_price_candles", new=AsyncMock(return_value=candles)) as fetch,
             patch.object(main, "build_adaptive_market_snapshot", return_value=snapshot) as build,
             patch.object(main, "run_read_only_adaptive_position_audit", new=AsyncMock(side_effect=exercise_readers)) as run_audit,
             patch.object(main, "get_live_open_positions_readonly", new=AsyncMock(return_value=[])) as positions,
@@ -39,7 +39,7 @@ class AdaptiveAuditRouteTests(unittest.IsolatedAsyncioTestCase):
             result = await main.toobit_adaptive_position_audit_readonly("Bearer test-token")
 
         auth.assert_called_once_with("Bearer test-token")
-        fetch.assert_awaited_once_with("BTCUSDT", "15m", limit=100)
+        fetch.assert_awaited_once_with("BTC-SWAP-USDT", "15m", limit=100)
         build.assert_called_once()
         self.assertEqual(result["endpoint_mode"], "READ_ONLY")
         self.assertEqual(result["exchange_mutations"], 0)
@@ -51,7 +51,7 @@ class AdaptiveAuditRouteTests(unittest.IsolatedAsyncioTestCase):
     async def test_auth_failure_stops_before_exchange_or_market_reads(self):
         with (
             patch.object(main, "_require_internal_admin", side_effect=main.HTTPException(status_code=401)),
-            patch.object(main, "fetch_closed_candles", new=AsyncMock()) as fetch,
+            patch.object(main, "fetch_closed_futures_mark_price_candles", new=AsyncMock()) as fetch,
             patch.object(main, "run_read_only_adaptive_position_audit", new=AsyncMock()) as run_audit,
         ):
             with self.assertRaises(main.HTTPException):

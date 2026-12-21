@@ -68,6 +68,16 @@ class RiskGuardTests(unittest.TestCase):
         )
         self.assertIn("account_snapshot_stale", result.reasons)
 
+    def test_exchange_configured_symbol_leverage_can_be_used_as_policy_ceiling(self):
+        result = evaluate_order_risk(
+            side="BUY", quantity="1", entry_price="100",
+            stop_price="99", leverage="20", snapshot=snapshot(),
+            policy=__import__("app.risk_guard", fromlist=["RiskPolicy"]).RiskPolicy(
+                max_leverage=Decimal("20")
+            ),
+        )
+        self.assertTrue(result.approved)
+
     def test_leverage_and_notional_limits_block(self):
         result = evaluate_order_risk(
             side="BUY", quantity="20", entry_price="100",

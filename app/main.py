@@ -2729,7 +2729,10 @@ async def fetch_paper_market_confirmation(symbol):
             imbalance = None
     # The live scanner calls this function. Use the same strictly validated
     # best-bid/ask fallback as the dedicated live context path when depth is stale.
+    orderbook_fallback_status = "NOT_REQUESTED"
+    orderbook_fallback_age_ms = None
     if imbalance is None and futures_symbol:
+        orderbook_fallback_status = "NO_RESPONSE"
         book_ticker_data = await optional_toobit_get(
             f"/quote/v1/contract/ticker/bookTicker?symbol={futures_symbol}"
         )

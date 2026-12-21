@@ -2748,17 +2748,31 @@ def market_confirmation_decision(side, orderbook_imbalance, funding_rate=None, l
             if math.isfinite(oi_delta) and math.isfinite(price_delta):
                 if oi_delta <= -0.5:
                     oi_signal = "DELEVERAGING"
-                    score -= 1
                 elif oi_delta >= 0.5 and abs(price_delta) >= 0.3:
-                    if price_delta * direction > 0:
-                        oi_signal = "POSITION_BUILDUP_CONFIRMS"
-                        score += 1
-                    else:
-                        oi_signal = "POSITION_BUILDUP_OPPOSES"
-                        score -= 1
+                    oi_signal = (
+                        "POSITION_BUILDUP_CONFIRMS"
+                        if price_delta * direction > 0
+                        else "POSITION_BUILDUP_OPPOSES"
+                    )
                 else:
                     oi_signal = "NEUTRAL"
-        except (TypeError, ValueError):
+                # The 15m and latest-sample OI readings overlap in time. Treat
+                # them as one evidence family: score the 15m observation when
+                # it is valid, and use the latest-sample delta only as fallback.
+                # This prevents one OI move from being counted twice against
+                # (or in favor of) an otherwise valid market setup.
+                has_valid_15m_oi = (
+                    oi_15m_change_pct is not None
+                    and price_15m_change_pct is not None
+                    and math.isfinite(float(oi_15m_change_pct))
+                    and math.isfinite(float(price_15m_change_pct))
+                )
+                if not has_valid_15m_oi:
+                    if oi_delta <= -0.5:
+                        score -= 1
+                    elif oi_delta >= 0.5 and abs(price_delta) >= 0.3:
+                        score += 1 if price_delta * direction > 0 else -1
+        except (TypeError, ValueError, OverflowError):
             oi_signal = "INVALID"
     eligible = book_confirmed and score >= 1 and not news_blocked
     news_reason = (news_risk or {}).get("reason")

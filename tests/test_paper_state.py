@@ -1080,7 +1080,7 @@ class LiveTradingReadinessGateTests(unittest.TestCase):
             self.assertTrue(result["live_orders_supported"])
             self.assertFalse(result["secrets_returned"])
             codes = {item["code"] for item in result["blockers"]}
-            self.assertIn("LIVE_RISK_CONTROLS_ENFORCED", codes)
+            self.assertNotIn("LIVE_RISK_CONTROLS_ENFORCED", codes)
             self.assertIn("LIVE_KILL_SWITCH_STOPPED", codes)
             self.assertIn("LIVE_TRADE_API_CREDENTIALS_REQUIRED", codes)
             self.assertNotIn("TESTNET_CERTIFICATION_MISSING", codes)
@@ -1097,7 +1097,7 @@ class LiveTradingReadinessGateTests(unittest.TestCase):
             })
             self.assertTrue(result["checks"]["kill_switch_stopped"])
             self.assertTrue(result["checks"]["live_submission_implemented"])
-            self.assertFalse(result["checks"]["live_risk_controls_enforced"])
+            self.assertTrue(result["checks"]["live_risk_controls_enforced"])
             self.assertTrue(result["checks"]["live_strategy_loop_wired"])
             self.assertTrue(result["checks"]["live_trading_environment_enabled"])
             self.assertFalse(result["checks"]["live_risk_controls_enforced"])

@@ -37,7 +37,10 @@ from app.toobit_atr_protection import (
     protection_audit_background_worker,
     audit_live_position_protection,
 )
-from app.adaptive_market_data import (\n    build_adaptive_market_snapshot,\n    toobit_quote_kline_symbol,\n)
+from app.adaptive_market_data import (
+    build_adaptive_market_snapshot,
+    toobit_quote_kline_symbol,
+)
 from app.adaptive_position_data import run_read_only_adaptive_position_audit
 from app.live_signal_bridge import LiveSignalPreflightError, prepare_live_signal
 from app.live_execution import LIVE_SUBMISSION_IMPLEMENTED

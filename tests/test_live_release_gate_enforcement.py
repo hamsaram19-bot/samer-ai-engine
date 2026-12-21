@@ -83,12 +83,21 @@ class LiveStrategyModeGateTests(unittest.TestCase):
         ):
             self.assertFalse(main._live_strategy_execution_enabled())
 
-    def test_strategy_loop_requires_explicit_flag_and_all_release_gates(self):
+    def test_strategy_loop_requires_explicit_flag_and_all_runtime_readiness_checks(self):
         with (
             patch.dict("os.environ", {"SAMER_LIVE_TRADING_ENABLED": "true"}, clear=True),
             patch.object(main, "live_release_gates_satisfied", return_value=True),
+            patch.object(main, "live_trading_readiness_report", return_value={"ready_for_live_trading": True}),
         ):
             self.assertTrue(main._live_strategy_execution_enabled())
+
+    def test_strategy_loop_stays_in_paper_when_runtime_readiness_is_incomplete(self):
+        with (
+            patch.dict("os.environ", {"SAMER_LIVE_TRADING_ENABLED": "true"}, clear=True),
+            patch.object(main, "live_release_gates_satisfied", return_value=True),
+            patch.object(main, "live_trading_readiness_report", return_value={"ready_for_live_trading": False}),
+        ):
+            self.assertFalse(main._live_strategy_execution_enabled())
 
 
 if __name__ == "__main__":

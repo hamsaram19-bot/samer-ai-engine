@@ -105,7 +105,7 @@ class LiveRiskSnapshotTests(unittest.TestCase):
     def test_contract_that_cannot_close_blocks_open_risk_snapshot(self):
         payload = exchange_info()
         payload["contracts"][0]["status"] = "CLOSE_FORBIDDEN"
-        with self.assertRaisesRegex(LiveRiskSnapshotError, "open_position_close_not_allowed"):
+        with self.assertRaisesRegex(LiveRiskSnapshotError, "open_position_contract_spec_unverified"):
             calculate_verified_open_risk(
                 positions=[position()],
                 open_tpsl_payload=stop_payload(),

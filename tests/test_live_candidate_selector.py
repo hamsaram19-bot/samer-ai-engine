@@ -65,6 +65,30 @@ class LiveCandidateSelectorTests(unittest.TestCase):
         ranked = rank_live_candidates([weaker, stronger])
         self.assertEqual(ranked[0]["signal"]["symbol"], "BBB-SWAP-USDT")
 
+
+    def test_quality_ranking_uses_directional_flow_depth_and_15m_oi(self):
+        weak = self._candidate("AAA-SWAP-USDT", 1, "NEUTRAL", "NEUTRAL", book=0.13)
+        strong = self._candidate("BBB-SWAP-USDT", 1, "CONFIRMS", "POSITION_BUILDUP_CONFIRMS", book=0.35)
+        strong["gate"]["oi_15m_signal"] = "POSITION_BUILDUP_CONFIRMS"
+        strong["market_context"].update({
+            "trade_flow_imbalance": "0.42",
+            "trade_flow_age_ms": 900,
+            "funding_rate": "-0.0001",
+            "long_account": "0.52",
+        })
+        ranked = rank_live_candidates([weak, strong])
+        self.assertEqual(ranked[0]["signal"]["symbol"], "BBB-SWAP-USDT")
+
+    def test_quality_score_penalizes_stale_flow_and_directional_crowding(self):
+        balanced = self._candidate("AAA-SWAP-USDT", 1, "CONFIRMS", "NEUTRAL", book=0.2)
+        stale_crowded = self._candidate("BBB-SWAP-USDT", 1, "CONFIRMS", "NEUTRAL", book=0.2)
+        stale_crowded["market_context"].update({
+            "trade_flow_imbalance": "0.2",
+            "trade_flow_age_ms": 30000,
+            "long_account": "0.95",
+        })
+        self.assertGreater(candidate_quality_score(balanced), candidate_quality_score(stale_crowded))
+
     def test_ties_are_stable_by_symbol(self):
         ranked = rank_live_candidates([
             self._candidate("ZZZ-SWAP-USDT", 2),

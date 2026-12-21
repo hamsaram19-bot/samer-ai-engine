@@ -79,10 +79,18 @@ def protection_repair_worker_enabled() -> bool:
 
 async def protection_repair_background_worker() -> None:
     """Opt-in, fail-closed periodic TP/SL repair; disabled unless its dedicated flag is true."""
+    enabled_at_start = protection_repair_worker_enabled()
+    logger.info(
+        "TOOBIT_PROTECTION_REPAIR_WORKER_STARTED enabled=%s internal_auth_configured=%s",
+        enabled_at_start, bool(os.getenv("SAMER_INTERNAL_API_TOKEN", "").strip()),
+    )
     while True:
         await asyncio.sleep(60)
-        if not protection_repair_worker_enabled():
+        enabled = protection_repair_worker_enabled()
+        if not enabled:
+            logger.info("TOOBIT_PROTECTION_REPAIR_WORKER_IDLE enabled=False")
             continue
+        logger.info("TOOBIT_PROTECTION_REPAIR_CYCLE_STARTED enabled=True")
         token = os.getenv("SAMER_INTERNAL_API_TOKEN", "").strip()
         if not token:
             logger.error("Automatic Toobit protection repair skipped: internal authorization is not configured")

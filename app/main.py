@@ -977,7 +977,7 @@ async def analysis_signal(
                 depth_matching_time_age_ms is not None
                 and depth_matching_time_age_ms >= -5000
                 and 0 <= depth_age_ms <= 30000
-                and bid_qty > 0 and ask_qty > 0 and total_depth > 0
+                and bid_qty > 0 and ask_qty > 0 and math.isfinite(total_depth) and total_depth > 0
             ):
                 imbalance = (bid_qty - ask_qty) / total_depth
                 orderbook_source = "DEPTH"
@@ -1047,6 +1047,7 @@ async def analysis_signal(
                 else:
                     imbalance = (bid_size - ask_size) / size_total
                     depth_age_ms = ticker_snapshot_age_ms
+                    depth_matching_time_age_ms = ticker_matching_time_age_ms
                     orderbook_source = "FUTURES_BOOK_TICKER_FALLBACK"
                     orderbook_fallback_status = "ACCEPTED"
             except (TypeError, ValueError, OverflowError):
@@ -2844,7 +2845,7 @@ async def fetch_paper_market_confirmation(symbol):
                 depth_snapshot_age_ms is not None
                 and 0 <= depth_snapshot_age_ms <= 30000
             )
-            if timestamp_sane and snapshot_fresh and bid_qty > 0 and ask_qty > 0 and total > 0:
+            if timestamp_sane and snapshot_fresh and bid_qty > 0 and ask_qty > 0 and math.isfinite(total) and total > 0:
                 imbalance = (bid_qty - ask_qty) / total
                 depth_age_ms = depth_snapshot_age_ms
                 orderbook_source = "DEPTH"
@@ -2897,6 +2898,7 @@ async def fetch_paper_market_confirmation(symbol):
                 else:
                     imbalance = (bid_size - ask_size) / size_total
                     depth_age_ms = ticker_snapshot_age_ms
+                    depth_matching_time_age_ms = ticker_matching_time_age_ms
                     orderbook_source = "FUTURES_BOOK_TICKER_FALLBACK"
                     orderbook_fallback_status = "ACCEPTED"
             except (TypeError, ValueError, OverflowError):

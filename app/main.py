@@ -49,7 +49,7 @@ from app.adaptive_shadow_worker import adaptive_shadow_background_worker
 from app.adaptive_paper_management import manage_paper_position
 from app.paper_sample_quality import assess_paper_sample
 from app.live_signal_bridge import LiveSignalPreflightError, prepare_live_signal
-from app.live_execution import LIVE_SUBMISSION_IMPLEMENTED
+from app.live_execution import LIVE_SUBMISSION_IMPLEMENTED, live_trading_environment_enabled
 from app.live_candidate_selector import rank_live_candidates, live_preflight_is_executable, exclude_candidates_with_open_positions
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -126,7 +126,7 @@ async def toobit_get(path: str) -> Any:
 
 
 def _live_strategy_execution_enabled() -> bool:
-    return os.getenv("SAMER_LIVE_TRADING_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+    return live_trading_environment_enabled()
 
 
 def toobit_futures_symbol(symbol: str) -> str | None:
@@ -3237,6 +3237,8 @@ async def live_kill_switch_start(
     reason: str = Query(default="OPERATOR_ARMED", max_length=120),
 ):
     _require_internal_admin(authorization)
+    if not _live_strategy_execution_enabled():
+        raise HTTPException(status_code=409, detail="live_trading_environment_disabled")
     try:
         return {"status": "armed", **DurableLiveKillSwitch().start(reason)}
     except KillSwitchUnavailable as exc:

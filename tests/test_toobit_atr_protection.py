@@ -559,3 +559,52 @@ class ApprovedRepairTargetTests(unittest.TestCase):
             SimpleNamespace(symbol="BTC-SWAP-USDT", side="SHORT"),
         ]
         self.assertIsNone(protection.approved_protection_repair_targets(positions))
+
+
+class AmbiguousProtectionIntentReconciliationTests(unittest.TestCase):
+    def test_only_exact_ambiguous_intent_with_verified_full_position_is_resolved(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = os.path.join(directory, "samer.db")
+            with patch.dict(os.environ, {"SAMER_SQLITE_PATH": database_path}):
+                db = protection._protection_db_connect()
+                try:
+                    db.executemany(
+                        """INSERT INTO samer_protection_intents
+                           (intent_key, state, created_at, updated_at, detail)
+                           VALUES(?, ?, 1, 1, 'old ambiguity')""",
+                        [
+                            ("BTC-SWAP-USDT|LONG|1", "AMBIGUOUS"),
+                            ("BTC-SWAP-USDT|LONG|2", "AMBIGUOUS"),
+                            ("ETH-SWAP-USDT|SHORT|1", "SUBMITTING"),
+                        ],
+                    )
+                finally:
+                    db.close()
+
+                reconciled = protection._reconcile_ambiguous_protection_intents(
+                    ["BTC-SWAP-USDT|LONG|1"]
+                )
+                self.assertEqual(reconciled, 1)
+
+                db = protection._protection_db_connect()
+                try:
+                    states = {
+                        row[0]: (row[1], row[2])
+                        for row in db.execute(
+                            "SELECT intent_key, state, detail FROM samer_protection_intents"
+                        )
+                    }
+                finally:
+                    db.close()
+
+                self.assertEqual(
+                    states["BTC-SWAP-USDT|LONG|1"],
+                    ("VERIFIED", "both_legs_verified_by_readonly_exchange_audit"),
+                )
+                self.assertEqual(states["BTC-SWAP-USDT|LONG|2"][0], "AMBIGUOUS")
+                self.assertEqual(states["ETH-SWAP-USDT|SHORT|1"][0], "SUBMITTING")
+
+    def test_empty_verified_snapshot_does_not_touch_database(self):
+        self.assertEqual(
+            protection._reconcile_ambiguous_protection_intents([]), 0
+        )

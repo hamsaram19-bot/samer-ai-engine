@@ -2483,7 +2483,7 @@ def validate_paper_snapshot(saved):
         if not isinstance(saved["oi_history"], dict) or len(saved["oi_history"]) > 1200:
             raise ValueError("snapshot_invalid_oi_history")
         for symbol, samples in saved["oi_history"].items():
-            if not isinstance(symbol, str) or not isinstance(samples, list) or len(samples) > 2:
+            if not isinstance(symbol, str) or not isinstance(samples, list) or len(samples) > 24:
                 raise ValueError("snapshot_invalid_oi_history")
             for sample in samples:
                 if not isinstance(sample, dict):

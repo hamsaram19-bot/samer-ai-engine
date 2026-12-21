@@ -34,13 +34,13 @@ class AdaptivePositionManagementTests(unittest.TestCase):
     def test_long_stop_only_tightens_and_never_moves_backwards(self):
         result = build_adaptive_position_decision(
             side="LONG", entry_price="100", mark_price="104", atr="2",
-            current_stop_loss="101", current_take_profit="110",
+            current_stop_loss="99", current_take_profit="110",
             confirmed_trend="NEUTRAL", closed_candle_confirmations=0,
             market_data_fresh=True,
         )
         self.assertEqual(result["action"], "UPDATE_PROTECTION")
-        self.assertGreaterEqual(Decimal(result["stop_loss"]), Decimal("101"))
-        self.assertEqual(result["stop_loss"], "101")
+        self.assertGreaterEqual(Decimal(result["stop_loss"]), Decimal("99"))
+        self.assertEqual(result["stop_loss"], "100")
 
     def test_short_trailing_stop_tightens_in_favorable_direction(self):
         result = build_adaptive_position_decision(

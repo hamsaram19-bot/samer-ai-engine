@@ -3140,8 +3140,6 @@ async def private_storage_restart_marker(
             raise HTTPException(status_code=503, detail="persistent_storage_not_configured") from exc
         except OSError as exc:
             raise HTTPException(status_code=503, detail="volume_restart_marker_write_failed") from exc
-    if marker_id is None:
-        raise HTTPException(status_code=400, detail="marker_id_required")
     if action == "verify":
         if not persistence.verify_volume_restart_marker(marker_id):
             raise HTTPException(status_code=409, detail="volume_restart_marker_not_found")

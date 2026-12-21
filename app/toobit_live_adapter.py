@@ -1408,7 +1408,6 @@ async def _reconcile(
 
 
 
-@router.post("/api/private/toobit/order")
 async def _ensure_saved_position_protection(
     client: ToobitV2OrderClient, *, symbol: str, position_side: str,
     quantity: Decimal, stop_loss: str, take_profit: str, trigger_by: str,
@@ -1480,6 +1479,7 @@ async def _ensure_saved_position_protection(
     return stop_verified, tp_verified
 
 
+@router.post("/api/private/toobit/order")
 async def submit_toobit_live_order(
     response: Response,
     intent: dict[str, Any] = Body(...),

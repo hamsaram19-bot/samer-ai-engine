@@ -958,7 +958,10 @@ async def analysis_signal(
     # REST depth can be delayed for thinly traded contracts. If its matching
     # timestamp is stale, use the futures best-bid/ask endpoint only as a
     # stricter, explicitly identified fallback; never reuse stale depth.
+    orderbook_fallback_status = "NOT_REQUESTED"
+    orderbook_fallback_age_ms = None
     if imbalance is None and futures_symbol:
+        orderbook_fallback_status = "NO_RESPONSE"
         book_ticker_data = await optional_toobit_get(
             f"/quote/v1/contract/ticker/bookTicker?symbol={futures_symbol}"
         )
@@ -2647,10 +2650,17 @@ def market_confirmation_decision(side, orderbook_imbalance, funding_rate=None, l
         except (TypeError, ValueError):
             oi_signal = "INVALID"
     eligible = book_confirmed and score >= 1 and not news_blocked
+    news_reason = (news_risk or {}).get("reason")
+    rejection_reason = (
+        "NEWS_DATA_UNAVAILABLE" if news_blocked and news_reason == "NEWS_DATA_UNAVAILABLE"
+        else "FRESH_HIGH_IMPACT_NEWS" if news_blocked
+        else "CONFIRMED" if eligible
+        else "INSUFFICIENT_CONFIRMATION"
+    )
     return {"eligible": eligible, "score": score,
             "orderbook_confirmed": book_confirmed, "oi_signal": oi_signal,
             "trade_flow_signal": trade_flow_signal, "news_blocked": news_blocked,
-            "reason": "FRESH_HIGH_IMPACT_NEWS" if news_blocked else ("CONFIRMED" if eligible else "INSUFFICIENT_CONFIRMATION")}
+            "reason": rejection_reason}
 
 
 def update_oi_history(symbol, open_interest, price, now_ms=None):
@@ -2732,27 +2742,36 @@ async def fetch_paper_market_confirmation(symbol):
              if isinstance(row, dict) and row.get("s") == futures_symbol),
             None,
         )
+        if not ticker:
+            orderbook_fallback_status = "SYMBOL_NOT_FOUND"
         if ticker:
             try:
                 ticker_stamp = int(ticker.get("t") or 0)
                 ticker_age_ms = now_ms - ticker_stamp if ticker_stamp else None
+                orderbook_fallback_age_ms = ticker_age_ms
                 bid_price = float(ticker.get("b"))
                 ask_price = float(ticker.get("a"))
                 bid_size = float(ticker.get("bq"))
                 ask_size = float(ticker.get("aq"))
                 size_total = bid_size + ask_size
-                if (
-                    ticker_age_ms is not None and -5000 <= ticker_age_ms <= 30000
-                    and math.isfinite(bid_price) and math.isfinite(ask_price)
+                if ticker_age_ms is None:
+                    orderbook_fallback_status = "MISSING_TIMESTAMP"
+                elif not -5000 <= ticker_age_ms <= 30000:
+                    orderbook_fallback_status = "STALE_TIMESTAMP"
+                elif not (
+                    math.isfinite(bid_price) and math.isfinite(ask_price)
                     and math.isfinite(bid_size) and math.isfinite(ask_size)
                     and 0 < bid_price <= ask_price
                     and bid_size > 0 and ask_size > 0 and size_total > 0
                 ):
+                    orderbook_fallback_status = "INVALID_BOOK_FIELDS"
+                else:
                     imbalance = (bid_size - ask_size) / size_total
                     depth_age_ms = ticker_age_ms
                     orderbook_source = "FUTURES_BOOK_TICKER_FALLBACK"
+                    orderbook_fallback_status = "ACCEPTED"
             except (TypeError, ValueError, OverflowError):
-                pass
+                orderbook_fallback_status = "INVALID_BOOK_FIELDS"
     if imbalance is None:
         orderbook_source = "UNAVAILABLE"
     funding_rows = funding_data if isinstance(funding_data, list) else [funding_data] if isinstance(funding_data, dict) else []
@@ -2812,6 +2831,8 @@ async def fetch_paper_market_confirmation(symbol):
     return {
         "orderbook_imbalance": round(imbalance, 5) if imbalance is not None else None,
         "orderbook_age_ms": depth_age_ms, "orderbook_source": orderbook_source,
+        "orderbook_fallback_status": orderbook_fallback_status,
+        "orderbook_fallback_age_ms": orderbook_fallback_age_ms,
         "trade_flow_imbalance": round(trade_flow_imbalance, 5) if trade_flow_imbalance is not None else None,
         "trade_flow_age_ms": trade_flow_age_ms, "news_risk": news_risk, "funding_rate": funding_rate,
         "funding_period": funding.get("period") if funding else None,
@@ -3074,7 +3095,7 @@ async def paper_scan_once():
             if not candidate_gate.get("eligible"):
                 reason = str(candidate_gate.get("reason") or "UNKNOWN")
                 live_gate_rejections[reason] = live_gate_rejections.get(reason, 0) + 1
-                if reason == "FRESH_HIGH_IMPACT_NEWS":
+                if reason in ("FRESH_HIGH_IMPACT_NEWS", "NEWS_DATA_UNAVAILABLE"):
                     news_detail = market_context.get("news_risk") or {}
                     headlines = [
                         {
@@ -3088,18 +3109,20 @@ async def paper_scan_once():
                     ]
                     logger.warning(
                         "LIVE_SCAN_REJECTION_DETAIL symbol=%s side=%s reason=%s "
-                        "news_count=%s news_source_status=%s headlines=%s",
+                        "news_count=%s news_source_status=%s news_reason=%s headlines=%s",
                         candidate_symbol, candidate_side, reason,
                         news_detail.get("matched_count"),
-                        news_detail.get("source_status"), headlines,
+                        news_detail.get("source_status"), news_detail.get("reason"), headlines,
                     )
                 elif reason == "ORDERBOOK_UNAVAILABLE":
                     logger.warning(
                         "LIVE_SCAN_REJECTION_DETAIL symbol=%s side=%s reason=%s "
-                        "orderbook_source=%s orderbook_age_ms=%s imbalance=%s",
+                        "orderbook_source=%s orderbook_age_ms=%s fallback_status=%s fallback_age_ms=%s imbalance=%s",
                         candidate_symbol, candidate_side, reason,
                         market_context.get("orderbook_source"),
                         market_context.get("orderbook_age_ms"),
+                        market_context.get("orderbook_fallback_status"),
+                        market_context.get("orderbook_fallback_age_ms"),
                         market_context.get("orderbook_imbalance"),
                     )
                 continue

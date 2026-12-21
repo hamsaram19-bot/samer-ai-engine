@@ -231,7 +231,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                 "entry_price": "50000",
                 # The live target is 2.5R gross so the net result can clear
                 # the 2.0 reward/risk floor after fees, slippage and funding.
-                "atr": "500",
+                "atr": "1000",
                 "funding_rate": "0.00001",
                 "funding_observed_at_ms": int(__import__("time").time() * 1000),
             })

@@ -1,4 +1,6 @@
-"""Authenticated Toobit Futures V2 transport used by the live order adapter.
+"""Authenticated Toobit Futures transport used by the live order adapter.
+
+V2 is used for supported order mutations; V1 openOrders is used to read TP/SL
 
 Mutating methods require explicit constructor opt-in and never retry because a
 timed-out write can leave exchange state ambiguous. Production calls are made
@@ -36,8 +38,60 @@ def _safe_text(value: Any, limit: int = 180) -> str:
     return re.sub(r"[\r\n\t]+", " ", str(value or ""))[:limit]
 
 
+def _normalize_v1_tpsl_order(row: Mapping[str, Any]) -> dict[str, Any]:
+    """Normalize V1 STOP_PROFIT_LOSS rows to the internal protection schema."""
+    order_type = str(row.get("orderType", "")).upper()
+    if order_type.startswith("STOP_LONG_"):
+        expected_position_side = "LONG"
+    elif order_type.startswith("STOP_SHORT_"):
+        expected_position_side = "SHORT"
+    else:
+        raise ToobitV2OrderError("unexpected_v1_tpsl_order_type")
+    if order_type.endswith("_LOSS"):
+        expected_stop_order_type = "STOP_LOSS"
+    elif order_type.endswith("_PROFIT"):
+        expected_stop_order_type = "TAKE_PROFIT"
+    else:
+        raise ToobitV2OrderError("unexpected_v1_tpsl_order_type")
+
+    position_side = str(row.get("positionSide") or expected_position_side).upper()
+    if position_side != expected_position_side:
+        raise ToobitV2OrderError("inconsistent_v1_tpsl_position_side")
+    raw_side = str(row.get("side", "")).upper()
+    side = {"SELL_CLOSE": "SELL", "BUY_CLOSE": "BUY"}.get(raw_side, raw_side)
+    expected_close_side = "SELL" if position_side == "LONG" else "BUY"
+    if side != expected_close_side:
+        raise ToobitV2OrderError("inconsistent_v1_tpsl_close_side")
+
+    raw_stop_type = str(row.get("stopType") or "").upper()
+    if raw_stop_type:
+        if raw_stop_type not in {"FIXED_STOP", "TRAILING_STOP"}:
+            raise ToobitV2OrderError("unexpected_v1_tpsl_stop_type")
+        stop_type = raw_stop_type
+    else:
+        try:
+            trailing = (
+                str(row.get("triggerType", "0")) == "1"
+                or Decimal(str(row.get("activePrice", "0") or "0")) > 0
+                or Decimal(str(row.get("fallQuantity", "0") or "0")) > 0
+            )
+        except (InvalidOperation, ValueError):
+            raise ToobitV2OrderError("invalid_v1_tpsl_trailing_fields") from None
+        stop_type = "TRAILING_STOP" if trailing else "FIXED_STOP"
+
+    normalized = dict(row)
+    normalized.update({
+        "positionSide": position_side,
+        "side": side,
+        "stopOrderType": expected_stop_order_type,
+        "stopType": stop_type,
+        "triggerBy": str(row.get("triggerBy") or "CONTRACT_PRICE").upper(),
+    })
+    return normalized
+
+
 class ToobitV2OrderClient:
-    """Authenticated V2 order client; mutations are disabled by default.
+    """Authenticated Toobit order client; mutations are disabled by default.
 
     http_client is injectable for deterministic tests. Production mutation
     opt-in is confined to the authenticated live adapter.
@@ -382,11 +436,97 @@ class ToobitV2OrderClient:
         raise ToobitV2OrderError("toobit_v2_history_algo_page_limit_reached")
 
     async def list_open_algo_orders(self, *, symbol: str) -> dict[str, Any]:
-        """Read all effective TP/SL pages and filter the requested symbol locally."""
+        """Read effective TP/SL orders through V1 openOrders type=STOP_PROFIT_LOSS."""
         normalized = str(symbol).upper()
         if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
             raise ValueError("invalid_futures_symbol")
-        return await self.list_open_algo_orders_all(symbol=normalized, page_size=20, max_pages=20)
+        return await self.list_open_algo_orders_all(symbol=normalized, page_size=1000, max_pages=20)
+
+    async def list_open_algo_orders_all(
+        self, *, symbol: str | None = None, page_size: int = 1000, max_pages: int = 20
+    ) -> dict[str, Any]:
+        """Read all V1 STOP_PROFIT_LOSS pages and normalize rows for protection checks."""
+        normalized = None if symbol is None else str(symbol).upper()
+        if normalized is not None and not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
+            raise ValueError("invalid_futures_symbol")
+        if isinstance(page_size, bool) or not 1 <= int(page_size) <= 1000:
+            raise ValueError("invalid_algo_page_size")
+        if isinstance(max_pages, bool) or not 1 <= int(max_pages) <= 100:
+            raise ValueError("invalid_algo_max_pages")
+
+        rows: list[dict[str, Any]] = []
+        cursor = None
+        seen_cursors: set[str] = set()
+        for _ in range(int(max_pages)):
+            params = {
+                "type": "STOP_PROFIT_LOSS",
+                "limit": int(page_size),
+                "category": "USDT",
+            }
+            if cursor is not None:
+                params["orderId"] = cursor
+            query = self._signed_query(params)
+            try:
+                response = await self._http.get(
+                    f"/api/v1/futures/openOrders?{query}", headers=self._headers()
+                )
+            except httpx.RequestError as exc:
+                raise ToobitV2OrderError(
+                    f"toobit_v1_tpsl_read_transport:{type(exc).__name__}"
+                ) from None
+
+            if response.status_code >= 400:
+                try:
+                    error_payload = response.json()
+                except ValueError:
+                    error_payload = {}
+                code = error_payload.get("code") if isinstance(error_payload, dict) else None
+                message = error_payload.get("msg") if isinstance(error_payload, dict) else None
+                raise ToobitV2OrderError(
+                    f"toobit_v1_tpsl_read_http_{response.status_code}:{_safe_text(code)}:{_safe_text(message)}"
+                )
+            try:
+                payload = response.json()
+            except ValueError:
+                raise ToobitV2OrderError("toobit_v1_tpsl_read_invalid_json") from None
+
+            if isinstance(payload, list):
+                page = payload
+            elif isinstance(payload, dict):
+                code = payload.get("code")
+                if code not in (None, 0, "0", "SUCCESS", 200, "200"):
+                    raise ToobitV2OrderError(
+                        f"toobit_v1_tpsl_read_exchange_error:{_safe_text(code)}:{_safe_text(payload.get('msg'))}"
+                    )
+                page = payload.get("data")
+            else:
+                page = None
+
+            if not isinstance(page, list) or any(not isinstance(item, dict) for item in page):
+                raise ToobitV2OrderError("toobit_v1_tpsl_read_unexpected_shape")
+
+            for item in page:
+                if str(item.get("type", "STOP_PROFIT_LOSS")).upper() != "STOP_PROFIT_LOSS":
+                    raise ToobitV2OrderError("unexpected_v1_tpsl_order_type")
+                rows.append(_normalize_v1_tpsl_order(item))
+
+            if len(page) < int(page_size):
+                matching = rows if normalized is None else [
+                    item for item in rows if str(item.get("symbol", "")).upper() == normalized
+                ]
+                return {
+                    "code": 200,
+                    "data": matching,
+                    "source": "V1_OPEN_ORDERS_STOP_PROFIT_LOSS_PAGED",
+                }
+
+            next_cursor = str(page[-1].get("orderId") or "").strip()
+            if not next_cursor or next_cursor in seen_cursors or next_cursor == cursor:
+                raise ToobitV2OrderError("toobit_v1_tpsl_cursor_stalled")
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+
+        raise ToobitV2OrderError("toobit_v1_tpsl_page_limit_reached")
 
     async def amend_fixed_tpsl_order(
         self,

@@ -305,6 +305,67 @@ class ToobitV2OrderClient:
             normalized_rows.append(normalized)
         return {"code": 0, "data": normalized_rows}
 
+    async def list_open_orders_all(self) -> dict[str, Any]:
+        """Read the account-wide open regular-order snapshot without mutations.
+
+        The endpoint's response is bounded at 1000 rows. A saturated response is
+        rejected rather than treated as complete because omitted pending entries
+        could consume additional portfolio risk.
+        """
+        query = self._signed_query({"limit": 1000, "category": "USDT"})
+        try:
+            response = await self._http.get(
+                f"/api/v1/futures/openOrders?{query}", headers=self._headers()
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_open_orders_all_transport:{type(exc).__name__}"
+            ) from None
+        if response.is_error:
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = {}
+            code = payload.get("code") if isinstance(payload, dict) else None
+            message = payload.get("msg") if isinstance(payload, dict) else None
+            raise ToobitV2OrderError(
+                f"toobit_open_orders_all_http_{response.status_code}:"
+                f"{_safe_text(code)}:{_safe_text(message)}"
+            )
+        try:
+            payload = response.json()
+        except ValueError:
+            raise ToobitV2OrderError("toobit_open_orders_all_invalid_json") from None
+        if isinstance(payload, list):
+            rows = payload
+        elif isinstance(payload, dict):
+            if payload.get("code") not in (None, 0, "0", "SUCCESS", 200, "200"):
+                raise ToobitV2OrderError(
+                    f"toobit_open_orders_all_rejected:{_safe_text(payload.get('code'))}:"
+                    f"{_safe_text(payload.get('msg'))}"
+                )
+            rows = payload.get("data")
+        else:
+            rows = None
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise ToobitV2OrderError("toobit_open_orders_all_unexpected_shape")
+        if len(rows) >= 1000:
+            raise ToobitV2OrderError("toobit_open_orders_all_snapshot_may_be_truncated")
+        side_map = {
+            "BUY_OPEN": ("BUY", "LONG"),
+            "SELL_OPEN": ("SELL", "SHORT"),
+            "BUY_CLOSE": ("BUY", "SHORT"),
+            "SELL_CLOSE": ("SELL", "LONG"),
+        }
+        normalized_rows = []
+        for row in rows:
+            normalized = dict(row)
+            raw_side = str(normalized.get("side", "")).upper()
+            if raw_side in side_map:
+                normalized["side"], normalized["positionSide"] = side_map[raw_side]
+            normalized_rows.append(normalized)
+        return {"code": 200, "data": normalized_rows, "source": "V1_ACCOUNT_OPEN_ORDERS"}
+
     async def get_algo_order(self, *, order_id: str) -> dict[str, Any]:
         """Read one TP/SL or plan order by its exact exchange order ID."""
         normalized_id = str(order_id).strip()

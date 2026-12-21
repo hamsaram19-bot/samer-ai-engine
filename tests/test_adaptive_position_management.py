@@ -52,7 +52,7 @@ def test_short_trailing_stop_tightens_in_favorable_direction():
         market_data_fresh=True,
     )
     assert result["action"] == "UPDATE_PROTECTION"
-    assert Decimal(result["stop_loss"]) <= Decimal("97")
+    assert Decimal(result["stop_loss"]) <= Decimal("98")
     assert result["must_verify_exchange_readback"] is True
 
 

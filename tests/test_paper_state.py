@@ -233,6 +233,28 @@ class MarketConfirmationTests(unittest.TestCase):
         finally:
             main.PAPER["oi_history"] = old
 
+    def test_open_interest_history_snapshot_accepts_full_rolling_window(self):
+        data = valid_snapshot()
+        data["oi_history"] = {
+            "BTC-SWAP-USDT": [
+                {"time_ms": 1_000_000 + i * 300_000, "open_interest": 100 + i, "price": 100 + i}
+                for i in range(24)
+            ]
+        }
+        restored = main.validate_paper_snapshot(data)
+        self.assertEqual(len(restored["oi_history"]["BTC-SWAP-USDT"]), 24)
+
+    def test_open_interest_history_snapshot_rejects_more_than_rolling_window(self):
+        data = valid_snapshot()
+        data["oi_history"] = {
+            "BTC-SWAP-USDT": [
+                {"time_ms": 1_000_000 + i * 300_000, "open_interest": 100 + i, "price": 100 + i}
+                for i in range(25)
+            ]
+        }
+        with self.assertRaisesRegex(ValueError, "snapshot_invalid_oi_history"):
+            main.validate_paper_snapshot(data)
+
     def test_invalid_open_interest_history_snapshot_is_rejected(self):
         data = valid_snapshot()
         data["oi_history"] = {"BTC-SWAP-USDT": [{"time_ms": 1, "open_interest": -1, "price": 100}]}

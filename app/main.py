@@ -51,7 +51,7 @@ from app.paper_sample_quality import assess_paper_sample
 from app.live_signal_bridge import LiveSignalPreflightError, prepare_live_signal
 from app.live_execution import (
     LIVE_SUBMISSION_IMPLEMENTED, LIVE_RISK_CONTROLS_ENFORCED,
-    live_trading_environment_enabled,
+    live_trading_environment_enabled, live_release_gates_satisfied,
 )
 from app.live_candidate_selector import rank_live_candidates, live_preflight_is_executable, exclude_candidates_with_open_positions
 
@@ -129,7 +129,9 @@ async def toobit_get(path: str) -> Any:
 
 
 def _live_strategy_execution_enabled() -> bool:
-    return live_trading_environment_enabled()
+    # Do not stop Paper mode or enter LIVE_ONLY until every source-controlled
+    # execution gate, including enforced live risk controls, is satisfied.
+    return live_trading_environment_enabled() and live_release_gates_satisfied()
 
 
 def toobit_futures_symbol(symbol: str) -> str | None:
@@ -3294,7 +3296,7 @@ def live_trading_readiness_report():
         ),
         "live_signal_account_sizing_wired": callable(prepare_live_signal),
         "live_strategy_loop_wired": callable(submit_toobit_live_order),
-        "live_trading_environment_enabled": _live_strategy_execution_enabled(),
+        "live_trading_environment_enabled": live_trading_environment_enabled(),
         "kill_switch_storage_available": kill_switch_available,
         "kill_switch_stopped": kill_switch_stopped,
         "live_submission_implemented": bool(LIVE_SUBMISSION_IMPLEMENTED),

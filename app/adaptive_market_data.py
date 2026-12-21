@@ -50,3 +50,51 @@ def toobit_public_quote_symbol(symbol: str) -> str:
     if re.fullmatch(r"[A-Z0-9]+USDT", normalized):
         return normalized
     return toobit_quote_kline_symbol(normalized)
+
+def normalize_toobit_mark_price_klines(
+    payload: Any,
+    *,
+    interval_ms: int,
+    now_ms: int,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Normalize Toobit's futures mark-price candle response to closed OHLC rows."""
+    if (not isinstance(interval_ms, int) or isinstance(interval_ms, bool) or interval_ms <= 0
+            or not isinstance(now_ms, int) or isinstance(now_ms, bool) or now_ms <= 0
+            or not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0):
+        raise ValueError("invalid_mark_price_kline_request")
+    if isinstance(payload, dict):
+        if payload.get("code") not in (None, 200, "200"):
+            raise ValueError("toobit_mark_price_kline_rejected")
+        rows = payload.get("data")
+    else:
+        rows = payload
+    if not isinstance(rows, list):
+        raise ValueError("invalid_toobit_mark_price_kline_payload")
+
+    candles: dict[int, dict[str, Any]] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        try:
+            stamp = int(row.get("time", row.get("curId")))
+            open_price = float(row["open"])
+            high_price = float(row["high"])
+            low_price = float(row["low"])
+            close_price = float(row["close"])
+            volume = float(row.get("volume", 0) or 0)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        values = (open_price, high_price, low_price, close_price, volume)
+        if (stamp < 0 or stamp + interval_ms > now_ms
+                or not all(math.isfinite(value) for value in values)
+                or min(open_price, high_price, low_price, close_price) <= 0
+                or volume < 0
+                or high_price < max(open_price, close_price, low_price)
+                or low_price > min(open_price, close_price, high_price)):
+            continue
+        candles[stamp] = {
+            "time": stamp, "open": open_price, "high": high_price,
+            "low": low_price, "close": close_price, "volume": volume,
+        }
+    return [candles[stamp] for stamp in sorted(candles)][-limit:]

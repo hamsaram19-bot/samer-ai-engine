@@ -379,7 +379,7 @@ async def protect_uncovered_positions_from_atr(
         async with _SUBMIT_LOCK:
             # Refresh positions inside the mutation lock to avoid acting on a stale snapshot.
             positions = await get_live_open_positions_readonly()
-            snapshot = await client.list_open_algo_orders_all(symbol=None, page_size=20, max_pages=20)
+            snapshot = await client.list_open_tpsl_orders_all(symbol=None, page_size=20, max_pages=20)
             snapshot_rows = snapshot.get("data") if isinstance(snapshot, dict) else None
             if not isinstance(snapshot_rows, list):
                 raise ToobitV2OrderError("unexpected_open_algo_orders_snapshot")
@@ -401,6 +401,7 @@ async def protect_uncovered_positions_from_atr(
                         and str(row.get("positionSide", "")).upper() == side
                         and str(row.get("status", "")).upper() == "ORDER_NEW"
                         and str(row.get("stopOrderType", "")).upper() in {"STOP_LOSS", "TAKE_PROFIT"}
+                        and str(row.get("stopType") or "").upper() == "FIXED_STOP"
                     ]
                     close_side = "SELL" if side == "LONG" else "BUY"
                     existing_sl = [r for r in active if str(r.get("stopOrderType", "")).upper() == "STOP_LOSS"]
@@ -495,7 +496,7 @@ async def protect_uncovered_positions_from_atr(
                         stop_loss=stop_to_apply, take_profit=target_to_apply,
                         sl_trigger_by="MARK_PRICE", tp_trigger_by="MARK_PRICE",
                     )
-                    verified_payload = await client.list_open_algo_orders(symbol=symbol)
+                    verified_payload = await client.list_open_tpsl_orders(symbol=symbol)
                     verify_effective_stop_loss(
                         verified_payload, symbol=symbol, position_side=side,
                         close_side=close_side, quantity=position.contracts,
@@ -588,7 +589,7 @@ async def audit_live_position_protection(
         snapshot_error = None
         snapshot_rows: list[dict[str, Any]] = []
         try:
-            snapshot = await client.list_open_algo_orders_all(symbol=None, page_size=20, max_pages=20)
+            snapshot = await client.list_open_tpsl_orders_all(symbol=None, page_size=20, max_pages=20)
             raw_snapshot = snapshot.get("data") if isinstance(snapshot, dict) else None
             if not isinstance(raw_snapshot, list):
                 raise ProtectionVerificationError("unexpected_open_algo_orders")
@@ -633,6 +634,7 @@ async def audit_live_position_protection(
                 and str(row.get("status", "")).upper() == "ORDER_NEW"
                 and _supported_trigger_by(row)
                 and str(row.get("stopOrderType", "")).upper() in {"STOP_LOSS", "TAKE_PROFIT"}
+                and str(row.get("stopType") or "").upper() == "FIXED_STOP"
             ]
             sl = [row for row in rows if str(row.get("stopOrderType", "")).upper() == "STOP_LOSS"]
             tp = [row for row in rows if str(row.get("stopOrderType", "")).upper() == "TAKE_PROFIT"]

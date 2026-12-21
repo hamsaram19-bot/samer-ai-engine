@@ -3333,12 +3333,16 @@ async def paper_scan_once():
     )
     contexts = {}
     confirmation_errors = 0
+    oi_updated_symbols: set[str] = set()
     for (symbol, market_price), market_context in zip(market_candidates, confirmation_results):
         if isinstance(market_context, Exception):
             confirmation_errors += 1
             scan_errors.append({"symbol":symbol,"error":"MARKET_CONFIRMATION_"+type(market_context).__name__})
             continue
-        oi_trend = update_oi_history(symbol, market_context.get("open_interest"), market_price, now_ms)
+        oi_value = market_context.get("open_interest")
+        oi_trend = update_oi_history(symbol, oi_value, market_price, now_ms)
+        if oi_value is not None:
+            oi_updated_symbols.add(symbol)
         market_context["oi_trend"] = oi_trend
         contexts[symbol] = market_context
 
@@ -3380,6 +3384,7 @@ async def paper_scan_once():
             oi_unavailable_symbols.append(symbol)
             continue
         update_oi_history(symbol, open_interest, market_price, now_ms)
+        oi_updated_symbols.add(symbol)
         oi_samples_valid += 1
     PAPER["oi_scan_samples_last_cycle"] = oi_samples_valid
     PAPER["oi_scan_unavailable_last_cycle"] = oi_samples_unavailable
@@ -3697,7 +3702,19 @@ async def paper_scan_once():
     PAPER["last_scan"]=datetime.now(timezone.utc).isoformat()
     PAPER["last_error"]=f"MARKET_DATA_DEGRADED:{len(scan_errors)}" if scan_errors else None
     if live_execution_enabled:
-        # Keep operational scan telemetry in memory only; never update or persist a paper ledger.
+        # Persist only public OI observations. Never persist or restore a paper
+        # balance, simulated positions, or the live order ledger in LIVE_ONLY.
+        try:
+            persisted = persistence.save_oi_history(
+                PAPER.get("oi_history", {}), symbols=sorted(oi_updated_symbols)
+            )
+            print(
+                f"OI_HISTORY_PERSISTED symbols={persisted} "
+                f"history_symbols={len(PAPER.get('oi_history', {}))}",
+                flush=True,
+            )
+        except Exception as exc:
+            print(f"OI_HISTORY_PERSIST_FAILED error={type(exc).__name__}", flush=True)
         return
     paper_equity()
     paper_persist()
@@ -3749,6 +3766,7 @@ async def start_paper_worker():
     global PAPER_TASK
     if _live_strategy_execution_enabled():
         # Production live-only mode: never restore or resume virtual positions.
+        # Restore only public OI observations from their isolated SQLite table.
         PAPER.update({
             "enabled": False, "positions": {}, "trades": [], "events": [],
             "balance": 0.0, "equity": 0.0, "initial_balance": 0.0,
@@ -3756,6 +3774,17 @@ async def start_paper_worker():
         })
         PAPER["state_restored"] = False
         PAPER["storage_backend"] = "LIVE_ONLY_NO_PAPER_LEDGER"
+        try:
+            PAPER["oi_history"] = persistence.load_oi_history()
+            print(
+                "OI_HISTORY_RESTORED "
+                f"symbols={len(PAPER['oi_history'])} "
+                f"samples={sum(len(items) for items in PAPER['oi_history'].values())}",
+                flush=True,
+            )
+        except Exception as exc:
+            PAPER["oi_history"] = {}
+            print(f"OI_HISTORY_RESTORE_FAILED error={type(exc).__name__}", flush=True)
         logger.info("LIVE_ONLY mode: paper ledger restore and simulated trading are disabled")
     else:
         await paper_restore()

@@ -130,8 +130,17 @@ def calculate_daily_realized_pnl(history_payload: Any, *, maximum_rows: int = 10
 
 
 def validate_existing_position_leverage(
-    positions: Sequence[FuturesPosition], *, maximum_leverage: Decimal
+    positions: Sequence[FuturesPosition], *, maximum_leverage: Decimal | None = None
 ) -> None:
+    """Validate exchange-reported leverage; apply a cap only when explicitly supplied.
+
+    A global application default is not an exchange contract limit. Live callers
+    should use the current accountLeverage setting for the candidate symbol in
+    RiskPolicy, while existing positions retain their owner-selected settings.
+    """
     for position in positions:
-        if position.leverage > maximum_leverage:
+        leverage = _decimal(position.leverage, "position_leverage")
+        if leverage <= 0:
+            raise LiveRiskSnapshotError("invalid_existing_position_leverage")
+        if maximum_leverage is not None and leverage > maximum_leverage:
             raise LiveRiskSnapshotError("existing_position_leverage_limit_exceeded")

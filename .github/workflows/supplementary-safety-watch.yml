@@ -59,12 +59,13 @@ jobs:
           if paper_enabled:
               assert worker_stale is False, "enabled paper engine has a stale market scan"
           else:
-              # A deliberately paused Paper engine does not scan markets; its
-              # last scan can be stale without indicating a worker crash.
-              assert live_enabled is False, "paused paper engine must not coexist with live execution"
+              # LIVE_ONLY intentionally pauses Paper scanning while the service
+              # worker remains alive. A stale Paper scan is not a live-worker fault.
+              assert live_enabled is True, "paused paper engine requires an explicitly enabled live mode"
+              assert paper.get("mode") == "LIVE_ONLY", "paused paper engine must report LIVE_ONLY mode"
           assert isinstance(readiness.get("ready_for_live_trading"), bool), "readiness flag is missing or invalid"
           assert readiness.get("secrets_returned") is False, "readiness response must not expose secrets"
 
-          print("PASS: production health and paper worker are healthy; live execution remains fail-closed.")
+          print("PASS: production health, configured execution mode and worker safety invariants.")
           print("READ-ONLY CHECK ONLY: this workflow does not place orders, change settings, or act as an independent kill switch.")
           PY

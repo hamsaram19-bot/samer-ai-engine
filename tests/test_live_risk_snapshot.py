@@ -138,18 +138,19 @@ class LiveRiskSnapshotTests(unittest.TestCase):
         with self.assertRaisesRegex(LiveRiskSnapshotError, "may_be_truncated"):
             calculate_daily_realized_pnl({"data": [{}] * 1000})
 
-    def test_existing_position_leverage_above_cap_blocks(self):
+    def test_exchange_reported_existing_position_leverage_above_old_global_default_passes(self):
+        validate_existing_position_leverage([position(leverage=Decimal("119"))])
+
+    def test_existing_position_leverage_can_be_checked_against_explicit_exchange_limit(self):
         with self.assertRaisesRegex(LiveRiskSnapshotError, "leverage_limit_exceeded"):
             validate_existing_position_leverage(
-                [position(leverage=Decimal("4"))],
-                maximum_leverage=Decimal("3"),
+                [position(leverage=Decimal("121"))],
+                maximum_leverage=Decimal("120"),
             )
 
-    def test_existing_position_leverage_within_cap_passes(self):
-        validate_existing_position_leverage(
-            [position(leverage=Decimal("3"))],
-            maximum_leverage=Decimal("3"),
-        )
+    def test_non_positive_existing_position_leverage_fails_closed(self):
+        with self.assertRaisesRegex(LiveRiskSnapshotError, "invalid_existing_position_leverage"):
+            validate_existing_position_leverage([position(leverage=Decimal("0"))])
 
 
 if __name__ == "__main__":

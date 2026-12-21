@@ -61,7 +61,8 @@ async def protection_audit_background_worker() -> None:
                 f"positions={result.get('positions')} "
                 f"fully_protected={result.get('fully_protected')} "
                 f"needs_attention={result.get('needs_attention')} "
-                f"status_counts={counts}"
+                f"status_counts={counts} "
+                f"intent_state_counts={result.get('intent_state_counts')}"
             )
             print(audit_summary, flush=True)
             logger.info("%s", audit_summary)
@@ -207,6 +208,41 @@ def _finish_protection_intent(intent_key: str, state: str, detail: str | None = 
             )
     finally:
         db.close()
+
+
+def _read_protection_intent_state_counts() -> dict[str, Any]:
+    """Read durable repair intent counts without creating or mutating the SQLite database."""
+    raw_path = os.getenv("SAMER_SQLITE_PATH", "/data/samer.db").strip()
+    if not raw_path or raw_path == ":memory:":
+        return {"status": "UNAVAILABLE", "reason": "persistent_database_path_not_configured"}
+    path = Path(raw_path)
+    if not path.is_file():
+        return {"status": "UNAVAILABLE", "reason": "persistent_database_file_missing"}
+    db = None
+    try:
+        db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
+        exists = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='samer_protection_intents'"
+        ).fetchone()
+        if not exists:
+            return {"status": "UNAVAILABLE", "reason": "intent_table_missing"}
+        rows = db.execute(
+            "SELECT state, COUNT(*) FROM samer_protection_intents GROUP BY state"
+        ).fetchall()
+        counts = {str(state): int(count) for state, count in rows}
+        return {
+            "status": "READ_ONLY_OK",
+            "SUBMITTING": counts.get("SUBMITTING", 0),
+            "AMBIGUOUS": counts.get("AMBIGUOUS", 0),
+            "VERIFIED": counts.get("VERIFIED", 0),
+            "other": sum(count for state, count in counts.items()
+                         if state not in {"SUBMITTING", "AMBIGUOUS", "VERIFIED"}),
+        }
+    except (sqlite3.Error, OSError, ValueError):
+        return {"status": "UNAVAILABLE", "reason": "readonly_intent_query_failed"}
+    finally:
+        if db is not None:
+            db.close()
 
 
 def _trigger_by(row: dict[str, Any]) -> str:
@@ -613,6 +649,12 @@ async def audit_live_position_protection(
                 sl=sl, tp=tp, sl_full=sl_full, tp_full=tp_full,
                 quantity=qty, available_quantity=available,
             )
+            if detail != "FULLY_PROTECTED":
+                logger.warning(
+                    "TOOBIT_PROTECTION_AUDIT_POSITION symbol=%s side=%s detail=%s "
+                    "sl_active=%s tp_active=%s sl_full=%s tp_full=%s",
+                    symbol, side, detail, len(sl), len(tp), len(sl_full), len(tp_full),
+                )
             results.append({
                 "symbol": symbol, "side": side,
                 "contracts": str(qty), "available_contracts": str(available),
@@ -627,8 +669,10 @@ async def audit_live_position_protection(
                 "protection_detail": detail,
                 "status": "FULLY_PROTECTED" if detail == "FULLY_PROTECTED" else "UNPROTECTED_OR_AMBIGUOUS",
             })
+        intent_state_counts = _read_protection_intent_state_counts()
         summary = {
             "status": "read_only_exchange_audit",
+            "intent_state_counts": intent_state_counts,
             "positions": len(results),
             "fully_protected": sum(r["status"] == "FULLY_PROTECTED" for r in results),
             "needs_attention": sum(r["status"] != "FULLY_PROTECTED" for r in results),

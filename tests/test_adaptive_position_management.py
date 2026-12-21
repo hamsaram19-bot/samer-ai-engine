@@ -72,6 +72,39 @@ class AdaptivePositionManagementTests(unittest.TestCase):
         self.assertEqual(result["action"], "UPDATE_PROTECTION")
         self.assertGreaterEqual(Decimal(result["take_profit"]), Decimal("105"))
 
+    def test_long_invalid_existing_protection_geometry_fails_closed(self):
+        result = build_adaptive_position_decision(
+            side="LONG", entry_price="100", mark_price="105", atr="2",
+            current_stop_loss="106", current_take_profit="110",
+            confirmed_trend="LONG", closed_candle_confirmations=2,
+            trend_strength="0.9", market_data_fresh=True,
+        )
+        self.assertEqual(result["action"], "HOLD")
+        self.assertEqual(result["reason"], "existing_protection_not_bracketing_live_mark")
+
+    def test_short_invalid_existing_target_geometry_fails_closed(self):
+        result = build_adaptive_position_decision(
+            side="SHORT", entry_price="100", mark_price="95", atr="2",
+            current_stop_loss="102", current_take_profit="96",
+            confirmed_trend="SHORT", closed_candle_confirmations=2,
+            trend_strength="0.9", market_data_fresh=True,
+        )
+        self.assertEqual(result["action"], "HOLD")
+        self.assertEqual(result["reason"], "existing_protection_not_bracketing_live_mark")
+
+    def test_invalid_strength_and_boolean_confirmation_fail_closed(self):
+        for strength in ("not-a-number", "NaN", "1.1"):
+            with self.subTest(strength=strength), self.assertRaises(ValueError):
+                build_adaptive_position_decision(
+                    side="LONG", entry_price="100", mark_price="103", atr="2",
+                    trend_strength=strength, market_data_fresh=True,
+                )
+        with self.assertRaises(ValueError):
+            build_adaptive_position_decision(
+                side="LONG", entry_price="100", mark_price="103", atr="2",
+                closed_candle_confirmations=True, market_data_fresh=True,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

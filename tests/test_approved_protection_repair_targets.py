@@ -17,7 +17,7 @@ class ApprovedProtectionRepairTargetsTests(unittest.TestCase):
         ]
         self.assertEqual(
             approved_protection_repair_targets(positions),
-            (("ALICE-SWAP-USDT", "SHORT"), ("AKT-SWAP-USDT", "SHORT")),
+            (("AKT-SWAP-USDT", "SHORT"), ("ALICE-SWAP-USDT", "SHORT")),
         )
 
     def test_empty_snapshot_means_no_open_allowlisted_targets(self):

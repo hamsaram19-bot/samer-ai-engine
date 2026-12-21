@@ -170,7 +170,7 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
         ):
             response = Response()
             result = await protection.protect_uncovered_positions_from_atr(
-                response=response, confirm=True, authorization="Bearer test",
+                response=response, symbols="BTC-SWAP-USDT", confirm=True, authorization="Bearer test",
             )
 
         self.assertEqual(result["verified"], 1)
@@ -225,7 +225,7 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
             patch.object(protection, "_contract_filters", new=AsyncMock(return_value=SimpleNamespace(tick_size=Decimal("0.1")))),
         ):
             result = await protection.protect_uncovered_positions_from_atr(
-                response=Response(), confirm=True, authorization="Bearer test",
+                response=Response(), symbols="BTC-SWAP-USDT", confirm=True, authorization="Bearer test",
             )
         self.assertEqual(result["verified"], 1)
         self.assertEqual(result["results"][0]["status"], "VERIFIED")
@@ -271,7 +271,7 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
             patch.object(protection, "ToobitV2OrderClient", return_value=client),
         ):
             result = await protection.protect_uncovered_positions_from_atr(
-                response=Response(), confirm=True, authorization="Bearer test",
+                response=Response(), symbols="BTC-SWAP-USDT", confirm=True, authorization="Bearer test",
             )
         self.assertEqual(result["verified"], 1)
         self.assertEqual(result["results"][0]["status"], "ALREADY_VERIFIED")
@@ -305,6 +305,15 @@ class DurableProtectionIntentFenceTests(unittest.TestCase):
             "ETH-SWAP-USDT|SHORT|2", "VERIFIED", "both_legs_exchange_verified"
         )
         self.assertTrue(protection._begin_protection_intent("ETH-SWAP-USDT|SHORT|2.5"))
+
+    def test_stale_verified_same_quantity_can_be_reconciled_after_fresh_missing_order_snapshot(self):
+        self.assertTrue(protection._begin_protection_intent("ALICE-SWAP-USDT|SHORT|3"))
+        protection._finish_protection_intent(
+            "ALICE-SWAP-USDT|SHORT|3", "VERIFIED", "both_legs_exchange_verified"
+        )
+        # The repair route calls this only after its fresh exchange snapshot
+        # confirms that one or both protection legs are now missing.
+        self.assertTrue(protection._begin_protection_intent("ALICE-SWAP-USDT|SHORT|3"))
 
     def test_unresolved_intent_blocks_same_position_side(self):
         self.assertTrue(protection._begin_protection_intent("SOL-SWAP-USDT|LONG|10"))

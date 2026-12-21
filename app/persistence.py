@@ -88,6 +88,89 @@ def save_paper_state(payload: dict[str, Any]) -> None:
         conn.close()
 
 
+
+def save_adaptive_shadow_summary(summary: dict[str, Any], observed_at: str, max_rows: int = 500) -> bool:
+    """Persist aggregate-only shadow outcomes; never store symbols, prices, or position IDs."""
+    if not isinstance(summary, dict) or not isinstance(observed_at, str) or not observed_at.strip():
+        raise ValueError("invalid_adaptive_shadow_summary")
+    fields = ("positions_evaluated", "hold_count", "update_protection_count",
+              "close_and_reevaluate_count", "exchange_mutations")
+    values = []
+    for field in fields:
+        value = summary.get(field)
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise ValueError("invalid_adaptive_shadow_summary")
+        values.append(value)
+    if values[-1] != 0 or values[1] + values[2] + values[3] > values[0]:
+        raise ValueError("invalid_adaptive_shadow_summary")
+    if not isinstance(max_rows, int) or isinstance(max_rows, bool) or not 1 <= max_rows <= 5000:
+        raise ValueError("invalid_adaptive_shadow_retention")
+    conn = _connect()
+    if conn is None:
+        return False
+    try:
+        with conn:
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS adaptive_shadow_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    observed_at TEXT NOT NULL,
+                    positions_evaluated INTEGER NOT NULL,
+                    hold_count INTEGER NOT NULL,
+                    update_protection_count INTEGER NOT NULL,
+                    close_and_reevaluate_count INTEGER NOT NULL,
+                    exchange_mutations INTEGER NOT NULL CHECK(exchange_mutations = 0)
+                )"""
+            )
+            conn.execute(
+                """INSERT INTO adaptive_shadow_history(
+                    observed_at, positions_evaluated, hold_count,
+                    update_protection_count, close_and_reevaluate_count, exchange_mutations
+                ) VALUES (?, ?, ?, ?, ?, 0)""",
+                (observed_at, *values[:4]),
+            )
+            conn.execute(
+                """DELETE FROM adaptive_shadow_history WHERE id NOT IN (
+                    SELECT id FROM adaptive_shadow_history ORDER BY id DESC LIMIT ?
+                )""",
+                (max_rows,),
+            )
+        return True
+    finally:
+        conn.close()
+
+
+def list_adaptive_shadow_summaries(limit: int = 100) -> list[dict[str, Any]]:
+    """Read aggregate-only shadow history, newest first."""
+    if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 500:
+        raise ValueError("invalid_adaptive_shadow_history_limit")
+    conn = _connect()
+    if conn is None:
+        return []
+    try:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS adaptive_shadow_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                observed_at TEXT NOT NULL,
+                positions_evaluated INTEGER NOT NULL,
+                hold_count INTEGER NOT NULL,
+                update_protection_count INTEGER NOT NULL,
+                close_and_reevaluate_count INTEGER NOT NULL,
+                exchange_mutations INTEGER NOT NULL CHECK(exchange_mutations = 0)
+            )"""
+        )
+        rows = conn.execute(
+            """SELECT observed_at, positions_evaluated, hold_count,
+                      update_protection_count, close_and_reevaluate_count, exchange_mutations
+               FROM adaptive_shadow_history ORDER BY id DESC LIMIT ?""",
+            (limit,),
+        ).fetchall()
+        keys = ("observed_at", "positions_evaluated", "hold_count",
+                "update_protection_count", "close_and_reevaluate_count", "exchange_mutations")
+        return [dict(zip(keys, row)) for row in rows]
+    finally:
+        conn.close()
+
+
 def save_push_subscription(subscription: dict[str, Any], max_subscriptions: int = 20) -> int:
     endpoint = subscription.get("endpoint")
     keys = subscription.get("keys")

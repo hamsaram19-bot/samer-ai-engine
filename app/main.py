@@ -44,6 +44,7 @@ from app.adaptive_market_data import (
 from app.adaptive_position_data import run_read_only_adaptive_position_audit
 from app.adaptive_shadow_evaluator import record_adaptive_shadow_audit_result
 from app.adaptive_audit_worker import adaptive_readonly_audit_background_worker
+from app.adaptive_shadow_worker import adaptive_shadow_background_worker
 from app.live_signal_bridge import LiveSignalPreflightError, prepare_live_signal
 from app.live_execution import LIVE_SUBMISSION_IMPLEMENTED
 from app.live_candidate_selector import rank_live_candidates, live_preflight_is_executable, exclude_candidates_with_open_positions
@@ -814,6 +815,25 @@ async def toobit_adaptive_position_audit_readonly(
     }
 
 
+@app.get("/api/private/toobit/adaptive-shadow/history")
+async def toobit_adaptive_shadow_history_readonly(
+    authorization: str | None = Header(default=None),
+    limit: int = Query(100, ge=1, le=500),
+):
+    """Return aggregate-only persisted shadow history; never expose position-level data."""
+    _require_internal_admin(authorization)
+    rows = persistence.list_adaptive_shadow_summaries(limit=limit)
+    return {
+        "mode": "READ_ONLY_SHADOW_HISTORY",
+        "storage_configured": persistence.sqlite_enabled(),
+        "records": rows,
+        "record_count": len(rows),
+        "exchange_mutations": 0,
+        "live_order_submission": False,
+        "reverse_entries_allowed": False,
+    }
+
+
 @app.get("/api/private/toobit/adaptive-shadow")
 async def toobit_adaptive_shadow_readonly(
     authorization: str | None = Header(default=None),
@@ -1548,6 +1568,7 @@ INTELLIGENCE_TASK = None
 TOOBIT_PROTECTION_REPAIR_TASK = None
 TOOBIT_PROTECTION_AUDIT_TASK = None
 TOOBIT_ADAPTIVE_AUDIT_TASK = None
+TOOBIT_ADAPTIVE_SHADOW_TASK = None
 
 
 NEWS_FEEDS = [
@@ -1951,7 +1972,7 @@ async def intelligence_background_worker():
 
 @app.on_event("startup")
 async def start_intelligence_worker():
-    global INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK, TOOBIT_PROTECTION_AUDIT_TASK, TOOBIT_ADAPTIVE_AUDIT_TASK
+    global INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK, TOOBIT_PROTECTION_AUDIT_TASK, TOOBIT_ADAPTIVE_AUDIT_TASK, TOOBIT_ADAPTIVE_SHADOW_TASK
     if INTELLIGENCE_TASK is None or INTELLIGENCE_TASK.done():
         INTELLIGENCE_TASK = asyncio.create_task(intelligence_background_worker())
     if TOOBIT_PROTECTION_REPAIR_TASK is None or TOOBIT_PROTECTION_REPAIR_TASK.done():
@@ -1962,12 +1983,18 @@ async def start_intelligence_worker():
         TOOBIT_ADAPTIVE_AUDIT_TASK = asyncio.create_task(
             adaptive_readonly_audit_background_worker(run_adaptive_audit_worker_cycle)
         )
+    if TOOBIT_ADAPTIVE_SHADOW_TASK is None or TOOBIT_ADAPTIVE_SHADOW_TASK.done():
+        TOOBIT_ADAPTIVE_SHADOW_TASK = asyncio.create_task(
+            adaptive_shadow_background_worker(
+                run_adaptive_audit_worker_cycle, persistence.save_adaptive_shadow_summary
+            )
+        )
 
 
 @app.on_event("shutdown")
 async def stop_intelligence_worker():
-    global INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK, TOOBIT_PROTECTION_AUDIT_TASK, TOOBIT_ADAPTIVE_AUDIT_TASK
-    for task in (INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK, TOOBIT_PROTECTION_AUDIT_TASK, TOOBIT_ADAPTIVE_AUDIT_TASK):
+    global INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK, TOOBIT_PROTECTION_AUDIT_TASK, TOOBIT_ADAPTIVE_AUDIT_TASK, TOOBIT_ADAPTIVE_SHADOW_TASK
+    for task in (INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK, TOOBIT_PROTECTION_AUDIT_TASK, TOOBIT_ADAPTIVE_AUDIT_TASK, TOOBIT_ADAPTIVE_SHADOW_TASK):
         if task is not None:
             task.cancel()
             try:
@@ -1978,6 +2005,7 @@ async def stop_intelligence_worker():
     TOOBIT_PROTECTION_REPAIR_TASK = None
     TOOBIT_PROTECTION_AUDIT_TASK = None
     TOOBIT_ADAPTIVE_AUDIT_TASK = None
+    TOOBIT_ADAPTIVE_SHADOW_TASK = None
 
 
 def groq_configuration_status():

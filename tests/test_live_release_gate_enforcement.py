@@ -21,6 +21,22 @@ class LiveReleaseGateTests(unittest.TestCase):
 
 
 class LiveOrderRouteGateTests(unittest.IsolatedAsyncioTestCase):
+    async def test_order_route_rejects_when_environment_flag_is_disabled(self):
+        with (
+            patch.dict("os.environ", {"SAMER_LIVE_TRADING_ENABLED": "false"}),
+            patch.object(adapter, "_authorize"),
+            patch.object(adapter, "live_execution_must_be_blocked", return_value=False),
+            patch.object(adapter, "live_release_gates_satisfied", return_value=True),
+            patch.object(adapter, "_credentials") as credentials,
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                await adapter.submit_toobit_live_order(
+                    Response(), intent={}, authorization=None
+                )
+        self.assertEqual(raised.exception.status_code, 503)
+        self.assertIn("SAMER_LIVE_TRADING_ENABLED", raised.exception.detail)
+        credentials.assert_not_called()
+
     async def test_order_route_rejects_before_credentials_or_exchange(self):
         with (
             patch.object(adapter, "_authorize"),

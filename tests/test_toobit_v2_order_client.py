@@ -69,7 +69,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(query["stopCategory"], ["STOP_PROFIT_LOSS"])
             self.assertEqual(query["limit"], ["20"])
             self.assertEqual(query["category"], ["USDT"])
-            self.assertNotIn("symbol", query)
+            self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
             self.assertIn("timestamp", query)
             self.assertIn("recvWindow", query)
             self.assertRegex(query["signature"][0], r"^[0-9a-f]{64}$")

@@ -35,7 +35,13 @@ from app.toobit_atr_protection import (
     router as toobit_atr_protection_router,
     protection_repair_background_worker,
     protection_audit_background_worker,
+    audit_live_position_protection,
 )
+from app.adaptive_market_data import (
+    build_adaptive_market_snapshot,
+    toobit_quote_kline_symbol,
+)
+from app.adaptive_position_data import run_read_only_adaptive_position_audit
 from app.live_signal_bridge import LiveSignalPreflightError, prepare_live_signal
 from app.live_execution import LIVE_SUBMISSION_IMPLEMENTED
 from app.live_candidate_selector import rank_live_candidates, live_preflight_is_executable, exclude_candidates_with_open_positions
@@ -771,6 +777,39 @@ async def fetch_closed_candles(symbol: str, interval: str, limit: int = 100):
             symbol, interval, limit, len(candles), received_rows
         )
     return candles[-limit:]
+
+
+
+@app.get("/api/private/toobit/adaptive-audit")
+async def toobit_adaptive_position_audit_readonly(
+    authorization: str | None = Header(default=None),
+):
+    """Authenticated read-only adaptive audit; never amends protection or submits orders."""
+    _require_internal_admin(authorization)
+
+    async def read_market(symbol: str) -> dict[str, Any]:
+        # Private position APIs return BASE-SWAP-USDT; public quote klines
+        # require BASEUSDT. Never pass an unnormalized contract ID upstream.
+        quote_symbol = toobit_quote_kline_symbol(symbol)
+        candles = await fetch_closed_candles(quote_symbol, "15m", limit=100)
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        return build_adaptive_market_snapshot(
+            candles, interval_ms=900_000, now_ms=now_ms, atr_period=14
+        )
+
+    result = await run_read_only_adaptive_position_audit(
+        positions_reader=get_live_open_positions_readonly,
+        protection_reader=lambda: audit_live_position_protection(authorization=authorization),
+        market_reader=read_market,
+        interval_ms=900_000,
+    )
+    return {
+        **result,
+        "endpoint_mode": "READ_ONLY",
+        "market_interval": "15m",
+        "exchange_mutations": 0,
+        "live_order_submission": False,
+    }
 
 
 def trend_direction(candles: list[dict]) -> str:

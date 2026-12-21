@@ -177,7 +177,7 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["results"][0]["status"], "VERIFIED")
         self.assertEqual(len(fake_client.set_calls), 1)
         call = fake_client.set_calls[0]
-        self.assertEqual(call["stop_loss"], "90")
+        self.assertIsNone(call["stop_loss"])
         self.assertEqual(call["take_profit"], "130.0")
         self.assertEqual(call["symbol"], "BTC-SWAP-USDT")
 

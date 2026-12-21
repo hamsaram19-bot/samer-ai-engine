@@ -6,7 +6,9 @@ inside an attached persistent volume (recommended: /data/samer.sqlite3).
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
 import sqlite3
 import tempfile
 import uuid
@@ -179,6 +181,110 @@ def save_paper_state(payload: dict[str, Any]) -> None:
                      updated_at=excluded.updated_at""",
                 (encoded, datetime.now(timezone.utc).isoformat()),
             )
+    finally:
+        conn.close()
+
+
+
+def _validated_oi_history(history: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    """Validate the bounded public OI history before it is stored or restored."""
+    if not isinstance(history, dict) or len(history) > 1200:
+        raise ValueError("invalid_oi_history")
+    clean: dict[str, list[dict[str, Any]]] = {}
+    for symbol, samples in history.items():
+        if not isinstance(symbol, str) or not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", symbol):
+            raise ValueError("invalid_oi_history_symbol")
+        if not isinstance(samples, list) or len(samples) > 24:
+            raise ValueError("invalid_oi_history_samples")
+        validated = []
+        previous_time = 0
+        for sample in samples:
+            if not isinstance(sample, dict):
+                raise ValueError("invalid_oi_history_sample")
+            stamp = sample.get("time_ms")
+            oi = sample.get("open_interest")
+            price = sample.get("price")
+            if isinstance(stamp, bool) or not isinstance(stamp, int) or stamp <= previous_time:
+                raise ValueError("invalid_oi_history_timestamp")
+            if isinstance(oi, bool) or not isinstance(oi, (int, float)) or not math.isfinite(float(oi)) or oi <= 0:
+                raise ValueError("invalid_oi_history_open_interest")
+            if isinstance(price, bool) or not isinstance(price, (int, float)) or not math.isfinite(float(price)) or price <= 0:
+                raise ValueError("invalid_oi_history_price")
+            validated.append({
+                "time_ms": stamp,
+                "open_interest": float(oi),
+                "price": float(price),
+            })
+            previous_time = stamp
+        if validated:
+            clean[symbol] = validated
+    return clean
+
+
+def load_oi_history() -> dict[str, list[dict[str, Any]]]:
+    """Restore only public OI samples; never restore the paper or live order ledger."""
+    conn = _connect()
+    if conn is None:
+        return {}
+    try:
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='samer_oi_history'"
+        ).fetchone()
+        if not exists:
+            return {}
+        rows = conn.execute(
+            "SELECT symbol, samples_json FROM samer_oi_history ORDER BY symbol"
+        ).fetchall()
+        history: dict[str, list[dict[str, Any]]] = {}
+        for symbol, encoded in rows:
+            try:
+                samples = json.loads(encoded)
+                validated = _validated_oi_history({str(symbol): samples})
+                if validated:
+                    history.update(validated)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                continue
+        if len(history) > 1200:
+            history = dict(list(history.items())[-1200:])
+        return history
+    finally:
+        conn.close()
+
+
+def save_oi_history(
+    history: dict[str, Any], *, symbols: list[str] | None = None
+) -> int:
+    """Persist only public OI samples in their own table, separate from trading state."""
+    validated = _validated_oi_history(history)
+    conn = _connect()
+    if conn is None:
+        return 0
+    try:
+        with conn:
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS samer_oi_history (
+                    symbol TEXT PRIMARY KEY,
+                    samples_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )"""
+            )
+            selected = sorted(set(symbols)) if symbols is not None else sorted(validated)
+            for symbol in selected:
+                if symbol not in validated:
+                    continue
+                encoded = json.dumps(
+                    validated[symbol], ensure_ascii=False, allow_nan=False,
+                    separators=(",", ":"),
+                )
+                conn.execute(
+                    """INSERT INTO samer_oi_history(symbol, samples_json, updated_at)
+                       VALUES(?, ?, ?)
+                       ON CONFLICT(symbol) DO UPDATE SET
+                         samples_json=excluded.samples_json,
+                         updated_at=excluded.updated_at""",
+                    (symbol, encoded, datetime.now(timezone.utc).isoformat()),
+                )
+        return len([symbol for symbol in selected if symbol in validated])
     finally:
         conn.close()
 

@@ -481,7 +481,7 @@ async def protect_uncovered_positions_from_atr(
             ("AKT-SWAP-USDT", "SHORT"),
             ("AERO-SWAP-USDT", "SHORT"),
         }
-        if target_position_sides != approved_position_sides:
+        if not target_position_sides or not target_position_sides.issubset(approved_position_sides):
             raise HTTPException(status_code=400, detail="protection_position_side_targets_not_approved")
         target_symbols = {symbol for symbol, _ in target_position_sides}
     else:

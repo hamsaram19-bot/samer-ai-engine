@@ -1,6 +1,6 @@
 import unittest
 
-from app.adaptive_market_data import build_adaptive_market_snapshot
+from app.adaptive_market_data import (\n    build_adaptive_market_snapshot,\n    toobit_quote_kline_symbol,\n)
 
 
 class AdaptiveMarketDataTests(unittest.TestCase):
@@ -17,6 +17,16 @@ class AdaptiveMarketDataTests(unittest.TestCase):
                 "volume": 10.0,
             })
         return result
+
+    def test_converts_canonical_futures_symbol_to_quote_kline_symbol(self):
+        self.assertEqual(toobit_quote_kline_symbol("BTC-SWAP-USDT"), "BTCUSDT")
+        self.assertEqual(toobit_quote_kline_symbol("eth-swap-usdt"), "ETHUSDT")
+
+    def test_rejects_unknown_kline_symbol_format(self):
+        for symbol in ("BTCUSDT", "BTC-USDT", "../BTC-SWAP-USDT", ""):
+            with self.subTest(symbol=symbol):
+                with self.assertRaises(ValueError):
+                    toobit_quote_kline_symbol(symbol)
 
     def test_builds_fresh_closed_market_snapshot_and_atr(self):
         candles = self.candles()

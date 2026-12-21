@@ -17,7 +17,7 @@ class AdaptivePositionAuditTests(unittest.TestCase):
             [{"symbol": "BTCUSDT", "side": "LONG", "average_price": "150",
               "mark_price": "100", "stop_loss": "95", "take_profit": "170",
               "unrealized_pnl": "-2"}],
-            {"BTCUSDT": {"candles": falling_candles(), "atr": "1", "fresh": True}},
+            {"BTCUSDT": {"candles": falling_candles(), "atr": "1", "interval_ms": 900000, "now_ms": 40 * 900000 + 1000}},
         )
         self.assertEqual(result["close_and_reevaluate_candidates"], 1)
         self.assertEqual(result["exchange_mutations"], 0)
@@ -45,6 +45,16 @@ class AdaptivePositionAuditTests(unittest.TestCase):
         result = audit_adaptive_positions([{"symbol": "BTCUSDT", "side": "BOTH"}], {})
         self.assertEqual(result["hold"], 1)
 
+
+
+    def test_stale_candles_fail_closed_inside_audit(self):
+        result = audit_adaptive_positions(
+            [{"symbol": "BTCUSDT", "side": "LONG", "average_price": "100", "mark_price": "101"}],
+            {"BTCUSDT": {"candles": rising_candles(), "atr": "1",
+                         "interval_ms": 900000, "now_ms": 45 * 900000}},
+        )
+        self.assertEqual(result["hold"], 1)
+        self.assertEqual(result["exchange_mutations"], 0)
 
 if __name__ == "__main__":
     unittest.main()

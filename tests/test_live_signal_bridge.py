@@ -18,6 +18,7 @@ from app.live_signal_bridge import (
     _validate_exchange_minimum,
     _risk_compliant_quantity,
     _commission_rates,
+    _net_trade_cost_estimates,
     prepare_live_signal,
 )
 
@@ -228,6 +229,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                 "side": "LONG",
                 "entry_price": "50000",
                 "atr": "100",
+                "funding_rate": "0",
             })
 
         self.assertEqual(result["mode"], "READ_ONLY_LIVE_SIGNAL_PREFLIGHT")
@@ -249,6 +251,42 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                 quantity="1",
                 client_order_id="SAMER-PREFLIGHT",
                 filters=None,
+            )
+
+
+    def test_net_trade_costs_include_two_sided_slippage_and_funding(self):
+        result = _net_trade_cost_estimates(
+            side="LONG", entry=Decimal("100"), stop=Decimal("98"),
+            target=Decimal("104"), quantity=Decimal("2"),
+            open_fee_rate=Decimal("0.001"), close_fee_rate=Decimal("0.001"),
+            funding_rate=Decimal("0.0002"), funding_periods=3,
+            slippage_rate=Decimal("0.001"),
+        )
+        self.assertGreater(result["effective_entry_price"], Decimal("100"))
+        self.assertLess(result["effective_target_price"], Decimal("104"))
+        self.assertGreater(result["funding_cost_usdt"], Decimal("0"))
+        self.assertLess(result["net_reward_usdt"], result["gross_reward_usdt"])
+        self.assertGreater(result["net_loss_usdt"], result["gross_loss_usdt"])
+
+    def test_net_trade_costs_short_receives_positive_funding(self):
+        result = _net_trade_cost_estimates(
+            side="SHORT", entry=Decimal("100"), stop=Decimal("102"),
+            target=Decimal("96"), quantity=Decimal("2"),
+            open_fee_rate=Decimal("0.001"), close_fee_rate=Decimal("0.001"),
+            funding_rate=Decimal("0.0002"), funding_periods=2,
+            slippage_rate=Decimal("0.001"),
+        )
+        self.assertLess(result["funding_cost_usdt"], Decimal("0"))
+        self.assertGreater(result["net_reward_usdt"], Decimal("0"))
+
+    def test_net_trade_costs_reject_invalid_funding_and_slippage(self):
+        with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_funding_rate"):
+            _net_trade_cost_estimates(
+                side="LONG", entry=Decimal("100"), stop=Decimal("98"),
+                target=Decimal("104"), quantity=Decimal("1"),
+                open_fee_rate=Decimal("0.001"), close_fee_rate=Decimal("0.001"),
+                funding_rate=Decimal("1"), funding_periods=1,
+                slippage_rate=Decimal("0.001"),
             )
 
     def test_commission_rates_use_authenticated_taker_rates(self):

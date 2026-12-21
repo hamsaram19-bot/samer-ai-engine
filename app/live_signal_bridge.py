@@ -172,6 +172,69 @@ def _commission_rates(payload: Any) -> tuple[Decimal, Decimal]:
     return open_rate, close_rate
 
 
+def _net_trade_cost_estimates(
+    *,
+    side: str,
+    entry: Decimal,
+    stop: Decimal,
+    target: Decimal,
+    quantity: Decimal,
+    open_fee_rate: Decimal,
+    close_fee_rate: Decimal,
+    funding_rate: Decimal,
+    funding_periods: int,
+    slippage_rate: Decimal,
+) -> dict[str, Decimal]:
+    """Estimate net TP/SL economics with adverse two-sided slippage and funding.
+
+    Positive funding is paid by LONG and received by SHORT. Funding is
+    approximated on entry notional for each configured settlement period.
+    """
+    if side not in {"LONG", "SHORT"}:
+        raise LiveSignalPreflightError("invalid_signal_side")
+    if funding_periods < 0 or int(funding_periods) != funding_periods:
+        raise LiveSignalPreflightError("invalid_funding_periods")
+    for name, rate in (
+        ("open_fee_rate", open_fee_rate), ("close_fee_rate", close_fee_rate),
+        ("slippage_rate", slippage_rate),
+    ):
+        if not rate.is_finite() or rate < 0 or rate >= 1:
+            raise LiveSignalPreflightError(f"invalid_{name}")
+    if not funding_rate.is_finite() or abs(funding_rate) >= 1:
+        raise LiveSignalPreflightError("invalid_funding_rate")
+    direction = Decimal("1") if side == "LONG" else Decimal("-1")
+    effective_entry = entry * (Decimal("1") + direction * slippage_rate)
+    effective_stop = stop * (Decimal("1") - direction * slippage_rate)
+    effective_target = target * (Decimal("1") - direction * slippage_rate)
+    entry_fee = effective_entry * quantity * open_fee_rate
+    stop_fee = effective_stop * quantity * close_fee_rate
+    target_fee = effective_target * quantity * close_fee_rate
+    funding_cost = effective_entry * quantity * funding_rate * Decimal(funding_periods) * direction
+    gross_loss = abs(effective_entry - effective_stop) * quantity
+    gross_reward = abs(effective_target - effective_entry) * quantity
+    net_loss = gross_loss + entry_fee + stop_fee + max(funding_cost, Decimal("0"))
+    net_reward = gross_reward - entry_fee - target_fee - funding_cost
+    return {
+        "effective_entry_price": effective_entry,
+        "effective_stop_price": effective_stop,
+        "effective_target_price": effective_target,
+        "entry_fee_usdt": entry_fee,
+        "stop_exit_fee_usdt": stop_fee,
+        "target_exit_fee_usdt": target_fee,
+        "funding_cost_usdt": funding_cost,
+        "gross_loss_usdt": gross_loss,
+        "gross_reward_usdt": gross_reward,
+        "net_loss_usdt": net_loss,
+        "net_reward_usdt": net_reward,
+        "risk_per_underlying": (
+            abs(effective_entry - effective_stop)
+            + effective_entry * open_fee_rate
+            + effective_stop * close_fee_rate
+            + max(funding_cost / quantity, Decimal("0"))
+        ),
+    }
+
+
 def _validated_snapshot_fetch_duration(started: float, completed: float) -> Decimal:
     """Reject slow fresh reads; this is fetch duration, not cached-data age."""
     try:
@@ -412,6 +475,19 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
 
     configured_leverage = _validate_symbol_leverage(leverage_payload, symbol)
     open_taker_fee_rate, close_taker_fee_rate = _commission_rates(commission_payload)
+    if "funding_rate" not in signal or signal.get("funding_rate") is None:
+        raise LiveSignalPreflightError("funding_rate_unavailable")
+    funding_rate = _d(signal.get("funding_rate"), "funding_rate", allow_negative=True)
+    funding_periods_raw = os.getenv("SAMER_PREFLIGHT_FUNDING_PERIODS", "3")
+    try:
+        funding_periods = int(funding_periods_raw)
+    except (TypeError, ValueError):
+        raise LiveSignalPreflightError("invalid_funding_periods_configuration") from None
+    if funding_periods < 0 or str(funding_periods) != str(funding_periods_raw).strip():
+        raise LiveSignalPreflightError("invalid_funding_periods_configuration")
+    slippage_rate = _d(os.getenv("SAMER_PREFLIGHT_SLIPPAGE_RATE", "0.001"), "estimated_slippage_rate")
+    if slippage_rate >= 1:
+        raise LiveSignalPreflightError("invalid_estimated_slippage_rate")
     try:
         position_rows = _rows(positions_payload, "futures_positions")
         positions = parse_futures_positions(position_rows)
@@ -495,8 +571,18 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     minimum_for_filters = exchange_minimum
     # Size downward from the strictest of per-trade risk, remaining portfolio
     # stop risk, and single-position notional. Never upscale to exchange minimum.
+    direction = Decimal("1") if side == "LONG" else Decimal("-1")
+    effective_entry = entry * (Decimal("1") + direction * slippage_rate)
+    effective_stop = stop * (Decimal("1") - direction * slippage_rate)
+    effective_target = target * (Decimal("1") - direction * slippage_rate)
+    funding_cost_per_underlying = (
+        effective_entry * funding_rate * Decimal(funding_periods) * direction
+    )
     fee_adjusted_risk_per_underlying = (
-        distance + entry * open_taker_fee_rate + stop * close_taker_fee_rate
+        abs(effective_entry - effective_stop)
+        + effective_entry * open_taker_fee_rate
+        + effective_stop * close_taker_fee_rate
+        + max(funding_cost_per_underlying, Decimal("0"))
     )
     per_trade_budget = equity * policy.per_trade_risk_pct
     portfolio_budget = equity * policy.portfolio_open_risk_pct - existing_open_risk
@@ -578,12 +664,19 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     )
     notional = underlying_quantity * entry
     risk_amount = underlying_quantity * distance
-    gross_reward = underlying_quantity * abs(target - entry)
-    entry_fee_estimate = notional * open_taker_fee_rate
-    stop_exit_fee_estimate = underlying_quantity * stop * close_taker_fee_rate
-    target_exit_fee_estimate = underlying_quantity * target * close_taker_fee_rate
-    net_loss_estimate = risk_amount + entry_fee_estimate + stop_exit_fee_estimate
-    net_reward_estimate = gross_reward - entry_fee_estimate - target_exit_fee_estimate
+    gross_reward = underlying_quantity * abs(effective_target - effective_entry)
+    entry_fee_estimate = underlying_quantity * effective_entry * open_taker_fee_rate
+    stop_exit_fee_estimate = underlying_quantity * effective_stop * close_taker_fee_rate
+    target_exit_fee_estimate = underlying_quantity * effective_target * close_taker_fee_rate
+    funding_cost_estimate = underlying_quantity * funding_cost_per_underlying
+    risk_amount = underlying_quantity * abs(effective_entry - effective_stop)
+    net_loss_estimate = (
+        risk_amount + entry_fee_estimate + stop_exit_fee_estimate
+        + max(funding_cost_estimate, Decimal("0"))
+    )
+    net_reward_estimate = (
+        gross_reward - entry_fee_estimate - target_exit_fee_estimate - funding_cost_estimate
+    )
     if net_reward_estimate <= 0 or net_loss_estimate <= 0:
         raise LiveSignalPreflightError("expected_net_profit_not_positive_after_taker_fees")
     net_reward_risk_ratio = net_reward_estimate / net_loss_estimate
@@ -646,6 +739,13 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         "estimated_entry_taker_fee_usdt": format(entry_fee_estimate, "f"),
         "estimated_stop_exit_taker_fee_usdt": format(stop_exit_fee_estimate, "f"),
         "estimated_target_exit_taker_fee_usdt": format(target_exit_fee_estimate, "f"),
+        "estimated_funding_cost_usdt": format(funding_cost_estimate, "f"),
+        "funding_rate": format(funding_rate, "f"),
+        "funding_periods_assumed": funding_periods,
+        "estimated_slippage_rate_each_side": format(slippage_rate, "f"),
+        "effective_entry_price_estimate": format(effective_entry, "f"),
+        "effective_stop_price_estimate": format(effective_stop, "f"),
+        "effective_target_price_estimate": format(effective_target, "f"),
         "estimated_net_loss_usdt": format(net_loss_estimate, "f"),
         "estimated_net_reward_usdt": format(net_reward_estimate, "f"),
         "estimated_net_reward_risk_ratio": format(net_reward_risk_ratio, "f"),

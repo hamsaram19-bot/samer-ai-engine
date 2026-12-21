@@ -70,5 +70,22 @@ class LiveKillSwitchArmGateTests(unittest.IsolatedAsyncioTestCase):
         switch.assert_not_called()
 
 
+
+class LiveStrategyModeGateTests(unittest.TestCase):
+    def test_strategy_loop_stays_in_paper_when_live_risk_gate_is_missing(self):
+        with (
+            patch.dict("os.environ", {"SAMER_LIVE_TRADING_ENABLED": "true"}, clear=True),
+            patch.object(main, "live_release_gates_satisfied", return_value=False),
+        ):
+            self.assertFalse(main._live_strategy_execution_enabled())
+
+    def test_strategy_loop_requires_explicit_flag_and_all_release_gates(self):
+        with (
+            patch.dict("os.environ", {"SAMER_LIVE_TRADING_ENABLED": "true"}, clear=True),
+            patch.object(main, "live_release_gates_satisfied", return_value=True),
+        ):
+            self.assertTrue(main._live_strategy_execution_enabled())
+
+
 if __name__ == "__main__":
     unittest.main()

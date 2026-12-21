@@ -1098,6 +1098,7 @@ class LiveTradingReadinessGateTests(unittest.TestCase):
             })
             self.assertTrue(result["checks"]["kill_switch_stopped"])
             self.assertTrue(result["checks"]["live_submission_implemented"])
+            self.assertFalse(result["checks"]["live_risk_controls_enforced"])
             self.assertTrue(result["checks"]["live_strategy_loop_wired"])
             self.assertFalse(result["checks"]["live_trading_environment_enabled"])
         finally:

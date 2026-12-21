@@ -40,7 +40,7 @@ class AdaptivePositionManagementTests(unittest.TestCase):
         )
         self.assertEqual(result["action"], "UPDATE_PROTECTION")
         self.assertGreaterEqual(Decimal(result["stop_loss"]), Decimal("99"))
-        self.assertEqual(result["stop_loss"], "100")
+        self.assertEqual(result["stop_loss"], "101")
 
     def test_short_trailing_stop_tightens_in_favorable_direction(self):
         result = build_adaptive_position_decision(

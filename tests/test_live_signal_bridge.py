@@ -229,7 +229,10 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                 "symbol": "BTC-SWAP-USDT",
                 "side": "LONG",
                 "entry_price": "50000",
-                "atr": "100",
+                # Keep the fixture's stop distance large enough that the
+                # conservative 10 bps-per-side slippage model still clears
+                # the unchanged 1.5 minimum net reward/risk gate.
+                "atr": "500",
                 "funding_rate": "0.00001",
             })
 

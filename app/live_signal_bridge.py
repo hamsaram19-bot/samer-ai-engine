@@ -369,9 +369,15 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             open_tpsl_payload=open_tpsl_payload,
             exchange_info=exchange_payload,
         )
-        policy = RiskPolicy(max_snapshot_age_seconds=MAX_ACCOUNT_SNAPSHOT_FETCH_SECONDS)
-        validate_existing_position_leverage(
-            positions, maximum_leverage=policy.max_leverage
+        # Toobit accountLeverage is the account owner's exchange-accepted setting
+        # for this exact symbol. Use it as the per-symbol leverage ceiling for
+        # this candidate; never impose the unrelated global 3x default on other
+        # already-open positions. Existing position leverage is validated as a
+        # positive exchange-reported value, without mutating those positions.
+        validate_existing_position_leverage(positions)
+        policy = RiskPolicy(
+            max_leverage=configured_leverage,
+            max_snapshot_age_seconds=MAX_ACCOUNT_SNAPSHOT_FETCH_SECONDS,
         )
         daily_unrealized_pnl = sum(
             (position.unrealized_pnl for position in positions), Decimal("0")

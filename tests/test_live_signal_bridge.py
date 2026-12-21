@@ -13,6 +13,7 @@ from app.live_signal_bridge import (
     _validated_snapshot_fetch_duration,
     _validate_symbol_leverage,
     _validate_exchange_minimum,
+    _risk_compliant_quantity,
     _commission_rates,
     prepare_live_signal,
 )
@@ -82,6 +83,29 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
 
     def test_exchange_minimum_accepts_exact_minimum(self):
         _validate_exchange_minimum(Decimal("1"), Decimal("1"))
+
+    def test_risk_sizing_rounds_down_to_both_toobit_quantity_grids(self):
+        underlying, contracts = _risk_compliant_quantity(
+            max_underlying=Decimal("0.0109"),
+            minimum_underlying=Decimal("0.001"),
+            exchange_max_underlying=Decimal("100"),
+            underlying_step=Decimal("0.001"),
+            contract_multiplier=Decimal("0.001"),
+            contract_precision=Decimal("0.1"),
+        )
+        self.assertEqual(underlying, Decimal("0.010"))
+        self.assertEqual(contracts, Decimal("10"))
+
+    def test_risk_budget_below_exchange_minimum_is_rejected_not_upscaled(self):
+        with self.assertRaisesRegex(LiveSignalPreflightError, "risk_budget_below_exchange_minimum"):
+            _risk_compliant_quantity(
+                max_underlying=Decimal("0.0009"),
+                minimum_underlying=Decimal("0.001"),
+                exchange_max_underlying=Decimal("100"),
+                underlying_step=Decimal("0.001"),
+                contract_multiplier=Decimal("0.001"),
+                contract_precision=Decimal("0.1"),
+            )
 
     def test_contract_must_allow_both_opening_and_closing(self):
         _require_openable_contract({"status": "TRADING", "can_open": True, "can_close": True})

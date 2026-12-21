@@ -388,7 +388,8 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         raise LiveSignalPreflightError("non_positive_signal_price_or_atr")
     distance = max(atr * Decimal("1.5"), entry * Decimal("0.001"))
     stop = entry - distance if side == "LONG" else entry + distance
-    target = entry + distance * 2 if side == "LONG" else entry - distance * 2
+    # A 2.5R gross target leaves room for fees, slippage and funding while preserving the 2.0 net-RR floor.
+    target = entry + distance * Decimal("2.5") if side == "LONG" else entry - distance * Decimal("2.5")
     if stop <= 0 or target <= 0:
         raise LiveSignalPreflightError("invalid_signal_protection_prices")
 

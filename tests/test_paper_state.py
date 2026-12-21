@@ -1094,6 +1094,7 @@ class LiveTradingReadinessGateTests(unittest.TestCase):
                 "live_signal_account_sizing_wired", "live_strategy_loop_wired",
                 "live_trading_environment_enabled", "kill_switch_storage_available",
                 "kill_switch_stopped", "live_submission_implemented",
+                "live_risk_controls_enforced",
             })
             self.assertTrue(result["checks"]["kill_switch_stopped"])
             self.assertTrue(result["checks"]["live_submission_implemented"])

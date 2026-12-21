@@ -328,6 +328,28 @@ def _finish_protection_intent(intent_key: str, state: str, detail: str | None = 
         db.close()
 
 
+
+def _reconcile_ambiguous_protection_intents(verified_position_keys: list[str]) -> int:
+    """Resolve only exact AMBIGUOUS intents whose full TP/SL coverage was just exchange-verified."""
+    keys = sorted({str(key).strip() for key in verified_position_keys if str(key).strip()})
+    if not keys:
+        return 0
+    db = _protection_db_connect()
+    try:
+        placeholders = ",".join("?" for _ in keys)
+        with db:
+            cursor = db.execute(
+                f"""UPDATE samer_protection_intents
+                    SET state='VERIFIED', updated_at=?,
+                        detail='both_legs_verified_by_readonly_exchange_audit'
+                    WHERE state='AMBIGUOUS' AND intent_key IN ({placeholders})""",
+                (time.time(), *keys),
+            )
+            return int(cursor.rowcount)
+    finally:
+        db.close()
+
+
 def _read_protection_intent_state_counts() -> dict[str, Any]:
     """Read durable repair intent counts without creating or mutating the SQLite database."""
     raw_path = os.getenv("SAMER_SQLITE_PATH", "/data/samer.db").strip()
@@ -854,10 +876,25 @@ async def audit_live_position_protection(
                 "protection_detail": detail,
                 "status": "FULLY_PROTECTED" if detail == "FULLY_PROTECTED" else "UNPROTECTED_OR_AMBIGUOUS",
             })
+        verified_position_keys = [
+            f"{item['symbol']}|{item['side']}|{format(Decimal(str(item['contracts'])), 'f')}"
+            for item in results if item.get("status") == "FULLY_PROTECTED"
+        ]
+        try:
+            reconciled_ambiguous_intents = _reconcile_ambiguous_protection_intents(
+                verified_position_keys
+            )
+        except (OSError, sqlite3.Error, RuntimeError, ValueError) as exc:
+            reconciled_ambiguous_intents = 0
+            logging.getLogger("samer.toobit.protection").warning(
+                "TOOBIT_AMBIGUOUS_INTENT_RECONCILIATION_UNAVAILABLE error=%s",
+                type(exc).__name__,
+            )
         intent_state_counts = _read_protection_intent_state_counts()
         summary = {
             "status": "read_only_exchange_audit",
             "intent_state_counts": intent_state_counts,
+            "ambiguous_intents_reconciled": reconciled_ambiguous_intents,
             "positions": len(results),
             "fully_protected": sum(r["status"] == "FULLY_PROTECTED" for r in results),
             "needs_attention": sum(r["status"] != "FULLY_PROTECTED" for r in results),

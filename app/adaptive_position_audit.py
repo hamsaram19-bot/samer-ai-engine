@@ -27,6 +27,27 @@ def audit_adaptive_positions(
         if not symbol or side not in {"LONG", "SHORT"}:
             results.append({"symbol": symbol, "action": "HOLD", "reason": "invalid_position_identity"})
             continue
+        try:
+            from decimal import Decimal
+            contracts = Decimal(str(position.get("contracts")))
+            available = Decimal(str(position.get("available_contracts")))
+            if (not contracts.is_finite() or not available.is_finite()
+                    or contracts <= 0 or available != contracts):
+                raise ValueError("position_not_fully_available")
+        except (ValueError, TypeError, ArithmeticError):
+            results.append({
+                "symbol": symbol, "side": side, "action": "HOLD",
+                "reason": "position_quantity_unverified",
+                "exchange_mutation_performed": False,
+            })
+            continue
+        if position.get("protection_verified") is not True:
+            results.append({
+                "symbol": symbol, "side": side, "action": "HOLD",
+                "reason": "both_exchange_protection_legs_not_verified",
+                "exchange_mutation_performed": False,
+            })
+            continue
         market = market_by_symbol.get(symbol)
         if not isinstance(market, dict):
             results.append({"symbol": symbol, "side": side, "action": "HOLD", "reason": "market_data_stale_or_unavailable"})

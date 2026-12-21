@@ -350,6 +350,49 @@ def _reconcile_ambiguous_protection_intents(verified_position_keys: list[str]) -
         db.close()
 
 
+def _read_ambiguous_protection_intent_keys() -> list[str]:
+    """Read unresolved intent keys without creating or mutating the persistent database."""
+    raw_path = os.getenv("SAMER_SQLITE_PATH", "/data/samer.db").strip()
+    if not raw_path or raw_path == ":memory:":
+        return []
+    path = Path(raw_path)
+    if not path.is_file():
+        return []
+    db = None
+    try:
+        db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
+        rows = db.execute(
+            "SELECT intent_key FROM samer_protection_intents WHERE state='AMBIGUOUS' ORDER BY updated_at"
+        ).fetchall()
+        return [str(row[0]) for row in rows if row and row[0]]
+    except (sqlite3.Error, OSError, ValueError):
+        return []
+    finally:
+        if db is not None:
+            db.close()
+
+
+def _supersede_closed_ambiguous_protection_intents(intent_keys: list[str]) -> int:
+    """Resolve only exact ambiguous intents proven to have no position or active TP/SL on exchange."""
+    keys = sorted({str(key).strip() for key in intent_keys if str(key).strip()})
+    if not keys:
+        return 0
+    db = _protection_db_connect()
+    try:
+        placeholders = ",".join("?" for _ in keys)
+        with db:
+            cursor = db.execute(
+                f"""UPDATE samer_protection_intents
+                    SET state='SUPERSEDED', updated_at=?,
+                        detail='exchange_verified_position_absent_no_active_protection'
+                    WHERE state='AMBIGUOUS' AND intent_key IN ({placeholders})""",
+                (time.time(), *keys),
+            )
+            return int(cursor.rowcount)
+    finally:
+        db.close()
+
+
 def _read_protection_intent_state_counts() -> dict[str, Any]:
     """Read durable repair intent counts without creating or mutating the SQLite database."""
     raw_path = os.getenv("SAMER_SQLITE_PATH", "/data/samer.db").strip()
@@ -880,12 +923,59 @@ async def audit_live_position_protection(
             f"{item['symbol']}|{item['side']}|{format(Decimal(str(item['contracts'])), 'f')}"
             for item in results if item.get("status") == "FULLY_PROTECTED"
         ]
+        reconciled_ambiguous_intents = 0
+        superseded_ambiguous_intents = 0
         try:
             reconciled_ambiguous_intents = _reconcile_ambiguous_protection_intents(
                 verified_position_keys
             )
+            # An old ambiguous intent may belong to a position that has since
+            # closed. Supersede it only after the current position snapshot proves
+            # that exact symbol/side is absent AND a complete symbol-scoped algo
+            # order snapshot proves no active TP/SL remains for that side.
+            live_position_sides = {
+                (str(position.symbol).upper(), str(position.side).upper())
+                for position in positions
+            }
+            safe_closed_intents = []
+            for intent_key in _read_ambiguous_protection_intent_keys():
+                try:
+                    stale_symbol, stale_side, stale_contracts = intent_key.rsplit("|", 2)
+                    stale_symbol = stale_symbol.strip().upper()
+                    stale_side = stale_side.strip().upper()
+                    stale_quantity = Decimal(stale_contracts)
+                    if (
+                        not stale_symbol or stale_side not in {"LONG", "SHORT"}
+                        or not stale_quantity.is_finite() or stale_quantity <= 0
+                        or (stale_symbol, stale_side) in live_position_sides
+                    ):
+                        continue
+                    if stale_symbol not in snapshots_by_symbol:
+                        stale_snapshot = await client.list_open_algo_orders_all(
+                            symbol=stale_symbol, page_size=20, max_pages=20
+                        )
+                        stale_rows = stale_snapshot.get("data") if isinstance(stale_snapshot, dict) else None
+                        if not isinstance(stale_rows, list):
+                            continue
+                        snapshots_by_symbol[stale_symbol] = stale_rows
+                    close_side = "SELL" if stale_side == "LONG" else "BUY"
+                    stale_active_protection = [
+                        row for row in snapshots_by_symbol[stale_symbol]
+                        if isinstance(row, dict)
+                        and str(row.get("symbol", "")).upper() == stale_symbol
+                        and str(row.get("positionSide", "")).upper() == stale_side
+                        and str(row.get("side", "")).upper() == close_side
+                        and str(row.get("status", "")).upper() == "ORDER_NEW"
+                        and str(row.get("stopOrderType", "")).upper() in {"STOP_LOSS", "TAKE_PROFIT"}
+                    ]
+                    if not stale_active_protection:
+                        safe_closed_intents.append(intent_key)
+                except (ValueError, ArithmeticError, ToobitV2OrderError, ProtectionVerificationError, HTTPException):
+                    continue
+            superseded_ambiguous_intents = _supersede_closed_ambiguous_protection_intents(
+                safe_closed_intents
+            )
         except (OSError, sqlite3.Error, RuntimeError, ValueError) as exc:
-            reconciled_ambiguous_intents = 0
             logging.getLogger("samer.toobit.protection").warning(
                 "TOOBIT_AMBIGUOUS_INTENT_RECONCILIATION_UNAVAILABLE error=%s",
                 type(exc).__name__,
@@ -895,6 +985,7 @@ async def audit_live_position_protection(
             "status": "read_only_exchange_audit",
             "intent_state_counts": intent_state_counts,
             "ambiguous_intents_reconciled": reconciled_ambiguous_intents,
+            "ambiguous_intents_superseded": superseded_ambiguous_intents,
             "positions": len(results),
             "fully_protected": sum(r["status"] == "FULLY_PROTECTED" for r in results),
             "needs_attention": sum(r["status"] != "FULLY_PROTECTED" for r in results),

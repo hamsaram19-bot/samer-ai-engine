@@ -485,9 +485,6 @@ class DurableProtectionIntentFenceTests(unittest.TestCase):
         self.assertFalse(protection._begin_protection_intent("SOL-SWAP-USDT|LONG|11"))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class ReadOnlyProtectionIntentAuditTests(unittest.TestCase):
     def test_reads_intent_counts_without_mutating_database(self):
@@ -608,3 +605,7 @@ class AmbiguousProtectionIntentReconciliationTests(unittest.TestCase):
         self.assertEqual(
             protection._reconcile_ambiguous_protection_intents([]), 0
         )
+
+
+if __name__ == "__main__":
+    unittest.main()

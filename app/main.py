@@ -149,11 +149,11 @@ def toobit_futures_symbol(symbol: str) -> str | None:
         normalized = f"{normalized[:-4]}-SWAP-USDT"
     return normalized if re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized) else None
 
-def live_candidate_is_selected(symbol: str, selected_symbol: str | None) -> bool:
-    """Only the exact, preflight-approved USDT-M candidate may reach live execution."""
-    if not selected_symbol:
+def live_candidate_is_selected(symbol: str, selected_symbols: set[str] | None) -> bool:
+    """Only exact, preflight-approved USDT-M candidates may reach live execution."""
+    if not selected_symbols:
         return False
-    return toobit_futures_symbol(symbol) == selected_symbol
+    return toobit_futures_symbol(symbol) in selected_symbols
 
 
 @app.get("/api/account/toobit")
@@ -3196,7 +3196,8 @@ async def paper_scan_once():
         oi_trend = update_oi_history(symbol, market_context.get("open_interest"), market_price, now_ms)
         market_context["oi_trend"] = oi_trend
         contexts[symbol] = market_context
-    live_selected_symbol = None
+    live_selected_symbols: set[str] = set()
+    live_selected_order: list[str] = []
     live_gate_eligible_count = 0
     live_gate_rejections: dict[str, int] = {}
     live_missing_context_count = 0
@@ -3314,19 +3315,21 @@ async def paper_scan_once():
                     candidate_signal["symbol"],
                 )
                 continue
-            live_selected_symbol = candidate_signal["symbol"]
+            selected_symbol = candidate_signal["symbol"]
+            live_selected_symbols.add(selected_symbol)
+            live_selected_order.append(selected_symbol)
             logger.info(
-                "Live candidate selected symbol=%s side=%s quality_score=%s qty_contracts=%s risk_usdt=%s",
-                live_selected_symbol, candidate_signal["side"],
+                "Live candidate approved symbol=%s side=%s quality_score=%s qty_contracts=%s risk_usdt=%s net_reward_usdt=%s net_reward_risk_ratio=%s",
+                selected_symbol, candidate_signal["side"],
                 str(candidate["gate"].get("score")),
                 sizing["quantity_contracts"], sizing["risk_amount_usdt"],
+                sizing.get("net_reward_usdt"), sizing.get("net_reward_risk_ratio"),
             )
-            break
         logger.warning(
             "LIVE_SCAN_GATE_SUMMARY pending=%s market_contexts=%s gate_eligible=%s gate_rejections=%s",
             len(pending_entries), len(contexts), live_gate_eligible_count, live_gate_rejections,
         )
-        if live_selected_symbol is None:
+        if not live_selected_symbols:
             logger.warning(
                 "LIVE_SCAN_NO_ENTRY pending=%s market_contexts=%s missing_context=%s "
                 "gate_eligible=%s gate_rejections=%s existing_position_skips=%s "
@@ -3338,14 +3341,25 @@ async def paper_scan_once():
             )
         else:
             logger.warning(
-                "LIVE_SCAN_CANDIDATE_SELECTED symbol=%s gate_eligible=%s ranked=%s",
-                live_selected_symbol, live_gate_eligible_count, live_ranked_candidate_count,
+                "LIVE_SCAN_CANDIDATES_APPROVED count=%s symbols=%s gate_eligible=%s ranked=%s",
+                len(live_selected_order), live_selected_order,
+                live_gate_eligible_count, live_ranked_candidate_count,
             )
 
     rejected_signals = 0
-    for symbol,side,price,atr in pending_entries:
-        if live_execution_enabled and not live_candidate_is_selected(symbol, live_selected_symbol):
-            continue
+    execution_entries = pending_entries
+    if live_execution_enabled:
+        entries_by_futures_symbol = {
+            toobit_futures_symbol(entry[0]): entry
+            for entry in pending_entries
+            if toobit_futures_symbol(entry[0])
+        }
+        execution_entries = [
+            entries_by_futures_symbol[symbol]
+            for symbol in live_selected_order
+            if symbol in entries_by_futures_symbol
+        ]
+    for symbol,side,price,atr in execution_entries:
         market_context = contexts.get(symbol)
         if market_context is None:
             rejected_signals += 1

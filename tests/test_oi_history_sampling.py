@@ -50,6 +50,39 @@ class OpenInterestHistorySamplingTests(unittest.TestCase):
         self.assertIn("oi_change_pct", result)
         self.assertNotIn("oi_15m_change_pct", result)
 
+    def test_fast_scan_revisit_returns_trend_without_storing_redundant_sample(self):
+        start = 1_800_000_000_000
+        main.update_oi_history("SOL-SWAP-USDT", 100.0, 100.0, start)
+        result = main.update_oi_history(
+            "SOL-SWAP-USDT", 101.0, 102.0, start + 60 * 1000
+        )
+        self.assertIsNotNone(result)
+        self.assertEqual(result["oi_change_pct"], 1.0)
+        self.assertEqual(result["price_change_pct"], 2.0)
+        self.assertEqual(len(main.PAPER["oi_history"]["SOL-SWAP-USDT"]), 1)
+
+    def test_fast_scan_revisit_keeps_existing_fifteen_minute_reference(self):
+        start = 1_800_000_000_000
+        main.update_oi_history("ADA-SWAP-USDT", 100.0, 100.0, start)
+        main.update_oi_history(
+            "ADA-SWAP-USDT", 102.0, 101.0, start + 15 * 60 * 1000
+        )
+        result = main.update_oi_history(
+            "ADA-SWAP-USDT", 103.0, 102.0, start + 16 * 60 * 1000
+        )
+        self.assertIsNotNone(result)
+        self.assertEqual(result["oi_change_pct"], round((103.0 / 102.0 - 1) * 100, 4))
+        self.assertEqual(result["oi_15m_change_pct"], 3.0)
+        self.assertEqual(len(main.PAPER["oi_history"]["ADA-SWAP-USDT"]), 2)
+
+    def test_out_of_order_sample_is_rejected(self):
+        start = 1_800_000_000_000
+        main.update_oi_history("XLM-SWAP-USDT", 100.0, 1.0, start)
+        self.assertIsNone(main.update_oi_history(
+            "XLM-SWAP-USDT", 101.0, 1.01, start - 60 * 1000
+        ))
+        self.assertEqual(len(main.PAPER["oi_history"]["XLM-SWAP-USDT"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

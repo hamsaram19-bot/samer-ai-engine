@@ -257,7 +257,10 @@ class MarketConfirmationTests(unittest.TestCase):
         try:
             main.PAPER["oi_history"] = {}
             self.assertIsNone(main.update_oi_history("TEST-SWAP-USDT", 100, 100, 1_000_000))
-            self.assertIsNone(main.update_oi_history("TEST-SWAP-USDT", 101, 101, 1_100_000))
+            fast_revisit = main.update_oi_history("TEST-SWAP-USDT", 101, 101, 1_100_000)
+            self.assertIsNotNone(fast_revisit)
+            self.assertGreater(fast_revisit["oi_change_pct"], 0)
+            self.assertEqual(len(main.PAPER["oi_history"]["TEST-SWAP-USDT"]), 1)
             trend = main.update_oi_history("TEST-SWAP-USDT", 102, 102, 1_400_000)
             self.assertIsNotNone(trend)
             self.assertGreater(trend["oi_change_pct"], 0)

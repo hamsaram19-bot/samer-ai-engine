@@ -2871,15 +2871,20 @@ def update_oi_history(symbol, open_interest, price, now_ms=None):
         return None
     history = PAPER.setdefault("oi_history", {})
     samples = history.setdefault(symbol, [])
-    if samples and stamp - int(samples[-1]["time_ms"]) < 5 * 60 * 1000:
+    if samples and stamp <= int(samples[-1]["time_ms"]):
+        # Out-of-order or duplicate timestamps must not create negative/zero deltas.
         return None
     previous = samples[-1] if samples else None
-    samples.append({"time_ms": stamp, "open_interest": oi, "price": px})
-    del samples[:-24]
-    if len(history) > 1200:
-        oldest = sorted(history, key=lambda key: history[key][-1]["time_ms"] if history[key] else 0)
-        for key in oldest[:len(history) - 1200]:
-            history.pop(key, None)
+    # Avoid storing redundant samples more frequently than every five minutes,
+    # but still calculate the current trend from the latest stored observation.
+    # Returning None here discarded valid history on every fast scan revisit.
+    if previous is None or stamp - int(previous["time_ms"]) >= 5 * 60 * 1000:
+        samples.append({"time_ms": stamp, "open_interest": oi, "price": px})
+        del samples[:-24]
+        if len(history) > 1200:
+            oldest = sorted(history, key=lambda key: history[key][-1]["time_ms"] if history[key] else 0)
+            for key in oldest[:len(history) - 1200]:
+                history.pop(key, None)
     if not previous or stamp - int(previous["time_ms"]) > 6 * 60 * 60 * 1000:
         return None
     oi_change = (oi / float(previous["open_interest"]) - 1) * 100

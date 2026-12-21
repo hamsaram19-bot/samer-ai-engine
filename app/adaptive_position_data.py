@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from app.adaptive_position_audit import audit_adaptive_positions
@@ -17,12 +17,15 @@ MarketReader = Callable[[str], Awaitable[dict[str, Any]]]
 
 
 def _position_snapshot(position: Any) -> dict[str, Any]:
-    """Normalize position and protection values without retaining secrets."""
+    """Normalize dict- or object-shaped position values without retaining secrets."""
     fields = (
         "symbol", "side", "average_price", "mark_price", "unrealized_pnl",
         "stop_loss", "take_profit",
     )
-    result = {name: getattr(position, name, None) for name in fields}
+    if isinstance(position, Mapping):
+        result = {name: position.get(name) for name in fields}
+    else:
+        result = {name: getattr(position, name, None) for name in fields}
     if not result["symbol"] or not result["side"]:
         raise ValueError("invalid_position_snapshot")
     return result

@@ -85,6 +85,13 @@ def _rows(payload: Any, field: str) -> list[dict[str, Any]]:
     return rows
 
 
+def _require_exchange_success(payload: Any, field: str) -> None:
+    if isinstance(payload, dict) and "code" in payload and payload.get("code") not in (
+        None, 0, "0", "SUCCESS", 200, "200"
+    ):
+        raise LiveSignalPreflightError(f"{field}_exchange_rejected")
+
+
 def _validate_symbol_leverage(payload: Any, symbol: str) -> Decimal:
     rows = _rows(payload, "futures_account_leverage")
     matching = [
@@ -318,6 +325,14 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             open_tpsl_payload = await algo_client.list_open_algo_orders_all(
                 page_size=1000, max_pages=20
             )
+            for payload, field in (
+                (balance_payload, "futures_balance"),
+                (leverage_payload, "futures_account_leverage"),
+                (positions_payload, "futures_positions"),
+                (history_payload, "futures_history_positions"),
+                (open_tpsl_payload, "open_tpsl"),
+            ):
+                _require_exchange_success(payload, field)
     except LiveSignalPreflightError:
         raise
     except (httpx.RequestError, httpx.HTTPStatusError, ValueError, ToobitV2OrderError) as exc:

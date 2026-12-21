@@ -126,8 +126,20 @@ def _release_protection_lease(owner: str) -> None:
 def _begin_protection_intent(intent_key: str) -> bool:
     db = _protection_db_connect()
     now = time.time()
+    # A previous ambiguous/in-flight attempt for this position must block retries
+    # even if its quantity changed after the request outcome became unknown.
+    position_prefix = intent_key.rsplit("|", 1)[0] + "|"
     try:
         with db:
+            unresolved = db.execute(
+                """SELECT 1 FROM samer_protection_intents
+                   WHERE substr(intent_key, 1, ?) = ?
+                     AND state IN ('SUBMITTING', 'AMBIGUOUS')
+                   LIMIT 1""",
+                (len(position_prefix), position_prefix),
+            ).fetchone()
+            if unresolved:
+                return False
             cursor = db.execute(
                 """INSERT OR IGNORE INTO samer_protection_intents
                    (intent_key, state, created_at, updated_at, detail)

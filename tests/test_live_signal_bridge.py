@@ -241,7 +241,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["notional_usdt"], "3050.000")
         self.assertEqual(result["existing_open_risk_usdt"], "0")
         self.assertTrue(result["risk_decision"]["approved"])
-        self.assertEqual(result["quantity_contracts"], "61.000")
+        self.assertEqual(result["quantity_contracts"], "61")
 
     def test_invalid_exchange_order_intent_becomes_preflight_blocker(self):
         with self.assertRaisesRegex(

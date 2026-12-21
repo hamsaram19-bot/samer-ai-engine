@@ -272,13 +272,18 @@ class ToobitV2OrderClient:
         return payload
 
     async def list_open_algo_orders_all(
-        self, *, symbol: str, page_size: int = 1000, max_pages: int = 20
+        self, *, symbol: str | None = None, page_size: int = 20, max_pages: int = 20
     ) -> dict[str, Any]:
-        """Read every open TP/SL page; fail closed on saturation or cursor stalls."""
-        normalized = str(symbol).upper()
-        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
+        """Read every open TP/SL page using the endpoint's default page size.
+
+        The live endpoint rejects the optional limit=1000 query with -1130
+        despite the documented range. Omit optional limit and recvWindow and
+        advance with the documented orderId cursor instead.
+        """
+        normalized = None if symbol is None else str(symbol).upper()
+        if normalized is not None and not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
             raise ValueError("invalid_futures_symbol")
-        if isinstance(page_size, bool) or not 1 <= int(page_size) <= 1000:
+        if isinstance(page_size, bool) or not 1 <= int(page_size) <= 20:
             raise ValueError("invalid_algo_page_size")
         if isinstance(max_pages, bool) or not 1 <= int(max_pages) <= 100:
             raise ValueError("invalid_algo_max_pages")
@@ -286,10 +291,10 @@ class ToobitV2OrderClient:
         cursor = None
         seen_cursors: set[str] = set()
         for _ in range(int(max_pages)):
-            params = {"stopCategory": "STOP_PROFIT_LOSS", "limit": int(page_size)}
+            params = {"stopCategory": "STOP_PROFIT_LOSS"}
             if cursor is not None:
                 params["orderId"] = cursor
-            query = self._signed_query(params)
+            query = self._signed_query(params, include_recv_window=False)
             try:
                 response = await self._http.get(
                     f"/api/v2/futures/open-algo-orders?{query}", headers=self._headers()
@@ -304,9 +309,12 @@ class ToobitV2OrderClient:
                 raise ToobitV2OrderError("toobit_v2_open_algo_unexpected_shape")
             rows.extend(page)
             if len(page) < int(page_size):
+                matching = rows if normalized is None else [
+                    item for item in rows if str(item.get("symbol", "")).upper() == normalized
+                ]
                 return {
                     "code": 200,
-                    "data": [item for item in rows if str(item.get("symbol", "")).upper() == normalized],
+                    "data": matching,
                     "source": "V2_OPEN_ALGO_ORDERS_PAGED",
                 }
             next_cursor = str(page[-1].get("orderId") or "").strip()
@@ -371,43 +379,11 @@ class ToobitV2OrderClient:
         raise ToobitV2OrderError("toobit_v2_history_algo_page_limit_reached")
 
     async def list_open_algo_orders(self, *, symbol: str) -> dict[str, Any]:
-        """Read effective TP/SL orders from Toobit's documented V2 open-algo endpoint."""
+        """Read all effective TP/SL pages and filter the requested symbol locally."""
         normalized = str(symbol).upper()
         if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
             raise ValueError("invalid_futures_symbol")
-
-        # Toobit documents symbol as optional on this endpoint. The filtered
-        # request has returned -1130 in production, so request the documented
-        # TP/SL category only and filter the returned rows locally. This avoids
-        # passing the rejected symbol parameter while preserving symbol safety.
-        query = self._signed_query({"stopCategory": "STOP_PROFIT_LOSS", "limit": 1000})
-        try:
-            response = await self._http.get(
-                f"/api/v2/futures/open-algo-orders?{query}",
-                headers=self._headers(),
-            )
-        except httpx.RequestError as exc:
-            raise ToobitV2OrderError(
-                f"toobit_v2_tpsl_read_transport:{type(exc).__name__}"
-            ) from None
-        payload = self._decode(response)
-        rows = payload.get("data")
-        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
-            raise ToobitV2OrderError("toobit_v2_tpsl_read_unexpected_shape")
-
-        # Do not silently report incomplete coverage if the endpoint's default
-        # page is saturated; callers must not treat a truncated list as audited.
-        if len(rows) >= 1000:
-            raise ToobitV2OrderError("toobit_v2_tpsl_read_page_limit_reached")
-        matching_rows = [
-            row for row in rows
-            if str(row.get("symbol", "")).upper() == normalized
-        ]
-        return {
-            "code": 200,
-            "data": matching_rows,
-            "source": "V2_OPEN_ALGO_ORDERS",
-        }
+        return await self.list_open_algo_orders_all(symbol=normalized, page_size=20, max_pages=20)
 
     async def amend_fixed_tpsl_order(
         self,

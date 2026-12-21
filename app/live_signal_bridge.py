@@ -6,6 +6,7 @@ and exchange contract data. It never submits, cancels, or amends exchange orders
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import logging
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_DOWN
 import hashlib
 import hmac
@@ -28,6 +29,8 @@ from app.live_risk_snapshot import (
 from app.risk_guard import RiskPolicy, RiskSnapshot, RiskRejected, require_risk_approval
 from app.live_kill_switch import DurableLiveKillSwitch, KillSwitchUnavailable
 
+
+logger = logging.getLogger("samer.toobit")
 
 BASE_URL = "https://api.toobit.com"
 MAX_ACCOUNT_SNAPSHOT_FETCH_SECONDS = Decimal("15")

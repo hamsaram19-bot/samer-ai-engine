@@ -53,7 +53,7 @@ from app.live_execution import (
     LIVE_SUBMISSION_IMPLEMENTED, LIVE_RISK_CONTROLS_ENFORCED,
     live_trading_environment_enabled, live_release_gates_satisfied,
 )
-from app.live_candidate_selector import rank_live_candidates, live_preflight_is_executable, exclude_candidates_with_open_positions
+from app.live_candidate_selector import rank_live_candidates, live_preflight_is_executable, exclude_candidates_with_open_positions, candidate_symbol_is_selected
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOBIT_BASE = "https://api.toobit.com"
@@ -151,9 +151,7 @@ def toobit_futures_symbol(symbol: str) -> str | None:
 
 def live_candidate_is_selected(symbol: str, selected_symbols: set[str] | None) -> bool:
     """Only exact, preflight-approved USDT-M candidates may reach live execution."""
-    if not selected_symbols:
-        return False
-    return toobit_futures_symbol(symbol) in selected_symbols
+    return candidate_symbol_is_selected(symbol, selected_symbols or set())
 
 
 @app.get("/api/account/toobit")

@@ -3260,7 +3260,6 @@ async def paper_scan_once():
                 "signal": {
                     "symbol": futures_symbol, "side": candidate_side,
                     "entry_price": candidate_price, "atr": candidate_atr,
-                    "funding_rate": market_context.get("funding_rate"),
                     "signal_time": datetime.now(timezone.utc).isoformat(),
                 },
                 "gate": candidate_gate,
@@ -3377,7 +3376,6 @@ async def paper_scan_once():
                         "side": side,
                         "entry_price": price,
                         "atr": atr,
-                        "funding_rate": market_context.get("funding_rate"),
                         "signal_time": datetime.now(timezone.utc).isoformat(),
                     },
                 }
@@ -3423,7 +3421,6 @@ async def paper_scan_once():
                     "side": side,
                     "entry_price": price,
                     "atr": atr,
-                    "funding_rate": market_context.get("funding_rate"),
                     "signal_time": datetime.now(timezone.utc).isoformat(),
                 })
                 logger.info(

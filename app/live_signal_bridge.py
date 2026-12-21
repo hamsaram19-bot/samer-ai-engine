@@ -192,6 +192,8 @@ def _net_trade_cost_estimates(
     """
     if side not in {"LONG", "SHORT"}:
         raise LiveSignalPreflightError("invalid_signal_side")
+    if min(entry, stop, target, quantity) <= 0:
+        raise LiveSignalPreflightError("invalid_net_trade_price_or_quantity")
     if funding_periods < 0 or int(funding_periods) != funding_periods:
         raise LiveSignalPreflightError("invalid_funding_periods")
     for name, rate in (
@@ -571,19 +573,17 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     minimum_for_filters = exchange_minimum
     # Size downward from the strictest of per-trade risk, remaining portfolio
     # stop risk, and single-position notional. Never upscale to exchange minimum.
-    direction = Decimal("1") if side == "LONG" else Decimal("-1")
-    effective_entry = entry * (Decimal("1") + direction * slippage_rate)
-    effective_stop = stop * (Decimal("1") - direction * slippage_rate)
-    effective_target = target * (Decimal("1") - direction * slippage_rate)
-    funding_cost_per_underlying = (
-        effective_entry * funding_rate * Decimal(funding_periods) * direction
+    economics_per_underlying = _net_trade_cost_estimates(
+        side=side, entry=entry, stop=stop, target=target, quantity=Decimal("1"),
+        open_fee_rate=open_taker_fee_rate, close_fee_rate=close_taker_fee_rate,
+        funding_rate=funding_rate, funding_periods=funding_periods,
+        slippage_rate=slippage_rate,
     )
-    fee_adjusted_risk_per_underlying = (
-        abs(effective_entry - effective_stop)
-        + effective_entry * open_taker_fee_rate
-        + effective_stop * close_taker_fee_rate
-        + max(funding_cost_per_underlying, Decimal("0"))
-    )
+    effective_entry = economics_per_underlying["effective_entry_price"]
+    effective_stop = economics_per_underlying["effective_stop_price"]
+    effective_target = economics_per_underlying["effective_target_price"]
+    funding_cost_per_underlying = economics_per_underlying["funding_cost_usdt"]
+    fee_adjusted_risk_per_underlying = economics_per_underlying["risk_per_underlying"]
     per_trade_budget = equity * policy.per_trade_risk_pct
     portfolio_budget = equity * policy.portfolio_open_risk_pct - existing_open_risk
     if portfolio_budget <= 0:
@@ -664,19 +664,20 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     )
     notional = underlying_quantity * entry
     risk_amount = underlying_quantity * distance
-    gross_reward = underlying_quantity * abs(effective_target - effective_entry)
-    entry_fee_estimate = underlying_quantity * effective_entry * open_taker_fee_rate
-    stop_exit_fee_estimate = underlying_quantity * effective_stop * close_taker_fee_rate
-    target_exit_fee_estimate = underlying_quantity * effective_target * close_taker_fee_rate
-    funding_cost_estimate = underlying_quantity * funding_cost_per_underlying
-    risk_amount = underlying_quantity * abs(effective_entry - effective_stop)
-    net_loss_estimate = (
-        risk_amount + entry_fee_estimate + stop_exit_fee_estimate
-        + max(funding_cost_estimate, Decimal("0"))
+    final_economics = _net_trade_cost_estimates(
+        side=side, entry=entry, stop=stop, target=target, quantity=underlying_quantity,
+        open_fee_rate=open_taker_fee_rate, close_fee_rate=close_taker_fee_rate,
+        funding_rate=funding_rate, funding_periods=funding_periods,
+        slippage_rate=slippage_rate,
     )
-    net_reward_estimate = (
-        gross_reward - entry_fee_estimate - target_exit_fee_estimate - funding_cost_estimate
-    )
+    gross_reward = final_economics["gross_reward_usdt"]
+    entry_fee_estimate = final_economics["entry_fee_usdt"]
+    stop_exit_fee_estimate = final_economics["stop_exit_fee_usdt"]
+    target_exit_fee_estimate = final_economics["target_exit_fee_usdt"]
+    funding_cost_estimate = final_economics["funding_cost_usdt"]
+    risk_amount = final_economics["gross_loss_usdt"]
+    net_loss_estimate = final_economics["net_loss_usdt"]
+    net_reward_estimate = final_economics["net_reward_usdt"]
     if net_reward_estimate <= 0 or net_loss_estimate <= 0:
         raise LiveSignalPreflightError("expected_net_profit_not_positive_after_taker_fees")
     net_reward_risk_ratio = net_reward_estimate / net_loss_estimate

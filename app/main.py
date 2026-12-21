@@ -39,7 +39,7 @@ from app.toobit_atr_protection import (
 )
 from app.adaptive_market_data import (
     build_adaptive_market_snapshot,
-    toobit_quote_kline_symbol,
+    toobit_public_quote_symbol,
 )
 from app.adaptive_position_data import run_read_only_adaptive_position_audit
 from app.adaptive_shadow_evaluator import record_adaptive_shadow_audit_result
@@ -794,7 +794,7 @@ async def toobit_adaptive_position_audit_readonly(
     async def read_market(symbol: str) -> dict[str, Any]:
         # Private position APIs return BASE-SWAP-USDT; public quote klines
         # require BASEUSDT. Never pass an unnormalized contract ID upstream.
-        quote_symbol = toobit_quote_kline_symbol(symbol)
+        quote_symbol = toobit_public_quote_symbol(symbol)
         candles = await fetch_closed_candles(quote_symbol, "15m", limit=100)
         now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
         return build_adaptive_market_snapshot(
@@ -2589,7 +2589,7 @@ def update_oi_history(symbol, open_interest, price, now_ms=None):
 async def fetch_paper_market_confirmation(symbol):
     """Fetch public Toobit derivatives context; no API key is required."""
     futures_symbol = toobit_futures_symbol(symbol)
-    quote_symbol = toobit_quote_kline_symbol(symbol)
+    quote_symbol = toobit_public_quote_symbol(symbol)
     depth_data, funding_data, oi_data, ratio_data, trades_data = await asyncio.gather(
         optional_toobit_get(f"/quote/v1/depth?symbol={quote_symbol}&limit=20"),
         optional_toobit_get(f"/api/v1/futures/fundingRate?symbol={futures_symbol}") if futures_symbol else asyncio.sleep(0, result=None),
@@ -2808,7 +2808,7 @@ async def paper_scan_once():
     PAPER["scan_after_symbol"] = next_symbol
     PAPER["scan_cursor"] = (PAPER.get("scan_cursor", 0) + len(scan_batch)) % max(1, len(free_candidates))
     candidates=active_candidates+scan_batch
-    results=await asyncio.gather(*(fetch_closed_candles(toobit_quote_kline_symbol(s),"15m",limit=80) for _,s,_ in candidates),return_exceptions=True)
+    results=await asyncio.gather(*(fetch_closed_candles(toobit_public_quote_symbol(s),"15m",limit=80) for _,s,_ in candidates),return_exceptions=True)
     scan_errors=[]
     scan_skipped=0
     successful_symbols=0

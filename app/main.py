@@ -2633,13 +2633,12 @@ def update_oi_history(symbol, open_interest, price, now_ms=None):
 async def fetch_paper_market_confirmation(symbol):
     """Fetch public Toobit derivatives context; no API key is required."""
     futures_symbol = toobit_futures_symbol(symbol)
-    quote_symbol = toobit_public_quote_symbol(symbol)
     depth_data, funding_data, oi_data, ratio_data, trades_data = await asyncio.gather(
-        optional_toobit_get(f"/quote/v1/depth?symbol={quote_symbol}&limit=20"),
+        optional_toobit_get(f"/quote/v1/depth?symbol={futures_symbol}&limit=20") if futures_symbol else asyncio.sleep(0, result=None),
         optional_toobit_get(f"/api/v1/futures/fundingRate?symbol={futures_symbol}") if futures_symbol else asyncio.sleep(0, result=None),
         optional_toobit_get(f"/quote/v1/openInterest?symbol={futures_symbol}") if futures_symbol else asyncio.sleep(0, result=None),
         optional_toobit_get(f"/quote/v1/globalLongShortAccountRatio?symbol={futures_symbol}&period=15m&limit=2") if futures_symbol else asyncio.sleep(0, result=None),
-        optional_toobit_get(f"/quote/v1/trades?symbol={quote_symbol}&limit=60"),
+        optional_toobit_get(f"/quote/v1/trades?symbol={futures_symbol}&limit=60") if futures_symbol else asyncio.sleep(0, result=None),
     )
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     imbalance = None
@@ -3047,7 +3046,11 @@ async def paper_scan_once():
                 sizing["quantity_contracts"], sizing["risk_amount_usdt"],
             )
             break
-        if live_selected_symbol is None:
+        logger.warning(
+        "LIVE_SCAN_GATE_SUMMARY pending=%s market_contexts=%s gate_eligible=%s gate_rejections=%s",
+        len(pending_entries), len(contexts), live_gate_eligible_count, live_gate_rejections,
+    )
+    if live_selected_symbol is None:
             logger.warning(
                 "LIVE_SCAN_NO_ENTRY pending=%s market_contexts=%s missing_context=%s "
                 "gate_eligible=%s gate_rejections=%s existing_position_skips=%s "

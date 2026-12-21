@@ -3251,6 +3251,25 @@ async def paper_scan_once():
                         market_context.get("orderbook_fallback_age_ms"),
                         market_context.get("orderbook_imbalance"),
                     )
+                elif reason == "INSUFFICIENT_CONFIRMATION":
+                    logger.warning(
+                        "LIVE_SCAN_REJECTION_DETAIL symbol=%s side=%s reason=%s score=%s "
+                        "book_confirmed=%s book_imbalance=%s book_threshold=%s book_source=%s "
+                        "trade_flow=%s trade_flow_age_ms=%s funding_rate=%s long_account=%s "
+                        "oi_signal=%s news_blocked=%s",
+                        candidate_symbol, candidate_side, reason,
+                        candidate_gate.get("score"),
+                        candidate_gate.get("orderbook_confirmed"),
+                        market_context.get("orderbook_imbalance"),
+                        0.20 if market_context.get("orderbook_source") == "FUTURES_BOOK_TICKER_FALLBACK" else 0.12,
+                        market_context.get("orderbook_source"),
+                        market_context.get("trade_flow_imbalance"),
+                        market_context.get("trade_flow_age_ms"),
+                        market_context.get("funding_rate"),
+                        market_context.get("long_account"),
+                        candidate_gate.get("oi_signal"),
+                        candidate_gate.get("news_blocked"),
+                    )
                 continue
             live_gate_eligible_count += 1
             futures_symbol = toobit_futures_symbol(candidate_symbol)

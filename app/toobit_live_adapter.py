@@ -1408,6 +1408,77 @@ async def _reconcile(
 
 
 
+async def _ensure_saved_position_protection(
+    client: ToobitV2OrderClient, *, symbol: str, position_side: str,
+    quantity: Decimal, stop_loss: str, take_profit: str, trigger_by: str,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Repair missing attached TP/SL for this exact confirmed bot entry, then verify both."""
+    close_side = "SELL" if position_side == "LONG" else "BUY"
+    position_payload = await client.get_positions(symbol=symbol, side=position_side)
+    available = verify_position_available_for_full_protection(
+        position_payload, symbol=symbol, position_side=position_side,
+        quantity=quantity,
+    )
+    before = await client.list_open_algo_orders_all(symbol=symbol)
+    before_rows = before.get("data") if isinstance(before, dict) else None
+    if not isinstance(before_rows, list):
+        raise ProtectionVerificationError("unexpected_preexisting_tpsl_response")
+    active = [
+        row for row in before_rows
+        if isinstance(row, dict)
+        and str(row.get("symbol", "")).upper() == symbol.upper()
+        and str(row.get("positionSide", "")).upper() == position_side.upper()
+        and str(row.get("side", "")).upper() == close_side
+        and str(row.get("status", "")).upper() == "ORDER_NEW"
+        and str(row.get("stopOrderType", "")).upper() in {"STOP_LOSS", "TAKE_PROFIT"}
+    ]
+    existing_sl = [row for row in active if str(row.get("stopOrderType", "")).upper() == "STOP_LOSS"]
+    existing_tp = [row for row in active if str(row.get("stopOrderType", "")).upper() == "TAKE_PROFIT"]
+    if len(existing_sl) > 1 or len(existing_tp) > 1:
+        raise ProtectionVerificationError("duplicate_existing_protection")
+    expected_stop = Decimal(stop_loss)
+    expected_target = Decimal(take_profit)
+    if existing_sl:
+        verify_effective_stop_loss(
+            before, symbol=symbol, position_side=position_side,
+            close_side=close_side, quantity=quantity, stop_price=expected_stop,
+            trigger_by=trigger_by, available_quantity=available,
+        )
+    if existing_tp:
+        verify_effective_take_profit(
+            before, symbol=symbol, position_side=position_side,
+            close_side=close_side, quantity=quantity, take_profit_price=expected_target,
+            trigger_by=trigger_by, available_quantity=available,
+        )
+    stop_to_apply = None if existing_sl else stop_loss
+    target_to_apply = None if existing_tp else take_profit
+    if stop_to_apply is not None or target_to_apply is not None:
+        await client.set_trading_stop(
+            symbol=symbol, side=position_side,
+            stop_loss=stop_to_apply, take_profit=target_to_apply,
+            sl_trigger_by=trigger_by, tp_trigger_by=trigger_by,
+        )
+    # A mutation response is never proof. Re-read both the position and the
+    # exchange algo-order book and require full-quantity coverage for both legs.
+    after_position = await client.get_positions(symbol=symbol, side=position_side)
+    after_available = verify_position_available_for_full_protection(
+        after_position, symbol=symbol, position_side=position_side,
+        quantity=quantity,
+    )
+    after = await client.list_open_algo_orders_all(symbol=symbol)
+    stop_verified = verify_effective_stop_loss(
+        after, symbol=symbol, position_side=position_side, close_side=close_side,
+        quantity=quantity, stop_price=expected_stop, trigger_by=trigger_by,
+        available_quantity=after_available,
+    )
+    tp_verified = verify_effective_take_profit(
+        after, symbol=symbol, position_side=position_side, close_side=close_side,
+        quantity=quantity, take_profit_price=expected_target, trigger_by=trigger_by,
+        available_quantity=after_available,
+    )
+    return stop_verified, tp_verified
+
+
 @router.post("/api/private/toobit/order")
 async def submit_toobit_live_order(
     response: Response,
@@ -1628,10 +1699,34 @@ async def submit_toobit_live_order(
                         if attempt < 3:
                             await asyncio.sleep(0.25)
                 else:
-                    result["protection_status"] = "PENDING_EXCHANGE_CONFIRMATION"
-                    result["protection_error"] = protection_error
-                    result["protected_quantity"] = "0"
-                    response.status_code = 202
+                    # Attached TP/SL can be accepted with the entry but become
+                    # visible asynchronously. Make one exact-position fallback
+                    # attempt using the already-persisted strategy prices; never
+                    # submit a second entry order and never overwrite a verified leg.
+                    try:
+                        stop_verified, tp_verified = await _ensure_saved_position_protection(
+                            client, symbol=symbol, position_side=position_side,
+                            quantity=executed_quantity, stop_loss=stop_loss,
+                            take_profit=take_profit, trigger_by=trigger_by,
+                        )
+                        _save_verified_protection_ids(
+                            path, cid, stop=stop_verified,
+                            take_profit=tp_verified,
+                            protected_quantity=executed_quantity,
+                        )
+                        result.update({
+                            "protection_status": "VERIFIED",
+                            "protected": True,
+                            "stop_loss_order_id": stop_verified["order_id"],
+                            "take_profit_order_id": tp_verified["order_id"],
+                            "protected_quantity": str(executed_quantity),
+                            "protection_repaired_after_entry": True,
+                        })
+                    except (ProtectionVerificationError, ToobitV2OrderError, HTTPException, ValueError) as repair_exc:
+                        result["protection_status"] = "PENDING_EXCHANGE_CONFIRMATION"
+                        result["protection_error"] = str(getattr(repair_exc, "detail", None) or str(repair_exc))[:140]
+                        result["protected_quantity"] = "0"
+                        response.status_code = 202
             response.headers["Cache-Control"] = "no-store"
             return result
         except HTTPException:

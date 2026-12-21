@@ -299,3 +299,36 @@ class NewsUnavailableReasonTests(unittest.TestCase):
         )
         self.assertFalse(result["eligible"])
         self.assertEqual(result["reason"], "NEWS_DATA_UNAVAILABLE")
+
+
+class OpenInterestMultiHorizonTests(unittest.TestCase):
+    def setUp(self):
+        self.original_paper = main.PAPER
+        main.PAPER = {"oi_history": {}}
+
+    def tearDown(self):
+        main.PAPER = self.original_paper
+
+    def test_oi_history_retains_samples_and_emits_15m_context(self):
+        base = 1_800_000_000_000
+        for index in range(4):
+            result = main.update_oi_history(
+                "BTC-SWAP-USDT", 100 + index * 2, 1000 + index * 10,
+                base + index * 5 * 60 * 1000,
+            )
+        self.assertAlmostEqual(result["oi_15m_change_pct"], 6.0)
+        self.assertAlmostEqual(result["price_15m_change_pct"], 3.0)
+        self.assertEqual(len(main.PAPER["oi_history"]["BTC-SWAP-USDT"]), 4)
+
+    def test_15m_open_interest_confirmation_adds_context_score(self):
+        result = main.market_confirmation_decision(
+            "LONG", 0.25, oi_15m_change_pct=2.0, price_15m_change_pct=1.0,
+        )
+        self.assertTrue(result["eligible"])
+        self.assertEqual(result["oi_15m_signal"], "15M_BUILDUP_CONFIRMS")
+        self.assertGreaterEqual(result["score"], 2)
+
+    def test_missing_15m_history_does_not_change_existing_decision(self):
+        result = main.market_confirmation_decision("LONG", 0.25)
+        self.assertTrue(result["eligible"])
+        self.assertEqual(result["oi_15m_signal"], "NO_HISTORY")

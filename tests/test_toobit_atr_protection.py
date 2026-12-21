@@ -538,7 +538,7 @@ class ApprovedRepairTargetTests(unittest.TestCase):
             ("FOGO-SWAP-USDT", "SHORT"), ("GTC-SWAP-USDT", "SHORT"),
             ("NXPC-SWAP-USDT", "SHORT"), ("PEOPLE-SWAP-USDT", "SHORT"),
             ("AVAAI-SWAP-USDT", "SHORT"), ("ATOM-SWAP-USDT", "SHORT"),
-            ("ACU-SWAP-USDT", "SHORT"),
+            ("ACU-SWAP-USDT", "SHORT"), ("EIGEN-SWAP-USDT", "SHORT"),
         }
         self.assertEqual(protection._APPROVED_PROTECTION_REPAIR_TARGETS, expected)
         positions = [SimpleNamespace(symbol=symbol, side=side) for symbol, side in expected]

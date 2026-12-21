@@ -534,6 +534,12 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             # Owner-approved removal of the 2% daily-loss entry lock.
             # Per-trade, portfolio, leverage, margin, kill-switch and data
             # freshness controls remain enforced.
+            # Owner-approved higher live-entry risk budget. These are hard
+            # ceilings, not targets: the exchange minimum may use more only
+            # when both per-trade and remaining portfolio budgets permit it.
+            # The independent 10% single-position notional cap is unchanged.
+            per_trade_risk_pct=Decimal("0.01"),
+            portfolio_open_risk_pct=Decimal("0.03"),
             daily_loss_limit_pct=None,
             max_leverage=configured_leverage,
             max_snapshot_age_seconds=MAX_ACCOUNT_SNAPSHOT_FETCH_SECONDS,

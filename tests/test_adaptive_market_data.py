@@ -1,0 +1,54 @@
+import unittest
+
+from app.adaptive_market_data import build_adaptive_market_snapshot
+
+
+class AdaptiveMarketDataTests(unittest.TestCase):
+    def candles(self, count=40):
+        result = []
+        for i in range(count):
+            close = 100.0 + i
+            result.append({
+                "time": i * 900000,
+                "open": close - 0.5,
+                "high": close + 1.0,
+                "low": close - 1.0,
+                "close": close,
+                "volume": 10.0,
+            })
+        return result
+
+    def test_builds_fresh_closed_market_snapshot_and_atr(self):
+        candles = self.candles()
+        result = build_adaptive_market_snapshot(
+            candles, interval_ms=900000, now_ms=40 * 900000 + 1000
+        )
+        self.assertTrue(result["read_only"])
+        self.assertEqual(result["source"], "TOOBIT_PUBLIC_CLOSED_KLINES")
+        self.assertEqual(result["candle_quality"]["candle_count"], 40)
+        self.assertGreater(result["atr"], 0)
+
+    def test_rejects_stale_or_gapped_candles(self):
+        candles = self.candles()
+        candles[-1]["time"] += 900000
+        with self.assertRaises(ValueError):
+            build_adaptive_market_snapshot(
+                candles, interval_ms=900000, now_ms=41 * 900000 + 1000
+            )
+        candles = self.candles()
+        with self.assertRaises(ValueError):
+            build_adaptive_market_snapshot(
+                candles, interval_ms=900000, now_ms=50 * 900000
+            )
+
+    def test_rejects_invalid_ohlc_even_when_timestamps_are_valid(self):
+        candles = self.candles()
+        candles[-1]["high"] = candles[-1]["low"] - 1
+        with self.assertRaises(ValueError):
+            build_adaptive_market_snapshot(
+                candles, interval_ms=900000, now_ms=40 * 900000 + 1000
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

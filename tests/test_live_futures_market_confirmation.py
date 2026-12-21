@@ -109,6 +109,43 @@ class LiveFuturesMarketConfirmationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["orderbook_fallback_status"], "STALE_TIMESTAMP")
 
 
+class CryptoNewsRelevanceTests(unittest.TestCase):
+    def setUp(self):
+        self.original_cache = main.INTELLIGENCE_CACHE.get("news")
+        main.INTELLIGENCE_CACHE["news"] = {
+            "status": "connected",
+            "feeds_connected": 1,
+            "items": [],
+        }
+
+    def tearDown(self):
+        main.INTELLIGENCE_CACHE["news"] = self.original_cache
+
+    def test_geopolitical_crypto_article_does_not_veto_all_crypto_contracts(self):
+        main.INTELLIGENCE_CACHE["news"]["items"] = [{
+            "title": "Kyrgyzstan's crypto ambitions collide with Europe's war on Russian sanctions evasion",
+            "summary": "",
+            "source": "CryptoSlate",
+            "published_ts": datetime.now(timezone.utc).isoformat(),
+            "tags": ["crypto"],
+        }]
+        result = main.news_risk_for_symbol("BTC-SWAP-USDT")
+        self.assertFalse(result["blocked"])
+        self.assertEqual(result["reason"], "NO_MATCHING_FRESH_HIGH_IMPACT_NEWS")
+
+    def test_crypto_exchange_hack_remains_a_high_impact_veto(self):
+        main.INTELLIGENCE_CACHE["news"]["items"] = [{
+            "title": "Major crypto exchange hack triggers emergency withdrawals",
+            "summary": "",
+            "source": "CryptoSlate",
+            "published_ts": datetime.now(timezone.utc).isoformat(),
+            "tags": ["crypto"],
+        }]
+        result = main.news_risk_for_symbol("BTC-SWAP-USDT")
+        self.assertTrue(result["blocked"])
+        self.assertEqual(result["reason"], "FRESH_HIGH_IMPACT_NEWS")
+
+
 class NewsUnavailableReasonTests(unittest.TestCase):
     def test_news_unavailable_is_not_reported_as_fresh_high_impact_news(self):
         result = main.market_confirmation_decision(

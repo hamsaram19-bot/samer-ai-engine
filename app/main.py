@@ -2796,14 +2796,15 @@ async def fetch_paper_market_confirmation(symbol):
         received_at_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
         return data, received_at_ms
 
-    depth_result, funding_data, oi_data, ratio_data, trades_data = await asyncio.gather(
+    depth_result, funding_result, oi_data, ratio_data, trades_data = await asyncio.gather(
         fetch_with_receipt(f"/quote/v1/depth?symbol={futures_symbol}&limit=20") if futures_symbol else asyncio.sleep(0, result=(None, None)),
-        optional_toobit_get(f"/api/v1/futures/fundingRate?symbol={futures_symbol}") if futures_symbol else asyncio.sleep(0, result=None),
+        fetch_with_receipt(f"/api/v1/futures/fundingRate?symbol={futures_symbol}") if futures_symbol else asyncio.sleep(0, result=(None, None)),
         optional_toobit_get(f"/quote/v1/openInterest?symbol={futures_symbol}") if futures_symbol else asyncio.sleep(0, result=None),
         optional_toobit_get(f"/quote/v1/globalLongShortAccountRatio?symbol={futures_symbol}&period=15m&limit=2") if futures_symbol else asyncio.sleep(0, result=None),
         optional_toobit_get(f"/quote/v1/trades?symbol={futures_symbol}&limit=60") if futures_symbol else asyncio.sleep(0, result=None),
     )
     depth_data, depth_received_at_ms = depth_result
+    funding_data, funding_observed_at_ms = funding_result
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     imbalance = None
     depth_age_ms = None
@@ -2962,6 +2963,7 @@ async def fetch_paper_market_confirmation(symbol):
         "trade_flow_imbalance": round(trade_flow_imbalance, 5) if trade_flow_imbalance is not None else None,
         "trade_flow_age_ms": trade_flow_age_ms, "news_risk": news_risk, "funding_rate": funding_rate,
         "funding_period": funding.get("period") if funding else None,
+        "funding_observed_at_ms": funding_observed_at_ms,
         "open_interest": open_interest, "long_account": long_account,
         "short_account": (1 - long_account) if long_account is not None else None,
         "long_short_ratio": latest_ratio.get("longShortRatio") if latest_ratio else None,
@@ -3261,6 +3263,7 @@ async def paper_scan_once():
                     "symbol": futures_symbol, "side": candidate_side,
                     "entry_price": candidate_price, "atr": candidate_atr,
                     "funding_rate": market_context.get("funding_rate"),
+                    "funding_observed_at_ms": market_context.get("funding_observed_at_ms"),
                     "signal_time": datetime.now(timezone.utc).isoformat(),
                 },
                 "gate": candidate_gate,
@@ -3378,6 +3381,7 @@ async def paper_scan_once():
                         "entry_price": price,
                         "atr": atr,
                         "funding_rate": market_context.get("funding_rate"),
+                        "funding_observed_at_ms": market_context.get("funding_observed_at_ms"),
                         "signal_time": datetime.now(timezone.utc).isoformat(),
                     },
                 }
@@ -3423,6 +3427,8 @@ async def paper_scan_once():
                     "side": side,
                     "entry_price": price,
                     "atr": atr,
+                    "funding_rate": market_context.get("funding_rate"),
+                    "funding_observed_at_ms": market_context.get("funding_observed_at_ms"),
                     "signal_time": datetime.now(timezone.utc).isoformat(),
                 })
                 logger.info(

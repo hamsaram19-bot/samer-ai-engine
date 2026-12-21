@@ -234,6 +234,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                 # the unchanged 1.5 minimum net reward/risk gate.
                 "atr": "500",
                 "funding_rate": "0.00001",
+                "funding_observed_at_ms": int(__import__("time").time() * 1000),
             })
 
         self.assertEqual(result["mode"], "READ_ONLY_LIVE_SIGNAL_PREFLIGHT")
@@ -328,6 +329,26 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
     def test_symbol_leverage_rejects_missing_or_ambiguous_setting(self):
         with self.assertRaisesRegex(LiveSignalPreflightError, "symbol_leverage_setting_missing_or_ambiguous"):
             _validate_symbol_leverage([], "BTC-SWAP-USDT")
+
+    def test_funding_observation_age_accepts_fresh_service_receipt(self):
+        self.assertLessEqual(
+            bridge._validated_funding_observation_age(100000, 110000),
+            Decimal("10"),
+        )
+
+    def test_funding_observation_age_rejects_stale_receipt(self):
+        with self.assertRaisesRegex(LiveSignalPreflightError, "stale_funding_observation"):
+            bridge._validated_funding_observation_age(100000, 140001)
+
+    def test_funding_observation_age_rejects_missing_or_invalid_receipt(self):
+        for value in (None, 0, "bad"):
+            with self.subTest(value=value):
+                with self.assertRaises(LiveSignalPreflightError):
+                    bridge._validated_funding_observation_age(value, 110000)
+
+    def test_funding_observation_age_rejects_future_receipt(self):
+        with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_funding_observation_timestamp"):
+            bridge._validated_funding_observation_age(120001, 110000)
 
     def test_snapshot_fetch_duration_accepts_fresh_exchange_reads(self):
         self.assertEqual(_validated_snapshot_fetch_duration(10.0, 18.5), Decimal("8.5"))

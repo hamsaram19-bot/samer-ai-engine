@@ -35,6 +35,7 @@ logger = logging.getLogger("samer.toobit")
 
 BASE_URL = "https://api.toobit.com"
 MAX_ACCOUNT_SNAPSHOT_FETCH_SECONDS = Decimal("15")
+MAX_FUNDING_OBSERVATION_AGE_SECONDS = Decimal("30")
 MIN_NET_REWARD_RISK_RATIO = Decimal("1.5")
 
 
@@ -235,6 +236,18 @@ def _net_trade_cost_estimates(
             + max(funding_cost / quantity, Decimal("0"))
         ),
     }
+
+
+def _validated_funding_observation_age(observed_at_ms: Any, now_ms: Any) -> Decimal:
+    """Require a funding quote observed recently by this service; not exchange publish time."""
+    observed = _d(observed_at_ms, "funding_observed_at_ms")
+    now = _d(now_ms, "funding_validation_time_ms")
+    if observed <= 0 or now <= 0 or observed > now + Decimal("5000"):
+        raise LiveSignalPreflightError("invalid_funding_observation_timestamp")
+    age_seconds = (now - observed) / Decimal("1000")
+    if age_seconds > MAX_FUNDING_OBSERVATION_AGE_SECONDS:
+        raise LiveSignalPreflightError("stale_funding_observation")
+    return age_seconds
 
 
 def _validated_snapshot_fetch_duration(started: float, completed: float) -> Decimal:
@@ -480,6 +493,10 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     if "funding_rate" not in signal or signal.get("funding_rate") is None:
         raise LiveSignalPreflightError("funding_rate_unavailable")
     funding_rate = _d(signal.get("funding_rate"), "funding_rate", allow_negative=True)
+    _validated_funding_observation_age(
+        signal.get("funding_observed_at_ms"),
+        int(datetime.now(timezone.utc).timestamp() * 1000),
+    )
     funding_periods_raw = os.getenv("SAMER_PREFLIGHT_FUNDING_PERIODS", "3")
     try:
         funding_periods = int(funding_periods_raw)

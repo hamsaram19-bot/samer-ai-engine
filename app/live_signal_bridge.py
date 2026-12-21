@@ -444,6 +444,14 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     per_trade_budget = equity * policy.per_trade_risk_pct
     portfolio_budget = equity * policy.portfolio_open_risk_pct - existing_open_risk
     if daily_pnl <= -(equity * policy.daily_loss_limit_pct):
+        logger.warning(
+            "LIVE_DAILY_LOSS_LOCK_ACTIVE daily_pnl_pct=%s realized_pnl_pct=%s "
+            "open_unrealized_pnl_pct=%s configured_limit_pct=%s",
+            round(float((daily_pnl / equity) * Decimal("100")), 4),
+            round(float((daily_realized_pnl / equity) * Decimal("100")), 4),
+            round(float((daily_unrealized_pnl / equity) * Decimal("100")), 4),
+            round(float(policy.daily_loss_limit_pct * Decimal("100")), 4),
+        )
         raise LiveSignalPreflightError("daily_loss_lock_active")
     if portfolio_budget <= 0:
         raise LiveSignalPreflightError("portfolio_open_risk_limit_exhausted")

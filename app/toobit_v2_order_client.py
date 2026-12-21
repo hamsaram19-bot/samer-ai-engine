@@ -421,7 +421,16 @@ class ToobitV2OrderClient:
                 raise ToobitV2OrderError(
                     f"toobit_v2_open_algo_page_transport:{type(exc).__name__}"
                 ) from None
-            payload = self._decode(response)
+            try:
+                payload = self._decode(response)
+            except ToobitV2OrderError as exc:
+                # Toobit documents V1 openOrders with type=STOP_PROFIT_LOSS as
+                # a read-only compatibility path for effective TP/SL orders.
+                # Fall back only for the exchange's invalid-parameter response;
+                # transport/auth/other errors remain visible and fail closed.
+                if ":-1130:" not in str(exc):
+                    raise
+                return await self._list_open_tpsl_orders_v1(normalized=normalized)
             page = payload.get("data")
             if not isinstance(page, list) or any(not isinstance(item, dict) for item in page):
                 raise ToobitV2OrderError("toobit_v2_open_algo_unexpected_shape")
@@ -441,6 +450,50 @@ class ToobitV2OrderClient:
             seen_cursors.add(next_cursor)
             cursor = next_cursor
         raise ToobitV2OrderError("toobit_v2_open_algo_page_limit_reached")
+
+    async def _list_open_tpsl_orders_v1(
+        self, *, normalized: str | None
+    ) -> dict[str, Any]:
+        """Read effective TP/SL orders through Toobit's documented V1 fallback."""
+        query = self._signed_query({
+            "type": "STOP_PROFIT_LOSS",
+            "limit": 1000,
+            "category": "USDT",
+        })
+        try:
+            response = await self._http.get(
+                f"/api/v1/futures/openOrders?{query}", headers=self._headers()
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_v1_open_tpsl_transport:{type(exc).__name__}"
+            ) from None
+        if response.is_error:
+            payload = self._decode(response)
+        try:
+            payload = response.json()
+        except ValueError:
+            raise ToobitV2OrderError("toobit_v1_open_tpsl_invalid_json") from None
+        if isinstance(payload, dict):
+            if payload.get("code") not in (None, 0, "0", "SUCCESS", 200, "200"):
+                raise ToobitV2OrderError(
+                    f"toobit_v1_open_tpsl_rejected:{_safe_text(payload.get('code'))}:"
+                    f"{_safe_text(payload.get('msg'))}"
+                )
+            page = payload.get("data")
+        else:
+            page = payload
+        if not isinstance(page, list) or any(not isinstance(item, dict) for item in page):
+            raise ToobitV2OrderError("toobit_v1_open_tpsl_unexpected_shape")
+        if len(page) >= 1000:
+            raise ToobitV2OrderError("toobit_v1_open_tpsl_snapshot_may_be_truncated")
+        rows = [_normalize_v1_tpsl_order(item) for item in page]
+        if normalized is not None:
+            rows = [
+                item for item in rows
+                if str(item.get("symbol", "")).upper() == normalized
+            ]
+        return {"code": 200, "data": rows, "source": "V1_OPEN_TPSL_ORDERS_FALLBACK"}
 
     async def list_history_algo_orders(
         self, *, symbol: str, start_time_ms: int, end_time_ms: int,

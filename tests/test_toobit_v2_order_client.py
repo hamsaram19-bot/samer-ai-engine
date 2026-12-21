@@ -125,6 +125,44 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                     symbol="BTC-SWAP-USDT", page_size=2, max_pages=1
                 )
 
+    async def test_open_algo_orders_falls_back_to_documented_v1_tpsl_read_on_v2_1130(self):
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            query = parse_qs(request.url.query.decode("ascii"))
+            if request.url.path == "/api/v2/futures/open-algo-orders":
+                self.assertEqual(query["stopCategory"], ["STOP_PROFIT_LOSS"])
+                return httpx.Response(400, json={
+                    "code": -1130, "msg": "invalid parameter",
+                })
+            self.assertEqual(request.url.path, "/api/v1/futures/openOrders")
+            self.assertEqual(query["type"], ["STOP_PROFIT_LOSS"])
+            self.assertEqual(query["limit"], ["1000"])
+            self.assertEqual(query["category"], ["USDT"])
+            return httpx.Response(200, json=[{
+                "symbol": "BTC-SWAP-USDT",
+                "orderType": "STOP_LONG_LOSS",
+                "side": "SELL_CLOSE",
+                "positionSide": "LONG",
+                "status": "ORDER_NEW",
+                "stopType": "FIXED_STOP",
+                "stopPrice": "90000",
+                "triggerBy": "MARK_PRICE",
+                "orderId": "12345",
+            }])
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client.list_open_algo_orders_all(symbol="BTC-SWAP-USDT")
+        self.assertEqual(result["source"], "V1_OPEN_TPSL_ORDERS_FALLBACK")
+        self.assertEqual(len(result["data"]), 1)
+        self.assertEqual(result["data"][0]["stopOrderType"], "STOP_LOSS")
+        self.assertEqual(result["data"][0]["positionSide"], "LONG")
+        self.assertEqual(result["data"][0]["side"], "SELL")
+        self.assertEqual(len(seen), 2)
+
     async def test_get_algo_order_queries_exact_exchange_id_read_only(self):
         def handler(request):
             self.assertEqual(request.method, "GET")

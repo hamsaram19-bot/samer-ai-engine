@@ -3248,7 +3248,10 @@ async def live_kill_switch_start(
     reason: str = Query(default="OPERATOR_ARMED", max_length=120),
 ):
     _require_internal_admin(authorization)
-    if not _live_strategy_execution_enabled():
+    # The operator must be able to release a previously stopped kill switch
+    # after explicit opt-in; full readiness is checked by the strategy loop
+    # before it can leave Paper mode.
+    if not live_trading_environment_enabled() or not live_release_gates_satisfied():
         raise HTTPException(status_code=409, detail="live_trading_environment_disabled")
     try:
         return {"status": "armed", **DurableLiveKillSwitch().start(reason)}

@@ -1,6 +1,6 @@
 import unittest
 
-from app.main import live_candidate_is_selected
+from app.main import live_candidate_is_selected, toobit_futures_symbol
 from app.live_candidate_selector import live_preflight_is_executable
 
 
@@ -8,6 +8,10 @@ class LiveCandidateSelectionTests(unittest.TestCase):
     def test_no_selected_candidate_blocks_every_live_symbol(self):
         self.assertFalse(live_candidate_is_selected("BTC-SWAP-USDT", None))
         self.assertFalse(live_candidate_is_selected("BTC-SWAP-USDC", None))
+
+    def test_usdc_contracts_are_excluded_from_usdt_live_universe(self):
+        self.assertIsNone(toobit_futures_symbol("ADA-SWAP-USDC"))
+        self.assertEqual(toobit_futures_symbol("ADA-SWAP-USDT"), "ADA-SWAP-USDT")
 
     def test_non_usdt_contract_cannot_match_live_selection(self):
         self.assertFalse(live_candidate_is_selected("BTC-SWAP-USDC", "BTC-SWAP-USDT"))

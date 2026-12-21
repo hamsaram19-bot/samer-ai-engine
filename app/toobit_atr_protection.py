@@ -497,26 +497,29 @@ async def protect_uncovered_positions_from_atr(
                     if tick <= 0:
                         raise ValueError("invalid_exchange_tick")
                     entry, mark = position.average_price, position.mark_price
-                    distance = max(atr * Decimal("1.5"), entry * Decimal("0.001"))
+                    # Anchor newly calculated protection to the current mark, not
+                    # the historical average entry. This keeps both trigger prices
+                    # on the correct side of the live market after price has moved.
+                    distance = max(atr * Decimal("1.5"), mark * Decimal("0.001"))
                     stop = sl_price_existing
                     target = tp_price_existing
                     if stop is None:
                         if side == "LONG":
-                            stop = _floor_tick(entry - distance, tick)
-                            safe_stop = Decimal("0") < stop < entry and stop < mark
+                            stop = _floor_tick(mark - distance, tick)
+                            safe_stop = Decimal("0") < stop < mark
                         else:
-                            stop = _ceil_tick(entry + distance, tick)
-                            safe_stop = stop > entry and stop > mark
+                            stop = _ceil_tick(mark + distance, tick)
+                            safe_stop = stop > mark
                         if not safe_stop:
                             results.append({**result, "status": "SKIPPED", "reason": "atr_stop_does_not_bracket_live_mark"})
                             continue
                     if target is None:
                         if side == "LONG":
-                            target = _ceil_tick(entry + distance * 2, tick)
-                            safe_target = target > entry and target > mark
+                            target = _ceil_tick(mark + distance * 2, tick)
+                            safe_target = target > mark
                         else:
-                            target = _floor_tick(entry - distance * 2, tick)
-                            safe_target = Decimal("0") < target < entry and target < mark
+                            target = _floor_tick(mark - distance * 2, tick)
+                            safe_target = Decimal("0") < target < mark
                         if not safe_target:
                             results.append({**result, "status": "SKIPPED", "reason": "atr_target_does_not_bracket_live_mark"})
                             continue

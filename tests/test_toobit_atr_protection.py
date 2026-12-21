@@ -143,7 +143,7 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
 
             async def set_trading_stop(self, **kwargs):
                 self.set_calls.append(kwargs)
-                self.rows.append(take_profit)
+                self.rows.append({**take_profit, "stopPrice": kwargs["take_profit"]})
                 return {"code": 0}
 
             async def get_positions(self, *, symbol, side):
@@ -178,7 +178,7 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(fake_client.set_calls), 1)
         call = fake_client.set_calls[0]
         self.assertIsNone(call["stop_loss"])
-        self.assertEqual(call["take_profit"], "130.0")
+        self.assertEqual(call["take_profit"], "135.0")
         self.assertEqual(call["symbol"], "BTC-SWAP-USDT")
 
 
@@ -230,8 +230,8 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["verified"], 1)
         self.assertEqual(result["results"][0]["status"], "VERIFIED")
         self.assertEqual(len(client.set_calls), 1)
-        self.assertEqual(client.set_calls[0]["stop_loss"], "85.0")
-        self.assertEqual(client.set_calls[0]["take_profit"], "130.0")
+        self.assertEqual(client.set_calls[0]["stop_loss"], "90.0")
+        self.assertEqual(client.set_calls[0]["take_profit"], "135.0")
 
     async def test_both_existing_legs_are_verified_without_mutation(self):
         position = SimpleNamespace(

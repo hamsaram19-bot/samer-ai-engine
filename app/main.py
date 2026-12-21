@@ -3121,6 +3121,36 @@ async def private_storage_volume_check(authorization: str | None = Header(defaul
     return result
 
 
+@app.post("/api/private/storage/restart-marker")
+async def private_storage_restart_marker(
+    authorization: str | None = Header(default=None),
+    action: str = Query(..., pattern="^(create|verify|cleanup)$"),
+    marker_id: str | None = Query(default=None, pattern="^[a-f0-9]{32}$"),
+):
+    """Manage one fixed, authenticated marker file for a controlled volume restart test."""
+    _require_internal_admin(authorization)
+    if action == "create":
+        if marker_id is not None:
+            raise HTTPException(status_code=400, detail="marker_id_not_allowed_for_create")
+        try:
+            return {"status": "created", "marker_id": persistence.create_volume_restart_marker()}
+        except FileExistsError as exc:
+            raise HTTPException(status_code=409, detail="volume_restart_marker_already_exists") from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail="persistent_storage_not_configured") from exc
+        except OSError as exc:
+            raise HTTPException(status_code=503, detail="volume_restart_marker_write_failed") from exc
+    if marker_id is None:
+        raise HTTPException(status_code=400, detail="marker_id_required")
+    if action == "verify":
+        if not persistence.verify_volume_restart_marker(marker_id):
+            raise HTTPException(status_code=409, detail="volume_restart_marker_not_found")
+        return {"status": "verified", "persisted": True}
+    if not persistence.cleanup_volume_restart_marker(marker_id):
+        raise HTTPException(status_code=409, detail="volume_restart_marker_cleanup_failed")
+    return {"status": "cleaned", "cleaned": True}
+
+
 @app.post("/api/private/live/kill-switch/start")
 async def live_kill_switch_start(
     authorization: str | None = Header(default=None),

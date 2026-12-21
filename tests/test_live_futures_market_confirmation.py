@@ -37,7 +37,7 @@ class LiveFuturesMarketConfirmationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(result["orderbook_imbalance"])
         self.assertIsNotNone(result["trade_flow_imbalance"])
 
-    async def test_stale_depth_uses_fresh_futures_book_ticker_fallback(self):
+    async def test_old_matching_timestamp_does_not_make_fresh_depth_stale(self):
         now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
         requested = []
 
@@ -49,11 +49,6 @@ class LiveFuturesMarketConfirmationTests(unittest.IsolatedAsyncioTestCase):
                     "b": [["100", "5"]],
                     "a": [["101", "1"]],
                 }
-            if path.startswith("/quote/v1/contract/ticker/bookTicker?"):
-                return [{
-                    "s": "BTC-SWAP-USDT", "t": now_ms,
-                    "b": "100", "bq": "9", "a": "101", "aq": "1",
-                }]
             if path.startswith("/quote/v1/trades?"):
                 return []
             if path.startswith("/api/v1/futures/fundingRate?"):
@@ -62,30 +57,25 @@ class LiveFuturesMarketConfirmationTests(unittest.IsolatedAsyncioTestCase):
                 return {"openInterestList": []}
             if path.startswith("/quote/v1/globalLongShortAccountRatio?"):
                 return []
-            raise AssertionError(f"unexpected market request: {path}")
+            raise AssertionError("unexpected market request: " + path)
 
         with patch("app.main.optional_toobit_get", new=AsyncMock(side_effect=fake_get)):
             result = await main.fetch_paper_market_confirmation("BTC-SWAP-USDT")
 
-        self.assertIn(
-            "/quote/v1/contract/ticker/bookTicker?symbol=BTC-SWAP-USDT",
-            requested,
-        )
-        self.assertEqual(result["orderbook_source"], "FUTURES_BOOK_TICKER_FALLBACK")
-        self.assertAlmostEqual(result["orderbook_imbalance"], 0.8, places=5)
+        self.assertFalse(any(path.startswith("/quote/v1/contract/ticker/bookTicker?") for path in requested))
+        self.assertEqual(result["orderbook_source"], "DEPTH")
+        self.assertAlmostEqual(result["orderbook_imbalance"], (5 - 1) / 6, places=5)
         self.assertLessEqual(result["orderbook_age_ms"], 30_000)
-        self.assertEqual(result["orderbook_fallback_status"], "ACCEPTED")
+        self.assertGreaterEqual(result["orderbook_matching_time_age_ms"], 60_000)
 
-    async def test_stale_depth_and_stale_book_ticker_remain_unavailable(self):
+    async def test_old_matching_timestamp_on_fallback_does_not_make_fresh_ticker_stale(self):
         now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        requested = []
 
         async def fake_get(path):
+            requested.append(path)
             if path.startswith("/quote/v1/depth?"):
-                return {
-                    "t": now_ms - 60_000,
-                    "b": [["100", "5"]],
-                    "a": [["101", "1"]],
-                }
+                return {"t": now_ms - 60_000, "b": [], "a": []}
             if path.startswith("/quote/v1/contract/ticker/bookTicker?"):
                 return [{
                     "s": "BTC-SWAP-USDT", "t": now_ms - 60_000,
@@ -99,14 +89,111 @@ class LiveFuturesMarketConfirmationTests(unittest.IsolatedAsyncioTestCase):
                 return {"openInterestList": []}
             if path.startswith("/quote/v1/globalLongShortAccountRatio?"):
                 return []
-            raise AssertionError(f"unexpected market request: {path}")
+            raise AssertionError("unexpected market request: " + path)
 
         with patch("app.main.optional_toobit_get", new=AsyncMock(side_effect=fake_get)):
             result = await main.fetch_paper_market_confirmation("BTC-SWAP-USDT")
 
-        self.assertIsNone(result["orderbook_imbalance"])
-        self.assertEqual(result["orderbook_source"], "UNAVAILABLE")
-        self.assertEqual(result["orderbook_fallback_status"], "STALE_TIMESTAMP")
+        self.assertIn(
+            "/quote/v1/contract/ticker/bookTicker?symbol=BTC-SWAP-USDT",
+            requested,
+        )
+        self.assertEqual(result["orderbook_source"], "FUTURES_BOOK_TICKER_FALLBACK")
+        self.assertAlmostEqual(result["orderbook_imbalance"], 0.8, places=5)
+        self.assertLessEqual(result["orderbook_age_ms"], 30_000)
+        self.assertEqual(result["orderbook_fallback_status"], "ACCEPTED")
+        self.assertGreaterEqual(result["orderbook_fallback_matching_time_age_ms"], 60_000)
+
+
+class AnalysisSignalOrderBookTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        base = int(datetime.now(timezone.utc).timestamp() * 1000)
+        self.old_matching_time = base - 60_000
+        self.candles = [
+            {
+                "open": 100 + i, "high": 102 + i, "low": 99 + i,
+                "close": 101 + i, "volume": 100 + i,
+                "time": base - (50 - i) * 900_000,
+            }
+            for i in range(50)
+        ]
+
+    async def test_analysis_signal_accepts_fresh_depth_with_old_matching_time(self):
+        async def fake_get(path):
+            if path.startswith("/quote/v1/depth?"):
+                return {
+                    "t": self.old_matching_time,
+                    "b": [["150", "9"]],
+                    "a": [["151", "1"]],
+                }
+            if path.startswith("/api/v1/futures/fundingRate?"):
+                return []
+            if path.startswith("/quote/v1/openInterest?"):
+                return {"openInterestList": []}
+            if path.startswith("/quote/v1/globalLongShortAccountRatio?"):
+                return []
+            raise AssertionError("unexpected market request: " + path)
+
+        with (
+            patch("app.main.fetch_closed_candles", new=AsyncMock(return_value=self.candles)),
+            patch("app.main.optional_toobit_get", new=AsyncMock(side_effect=fake_get)),
+        ):
+            result = await main.analysis_signal("BTC-SWAP-USDT", "15m")
+
+        self.assertEqual(result["orderbook_source"], "DEPTH")
+        self.assertGreaterEqual(result["orderbook_matching_time_age_ms"], 60_000)
+        self.assertLessEqual(result["orderbook_snapshot_age_ms"], 30_000)
+
+    async def test_analysis_signal_uses_fallback_when_depth_unavailable(self):
+        async def fake_get(path):
+            if path.startswith("/quote/v1/depth?"):
+                return None
+            if path.startswith("/quote/v1/contract/ticker/bookTicker?"):
+                return [{
+                    "s": "BTC-SWAP-USDT", "t": self.old_matching_time,
+                    "b": "150", "bq": "9", "a": "151", "aq": "1",
+                }]
+            if path.startswith("/api/v1/futures/fundingRate?"):
+                return []
+            if path.startswith("/quote/v1/openInterest?"):
+                return {"openInterestList": []}
+            if path.startswith("/quote/v1/globalLongShortAccountRatio?"):
+                return []
+            raise AssertionError("unexpected market request: " + path)
+
+        with (
+            patch("app.main.fetch_closed_candles", new=AsyncMock(return_value=self.candles)),
+            patch("app.main.optional_toobit_get", new=AsyncMock(side_effect=fake_get)),
+        ):
+            result = await main.analysis_signal("BTC-SWAP-USDT", "15m")
+
+        self.assertEqual(result["orderbook_source"], "FUTURES_BOOK_TICKER_FALLBACK")
+        self.assertEqual(result["orderbook_fallback_status"], "ACCEPTED")
+        self.assertGreaterEqual(result["orderbook_fallback_matching_time_age_ms"], 60_000)
+
+    async def test_analysis_signal_returns_502_when_both_book_sources_unavailable(self):
+        async def fake_get(path):
+            if path.startswith("/quote/v1/depth?"):
+                return None
+            if path.startswith("/quote/v1/contract/ticker/bookTicker?"):
+                return None
+            if path.startswith("/api/v1/futures/fundingRate?"):
+                return []
+            if path.startswith("/quote/v1/openInterest?"):
+                return {"openInterestList": []}
+            if path.startswith("/quote/v1/globalLongShortAccountRatio?"):
+                return []
+            raise AssertionError("unexpected market request: " + path)
+
+        with (
+            patch("app.main.fetch_closed_candles", new=AsyncMock(return_value=self.candles)),
+            patch("app.main.optional_toobit_get", new=AsyncMock(side_effect=fake_get)),
+        ):
+            with self.assertRaises(main.HTTPException) as raised:
+                await main.analysis_signal("BTC-SWAP-USDT", "15m")
+
+        self.assertEqual(raised.exception.status_code, 502)
+
 
 
 class CryptoNewsRelevanceTests(unittest.TestCase):

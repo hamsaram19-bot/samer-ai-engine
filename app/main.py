@@ -2813,13 +2813,21 @@ def parse_open_interest_value(payload, futures_symbol):
     matches = [
         item for item in candidates
         if isinstance(item, dict)
-        and str(item.get("symbol") or "").strip().upper() == futures_symbol.strip().upper()
+        and str(item.get("symbol") or item.get("symbolId") or "").strip().upper()
+        == futures_symbol.strip().upper()
     ]
     # Duplicate matches are ambiguous; never select an arbitrary OI value.
     if len(matches) != 1:
         return None
+    # The REST schema documents "size"; Toobit's newer agent/CLI surface also
+    # exposes the same quantity as "openInterest". Accept explicit aliases only.
+    raw_value = next(
+        (matches[0].get(field) for field in ("size", "openInterest", "open_interest", "openInterestValue")
+         if matches[0].get(field) is not None),
+        None,
+    )
     try:
-        value = float(matches[0].get("size"))
+        value = float(raw_value)
     except (TypeError, ValueError, OverflowError):
         return None
     return value if math.isfinite(value) and value > 0 else None

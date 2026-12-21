@@ -110,8 +110,8 @@ def create_volume_restart_marker() -> str:
     return marker_id
 
 
-def verify_volume_restart_marker(marker_id: str) -> bool:
-    """Verify only the fixed diagnostic marker; never inspect application tables."""
+def verify_volume_restart_marker(marker_id: str | None = None) -> bool:
+    """Verify the fixed diagnostic marker; optionally match its unguessable ID."""
     path = _volume_restart_marker_path()
     if path is None or not path.is_file():
         return False
@@ -119,11 +119,20 @@ def verify_volume_restart_marker(marker_id: str) -> bool:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    return isinstance(payload, dict) and payload.get("marker_id") == marker_id
+    if not isinstance(payload, dict):
+        return False
+    stored_id = payload.get("marker_id")
+    if not isinstance(stored_id, str) or len(stored_id) != 32:
+        return False
+    try:
+        int(stored_id, 16)
+    except ValueError:
+        return False
+    return marker_id is None or stored_id == marker_id
 
 
-def cleanup_volume_restart_marker(marker_id: str) -> bool:
-    """Remove the diagnostic marker only when its unguessable ID matches."""
+def cleanup_volume_restart_marker(marker_id: str | None = None) -> bool:
+    """Remove only the fixed diagnostic marker, optionally matching its ID."""
     path = _volume_restart_marker_path()
     if path is None or not verify_volume_restart_marker(marker_id):
         return False

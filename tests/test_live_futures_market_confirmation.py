@@ -146,6 +146,43 @@ class CryptoNewsRelevanceTests(unittest.TestCase):
         self.assertEqual(result["reason"], "FRESH_HIGH_IMPACT_NEWS")
 
 
+    def test_incidental_rates_in_crypto_article_summary_do_not_veto_contracts(self):
+        main.INTELLIGENCE_CACHE["news"]["items"] = [{
+            "title": "Bitcoin slips below $46k after $900M in weekly ETF outflows",
+            "summary": "Analysts also discussed interest rates and monetary policy as background context.",
+            "source": "Cointelegraph",
+            "published_ts": datetime.now(timezone.utc).isoformat(),
+            "tags": ["crypto", "rates"],
+        }]
+        result = main.news_risk_for_symbol("BTC-SWAP-USDT")
+        self.assertFalse(result["blocked"])
+        self.assertEqual(result["reason"], "NO_MATCHING_FRESH_HIGH_IMPACT_NEWS")
+
+    def test_explicit_macro_event_in_headline_still_vetoes_crypto_contracts(self):
+        main.INTELLIGENCE_CACHE["news"]["items"] = [{
+            "title": "Federal Reserve announces emergency interest rate decision",
+            "summary": "Markets are watching the policy statement.",
+            "source": "Financial News",
+            "published_ts": datetime.now(timezone.utc).isoformat(),
+            "tags": ["rates", "central_banks"],
+        }]
+        result = main.news_risk_for_symbol("BTC-SWAP-USDT")
+        self.assertTrue(result["blocked"])
+        self.assertEqual(result["reason"], "FRESH_HIGH_IMPACT_NEWS")
+
+    def test_explicit_crypto_exchange_hack_in_headline_still_vetoes(self):
+        main.INTELLIGENCE_CACHE["news"]["items"] = [{
+            "title": "Major crypto exchange hack triggers emergency withdrawals",
+            "summary": "The incident comes amid discussion of interest rates.",
+            "source": "CryptoSlate",
+            "published_ts": datetime.now(timezone.utc).isoformat(),
+            "tags": ["crypto", "rates"],
+        }]
+        result = main.news_risk_for_symbol("BTC-SWAP-USDT")
+        self.assertTrue(result["blocked"])
+        self.assertEqual(result["reason"], "FRESH_HIGH_IMPACT_NEWS")
+
+
 class NewsUnavailableReasonTests(unittest.TestCase):
     def test_news_unavailable_is_not_reported_as_fresh_high_impact_news(self):
         result = main.market_confirmation_decision(

@@ -1788,15 +1788,19 @@ def news_risk_for_symbol(symbol: str, now=None):
             ("oil_energy" in tags and symbol_class == "انرژی") or
             ("rates" in tags) or ("jobs_economy" in tags) or ("central_banks" in tags)
         )
-        text_value = (item.get("title", "") + " " + item.get("summary", "")).lower()
+        # Apply the high-impact veto only when the headline itself names the
+        # event. RSS summaries often mention rates, sanctions, or crises as
+        # background context; treating those incidental words as the event
+        # caused unrelated crypto-market commentary to veto every contract.
+        headline_value = (item.get("title", "") or "").lower()
         macro_tagged = bool(tags.intersection({"rates", "jobs_economy", "central_banks"}))
         crypto_specific_event = (
             "crypto" in tags and symbol_class == "رمزارز"
-            and any(keyword_match(text_value, term) for term in crypto_high_impact_terms)
+            and any(keyword_match(headline_value, term) for term in crypto_high_impact_terms)
         )
         macro_event = (
             (macro_tagged or symbol_class != "رمزارز")
-            and any(keyword_match(text_value, term) for term in macro_high_impact_terms)
+            and any(keyword_match(headline_value, term) for term in macro_high_impact_terms)
         )
         high_impact = crypto_specific_event or macro_event
         if matched_class and high_impact:

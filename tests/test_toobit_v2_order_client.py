@@ -36,10 +36,10 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.url.path, "/api/v1/futures/openOrders")
             query = parse_qs(request.url.query.decode("ascii"))
             self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
-            self.assertEqual(query["limit"], ["1000"])
+            self.assertNotIn("limit", query)
             self.assertEqual(query["category"], ["USDT"])
             self.assertIn("timestamp", query)
-            self.assertIn("recvWindow", query)
+            self.assertNotIn("recvWindow", query)
             self.assertRegex(query["signature"][0], r"^[0-9a-f]{64}$")
             return httpx.Response(200, json=[
                 {"symbol": "BTC-SWAP-USDT", "side": "BUY_OPEN", "status": "NEW"},
@@ -87,16 +87,24 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, {
             "code": 200,
             "data": [{"symbol": "BTC-SWAP-USDT", "status": "ORDER_NEW", "stopOrderType": "STOP_LOSS"}],
-            "source": "V2_OPEN_ALGO_ORDERS",
+            "source": "V2_OPEN_ALGO_ORDERS_PAGED",
         })
         self.assertEqual(len(seen), 1)
 
     async def test_list_open_algo_orders_rejects_saturated_unfiltered_page(self):
-        transport = httpx.MockTransport(
-            lambda request: httpx.Response(200, json={
-                "code": 200, "data": [{"symbol": "BTC-SWAP-USDT"}] * 1000
-            })
-        )
+        def handler(request):
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertNotIn("limit", query)
+            self.assertNotIn("recvWindow", query)
+            self.assertNotIn("symbol", query)
+            cursor = query.get("orderId", ["0"])[0]
+            base = int(cursor or "0")
+            rows = [
+                {"orderId": str(base + i + 1), "symbol": "BTC-SWAP-USDT"}
+                for i in range(20)
+            ]
+            return httpx.Response(200, json={"code": 200, "data": rows})
+        transport = httpx.MockTransport(handler)
         async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
             client = ToobitV2OrderClient("key", "secret", http_client=http)
             with self.assertRaisesRegex(Exception, "page_limit_reached"):

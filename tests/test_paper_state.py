@@ -827,6 +827,31 @@ class LiveOnlyOiHistoryStartupTests(unittest.IsolatedAsyncioTestCase):
             main.PAPER_TASK = old_task
 
 
+
+class StopPaperWorkerPersistenceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_live_only_shutdown_does_not_write_paper_ledger(self):
+        old_task = main.PAPER_TASK
+        main.PAPER_TASK = None
+        try:
+            with patch.object(main, "_live_strategy_execution_enabled", return_value=True), \
+                 patch.object(main, "paper_persist") as persist:
+                await main.stop_paper_worker()
+                persist.assert_not_called()
+        finally:
+            main.PAPER_TASK = old_task
+
+    async def test_paper_only_shutdown_persists_paper_state(self):
+        old_task = main.PAPER_TASK
+        main.PAPER_TASK = None
+        try:
+            with patch.object(main, "_live_strategy_execution_enabled", return_value=False), \
+                 patch.object(main, "paper_persist") as persist:
+                await main.stop_paper_worker()
+                persist.assert_called_once_with()
+        finally:
+            main.PAPER_TASK = old_task
+
+
 if __name__ == "__main__":
     unittest.main()
 

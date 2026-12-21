@@ -17,6 +17,10 @@ class LiveReleaseGateTests(unittest.TestCase):
                 with patch.object(gates, missing, False):
                     self.assertFalse(gates.live_release_gates_satisfied())
 
+    def test_live_route_risk_controls_are_enforced_by_default(self):
+        self.assertTrue(gates.LIVE_RISK_CONTROLS_ENFORCED)
+        self.assertTrue(gates.live_release_gates_satisfied())
+
     def test_live_route_remains_blocked_until_risk_controls_are_integrated(self):
         with patch.object(gates, "LIVE_SUBMISSION_IMPLEMENTED", True):
             with patch.object(gates, "LIVE_RISK_CONTROLS_ENFORCED", False):

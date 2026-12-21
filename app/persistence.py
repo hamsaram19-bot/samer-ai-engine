@@ -284,6 +284,17 @@ def save_oi_history(
                          updated_at=excluded.updated_at""",
                     (symbol, encoded, datetime.now(timezone.utc).isoformat()),
                 )
+            # The supplied history is the complete bounded in-memory state;
+            # remove rows for symbols evicted by the 1,200-symbol cap.
+            current_symbols = set(validated)
+            stored_symbols = {
+                row[0] for row in conn.execute("SELECT symbol FROM samer_oi_history")
+            }
+            for stale_symbol in stored_symbols - current_symbols:
+                conn.execute(
+                    "DELETE FROM samer_oi_history WHERE symbol=?",
+                    (stale_symbol,),
+                )
         return len([symbol for symbol in selected if symbol in validated])
     finally:
         conn.close()

@@ -74,11 +74,21 @@ async def protection_audit_background_worker() -> None:
 
 
 _APPROVED_PROTECTION_REPAIR_TARGETS = frozenset({
-    ("ALICE-SWAP-USDT", "SHORT"),
-    ("ACT-SWAP-USDT", "SHORT"),
-    ("AXL-SWAP-USDT", "SHORT"),
-    ("AKT-SWAP-USDT", "SHORT"),
-    ("AERO-SWAP-USDT", "SHORT"),
+    ("BTC-SWAP-USDT", "SHORT"),
+    ("ASR-SWAP-USDT", "SHORT"),
+    ("AKT-SWAP-USDT", "LONG"),
+    ("AT-SWAP-USDT", "SHORT"),
+    ("CRCL-SWAP-USDT", "SHORT"),
+    ("G-SWAP-USDT", "SHORT"),
+    ("BEAMX-SWAP-USDT", "SHORT"),
+    ("ETH-SWAP-USDT", "SHORT"),
+    ("FOGO-SWAP-USDT", "SHORT"),
+    ("GTC-SWAP-USDT", "SHORT"),
+    ("NXPC-SWAP-USDT", "SHORT"),
+    ("PEOPLE-SWAP-USDT", "SHORT"),
+    ("AVAAI-SWAP-USDT", "SHORT"),
+    ("ATOM-SWAP-USDT", "SHORT"),
+    ("ACU-SWAP-USDT", "SHORT"),
 })
 
 
@@ -471,23 +481,17 @@ async def protect_uncovered_positions_from_atr(
             if not symbol.replace("-", "").isalnum() or len(symbol) > 80:
                 raise HTTPException(status_code=400, detail="invalid_protection_position_side_allowlist")
             parsed_targets.append((symbol, parts[1]))
-        if len(parsed_targets) > 5 or len(set(parsed_targets)) != len(parsed_targets) or requested_symbols:
+        if len(parsed_targets) > 15 or len(set(parsed_targets)) != len(parsed_targets) or requested_symbols:
             raise HTTPException(status_code=400, detail="invalid_protection_position_side_allowlist")
         target_position_sides = set(parsed_targets)
-        approved_position_sides = {
-            ("ALICE-SWAP-USDT", "SHORT"),
-            ("ACT-SWAP-USDT", "SHORT"),
-            ("AXL-SWAP-USDT", "SHORT"),
-            ("AKT-SWAP-USDT", "SHORT"),
-            ("AERO-SWAP-USDT", "SHORT"),
-        }
+        approved_position_sides = _APPROVED_PROTECTION_REPAIR_TARGETS
         if not target_position_sides or not target_position_sides.issubset(approved_position_sides):
             raise HTTPException(status_code=400, detail="protection_position_side_targets_not_approved")
         target_symbols = {symbol for symbol, _ in target_position_sides}
     else:
         if (
             not requested_symbols
-            or len(requested_symbols) > 5
+            or len(requested_symbols) > 15
             or len(set(requested_symbols)) != len(requested_symbols)
             or any(not item.replace("-", "").isalnum() or len(item) > 80 for item in requested_symbols)
         ):

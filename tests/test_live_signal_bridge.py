@@ -230,7 +230,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                 "side": "LONG",
                 "entry_price": "50000",
                 "atr": "100",
-                "funding_rate": "0.0001",
+                "funding_rate": "0.00001",
             })
 
         self.assertEqual(result["mode"], "READ_ONLY_LIVE_SIGNAL_PREFLIGHT")
@@ -277,7 +277,11 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(short["funding_cost_usdt"], Decimal("0"))
         self.assertLess(long["net_reward_usdt"], long["gross_reward_usdt"])
         self.assertGreater(long["net_loss_usdt"], long["gross_loss_usdt"])
-        self.assertGreater(short["net_reward_usdt"], short["gross_reward_usdt"])
+        short_without_funding = _net_trade_cost_estimates(
+            side="SHORT", **{**common, "funding_rate": Decimal("0")}
+        )
+        self.assertGreater(short["net_reward_usdt"], short_without_funding["net_reward_usdt"])
+        self.assertLess(short["net_reward_usdt"], short["gross_reward_usdt"])
 
     def test_net_trade_cost_estimates_reject_invalid_funding_and_slippage(self):
         common = dict(

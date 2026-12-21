@@ -1,6 +1,7 @@
 """Read-only construction of validated Toobit adaptive market snapshots."""
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from app.adaptive_market_analysis import (
@@ -32,16 +33,18 @@ def build_adaptive_market_snapshot(
     }
 
 
-def toobit_quote_kline_symbol(futures_symbol: str) -> str:
-    """Convert canonical Toobit futures contract IDs to quote-kline symbols.
+def toobit_quote_kline_symbol(symbol: str) -> str:
+    """Normalize Toobit contract aliases to the public quote-market symbol.
 
-    The private position/protection APIs use BASE-SWAP-USDT while the public
-    quote klines endpoint uses BASEUSDT. Unknown formats fail closed.
+    Private futures APIs use BASE-SWAP-USDT, while public quote endpoints use
+    BASEUSDT. The ticker feed may also prefix a quote symbol with TBV_.
     """
-    import re
-
-    normalized = str(futures_symbol or "").strip().upper()
+    normalized = str(symbol or "").strip().upper()
+    if normalized.startswith("TBV_"):
+        normalized = normalized[4:]
+    if re.fullmatch(r"[A-Z0-9]+USDT", normalized):
+        return normalized
     match = re.fullmatch(r"([A-Z0-9]+)-SWAP-USDT", normalized)
-    if not match:
-        raise ValueError("unsupported_toobit_futures_symbol_for_klines")
-    return f"{match.group(1)}USDT"
+    if match:
+        return f"{match.group(1)}USDT"
+    raise ValueError("unsupported_toobit_symbol_for_quote_klines")

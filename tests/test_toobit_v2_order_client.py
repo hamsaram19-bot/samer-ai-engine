@@ -811,7 +811,6 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("symbol", query)
             self.assertEqual(query["limit"], ["1000"])
             self.assertEqual(query["category"], ["USDT"])
-            self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
             return httpx.Response(200, json=[{
                 "symbol": "BTC-SWAP-USDT", "side": "BUY_OPEN", "status": "NEW",
             }])

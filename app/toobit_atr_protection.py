@@ -527,13 +527,22 @@ async def protect_uncovered_positions_from_atr(
                 if set(selected_symbols) != target_symbols or len(selected_symbols) != len(target_symbols):
                     raise HTTPException(status_code=409, detail="target_positions_changed_or_not_unique")
             positions = selected_positions
-            snapshot = await client.list_open_algo_orders_all(symbol=None, page_size=20, max_pages=20)
-            snapshot_rows = snapshot.get("data") if isinstance(snapshot, dict) else None
-            print(f"TOOBIT_PROTECTION_REPAIR_FUNCTION stage=orders_snapshot_read rows={len(snapshot_rows) if isinstance(snapshot_rows, list) else -1}", flush=True)
-            if not isinstance(snapshot_rows, list):
-                raise ToobitV2OrderError("unexpected_open_algo_orders_snapshot")
             for position in positions:
                 symbol, side = position.symbol, position.side
+                # Read each symbol independently. An account-wide snapshot can be
+                # truncated by exchange pagination and must never be used to infer
+                # that another symbol has no active TP/SL.
+                snapshot = await client.list_open_algo_orders_all(
+                    symbol=symbol, page_size=20, max_pages=20
+                )
+                snapshot_rows = snapshot.get("data") if isinstance(snapshot, dict) else None
+                print(
+                    "TOOBIT_PROTECTION_REPAIR_FUNCTION stage=symbol_orders_snapshot_read "
+                    f"symbol={symbol} rows={len(snapshot_rows) if isinstance(snapshot_rows, list) else -1}",
+                    flush=True,
+                )
+                if not isinstance(snapshot_rows, list):
+                    raise ToobitV2OrderError("unexpected_symbol_open_algo_orders_snapshot")
                 intent_key = None
                 if not _renew_protection_lease(lease_owner):
                     raise HTTPException(status_code=409, detail="protection_repair_lease_lost")

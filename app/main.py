@@ -3808,7 +3808,10 @@ async def stop_paper_worker():
         try:await PAPER_TASK
         except asyncio.CancelledError:pass
         PAPER_TASK=None
-    paper_persist()
+    # LIVE_ONLY has a separate durable OI table; never write a paper ledger
+    # snapshot on shutdown or overwrite an older paper-state record.
+    if not _live_strategy_execution_enabled():
+        paper_persist()
 
 def _require_internal_admin(authorization: str | None) -> None:
     configured = os.getenv("SAMER_INTERNAL_API_TOKEN", "")

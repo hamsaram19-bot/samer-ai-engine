@@ -505,12 +505,50 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     max_underlying_by_trade = per_trade_budget / fee_adjusted_risk_per_underlying
     max_underlying_by_portfolio = portfolio_budget / fee_adjusted_risk_per_underlying
     max_underlying_by_notional = equity * policy.max_single_position_notional_pct / entry
+    exchange_max_underlying = _d(spec.get("max_qty_underlying"), "max_qty_underlying")
     risk_quantity_ceiling = min(
         max_underlying_by_trade,
         max_underlying_by_portfolio,
         max_underlying_by_notional,
-        _d(spec.get("max_qty_underlying"), "max_qty_underlying"),
+        exchange_max_underlying,
     )
+    # Diagnostic only: quantify how far the exchange's minimum order sits
+    # above the existing risk ceiling. Never round up or relax a risk limit.
+    try:
+        minimum_underlying, _minimum_contracts = _minimum_compliant_quantity(
+            max_underlying=exchange_max_underlying,
+            minimum_underlying=minimum_for_filters,
+            underlying_step=underlying_step,
+            contract_multiplier=multiplier,
+            contract_precision=precision,
+        )
+        if minimum_underlying > risk_quantity_ceiling:
+            minimum_order_risk_pct = (
+                minimum_underlying * fee_adjusted_risk_per_underlying / equity
+            ) * Decimal("100")
+            remaining_portfolio_risk_pct = (
+                portfolio_budget / equity
+            ) * Decimal("100")
+            logger.warning(
+                "LIVE_SIZING_BLOCKED_BY_EXCHANGE_MINIMUM symbol=%s side=%s "
+                "minimum_order_risk_pct=%.6f per_trade_limit_pct=%.6f "
+                "remaining_portfolio_limit_pct=%.6f "
+                "single_position_notional_limit_pct=%.6f "
+                "risk_ceiling_underlying=%s exchange_min_underlying=%s "
+                "configured_symbol_leverage=%s",
+                symbol,
+                side,
+                minimum_order_risk_pct,
+                policy.per_trade_risk_pct * Decimal("100"),
+                remaining_portfolio_risk_pct,
+                policy.max_single_position_notional_pct * Decimal("100"),
+                format(risk_quantity_ceiling, "f"),
+                format(minimum_underlying, "f"),
+                format(configured_leverage, "f"),
+            )
+    except LiveSignalPreflightError:
+        # Keep the existing fail-closed quantity check authoritative.
+        pass
     underlying_quantity, contract_quantity = _risk_compliant_quantity(
         max_underlying=risk_quantity_ceiling,
         minimum_underlying=minimum_for_filters,

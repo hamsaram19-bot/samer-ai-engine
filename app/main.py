@@ -955,6 +955,43 @@ async def analysis_signal(
         optional_toobit_get(f"/quote/v1/openInterest?symbol={futures_symbol}") if futures_symbol else asyncio.sleep(0, result=None),
         optional_toobit_get(f"/quote/v1/globalLongShortAccountRatio?symbol={futures_symbol}&period=15m&limit=10") if futures_symbol else asyncio.sleep(0, result=None),
     )
+    # REST depth can be delayed for thinly traded contracts. If its matching
+    # timestamp is stale, use the futures best-bid/ask endpoint only as a
+    # stricter, explicitly identified fallback; never reuse stale depth.
+    if imbalance is None and futures_symbol:
+        book_ticker_data = await optional_toobit_get(
+            f"/quote/v1/contract/ticker/bookTicker?symbol={futures_symbol}"
+        )
+        book_ticker_rows = (
+            book_ticker_data if isinstance(book_ticker_data, list)
+            else [book_ticker_data] if isinstance(book_ticker_data, dict) else []
+        )
+        book_ticker = next(
+            (row for row in book_ticker_rows
+             if isinstance(row, dict) and row.get("s") == futures_symbol),
+            None,
+        )
+        if book_ticker:
+            try:
+                ticker_stamp = int(book_ticker.get("t") or 0)
+                ticker_age = now_ms - ticker_stamp if ticker_stamp else None
+                bid_price = float(book_ticker.get("b"))
+                ask_price = float(book_ticker.get("a"))
+                bid_size = float(book_ticker.get("bq"))
+                ask_size = float(book_ticker.get("aq"))
+                size_total = bid_size + ask_size
+                if (
+                    ticker_age is not None and -5000 <= ticker_age <= 30000
+                    and math.isfinite(bid_price) and math.isfinite(ask_price)
+                    and math.isfinite(bid_size) and math.isfinite(ask_size)
+                    and 0 < bid_price <= ask_price
+                    and bid_size > 0 and ask_size > 0 and size_total > 0
+                ):
+                    imbalance = (bid_size - ask_size) / size_total
+                    depth_age_ms = ticker_age
+                    orderbook_source = "FUTURES_BOOK_TICKER_FALLBACK"
+            except (TypeError, ValueError, OverflowError):
+                pass
     funding_rows = funding_data if isinstance(funding_data, list) else [funding_data] if isinstance(funding_data, dict) else []
     funding = next((x for x in funding_rows if x.get("symbol") == futures_symbol), None) if futures_symbol else None
     if isinstance(oi_data, dict):
@@ -2523,7 +2560,7 @@ def paper_open(symbol,side,entry,atr,market_context=None):
     paper_event("opened",f"ورود آزمایشی {side} روی {symbol}",symbol=symbol,entry=entry,stop=stop,target=target)
 
 
-def market_confirmation_decision(side, orderbook_imbalance, funding_rate=None, long_account=None, oi_change_pct=None, price_change_pct=None, trade_flow_imbalance=None, news_risk=None):
+def market_confirmation_decision(side, orderbook_imbalance, funding_rate=None, long_account=None, oi_change_pct=None, price_change_pct=None, trade_flow_imbalance=None, news_risk=None, orderbook_source="DEPTH"):
     """Conservative confirmation gate. Open interest is context only without a time series."""
     if side not in ("LONG", "SHORT") or orderbook_imbalance is None:
         return {"eligible": False, "score": 0, "reason": "ORDERBOOK_UNAVAILABLE"}
@@ -2535,10 +2572,13 @@ def market_confirmation_decision(side, orderbook_imbalance, funding_rate=None, l
     if not math.isfinite(imbalance):
         return {"eligible": False, "score": 0, "reason": "INVALID_ORDERBOOK"}
     score = 0
-    book_confirmed = imbalance * direction >= 0.12
+    # Top-of-book fallback is a weaker liquidity sample than full depth;
+    # require a stronger directional imbalance before it can confirm.
+    book_threshold = 0.20 if orderbook_source == "FUTURES_BOOK_TICKER_FALLBACK" else 0.12
+    book_confirmed = imbalance * direction >= book_threshold
     if book_confirmed:
         score += 1
-    elif imbalance * direction <= -0.12:
+    elif imbalance * direction <= -book_threshold:
         score -= 1
     if funding_rate is not None:
         try:
@@ -2643,6 +2683,7 @@ async def fetch_paper_market_confirmation(symbol):
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     imbalance = None
     depth_age_ms = None
+    orderbook_source = "DEPTH"
     bid_qty = ask_qty = total = None
     if isinstance(depth_data, dict) and isinstance(depth_data.get("b"), list) and isinstance(depth_data.get("a"), list):
         try:
@@ -2731,7 +2772,8 @@ async def fetch_paper_market_confirmation(symbol):
     news_risk = news_risk_for_symbol(symbol)
     return {
         "orderbook_imbalance": round(imbalance, 5) if imbalance is not None else None,
-        "orderbook_age_ms": depth_age_ms, "trade_flow_imbalance": round(trade_flow_imbalance, 5) if trade_flow_imbalance is not None else None,
+        "orderbook_age_ms": depth_age_ms, "orderbook_source": orderbook_source,
+        "trade_flow_imbalance": round(trade_flow_imbalance, 5) if trade_flow_imbalance is not None else None,
         "trade_flow_age_ms": trade_flow_age_ms, "news_risk": news_risk, "funding_rate": funding_rate,
         "funding_period": funding.get("period") if funding else None,
         "open_interest": open_interest, "long_account": long_account,
@@ -2986,7 +3028,8 @@ async def paper_scan_once():
                 market_context.get("funding_rate"), market_context.get("long_account"),
                 (market_context.get("oi_trend") or {}).get("oi_change_pct"),
                 (market_context.get("oi_trend") or {}).get("price_change_pct"),
-                market_context.get("trade_flow_imbalance"), market_context.get("news_risk")
+                market_context.get("trade_flow_imbalance"), market_context.get("news_risk"),
+                market_context.get("orderbook_source", "DEPTH")
             )
             market_context["decision"] = candidate_gate
             if not candidate_gate.get("eligible"):

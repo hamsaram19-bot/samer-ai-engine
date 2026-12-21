@@ -17,8 +17,11 @@ MarketReader = Callable[[str], Awaitable[dict[str, Any]]]
 
 
 def _position_snapshot(position: Any) -> dict[str, Any]:
-    """Normalize the existing Toobit position model without retaining secrets."""
-    fields = ("symbol", "side", "average_price", "mark_price", "unrealized_pnl")
+    """Normalize position and protection values without retaining secrets."""
+    fields = (
+        "symbol", "side", "average_price", "mark_price", "unrealized_pnl",
+        "stop_loss", "take_profit",
+    )
     result = {name: getattr(position, name, None) for name in fields}
     if not result["symbol"] or not result["side"]:
         raise ValueError("invalid_position_snapshot")

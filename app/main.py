@@ -2717,6 +2717,44 @@ async def fetch_paper_market_confirmation(symbol):
                 imbalance = (bid_qty - ask_qty) / total
         except (TypeError, ValueError, IndexError, OverflowError):
             imbalance = None
+    # The live scanner calls this function. Use the same strictly validated
+    # best-bid/ask fallback as the dedicated live context path when depth is stale.
+    if imbalance is None and futures_symbol:
+        book_ticker_data = await optional_toobit_get(
+            f"/quote/v1/contract/ticker/bookTicker?symbol={futures_symbol}"
+        )
+        ticker_rows = (
+            book_ticker_data if isinstance(book_ticker_data, list)
+            else [book_ticker_data] if isinstance(book_ticker_data, dict) else []
+        )
+        ticker = next(
+            (row for row in ticker_rows
+             if isinstance(row, dict) and row.get("s") == futures_symbol),
+            None,
+        )
+        if ticker:
+            try:
+                ticker_stamp = int(ticker.get("t") or 0)
+                ticker_age_ms = now_ms - ticker_stamp if ticker_stamp else None
+                bid_price = float(ticker.get("b"))
+                ask_price = float(ticker.get("a"))
+                bid_size = float(ticker.get("bq"))
+                ask_size = float(ticker.get("aq"))
+                size_total = bid_size + ask_size
+                if (
+                    ticker_age_ms is not None and -5000 <= ticker_age_ms <= 30000
+                    and math.isfinite(bid_price) and math.isfinite(ask_price)
+                    and math.isfinite(bid_size) and math.isfinite(ask_size)
+                    and 0 < bid_price <= ask_price
+                    and bid_size > 0 and ask_size > 0 and size_total > 0
+                ):
+                    imbalance = (bid_size - ask_size) / size_total
+                    depth_age_ms = ticker_age_ms
+                    orderbook_source = "FUTURES_BOOK_TICKER_FALLBACK"
+            except (TypeError, ValueError, OverflowError):
+                pass
+    if imbalance is None:
+        orderbook_source = "UNAVAILABLE"
     funding_rows = funding_data if isinstance(funding_data, list) else [funding_data] if isinstance(funding_data, dict) else []
     funding = next((x for x in funding_rows if isinstance(x, dict) and x.get("symbol") == futures_symbol), None) if futures_symbol else None
     try:

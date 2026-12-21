@@ -631,6 +631,8 @@ class MarketDataFreshnessTests(unittest.IsolatedAsyncioTestCase):
         async def fake_optional_get(path):
             if "/depth?" in path:
                 return depth
+            if "/contract/ticker/bookTicker?" in path:
+                return []
             if "fundingRate" in path:
                 return []
             if "openInterest" in path:

@@ -20,8 +20,19 @@ class ApprovedProtectionRepairTargetsTests(unittest.TestCase):
             (("AKT-SWAP-USDT", "SHORT"), ("ALICE-SWAP-USDT", "SHORT")),
         )
 
+    def test_accepts_tuple_snapshot_returned_by_exchange_adapter(self):
+        positions = (
+            self.position("AKT-SWAP-USDT", "SHORT"),
+            self.position("BTC-SWAP-USDT", "LONG"),
+        )
+        self.assertEqual(
+            approved_protection_repair_targets(positions),
+            (("AKT-SWAP-USDT", "SHORT"),),
+        )
+
     def test_empty_snapshot_means_no_open_allowlisted_targets(self):
         self.assertEqual(approved_protection_repair_targets([]), ())
+        self.assertEqual(approved_protection_repair_targets(()), ())
 
     def test_duplicate_allowlisted_position_fails_closed(self):
         positions = [
@@ -33,6 +44,7 @@ class ApprovedProtectionRepairTargetsTests(unittest.TestCase):
     def test_invalid_snapshot_fails_closed(self):
         self.assertIsNone(approved_protection_repair_targets(None))
         self.assertIsNone(approved_protection_repair_targets({"positions": []}))
+        self.assertIsNone(approved_protection_repair_targets("not-a-snapshot"))
 
 
 if __name__ == "__main__":

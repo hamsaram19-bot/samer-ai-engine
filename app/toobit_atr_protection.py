@@ -34,11 +34,13 @@ def protection_audit_worker_enabled() -> bool:
 
 async def protection_audit_background_worker() -> None:
     """Periodic read-only exchange audit; never submits or amends orders."""
-    logger.info(
-        "TOOBIT_PROTECTION_AUDIT_WORKER_STARTED enabled=%s internal_auth_configured=%s",
-        protection_audit_worker_enabled(),
-        bool(os.getenv("SAMER_INTERNAL_API_TOKEN", "").strip()),
+    startup_state = (
+        "TOOBIT_PROTECTION_AUDIT_WORKER_STARTED "
+        f"enabled={protection_audit_worker_enabled()} "
+        f"internal_auth_configured={bool(os.getenv('SAMER_INTERNAL_API_TOKEN', '').strip())}"
     )
+    print(startup_state, flush=True)
+    logger.info("%s", startup_state)
     while True:
         if not protection_audit_worker_enabled():
             await asyncio.sleep(60)
@@ -54,10 +56,15 @@ async def protection_audit_background_worker() -> None:
             for item in result.get("results", []):
                 status = str(item.get("status", "UNKNOWN"))
                 counts[status] = counts.get(status, 0) + 1
-            logger.info(
-                "TOOBIT_PROTECTION_AUDIT_WORKER positions=%s fully_protected=%s needs_attention=%s status_counts=%s",
-                result.get("positions"), result.get("fully_protected"), result.get("needs_attention"), counts,
+            audit_summary = (
+                "TOOBIT_PROTECTION_AUDIT_WORKER "
+                f"positions={result.get('positions')} "
+                f"fully_protected={result.get('fully_protected')} "
+                f"needs_attention={result.get('needs_attention')} "
+                f"status_counts={counts}"
             )
+            print(audit_summary, flush=True)
+            logger.info("%s", audit_summary)
         except asyncio.CancelledError:
             raise
         except Exception as exc:

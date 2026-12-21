@@ -3111,6 +3111,21 @@ def _require_internal_admin(authorization: str | None) -> None:
         raise HTTPException(status_code=401, detail="Unauthorized")
 
 
+@app.get("/api/private/storage/paper-state-check")
+async def private_paper_state_storage_check(authorization: str | None = Header(default=None)):
+    """Report SQLite paper-ledger presence and runtime restore source without exposing ledger contents."""
+    _require_internal_admin(authorization)
+    persisted = persistence.inspect_paper_state_storage()
+    live_mode = _live_strategy_execution_enabled()
+    return {
+        "mode": "LIVE_ONLY" if live_mode else "PAPER_ONLY",
+        "live_trading_enabled": False,
+        "runtime_restore_source": "LIVE_ONLY_NO_PAPER_LEDGER" if live_mode else PAPER.get("storage_backend", "UNKNOWN"),
+        "runtime_snapshot_restored": False if live_mode else bool(PAPER.get("state_restored", False)),
+        "sqlite": persisted,
+    }
+
+
 @app.post("/api/private/storage/volume-check")
 async def private_storage_volume_check(authorization: str | None = Header(default=None)):
     """Run an isolated SQLite write/read/delete probe beside the configured database."""

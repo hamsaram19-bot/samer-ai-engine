@@ -3323,7 +3323,7 @@ async def paper_scan_once():
                 selected_symbol, candidate_signal["side"],
                 str(candidate["gate"].get("score")),
                 sizing["quantity_contracts"], sizing["risk_amount_usdt"],
-                sizing.get("net_reward_usdt"), sizing.get("net_reward_risk_ratio"),
+                sizing.get("estimated_net_reward_usdt"), sizing.get("estimated_net_reward_risk_ratio"),
             )
         logger.warning(
             "LIVE_SCAN_GATE_SUMMARY pending=%s market_contexts=%s gate_eligible=%s gate_rejections=%s",

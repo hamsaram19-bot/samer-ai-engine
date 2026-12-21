@@ -119,6 +119,13 @@ def exclude_candidates_with_open_positions(
     ]
 
 
+def candidate_symbol_is_selected(symbol: Any, selected_symbols: set[str] | frozenset[str]) -> bool:
+    """Match only normalized symbols explicitly approved by preflight."""
+    if not isinstance(selected_symbols, (set, frozenset)) or not selected_symbols:
+        return False
+    return _normalize_position_symbol(symbol) in selected_symbols
+
+
 def rank_live_candidates(candidates: list[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     """Sort eligible candidates by quality, with symbol as a stable tie-breaker."""
     valid = [

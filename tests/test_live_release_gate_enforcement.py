@@ -73,6 +73,19 @@ class LiveKillSwitchArmGateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raised.exception.detail, "live_trading_environment_disabled")
         switch.assert_not_called()
 
+    async def test_kill_switch_can_be_rearmed_after_explicit_opt_in(self):
+        with (
+            patch.dict("os.environ", {"SAMER_LIVE_TRADING_ENABLED": "true"}, clear=True),
+            patch.object(main, "_require_internal_admin"),
+            patch.object(main, "live_release_gates_satisfied", return_value=True),
+            patch.object(main, "DurableLiveKillSwitch") as switch,
+        ):
+            switch.return_value.start.return_value = {"stopped": False, "reason": "OPERATOR_ARMED"}
+            result = await main.live_kill_switch_start(authorization=None, reason="test")
+        self.assertEqual(result["status"], "armed")
+        self.assertFalse(result["stopped"])
+        switch.return_value.start.assert_called_once_with("test")
+
 
 
 class LiveStrategyModeGateTests(unittest.TestCase):

@@ -78,6 +78,15 @@ def live_release_gates_satisfied() -> bool:
     return LIVE_SUBMISSION_IMPLEMENTED
 
 
+def live_trading_environment_enabled() -> bool:
+    """Require the explicit operator-controlled production release flag."""
+    import os
+
+    return os.getenv("SAMER_LIVE_TRADING_ENABLED", "false").strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+
+
 def _decimal(value: Any, field: str) -> Decimal:
     if isinstance(value, bool) or value is None:
         raise InvalidOrderIntent(f"invalid_{field}")

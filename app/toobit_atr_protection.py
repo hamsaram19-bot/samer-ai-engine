@@ -92,6 +92,7 @@ _APPROVED_PROTECTION_REPAIR_TARGETS = frozenset({
     ("EIGEN-SWAP-USDT", "SHORT"),
     ("IO-SWAP-USDT", "SHORT"),
     ("DYDX-SWAP-USDT", "SHORT"),
+    ("AERO-SWAP-USDT", "SHORT"),
 })
 
 

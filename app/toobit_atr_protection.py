@@ -88,7 +88,7 @@ def approved_protection_repair_targets(positions: Any) -> tuple[tuple[str, str],
     None means the snapshot is ambiguous and the worker must fail closed;
     an empty tuple means there is nothing in the allowlist to repair.
     """
-    if not isinstance(positions, list):
+    if not isinstance(positions, (list, tuple)):
         return None
     counts: dict[tuple[str, str], int] = {}
     for position in positions:

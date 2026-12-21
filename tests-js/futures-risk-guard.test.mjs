@@ -1,0 +1,10 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {futuresPreTradeGuard,calculateBreakEvenStopPrice} from "../static/js/futures-risk-guard.mjs";
+const base={side:"LONG",entryPrice:100,tpPrice:103,slPrice:98,qty:10,makerFeeRate:.0002,takerFeeRate:.0006,entryIsMaker:false,exitIsMaker:false,fundingRate:.0001,fundingPeriods:1,slippageRate:.0005,minNetProfitUsdt:2};
+test("allows LONG when net TP profit clears threshold",()=>{const r=futuresPreTradeGuard(base);assert.equal(r.allowed,true);assert.ok(r.metrics.netTpProfitUsdt>2);assert.ok(r.metrics.breakEvenPrice>100);});
+test("supports SHORT and positive funding receipts",()=>{const r=futuresPreTradeGuard({...base,side:"SHORT",tpPrice:97,slPrice:102});assert.equal(r.allowed,true);assert.ok(r.metrics.fundingCostUsdt<0);});
+test("rejects net profit not strictly above minimum",()=>{const r=futuresPreTradeGuard({...base,minNetProfitUsdt:1000});assert.equal(r.allowed,false);assert.ok(r.reasons.includes("TP_NET_PROFIT_NOT_ABOVE_MINIMUM"));assert.ok(Number.isFinite(r.metrics.netTpProfitUsdt));});
+test("rejects invalid TP/SL direction",()=>{const r=futuresPreTradeGuard({...base,tpPrice:99,slPrice:103});assert.equal(r.allowed,false);assert.ok(r.reasons.includes("TP_SL_DIRECTION_INVALID"));});
+test("computes break-even stop and activation threshold",()=>{const r=calculateBreakEvenStopPrice({...base,activationProfitUsdt:5});assert.ok(r.activationPrice>r.breakEvenStopPrice);assert.ok(r.breakEvenStopPrice>100);});
+test("validates flags and numeric inputs",()=>{assert.throws(()=>futuresPreTradeGuard({...base,entryIsMaker:"false"}),/must be booleans/);assert.throws(()=>futuresPreTradeGuard({...base,qty:NaN}),/finite number/);});

@@ -66,11 +66,11 @@ def calculate_verified_open_risk(
             raise LiveRiskSnapshotError("open_position_not_fully_available")
         try:
             spec = parse_contract_spec(exchange_info, position.symbol)
-            if spec.get("can_close") is not True:
-                raise LiveRiskSnapshotError("open_position_close_not_allowed")
             multiplier = _decimal(spec.get("contract_multiplier"), "contract_multiplier")
         except (ContractSpecError, ValueError, TypeError, KeyError):
             raise LiveRiskSnapshotError("open_position_contract_spec_unverified") from None
+        if spec.get("can_close") is not True:
+            raise LiveRiskSnapshotError("open_position_close_not_allowed")
         if multiplier <= 0:
             raise LiveRiskSnapshotError("invalid_open_position_contract_multiplier")
         close_side = "SELL" if position.side == "LONG" else "BUY"

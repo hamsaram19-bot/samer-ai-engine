@@ -74,6 +74,7 @@ class LiveFuturesMarketConfirmationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["orderbook_source"], "FUTURES_BOOK_TICKER_FALLBACK")
         self.assertAlmostEqual(result["orderbook_imbalance"], 0.8, places=5)
         self.assertLessEqual(result["orderbook_age_ms"], 30_000)
+        self.assertEqual(result["orderbook_fallback_status"], "ACCEPTED")
 
     async def test_stale_depth_and_stale_book_ticker_remain_unavailable(self):
         now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
@@ -105,3 +106,16 @@ class LiveFuturesMarketConfirmationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsNone(result["orderbook_imbalance"])
         self.assertEqual(result["orderbook_source"], "UNAVAILABLE")
+        self.assertEqual(result["orderbook_fallback_status"], "STALE_TIMESTAMP")
+
+
+class NewsUnavailableReasonTests(unittest.TestCase):
+    def test_news_unavailable_is_not_reported_as_fresh_high_impact_news(self):
+        result = main.market_confirmation_decision(
+            "LONG", 0.3, news_risk={
+                "blocked": True, "reason": "NEWS_DATA_UNAVAILABLE",
+                "source_status": "INITIALIZING", "matched_count": 0,
+            },
+        )
+        self.assertFalse(result["eligible"])
+        self.assertEqual(result["reason"], "NEWS_DATA_UNAVAILABLE")

@@ -68,12 +68,10 @@ class LiveFuturesMarketConfirmationTests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(result["orderbook_age_ms"], 30_000)
         self.assertGreaterEqual(result["orderbook_matching_time_age_ms"], 60_000)
 
-    async def test_old_matching_timestamp_on_fallback_does_not_make_fresh_ticker_stale(self):
+    async def test_old_exchange_time_on_fallback_remains_rejected(self):
         now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-        requested = []
 
         async def fake_get(path):
-            requested.append(path)
             if path.startswith("/quote/v1/depth?"):
                 return {"t": now_ms - 60_000, "b": [], "a": []}
             if path.startswith("/quote/v1/contract/ticker/bookTicker?"):
@@ -94,15 +92,10 @@ class LiveFuturesMarketConfirmationTests(unittest.IsolatedAsyncioTestCase):
         with patch("app.main.optional_toobit_get", new=AsyncMock(side_effect=fake_get)):
             result = await main.fetch_paper_market_confirmation("BTC-SWAP-USDT")
 
-        self.assertIn(
-            "/quote/v1/contract/ticker/bookTicker?symbol=BTC-SWAP-USDT",
-            requested,
-        )
-        self.assertEqual(result["orderbook_source"], "FUTURES_BOOK_TICKER_FALLBACK")
-        self.assertAlmostEqual(result["orderbook_imbalance"], 0.8, places=5)
-        self.assertLessEqual(result["orderbook_age_ms"], 30_000)
-        self.assertEqual(result["orderbook_fallback_status"], "ACCEPTED")
-        self.assertGreaterEqual(result["orderbook_fallback_matching_time_age_ms"], 60_000)
+        self.assertIsNone(result["orderbook_imbalance"])
+        self.assertEqual(result["orderbook_source"], "UNAVAILABLE")
+        self.assertEqual(result["orderbook_fallback_status"], "STALE_OR_INVALID_EXCHANGE_TIME")
+
 
 
 class AnalysisSignalOrderBookTests(unittest.IsolatedAsyncioTestCase):
@@ -150,7 +143,7 @@ class AnalysisSignalOrderBookTests(unittest.IsolatedAsyncioTestCase):
                 return None
             if path.startswith("/quote/v1/contract/ticker/bookTicker?"):
                 return [{
-                    "s": "BTC-SWAP-USDT", "t": self.old_matching_time,
+                    "s": "BTC-SWAP-USDT", "t": int(datetime.now(timezone.utc).timestamp() * 1000),
                     "b": "150", "bq": "9", "a": "151", "aq": "1",
                 }]
             if path.startswith("/api/v1/futures/fundingRate?"):
@@ -169,7 +162,7 @@ class AnalysisSignalOrderBookTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result["orderbook_source"], "FUTURES_BOOK_TICKER_FALLBACK")
         self.assertEqual(result["orderbook_fallback_status"], "ACCEPTED")
-        self.assertGreaterEqual(result["orderbook_fallback_matching_time_age_ms"], 60_000)
+        self.assertGreaterEqual(result["orderbook_fallback_exchange_time_age_ms"], 60_000)
 
     async def test_analysis_signal_returns_502_when_both_book_sources_unavailable(self):
         async def fake_get(path):
@@ -177,6 +170,32 @@ class AnalysisSignalOrderBookTests(unittest.IsolatedAsyncioTestCase):
                 return None
             if path.startswith("/quote/v1/contract/ticker/bookTicker?"):
                 return None
+            if path.startswith("/api/v1/futures/fundingRate?"):
+                return []
+            if path.startswith("/quote/v1/openInterest?"):
+                return {"openInterestList": []}
+            if path.startswith("/quote/v1/globalLongShortAccountRatio?"):
+                return []
+            raise AssertionError("unexpected market request: " + path)
+
+        with (
+            patch("app.main.fetch_closed_candles", new=AsyncMock(return_value=self.candles)),
+            patch("app.main.optional_toobit_get", new=AsyncMock(side_effect=fake_get)),
+        ):
+            with self.assertRaises(main.HTTPException) as raised:
+                await main.analysis_signal("BTC-SWAP-USDT", "15m")
+
+        self.assertEqual(raised.exception.status_code, 502)
+
+    async def test_analysis_signal_rejects_old_book_ticker_time(self):
+        async def fake_get(path):
+            if path.startswith("/quote/v1/depth?"):
+                return None
+            if path.startswith("/quote/v1/contract/ticker/bookTicker?"):
+                return [{
+                    "s": "BTC-SWAP-USDT", "t": self.old_matching_time,
+                    "b": "150", "bq": "9", "a": "151", "aq": "1",
+                }]
             if path.startswith("/api/v1/futures/fundingRate?"):
                 return []
             if path.startswith("/quote/v1/openInterest?"):

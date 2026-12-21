@@ -1750,7 +1750,7 @@ def news_risk_for_symbol(symbol: str, now=None):
             "source_status": cache.get("status", "INITIALIZING"),
             "reason": "NEWS_DATA_UNAVAILABLE",
         }
-    high_impact_terms = (
+    macro_high_impact_terms = (
         "inflation", "consumer price", "cpi", "rate decision", "interest rate",
         "federal funds", "monetary policy decision", "monetary policy statement",
         "bank rate", "policy rate", "rate hike", "rate cut", "rate increased",
@@ -1761,6 +1761,18 @@ def news_risk_for_symbol(symbol: str, now=None):
         "war", "military", "crisis", "market halt",
         "crude oil inventories", "weekly petroleum status report",
         "natural gas storage", "energy outlook", "oil production forecast"
+    )
+    # Crypto publishers frequently use geopolitical language in stories that
+    # are not market-wide crypto shocks. Require a crypto-specific event before
+    # a crypto-only headline can veto every crypto contract.
+    crypto_high_impact_terms = (
+        "exchange hack", "exchange hacked", "crypto exchange exploit",
+        "exchange insolvency", "exchange bankruptcy", "exchange collapse",
+        "stablecoin depeg", "stablecoin depegged", "stablecoin loses peg",
+        "bitcoin etf", "ethereum etf", "crypto market halt",
+        "crypto ban", "crypto trading ban", "crypto exchange outage",
+        "crypto exchange suspended withdrawals", "major crypto liquidation",
+        "crypto market manipulation",
     )
     for item in cache.get("items", []):
         published = parse_news_timestamp(item.get("published_ts") or item.get("published"))
@@ -1777,7 +1789,16 @@ def news_risk_for_symbol(symbol: str, now=None):
             ("rates" in tags) or ("jobs_economy" in tags) or ("central_banks" in tags)
         )
         text_value = (item.get("title", "") + " " + item.get("summary", "")).lower()
-        high_impact = any(keyword_match(text_value, term) for term in high_impact_terms)
+        macro_tagged = bool(tags.intersection({"rates", "jobs_economy", "central_banks"}))
+        crypto_specific_event = (
+            "crypto" in tags and symbol_class == "رمزارز"
+            and any(keyword_match(text_value, term) for term in crypto_high_impact_terms)
+        )
+        macro_event = (
+            (macro_tagged or symbol_class != "رمزارز")
+            and any(keyword_match(text_value, term) for term in macro_high_impact_terms)
+        )
+        high_impact = crypto_specific_event or macro_event
         if matched_class and high_impact:
             relevant.append({
                 "title": item.get("title", "")[:240],

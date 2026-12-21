@@ -39,13 +39,17 @@ def live_preflight_is_executable(preflight: Mapping[str, Any]) -> bool:
     return values["required_margin_at_configured_leverage_usdt"] <= values["available_margin_usdt"]
 
 def candidate_quality_score(candidate: Mapping[str, Any]) -> Decimal:
-    """Deterministic score from independent strategy confirmations, not leverage."""
+    """Rank eligible candidates using independent, directional market evidence.
+
+    This is ranking only: it never changes the confirmation gate, exchange
+    minimums, net-RR floor, margin checks, or risk limits.
+    """
     gate = candidate.get("gate")
     context = candidate.get("market_context")
     signal = candidate.get("signal")
     if not isinstance(gate, Mapping) or not isinstance(context, Mapping) or not isinstance(signal, Mapping):
         return Decimal("-Infinity")
-    if gate.get("eligible") is not True:
+    if gate.get("eligible") is not True or gate.get("news_blocked") is True:
         return Decimal("-Infinity")
     side = str(signal.get("side") or "").upper()
     if side not in {"LONG", "SHORT"}:
@@ -60,14 +64,38 @@ def candidate_quality_score(candidate: Mapping[str, Any]) -> Decimal:
 
     result = score * Decimal("100")
     directional_book = book * direction
-    if directional_book >= Decimal("0.12"):
-        result += Decimal("20")
+    # Reward stronger directional depth rather than treating every value above
+    # the gate threshold as identical.
+    result += max(Decimal("-20"), min(Decimal("25"), directional_book * Decimal("100")))
     if gate.get("trade_flow_signal") == "CONFIRMS":
-        result += Decimal("15")
+        result += Decimal("18")
+    elif gate.get("trade_flow_signal") == "OPPOSES":
+        result -= Decimal("12")
     if gate.get("oi_signal") == "POSITION_BUILDUP_CONFIRMS":
-        result += Decimal("10")
-    if gate.get("news_blocked") is True:
-        return Decimal("-Infinity")
+        result += Decimal("12")
+    elif gate.get("oi_signal") == "POSITION_BUILDUP_OPPOSES":
+        result -= Decimal("8")
+    if gate.get("oi_15m_signal") == "POSITION_BUILDUP_CONFIRMS":
+        result += Decimal("14")
+    elif gate.get("oi_15m_signal") == "POSITION_BUILDUP_OPPOSES":
+        result -= Decimal("9")
+
+    flow = _decimal(context.get("trade_flow_imbalance"))
+    if flow is not None:
+        result += max(Decimal("-12"), min(Decimal("12"), flow * direction * Decimal("30")))
+    funding = _decimal(context.get("funding_rate"))
+    if funding is not None:
+        # Positive funding is adverse to LONG; negative funding is adverse to SHORT.
+        adverse_funding = funding * direction
+        result -= min(Decimal("8"), max(Decimal("-4"), adverse_funding * Decimal("10000")))
+    long_account = _decimal(context.get("long_account"))
+    if long_account is not None and Decimal("0") <= long_account <= Decimal("1"):
+        directional_crowding = long_account if side == "LONG" else Decimal("1") - long_account
+        result -= max(Decimal("0"), directional_crowding - Decimal("0.65")) * Decimal("20")
+
+    flow_age = _decimal(context.get("trade_flow_age_ms"))
+    if flow_age is not None and flow_age > Decimal("5000"):
+        result -= min(Decimal("8"), (flow_age - Decimal("5000")) / Decimal("5000") * Decimal("4"))
 
     # Prefer a tighter ATR stop relative to price when confirmation is equal.
     volatility_pct = atr / entry

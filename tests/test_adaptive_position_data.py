@@ -28,6 +28,7 @@ class AdaptivePositionDataTests(unittest.IsolatedAsyncioTestCase):
     def _protection(self):
         return {"results": [{
             "symbol": "BTC-SWAP-USDT", "side": "LONG",
+            "contracts": "2", "available_contracts": "2",
             "status": "FULLY_PROTECTED", "stop_loss_active": True,
             "take_profit_active": True, "stop_loss_full_coverage_count": 1,
             "take_profit_full_coverage_count": 1,
@@ -91,6 +92,21 @@ class AdaptivePositionDataTests(unittest.IsolatedAsyncioTestCase):
             market_reader=AsyncMock(),
         )
         self.assertEqual(result["results"][0]["reason"], "position_quantity_unverified")
+        self.assertEqual(result["exchange_mutations"], 0)
+
+
+    async def test_stale_protection_quantity_mismatch_fails_closed(self):
+        stale_protection = self._protection()
+        stale_protection["results"][0]["contracts"] = "3"
+        market_reader = AsyncMock()
+        result = await run_read_only_adaptive_position_audit(
+            positions_reader=AsyncMock(return_value=[self._position()]),
+            protection_reader=AsyncMock(return_value=stale_protection),
+            market_reader=market_reader,
+        )
+        self.assertEqual(result["hold"], 1)
+        self.assertEqual(result["results"][0]["reason"], "both_exchange_protection_legs_not_verified")
+        market_reader.assert_not_awaited()
         self.assertEqual(result["exchange_mutations"], 0)
 
     async def test_market_reader_failure_fails_closed(self):

@@ -18,7 +18,7 @@ class RiskRejected(ValueError):
 @dataclass(frozen=True)
 class RiskPolicy:
     per_trade_risk_pct: Decimal = Decimal("0.005")
-    daily_loss_limit_pct: Decimal = Decimal("0.02")
+    daily_loss_limit_pct: Decimal | None = Decimal("0.02")
     portfolio_open_risk_pct: Decimal = Decimal("0.015")
     max_leverage: Decimal = Decimal("3")
     max_single_position_notional_pct: Decimal = Decimal("0.10")
@@ -113,7 +113,7 @@ def evaluate_order_risk(
         reasons.append("per_trade_risk_limit_exceeded")
     if open_risk + risk_amount > equity * policy.portfolio_open_risk_pct:
         reasons.append("portfolio_open_risk_limit_exceeded")
-    if daily_pnl <= -(equity * policy.daily_loss_limit_pct):
+    if policy.daily_loss_limit_pct is not None and daily_pnl <= -(equity * policy.daily_loss_limit_pct):
         reasons.append("daily_loss_lock_active")
     if required_margin > margin:
         reasons.append("insufficient_available_margin")

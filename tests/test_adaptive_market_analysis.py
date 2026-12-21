@@ -1,6 +1,6 @@
 import unittest
 
-from app.adaptive_market_analysis import derive_closed_candle_trend, validate_closed_candle_sequence
+from app.adaptive_market_analysis import calculate_atr_from_closed_candles, derive_closed_candle_trend, validate_closed_candle_sequence
 
 
 class AdaptiveMarketAnalysisTests(unittest.TestCase):
@@ -32,6 +32,24 @@ class AdaptiveMarketAnalysisTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             derive_closed_candle_trend(self.candles([100 + i for i in range(35)]), atr=0)
 
+
+
+    def test_atr_uses_true_range_and_rejects_bad_ohlc(self):
+        candles = [
+            {"time": i * 900000, "high": 102 + i, "low": 99 + i, "close": 101 + i}
+            for i in range(16)
+        ]
+        self.assertAlmostEqual(calculate_atr_from_closed_candles(candles, period=14), 3.0)
+        broken = [dict(item) for item in candles]
+        broken[-1]["high"] = 1
+        with self.assertRaises(ValueError):
+            calculate_atr_from_closed_candles(broken, period=14)
+
+    def test_atr_rejects_insufficient_candles(self):
+        with self.assertRaises(ValueError):
+            calculate_atr_from_closed_candles(
+                [{"high": 2, "low": 1, "close": 1.5}] * 14, period=14
+            )
 
     def test_closed_candle_sequence_accepts_fresh_contiguous_bars(self):
         candles = self.candles([100 + i for i in range(35)])

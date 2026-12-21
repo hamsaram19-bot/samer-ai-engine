@@ -99,3 +99,28 @@ class AdaptivePaperManagementTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ToobitQuoteKlineSymbolTests(unittest.TestCase):
+    def test_canonical_futures_contract_maps_to_quote_symbol(self):
+        from app.adaptive_market_data import toobit_quote_kline_symbol
+        self.assertEqual(toobit_quote_kline_symbol("BTC-SWAP-USDT"), "BTCUSDT")
+
+    def test_quote_symbol_is_preserved(self):
+        from app.adaptive_market_data import toobit_quote_kline_symbol
+        self.assertEqual(toobit_quote_kline_symbol("ETHUSDT"), "ETHUSDT")
+
+    def test_tbv_ticker_alias_is_normalized(self):
+        from app.adaptive_market_data import toobit_quote_kline_symbol
+        self.assertEqual(toobit_quote_kline_symbol("TBV_SOLUSDT"), "SOLUSDT")
+
+    def test_whitespace_and_case_are_normalized(self):
+        from app.adaptive_market_data import toobit_quote_kline_symbol
+        self.assertEqual(toobit_quote_kline_symbol("  btc-swap-usdt "), "BTCUSDT")
+
+    def test_unsupported_symbols_fail_closed(self):
+        from app.adaptive_market_data import toobit_quote_kline_symbol
+        for symbol in ("", "BTCUSD", "BTC-PERP", "TBV_"):
+            with self.subTest(symbol=symbol):
+                with self.assertRaises(ValueError):
+                    toobit_quote_kline_symbol(symbol)

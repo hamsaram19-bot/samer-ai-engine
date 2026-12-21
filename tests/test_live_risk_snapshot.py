@@ -94,6 +94,24 @@ class LiveRiskSnapshotTests(unittest.TestCase):
                 exchange_info=exchange_info(),
             )
 
+    def test_stop_already_triggered_or_wrong_side_blocks_risk_snapshot(self):
+        with self.assertRaisesRegex(LiveRiskSnapshotError, "long_position_stop_not_below_mark"):
+            calculate_verified_open_risk(
+                positions=[position()],
+                open_tpsl_payload=stop_payload(stopPrice="103"),
+                exchange_info=exchange_info(),
+            )
+
+    def test_contract_that_cannot_close_blocks_open_risk_snapshot(self):
+        payload = exchange_info()
+        payload["contracts"][0]["status"] = "CLOSE_FORBIDDEN"
+        with self.assertRaisesRegex(LiveRiskSnapshotError, "open_position_close_not_allowed"):
+            calculate_verified_open_risk(
+                positions=[position()],
+                open_tpsl_payload=stop_payload(),
+                exchange_info=payload,
+            )
+
     def test_daily_realized_pnl_sums_closed_positions_only(self):
         result = calculate_daily_realized_pnl({
             "code": 200,

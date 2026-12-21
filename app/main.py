@@ -3047,10 +3047,10 @@ async def paper_scan_once():
             )
             break
         logger.warning(
-        "LIVE_SCAN_GATE_SUMMARY pending=%s market_contexts=%s gate_eligible=%s gate_rejections=%s",
-        len(pending_entries), len(contexts), live_gate_eligible_count, live_gate_rejections,
-    )
-    if live_selected_symbol is None:
+            "LIVE_SCAN_GATE_SUMMARY pending=%s market_contexts=%s gate_eligible=%s gate_rejections=%s",
+            len(pending_entries), len(contexts), live_gate_eligible_count, live_gate_rejections,
+        )
+        if live_selected_symbol is None:
             logger.warning(
                 "LIVE_SCAN_NO_ENTRY pending=%s market_contexts=%s missing_context=%s "
                 "gate_eligible=%s gate_rejections=%s existing_position_skips=%s "

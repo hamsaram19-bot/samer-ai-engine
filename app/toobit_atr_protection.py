@@ -79,20 +79,37 @@ def protection_repair_worker_enabled() -> bool:
 
 async def protection_repair_background_worker() -> None:
     """Opt-in, fail-closed periodic TP/SL repair; disabled unless its dedicated flag is true."""
+    startup_state = (
+        "TOOBIT_PROTECTION_REPAIR_WORKER_STARTED "
+        f"enabled={protection_repair_worker_enabled()} "
+        f"internal_auth_configured={bool(os.getenv('SAMER_INTERNAL_API_TOKEN', '').strip())}"
+    )
+    print(startup_state, flush=True)
+    logger.info("%s", startup_state)
     while True:
-        await asyncio.sleep(60)
         if not protection_repair_worker_enabled():
+            await asyncio.sleep(60)
             continue
         token = os.getenv("SAMER_INTERNAL_API_TOKEN", "").strip()
         if not token:
             logger.error("Automatic Toobit protection repair skipped: internal authorization is not configured")
+            await asyncio.sleep(60)
             continue
+        logger.info("Automatic Toobit protection repair cycle starting")
         try:
             result = await protect_uncovered_positions_from_atr(
                 response=Response(), confirm=True, authorization=f"Bearer {token}"
             )
-            logger.info("Automatic Toobit protection repair completed processed=%s verified=%s skipped=%s",
-                        result.get("processed"), result.get("verified"), result.get("skipped"))
+            skip_reasons: dict[str, int] = {}
+            for item in result.get("results", []):
+                if str(item.get("status", "")).upper() == "SKIPPED":
+                    reason = str(item.get("reason", "unknown"))[:120]
+                    skip_reasons[reason] = skip_reasons.get(reason, 0) + 1
+            logger.info(
+                "Automatic Toobit protection repair completed processed=%s verified=%s skipped=%s status_counts=%s skip_reason_counts=%s",
+                result.get("processed"), result.get("verified"), result.get("skipped"),
+                result.get("status_counts"), skip_reasons,
+            )
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -105,6 +122,7 @@ async def protection_repair_background_worker() -> None:
                 )
             else:
                 logger.error("Automatic Toobit protection repair cycle failed error=%s", type(exc).__name__)
+        await asyncio.sleep(60)
 
 
 

@@ -977,7 +977,7 @@ async def analysis_signal(
                 depth_matching_time_age_ms is not None
                 and depth_matching_time_age_ms >= -5000
                 and 0 <= depth_age_ms <= 30000
-                and bid_qty > 0 and ask_qty > 0 and math.isfinite(total_depth) and total_depth > 0
+                and math.isfinite(total_depth) and total_depth > 0
             ):
                 imbalance = (bid_qty - ask_qty) / total_depth
                 orderbook_source = "DEPTH"
@@ -1156,6 +1156,7 @@ async def analysis_signal(
         "orderbook_matching_time_age_ms": depth_matching_time_age_ms,
         "orderbook_fallback_status": orderbook_fallback_status,
         "orderbook_fallback_snapshot_age_ms": orderbook_fallback_age_ms,
+        "orderbook_fallback_matching_time_age_ms": orderbook_fallback_matching_time_age_ms,
         "indicators": {
             "last_closed_price": last_price,
             "ema9": round(ema_fast, 8),
@@ -2845,7 +2846,7 @@ async def fetch_paper_market_confirmation(symbol):
                 depth_snapshot_age_ms is not None
                 and 0 <= depth_snapshot_age_ms <= 30000
             )
-            if timestamp_sane and snapshot_fresh and bid_qty > 0 and ask_qty > 0 and math.isfinite(total) and total > 0:
+            if timestamp_sane and snapshot_fresh and math.isfinite(total) and total > 0:
                 imbalance = (bid_qty - ask_qty) / total
                 depth_age_ms = depth_snapshot_age_ms
                 orderbook_source = "DEPTH"

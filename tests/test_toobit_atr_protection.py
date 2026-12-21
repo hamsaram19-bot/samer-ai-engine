@@ -332,8 +332,8 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
                 contracts=Decimal("2"), available_contracts=Decimal("2"),
                 average_price=Decimal("100"), mark_price=Decimal("100"))
             for symbol in (
-                "ALICE-SWAP-USDT", "ACT-SWAP-USDT", "AXL-SWAP-USDT",
-                "AKT-SWAP-USDT", "AERO-SWAP-USDT",
+                "BTC-SWAP-USDT", "ASR-SWAP-USDT", "AT-SWAP-USDT",
+                "CRCL-SWAP-USDT", "G-SWAP-USDT",
             )
         ]
         positions.append(SimpleNamespace(
@@ -375,7 +375,7 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
         ):
             result = await protection.protect_uncovered_positions_from_atr(
                 response=Response(), symbols="",
-                position_sides="ALICE-SWAP-USDT:SHORT,ACT-SWAP-USDT:SHORT,AXL-SWAP-USDT:SHORT,AKT-SWAP-USDT:SHORT,AERO-SWAP-USDT:SHORT",
+                position_sides="BTC-SWAP-USDT:SHORT,ASR-SWAP-USDT:SHORT,AT-SWAP-USDT:SHORT,CRCL-SWAP-USDT:SHORT,G-SWAP-USDT:SHORT",
                 confirm=True, authorization="Bearer test",
             )
 
@@ -383,14 +383,13 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["verified"], 5)
         self.assertEqual(len(client.set_calls), 5)
         akt_calls = [call for call in client.set_calls if call["symbol"] == "AKT-SWAP-USDT"]
-        self.assertEqual(len(akt_calls), 1)
-        self.assertEqual(akt_calls[0]["side"], "SHORT")
+        self.assertEqual(len(akt_calls), 0)
 
 
     async def test_allowlisted_subset_targets_are_accepted_and_opposite_side_is_untouched(self):
         positions = [
             SimpleNamespace(
-                symbol="ACT-SWAP-USDT", side="SHORT",
+                symbol="CRCL-SWAP-USDT", side="SHORT",
                 contracts=Decimal("2"), available_contracts=Decimal("2"),
                 average_price=Decimal("100"), mark_price=Decimal("100"),
             ),
@@ -434,14 +433,14 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
         ):
             result = await protection.protect_uncovered_positions_from_atr(
                 response=Response(), symbols="",
-                position_sides="ACT-SWAP-USDT:SHORT",
+                position_sides="CRCL-SWAP-USDT:SHORT",
                 confirm=True, authorization="Bearer test",
             )
 
         self.assertEqual(result["processed"], 1)
         self.assertEqual(result["verified"], 1)
         self.assertEqual(len(client.set_calls), 1)
-        self.assertEqual(client.set_calls[0]["symbol"], "ACT-SWAP-USDT")
+        self.assertEqual(client.set_calls[0]["symbol"], "CRCL-SWAP-USDT")
         self.assertEqual(client.set_calls[0]["side"], "SHORT")
 
 
@@ -527,3 +526,27 @@ class ReadOnlyProtectionIntentAuditTests(unittest.TestCase):
                 result = protection._read_protection_intent_state_counts()
             self.assertEqual(result["status"], "UNAVAILABLE")
             self.assertFalse(os.path.exists(database))
+
+
+class ApprovedRepairTargetTests(unittest.TestCase):
+    def test_exact_fifteen_approved_positions_are_allowlisted(self):
+        expected = {
+            ("BTC-SWAP-USDT", "SHORT"), ("ASR-SWAP-USDT", "SHORT"),
+            ("AKT-SWAP-USDT", "LONG"), ("AT-SWAP-USDT", "SHORT"),
+            ("CRCL-SWAP-USDT", "SHORT"), ("G-SWAP-USDT", "SHORT"),
+            ("BEAMX-SWAP-USDT", "SHORT"), ("ETH-SWAP-USDT", "SHORT"),
+            ("FOGO-SWAP-USDT", "SHORT"), ("GTC-SWAP-USDT", "SHORT"),
+            ("NXPC-SWAP-USDT", "SHORT"), ("PEOPLE-SWAP-USDT", "SHORT"),
+            ("AVAAI-SWAP-USDT", "SHORT"), ("ATOM-SWAP-USDT", "SHORT"),
+            ("ACU-SWAP-USDT", "SHORT"),
+        }
+        self.assertEqual(protection._APPROVED_PROTECTION_REPAIR_TARGETS, expected)
+        positions = [SimpleNamespace(symbol=symbol, side=side) for symbol, side in expected]
+        self.assertEqual(set(protection.approved_protection_repair_targets(positions)), expected)
+
+    def test_ambiguous_duplicate_target_snapshot_fails_closed(self):
+        positions = [
+            SimpleNamespace(symbol="BTC-SWAP-USDT", side="SHORT"),
+            SimpleNamespace(symbol="BTC-SWAP-USDT", side="SHORT"),
+        ]
+        self.assertIsNone(protection.approved_protection_repair_targets(positions))

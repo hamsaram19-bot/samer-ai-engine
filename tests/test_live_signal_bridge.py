@@ -1,5 +1,8 @@
 import unittest
 from decimal import Decimal
+from unittest.mock import patch
+
+from app import live_signal_bridge as bridge
 
 from app.live_signal_bridge import (
     LiveSignalPreflightError,
@@ -13,6 +16,7 @@ from app.live_signal_bridge import (
     _validated_snapshot_fetch_duration,
     _validate_symbol_leverage,
     _validate_exchange_minimum,
+    _risk_compliant_quantity,
     _commission_rates,
     prepare_live_signal,
 )
@@ -83,6 +87,29 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
     def test_exchange_minimum_accepts_exact_minimum(self):
         _validate_exchange_minimum(Decimal("1"), Decimal("1"))
 
+    def test_risk_sizing_rounds_down_to_both_toobit_quantity_grids(self):
+        underlying, contracts = _risk_compliant_quantity(
+            max_underlying=Decimal("0.0109"),
+            minimum_underlying=Decimal("0.001"),
+            exchange_max_underlying=Decimal("100"),
+            underlying_step=Decimal("0.001"),
+            contract_multiplier=Decimal("0.001"),
+            contract_precision=Decimal("0.1"),
+        )
+        self.assertEqual(underlying, Decimal("0.010"))
+        self.assertEqual(contracts, Decimal("10"))
+
+    def test_risk_budget_below_exchange_minimum_is_rejected_not_upscaled(self):
+        with self.assertRaisesRegex(LiveSignalPreflightError, "risk_budget_below_exchange_minimum"):
+            _risk_compliant_quantity(
+                max_underlying=Decimal("0.0009"),
+                minimum_underlying=Decimal("0.001"),
+                exchange_max_underlying=Decimal("100"),
+                underlying_step=Decimal("0.001"),
+                contract_multiplier=Decimal("0.001"),
+                contract_precision=Decimal("0.1"),
+            )
+
     def test_contract_must_allow_both_opening_and_closing(self):
         _require_openable_contract({"status": "TRADING", "can_open": True, "can_close": True})
         for status, can_open, can_close in (
@@ -124,6 +151,90 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                 "entry_price": "100",
                 "atr": "2",
             })
+
+    async def test_live_preflight_reads_account_positions_history_and_stops_then_sizes_by_risk(self):
+        exchange_info = {
+            "contracts": [{
+                "symbol": "BTC-SWAP-USDT", "status": "TRADING",
+                "underlying": "BTC", "quoteAsset": "USDT",
+                "contractMultiplier": "0.001", "minTradePrecision": "0.1",
+                "inverse": False, "categories": ["Crypto"],
+                "filters": [
+                    {"filterType": "LOT_SIZE", "minQty": "0.001", "maxQty": "100", "stepSize": "0.001"},
+                    {"filterType": "PRICE_FILTER", "tickSize": "0.1"},
+                    {"filterType": "MIN_NOTIONAL", "minNotional": "0"},
+                ],
+            }]
+        }
+
+        class FakeResponse:
+            status_code = 200
+            is_error = False
+
+            def __init__(self, payload):
+                self.payload = payload
+
+            def json(self):
+                return self.payload
+
+        class FakeAsyncClient:
+            def __init__(self, *args, **kwargs):
+                self.paths = []
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return None
+
+            async def get(self, url, headers=None):
+                path = url.split("?", 1)[0]
+                self.paths.append(path)
+                payloads = {
+                    "/api/v1/futures/balance": {"code": 200, "data": [{
+                        "coin": "USDT", "balance": "10000",
+                        "availableBalance": "10000", "crossUnRealizedPnl": "0",
+                    }]},
+                    "/api/v1/futures/accountLeverage": {"code": 200, "data": [{
+                        "symbolId": "BTC-SWAP-USDT", "leverage": "2",
+                    }]},
+                    "/api/v1/exchangeInfo": exchange_info,
+                    "/api/v1/futures/commissionRate": {
+                        "code": 200, "openTakerFee": "0.0001", "closeTakerFee": "0.0004",
+                    },
+                    "/api/v1/futures/positions": [],
+                    "/api/v1/futures/historyPositions": {"code": 200, "data": []},
+                    "/api/v1/futures/openOrders": {"code": 200, "data": []},
+                }
+                if path not in payloads:
+                    raise AssertionError("unexpected Toobit path: " + path)
+                return FakeResponse(payloads[path])
+
+        class FakeKillSwitch:
+            def status(self):
+                return {"stopped": False}
+
+        with (
+            patch.dict("os.environ", {
+                "TOOBIT_LIVE_API_KEY": "test-key",
+                "TOOBIT_LIVE_API_SECRET": "test-secret",
+            }),
+            patch.object(bridge.httpx, "AsyncClient", FakeAsyncClient),
+            patch.object(bridge, "DurableLiveKillSwitch", FakeKillSwitch),
+        ):
+            result = await prepare_live_signal({
+                "symbol": "BTC-SWAP-USDT",
+                "side": "LONG",
+                "entry_price": "50000",
+                "atr": "100",
+            })
+
+        self.assertEqual(result["mode"], "READ_ONLY_LIVE_SIGNAL_PREFLIGHT")
+        self.assertEqual(result["risk_limits"]["automatic_limits"], "enforced")
+        self.assertEqual(result["notional_usdt"], "1000.00")
+        self.assertEqual(result["existing_open_risk_usdt"], "0")
+        self.assertTrue(result["risk_decision"]["approved"])
+        self.assertEqual(result["quantity_contracts"], "20")
 
     def test_invalid_exchange_order_intent_becomes_preflight_blocker(self):
         with self.assertRaisesRegex(

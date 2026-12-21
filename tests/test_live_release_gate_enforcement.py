@@ -17,6 +17,10 @@ class LiveReleaseGateTests(unittest.TestCase):
                 with patch.object(gates, missing, False):
                     self.assertFalse(gates.live_release_gates_satisfied())
 
+    def test_live_route_risk_controls_are_enforced_by_default(self):
+        self.assertTrue(gates.LIVE_RISK_CONTROLS_ENFORCED)
+        self.assertTrue(gates.live_release_gates_satisfied())
+
     def test_live_route_remains_blocked_until_risk_controls_are_integrated(self):
         with patch.object(gates, "LIVE_SUBMISSION_IMPLEMENTED", True):
             with patch.object(gates, "LIVE_RISK_CONTROLS_ENFORCED", False):
@@ -69,6 +73,19 @@ class LiveKillSwitchArmGateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raised.exception.detail, "live_trading_environment_disabled")
         switch.assert_not_called()
 
+    async def test_kill_switch_can_be_rearmed_after_explicit_opt_in(self):
+        with (
+            patch.dict("os.environ", {"SAMER_LIVE_TRADING_ENABLED": "true"}, clear=True),
+            patch.object(main, "_require_internal_admin"),
+            patch.object(main, "live_release_gates_satisfied", return_value=True),
+            patch.object(main, "DurableLiveKillSwitch") as switch,
+        ):
+            switch.return_value.start.return_value = {"stopped": False, "reason": "OPERATOR_ARMED"}
+            result = await main.live_kill_switch_start(authorization=None, reason="test")
+        self.assertEqual(result["status"], "armed")
+        self.assertFalse(result["stopped"])
+        switch.return_value.start.assert_called_once_with("test")
+
 
 
 class LiveStrategyModeGateTests(unittest.TestCase):
@@ -79,12 +96,21 @@ class LiveStrategyModeGateTests(unittest.TestCase):
         ):
             self.assertFalse(main._live_strategy_execution_enabled())
 
-    def test_strategy_loop_requires_explicit_flag_and_all_release_gates(self):
+    def test_strategy_loop_requires_explicit_flag_and_all_runtime_readiness_checks(self):
         with (
             patch.dict("os.environ", {"SAMER_LIVE_TRADING_ENABLED": "true"}, clear=True),
             patch.object(main, "live_release_gates_satisfied", return_value=True),
+            patch.object(main, "live_trading_readiness_report", return_value={"ready_for_live_trading": True}),
         ):
             self.assertTrue(main._live_strategy_execution_enabled())
+
+    def test_strategy_loop_stays_in_paper_when_runtime_readiness_is_incomplete(self):
+        with (
+            patch.dict("os.environ", {"SAMER_LIVE_TRADING_ENABLED": "true"}, clear=True),
+            patch.object(main, "live_release_gates_satisfied", return_value=True),
+            patch.object(main, "live_trading_readiness_report", return_value={"ready_for_live_trading": False}),
+        ):
+            self.assertFalse(main._live_strategy_execution_enabled())
 
 
 if __name__ == "__main__":

@@ -20,7 +20,7 @@ Mobile-first Persian market-intelligence and automated paper-trading platform.
 ## Paper engine and risk controls
 - Closed-candle strategy with EMA/RSI, ATR-derived stop, 2R target and reversal monitoring. Historical backtests report both a chronological 70/30 holdout and five expanding-window rolling out-of-sample folds. Strategy parameters remain fixed; this is not parameter optimization. Trades crossing each test-window boundary are excluded from that fold.
 - Market confirmation checks order-book freshness, funding, positioning, open-interest trend, trade flow and fresh news risk. Missing critical data blocks new entries.
-- Per-trade risk target 0.5%, daily loss lock 2%, portfolio open-risk cap 1.5%, maximum simulated leverage 3x.
+- Live preflight risk ceilings: 1% per trade and 3% aggregate open risk, owner-approved; the independent 10% single-position notional cap, exchange quantity filters, margin checks, and protective-stop requirements remain enforced. The daily loss lock is disabled by explicit owner approval. Paper/backtest settings remain separate.
 - Simulated adverse slippage and trading fees; historical funding is applied where settlement data is available.
 - Eight new symbols are scanned per 60-second cycle using a stable symbol-based round-robin cursor; liquidity is ranked within each selected batch. Open positions are monitored each cycle. With roughly 915 contracts, a full new-symbol rotation takes about 115 minutes under a stable universe.
 - Thin-history, stale or malformed market data is skipped rather than traded.

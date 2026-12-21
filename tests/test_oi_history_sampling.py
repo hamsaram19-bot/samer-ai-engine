@@ -27,8 +27,9 @@ class OpenInterestHistorySamplingTests(unittest.TestCase):
         start = 1_800_000_000_000
         samples = [
             (0, 100.0),
-            (6, 101.0),
+            (5, 101.0),
             (11, 102.0),
+            (14, 103.0),  # skipped by the five-minute minimum interval
         ]
         for minutes, oi in samples:
             main.update_oi_history(
@@ -37,8 +38,8 @@ class OpenInterestHistorySamplingTests(unittest.TestCase):
         result = main.update_oi_history(
             "ETH-SWAP-USDT", 104.0, 204.0, start + 18 * 60 * 1000
         )
-        self.assertEqual(result["sample_gap_15m_ms"], 12 * 60 * 1000)
-        self.assertAlmostEqual(result["oi_15m_change_pct"], (104.0 / 102.0 - 1) * 100, places=4)
+        self.assertEqual(result["sample_gap_15m_ms"], 13 * 60 * 1000)
+        self.assertAlmostEqual(result["oi_15m_change_pct"], (104.0 / 101.0 - 1) * 100, places=4)
 
     def test_no_fifteen_minute_change_when_no_sample_is_in_valid_window(self):
         start = 1_800_000_000_000

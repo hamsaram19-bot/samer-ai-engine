@@ -937,77 +937,131 @@ async def analysis_signal(
     if len(higher) < 30 or len(higher2) < 30:
         raise HTTPException(status_code=502, detail="Not enough higher-timeframe candles for confirmation")
 
-    # Read the public order book; an unavailable book must not silently produce a strong signal.
-    depth = await toobit_get(f"/quote/v1/depth?symbol={symbol}&limit=20")
-    if not isinstance(depth, dict) or not isinstance(depth.get("b"), list) or not isinstance(depth.get("a"), list):
-        raise HTTPException(status_code=502, detail="Unexpected Toobit order book response")
-    bids, asks = depth["b"][:10], depth["a"][:10]
-    try:
-        bid_qty = sum(float(level[1]) for level in bids if len(level) >= 2)
-        ask_qty = sum(float(level[1]) for level in asks if len(level) >= 2)
-    except (TypeError, ValueError, IndexError):
-        raise HTTPException(status_code=502, detail="Invalid quantities in Toobit order book")
-    total_depth = bid_qty + ask_qty
-    imbalance = (bid_qty - ask_qty) / total_depth if total_depth > 0 else 0.0
+    # Read a current REST snapshot. Toobit's "t" field is matching/transaction
+    # time, not the time the book snapshot was generated.
     futures_symbol = toobit_futures_symbol(symbol)
-    funding_data, oi_data, ratio_data = await asyncio.gather(
-        optional_toobit_get(f"/api/v1/futures/fundingRate?symbol={futures_symbol}") if futures_symbol else asyncio.sleep(0, result=None),
-        optional_toobit_get(f"/quote/v1/openInterest?symbol={futures_symbol}") if futures_symbol else asyncio.sleep(0, result=None),
-        optional_toobit_get(f"/quote/v1/globalLongShortAccountRatio?symbol={futures_symbol}&period=15m&limit=10") if futures_symbol else asyncio.sleep(0, result=None),
+    if not futures_symbol:
+        raise HTTPException(status_code=400, detail="Unsupported Toobit USDT-M futures symbol")
+
+    depth_data = await optional_toobit_get(
+        f"/quote/v1/depth?symbol={futures_symbol}&limit=20"
     )
-    # REST depth can be delayed for thinly traded contracts. If its matching
-    # timestamp is stale, use the futures best-bid/ask endpoint only as a
-    # stricter, explicitly identified fallback; never reuse stale depth.
+    depth_received_at_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    bid_qty = ask_qty = total_depth = 0.0
+    imbalance = None
+    depth_age_ms = None
+    depth_matching_time_age_ms = None
+    orderbook_source = "UNAVAILABLE"
     orderbook_fallback_status = "NOT_REQUESTED"
     orderbook_fallback_age_ms = None
-    if imbalance is None and futures_symbol:
+    orderbook_fallback_exchange_time_age_ms = None
+
+    if isinstance(depth_data, dict) and isinstance(depth_data.get("b"), list) and isinstance(depth_data.get("a"), list):
+        try:
+            def valid_level_quantity(level):
+                if not isinstance(level, list) or len(level) < 2:
+                    return 0.0
+                price, quantity = float(level[0]), float(level[1])
+                if not math.isfinite(price) or price <= 0 or not math.isfinite(quantity) or quantity < 0:
+                    return 0.0
+                return quantity
+
+            bid_qty = sum(valid_level_quantity(level) for level in depth_data["b"][:10])
+            ask_qty = sum(valid_level_quantity(level) for level in depth_data["a"][:10])
+            total_depth = bid_qty + ask_qty
+            now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+            depth_stamp = int(depth_data.get("t") or 0)
+            depth_matching_time_age_ms = now_ms - depth_stamp if depth_stamp else None
+            depth_age_ms = now_ms - depth_received_at_ms
+            if (
+                depth_matching_time_age_ms is not None
+                and depth_matching_time_age_ms >= -5000
+                and 0 <= depth_age_ms <= 30000
+                and math.isfinite(total_depth) and total_depth > 0
+            ):
+                imbalance = (bid_qty - ask_qty) / total_depth
+                orderbook_source = "DEPTH"
+        except (TypeError, ValueError, IndexError, OverflowError):
+            imbalance = None
+
+    funding_data, oi_data, ratio_data = await asyncio.gather(
+        optional_toobit_get(f"/api/v1/futures/fundingRate?symbol={futures_symbol}"),
+        optional_toobit_get(f"/quote/v1/openInterest?symbol={futures_symbol}"),
+        optional_toobit_get(f"/quote/v1/globalLongShortAccountRatio?symbol={futures_symbol}&period=15m&limit=10"),
+    )
+
+    # Re-check the snapshot after the other market requests complete so a slow
+    # funding/OI endpoint cannot make an earlier depth response appear fresh.
+    if orderbook_source == "DEPTH":
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        depth_age_ms = now_ms - depth_received_at_ms
+        depth_stamp = int(depth_data.get("t") or 0) if isinstance(depth_data, dict) else 0
+        depth_matching_time_age_ms = now_ms - depth_stamp if depth_stamp else None
+        if (
+            not 0 <= depth_age_ms <= 30000
+            or depth_matching_time_age_ms is None
+            or depth_matching_time_age_ms < -5000
+        ):
+            imbalance = None
+            orderbook_source = "UNAVAILABLE"
+
+    if imbalance is None:
         orderbook_fallback_status = "NO_RESPONSE"
         book_ticker_data = await optional_toobit_get(
             f"/quote/v1/contract/ticker/bookTicker?symbol={futures_symbol}"
         )
-        book_ticker_rows = (
+        ticker_now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        ticker_rows = (
             book_ticker_data if isinstance(book_ticker_data, list)
             else [book_ticker_data] if isinstance(book_ticker_data, dict) else []
         )
         book_ticker = next(
-            (row for row in book_ticker_rows
+            (row for row in ticker_rows
              if isinstance(row, dict) and row.get("s") == futures_symbol),
             None,
         )
         if book_ticker:
             try:
                 ticker_stamp = int(book_ticker.get("t") or 0)
-                ticker_age = now_ms - ticker_stamp if ticker_stamp else None
+                ticker_exchange_time_age_ms = ticker_now_ms - ticker_stamp if ticker_stamp else None
+                orderbook_fallback_exchange_time_age_ms = ticker_exchange_time_age_ms
+                orderbook_fallback_age_ms = ticker_exchange_time_age_ms
                 bid_price = float(book_ticker.get("b"))
                 ask_price = float(book_ticker.get("a"))
                 bid_size = float(book_ticker.get("bq"))
                 ask_size = float(book_ticker.get("aq"))
                 size_total = bid_size + ask_size
-                if (
-                    ticker_age is not None and -5000 <= ticker_age <= 30000
-                    and math.isfinite(bid_price) and math.isfinite(ask_price)
+                if ticker_exchange_time_age_ms is None or not -5000 <= ticker_exchange_time_age_ms <= 30000:
+                    orderbook_fallback_status = "STALE_OR_INVALID_EXCHANGE_TIME"
+                elif not (
+                    math.isfinite(bid_price) and math.isfinite(ask_price)
                     and math.isfinite(bid_size) and math.isfinite(ask_size)
                     and 0 < bid_price <= ask_price
                     and bid_size > 0 and ask_size > 0 and size_total > 0
                 ):
+                    orderbook_fallback_status = "INVALID_BOOK_FIELDS"
+                else:
                     imbalance = (bid_size - ask_size) / size_total
-                    depth_age_ms = ticker_age
+                    depth_age_ms = ticker_exchange_time_age_ms
+                    depth_matching_time_age_ms = None
                     orderbook_source = "FUTURES_BOOK_TICKER_FALLBACK"
+                    orderbook_fallback_status = "ACCEPTED"
             except (TypeError, ValueError, OverflowError):
-                pass
+                orderbook_fallback_status = "INVALID_BOOK_FIELDS"
+
     if imbalance is None:
-        orderbook_source = "UNAVAILABLE"
         logger.warning(
             "LIVE_ORDERBOOK_CONTEXT_UNAVAILABLE symbol=%s response_shape_ok=%s "
-            "bid_levels=%s ask_levels=%s depth_timestamp=%s depth_age_ms=%s "
-            "bid_qty=%s ask_qty=%s total_qty=%s fallback_source=%s",
+            "bid_levels=%s ask_levels=%s depth_matching_time_age_ms=%s "
+            "snapshot_age_ms=%s bid_qty=%s ask_qty=%s total_qty=%s fallback_status=%s",
             futures_symbol,
             isinstance(depth_data, dict) and isinstance(depth_data.get("b"), list) and isinstance(depth_data.get("a"), list),
             len(depth_data.get("b", [])) if isinstance(depth_data, dict) and isinstance(depth_data.get("b"), list) else None,
             len(depth_data.get("a", [])) if isinstance(depth_data, dict) and isinstance(depth_data.get("a"), list) else None,
-            depth_data.get("t") if isinstance(depth_data, dict) else None,
-            depth_age_ms, bid_qty, ask_qty, total, orderbook_source,
+            depth_matching_time_age_ms, depth_age_ms, bid_qty, ask_qty, total_depth,
+            orderbook_fallback_status,
         )
+        raise HTTPException(status_code=502, detail="Toobit order book unavailable or invalid")
     funding_rows = funding_data if isinstance(funding_data, list) else [funding_data] if isinstance(funding_data, dict) else []
     funding = next((x for x in funding_rows if x.get("symbol") == futures_symbol), None) if futures_symbol else None
     if isinstance(oi_data, dict):
@@ -1093,6 +1147,12 @@ async def analysis_signal(
         "interval": interval,
         "signal": signal,
         "score": score,
+        "orderbook_source": orderbook_source,
+        "orderbook_snapshot_age_ms": depth_age_ms,
+        "orderbook_matching_time_age_ms": depth_matching_time_age_ms,
+        "orderbook_fallback_status": orderbook_fallback_status,
+        "orderbook_fallback_exchange_time_age_ms": orderbook_fallback_age_ms,
+        "orderbook_fallback_exchange_time_age_ms": orderbook_fallback_exchange_time_age_ms,
         "indicators": {
             "last_closed_price": last_price,
             "ema9": round(ema_fast, 8),
@@ -2730,46 +2790,73 @@ def update_oi_history(symbol, open_interest, price, now_ms=None):
 async def fetch_paper_market_confirmation(symbol):
     """Fetch public Toobit derivatives context; no API key is required."""
     futures_symbol = toobit_futures_symbol(symbol)
-    depth_data, funding_data, oi_data, ratio_data, trades_data = await asyncio.gather(
-        optional_toobit_get(f"/quote/v1/depth?symbol={futures_symbol}&limit=20") if futures_symbol else asyncio.sleep(0, result=None),
+
+    async def fetch_with_receipt(path):
+        data = await optional_toobit_get(path)
+        received_at_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        return data, received_at_ms
+
+    depth_result, funding_data, oi_data, ratio_data, trades_data = await asyncio.gather(
+        fetch_with_receipt(f"/quote/v1/depth?symbol={futures_symbol}&limit=20") if futures_symbol else asyncio.sleep(0, result=(None, None)),
         optional_toobit_get(f"/api/v1/futures/fundingRate?symbol={futures_symbol}") if futures_symbol else asyncio.sleep(0, result=None),
         optional_toobit_get(f"/quote/v1/openInterest?symbol={futures_symbol}") if futures_symbol else asyncio.sleep(0, result=None),
         optional_toobit_get(f"/quote/v1/globalLongShortAccountRatio?symbol={futures_symbol}&period=15m&limit=2") if futures_symbol else asyncio.sleep(0, result=None),
         optional_toobit_get(f"/quote/v1/trades?symbol={futures_symbol}&limit=60") if futures_symbol else asyncio.sleep(0, result=None),
     )
+    depth_data, depth_received_at_ms = depth_result
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     imbalance = None
     depth_age_ms = None
-    orderbook_source = "DEPTH"
+    depth_matching_time_age_ms = None
+    orderbook_source = "UNAVAILABLE"
+    orderbook_fallback_status = "NOT_REQUESTED"
+    orderbook_fallback_age_ms = None
+    orderbook_fallback_exchange_time_age_ms = None
     bid_qty = ask_qty = total = None
+
     if isinstance(depth_data, dict) and isinstance(depth_data.get("b"), list) and isinstance(depth_data.get("a"), list):
         try:
             def valid_depth_quantity(level):
                 if not isinstance(level, list) or len(level) < 2:
                     return 0.0
+                price = float(level[0])
                 quantity = float(level[1])
-                return quantity if math.isfinite(quantity) and quantity >= 0 else 0.0
+                if not math.isfinite(price) or price <= 0 or not math.isfinite(quantity) or quantity < 0:
+                    return 0.0
+                return quantity
 
             bid_qty = sum(valid_depth_quantity(level) for level in depth_data["b"][:10])
             ask_qty = sum(valid_depth_quantity(level) for level in depth_data["a"][:10])
             total = bid_qty + ask_qty
             timestamp = int(depth_data.get("t") or 0)
-            depth_age_ms = now_ms - timestamp if timestamp else None
-            # A depth snapshot without an exchange timestamp is not trusted:
-            # fail closed rather than treating unknown-age liquidity as current.
-            if total > 0 and depth_age_ms is not None and -5000 <= depth_age_ms <= 30000:
+            depth_matching_time_age_ms = now_ms - timestamp if timestamp else None
+            depth_snapshot_age_ms = now_ms - depth_received_at_ms if depth_received_at_ms else None
+            # Toobit "t" is the last matching-trade time, not the snapshot
+            # generation time. Freshness is measured from successful receipt
+            # of this REST snapshot; old matching times are valid on quiet books.
+            timestamp_sane = (
+                depth_matching_time_age_ms is not None
+                and depth_matching_time_age_ms >= -5000
+            )
+            snapshot_fresh = (
+                depth_snapshot_age_ms is not None
+                and 0 <= depth_snapshot_age_ms <= 30000
+            )
+            if timestamp_sane and snapshot_fresh and math.isfinite(total) and total > 0:
                 imbalance = (bid_qty - ask_qty) / total
+                depth_age_ms = depth_snapshot_age_ms
+                orderbook_source = "DEPTH"
         except (TypeError, ValueError, IndexError, OverflowError):
             imbalance = None
-    # The live scanner calls this function. Use the same strictly validated
-    # best-bid/ask fallback as the dedicated live context path when depth is stale.
-    orderbook_fallback_status = "NOT_REQUESTED"
-    orderbook_fallback_age_ms = None
+
+    # Keep the REST book-ticker "t" timestamp under its existing 30-second
+    # freshness check; unlike depth, the REST docs label it only as "Time".
     if imbalance is None and futures_symbol:
         orderbook_fallback_status = "NO_RESPONSE"
         book_ticker_data = await optional_toobit_get(
             f"/quote/v1/contract/ticker/bookTicker?symbol={futures_symbol}"
         )
+        ticker_now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
         ticker_rows = (
             book_ticker_data if isinstance(book_ticker_data, list)
             else [book_ticker_data] if isinstance(book_ticker_data, dict) else []
@@ -2780,21 +2867,20 @@ async def fetch_paper_market_confirmation(symbol):
             None,
         )
         if not ticker:
-            orderbook_fallback_status = "SYMBOL_NOT_FOUND"
+            orderbook_fallback_status = "SYMBOL_NOT_FOUND" if ticker_rows else "NO_RESPONSE"
         if ticker:
             try:
                 ticker_stamp = int(ticker.get("t") or 0)
-                ticker_age_ms = now_ms - ticker_stamp if ticker_stamp else None
-                orderbook_fallback_age_ms = ticker_age_ms
+                ticker_exchange_time_age_ms = ticker_now_ms - ticker_stamp if ticker_stamp else None
+                orderbook_fallback_exchange_time_age_ms = ticker_exchange_time_age_ms
+                orderbook_fallback_age_ms = ticker_exchange_time_age_ms
                 bid_price = float(ticker.get("b"))
                 ask_price = float(ticker.get("a"))
                 bid_size = float(ticker.get("bq"))
                 ask_size = float(ticker.get("aq"))
                 size_total = bid_size + ask_size
-                if ticker_age_ms is None:
-                    orderbook_fallback_status = "MISSING_TIMESTAMP"
-                elif not -5000 <= ticker_age_ms <= 30000:
-                    orderbook_fallback_status = "STALE_TIMESTAMP"
+                if ticker_exchange_time_age_ms is None or not -5000 <= ticker_exchange_time_age_ms <= 30000:
+                    orderbook_fallback_status = "STALE_OR_INVALID_EXCHANGE_TIME"
                 elif not (
                     math.isfinite(bid_price) and math.isfinite(ask_price)
                     and math.isfinite(bid_size) and math.isfinite(ask_size)
@@ -2804,7 +2890,8 @@ async def fetch_paper_market_confirmation(symbol):
                     orderbook_fallback_status = "INVALID_BOOK_FIELDS"
                 else:
                     imbalance = (bid_size - ask_size) / size_total
-                    depth_age_ms = ticker_age_ms
+                    depth_age_ms = ticker_exchange_time_age_ms
+                    depth_matching_time_age_ms = None
                     orderbook_source = "FUTURES_BOOK_TICKER_FALLBACK"
                     orderbook_fallback_status = "ACCEPTED"
             except (TypeError, ValueError, OverflowError):
@@ -2868,8 +2955,10 @@ async def fetch_paper_market_confirmation(symbol):
     return {
         "orderbook_imbalance": round(imbalance, 5) if imbalance is not None else None,
         "orderbook_age_ms": depth_age_ms, "orderbook_source": orderbook_source,
+        "orderbook_matching_time_age_ms": depth_matching_time_age_ms,
         "orderbook_fallback_status": orderbook_fallback_status,
         "orderbook_fallback_age_ms": orderbook_fallback_age_ms,
+        "orderbook_fallback_exchange_time_age_ms": orderbook_fallback_exchange_time_age_ms,
         "trade_flow_imbalance": round(trade_flow_imbalance, 5) if trade_flow_imbalance is not None else None,
         "trade_flow_age_ms": trade_flow_age_ms, "news_risk": news_risk, "funding_rate": funding_rate,
         "funding_period": funding.get("period") if funding else None,

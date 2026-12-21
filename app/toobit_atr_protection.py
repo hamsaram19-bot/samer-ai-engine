@@ -183,7 +183,7 @@ async def protection_repair_background_worker() -> None:
                     type(exc).__name__, exc.status_code, str(exc.detail)[:160],
                 )
             else:
-                logger.error("Automatic Toobit protection repair cycle failed error=%s", type(exc).__name__)
+                logger.error("Automatic Toobit protection repair cycle failed error=%s detail=%s", type(exc).__name__, str(exc)[:160])
         await asyncio.sleep(60)
 
 

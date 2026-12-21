@@ -103,7 +103,7 @@ async def protection_repair_background_worker() -> None:
             print("TOOBIT_PROTECTION_REPAIR_STAGE stage=repair_function_entered", flush=True)
             result = await protect_uncovered_positions_from_atr(
                 response=Response(),
-                symbols="ALICE-SWAP-USDT,ACT-SWAP-USDT,AXL-SWAP-USDT,AKT-SWAP-USDT,AERO-SWAP-USDT",
+                position_sides="ALICE-SWAP-USDT:SHORT,ACT-SWAP-USDT:SHORT,AXL-SWAP-USDT:SHORT,AKT-SWAP-USDT:SHORT,AERO-SWAP-USDT:SHORT",
                 confirm=True, authorization=f"Bearer {token}"
             )
             stage = "repair_function_returned"

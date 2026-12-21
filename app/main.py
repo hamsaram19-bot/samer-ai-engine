@@ -34,6 +34,7 @@ from app.toobit_live_adapter import (
 from app.toobit_atr_protection import (
     router as toobit_atr_protection_router,
     protection_repair_background_worker,
+    protection_audit_background_worker,
 )
 from app.live_signal_bridge import LiveSignalPreflightError, prepare_live_signal
 from app.live_execution import LIVE_SUBMISSION_IMPLEMENTED
@@ -1476,6 +1477,7 @@ INTELLIGENCE_CACHE = {"news": None, "whales": None, "sentiment": None, "updated_
 INTELLIGENCE_REFRESH_SECONDS = 300
 INTELLIGENCE_TASK = None
 TOOBIT_PROTECTION_REPAIR_TASK = None
+TOOBIT_PROTECTION_AUDIT_TASK = None
 
 
 NEWS_FEEDS = [
@@ -1879,17 +1881,19 @@ async def intelligence_background_worker():
 
 @app.on_event("startup")
 async def start_intelligence_worker():
-    global INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK
+    global INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK, TOOBIT_PROTECTION_AUDIT_TASK
     if INTELLIGENCE_TASK is None or INTELLIGENCE_TASK.done():
         INTELLIGENCE_TASK = asyncio.create_task(intelligence_background_worker())
     if TOOBIT_PROTECTION_REPAIR_TASK is None or TOOBIT_PROTECTION_REPAIR_TASK.done():
         TOOBIT_PROTECTION_REPAIR_TASK = asyncio.create_task(protection_repair_background_worker())
+    if TOOBIT_PROTECTION_AUDIT_TASK is None or TOOBIT_PROTECTION_AUDIT_TASK.done():
+        TOOBIT_PROTECTION_AUDIT_TASK = asyncio.create_task(protection_audit_background_worker())
 
 
 @app.on_event("shutdown")
 async def stop_intelligence_worker():
-    global INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK
-    for task in (INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK):
+    global INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK, TOOBIT_PROTECTION_AUDIT_TASK
+    for task in (INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK, TOOBIT_PROTECTION_AUDIT_TASK):
         if task is not None:
             task.cancel()
             try:
@@ -1898,6 +1902,7 @@ async def stop_intelligence_worker():
                 pass
     INTELLIGENCE_TASK = None
     TOOBIT_PROTECTION_REPAIR_TASK = None
+    TOOBIT_PROTECTION_AUDIT_TASK = None
 
 
 def groq_configuration_status():

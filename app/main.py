@@ -3704,6 +3704,11 @@ async def paper_scan_once():
     if live_execution_enabled:
         # Persist only public OI observations. Never persist or restore a paper
         # balance, simulated positions, or the live order ledger in LIVE_ONLY.
+        # If startup could not read the durable history, do not overwrite it
+        # with a partial in-memory set.
+        if not PAPER.get("oi_history_persistence_ready", False):
+            print("OI_HISTORY_PERSIST_SKIPPED reason=durable_restore_not_verified", flush=True)
+            return
         try:
             persisted = persistence.save_oi_history(
                 PAPER.get("oi_history", {}), symbols=sorted(oi_updated_symbols)
@@ -3774,8 +3779,12 @@ async def start_paper_worker():
         })
         PAPER["state_restored"] = False
         PAPER["storage_backend"] = "LIVE_ONLY_NO_PAPER_LEDGER"
+        PAPER["oi_history_persistence_ready"] = False
         try:
+            if not persistence.sqlite_enabled():
+                raise RuntimeError("persistent_sqlite_storage_not_configured")
             PAPER["oi_history"] = persistence.load_oi_history()
+            PAPER["oi_history_persistence_ready"] = True
             print(
                 "OI_HISTORY_RESTORED "
                 f"symbols={len(PAPER['oi_history'])} "
@@ -4028,7 +4037,7 @@ async def paper_status():
             "worker_running":worker_running,"worker_stale":scan_age is None or scan_age > 180,
             "scan_quality":PAPER.get("scan_quality","unknown"),"scan_errors":PAPER.get("scan_errors",[]),
             "universe_count":PAPER.get("universe_count",0),"scan_cursor":PAPER.get("scan_cursor",0),"scan_after_symbol":PAPER.get("scan_after_symbol",""),
-            "rotation_batch_size":PAPER_SCAN_LIMIT,"rotation_estimated_minutes":math.ceil(PAPER.get("universe_count",0)/PAPER_SCAN_LIMIT) if PAPER.get("universe_count",0) else None,"oi_scan_batch_size":OI_SCAN_LIMIT,"oi_history_refresh_rotation_estimated_minutes":paper_oi_refresh_rotation_minutes(PAPER.get("universe_count",0),PAPER.get("oi_scan_samples_last_cycle",0)),"oi_scan_samples_last_cycle":PAPER.get("oi_scan_samples_last_cycle",0),"oi_scan_unavailable_last_cycle":PAPER.get("oi_scan_unavailable_last_cycle",0),"oi_scan_unavailable_symbols_last_cycle":PAPER.get("oi_scan_unavailable_symbols_last_cycle",[]),"signals_considered":PAPER.get("signals_considered",0),"signals_rejected":PAPER.get("signals_rejected",0),"confirmation_errors":PAPER.get("confirmation_errors",0),"news_blocked":PAPER.get("news_blocked",0),"flow_confirmed":PAPER.get("flow_confirmed",0),"funding_settlements":PAPER.get("funding_settlements",0),"funding_pnl":PAPER.get("funding_pnl",0.0),"oi_history_symbols":len(PAPER.get("oi_history",{})),"oi_history_samples":sum(len(v) for v in PAPER.get("oi_history",{}).values()),
+            "rotation_batch_size":PAPER_SCAN_LIMIT,"rotation_estimated_minutes":math.ceil(PAPER.get("universe_count",0)/PAPER_SCAN_LIMIT) if PAPER.get("universe_count",0) else None,"oi_scan_batch_size":OI_SCAN_LIMIT,"oi_history_refresh_rotation_estimated_minutes":paper_oi_refresh_rotation_minutes(PAPER.get("universe_count",0),PAPER.get("oi_scan_samples_last_cycle",0)),"oi_scan_samples_last_cycle":PAPER.get("oi_scan_samples_last_cycle",0),"oi_scan_unavailable_last_cycle":PAPER.get("oi_scan_unavailable_last_cycle",0),"oi_scan_unavailable_symbols_last_cycle":PAPER.get("oi_scan_unavailable_symbols_last_cycle",[]),"oi_history_persistence_ready":bool(PAPER.get("oi_history_persistence_ready",False)),"signals_considered":PAPER.get("signals_considered",0),"signals_rejected":PAPER.get("signals_rejected",0),"confirmation_errors":PAPER.get("confirmation_errors",0),"news_blocked":PAPER.get("news_blocked",0),"flow_confirmed":PAPER.get("flow_confirmed",0),"funding_settlements":PAPER.get("funding_settlements",0),"funding_pnl":PAPER.get("funding_pnl",0.0),"oi_history_symbols":len(PAPER.get("oi_history",{})),"oi_history_samples":sum(len(v) for v in PAPER.get("oi_history",{}).values()),
             "simulated_slippage_bps":PAPER_SLIPPAGE_BPS,"last_error":PAPER["last_error"],"risk_per_trade_pct":PAPER_RISK_PCT,
             "daily_loss_limit_pct":PAPER_DAILY_LOSS_PCT,"portfolio_open_risk_cap_pct":PAPER_MAX_PORTFOLIO_RISK_PCT,"open_risk_amount":open_risk_amount,"portfolio_open_risk_cap_amount":portfolio_risk_cap_amount,"portfolio_risk_over_cap":portfolio_risk_over_cap,"new_entries_blocked_by_portfolio_risk":portfolio_risk_over_cap,"daily_locked":PAPER["locked"],
             "max_leverage":PAPER_MAX_LEVERAGE,

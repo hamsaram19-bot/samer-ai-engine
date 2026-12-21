@@ -231,7 +231,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result["mode"], "READ_ONLY_LIVE_SIGNAL_PREFLIGHT")
         self.assertEqual(result["risk_limits"]["automatic_limits"], "enforced")
-        self.assertEqual(result["notional_usdt"], "1000.000")
+        self.assertEqual(result["notional_usdt"], "1000.00")
         self.assertEqual(result["existing_open_risk_usdt"], "0")
         self.assertTrue(result["risk_decision"]["approved"])
         self.assertEqual(result["quantity_contracts"], "20")

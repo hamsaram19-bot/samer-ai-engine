@@ -16,9 +16,21 @@ class SQLitePersistenceTests(unittest.TestCase):
                 self.assertEqual(persistence.load_paper_state(), payload)
 
     def test_no_database_configured_is_explicitly_disabled(self):
-        with patch.dict(os.environ, {"SAMER_SQLITE_PATH": ""}, clear=False):
+        with patch.dict(os.environ, {"SAMER_SQLITE_PATH": ""}, clear=True):
             self.assertFalse(persistence.sqlite_enabled())
             self.assertIsNone(persistence.load_paper_state())
+
+    def test_railway_volume_mount_is_default_database_location(self):
+        with patch.dict(os.environ, {"RAILWAY_VOLUME_MOUNT_PATH": "/data"}, clear=True):
+            self.assertEqual(persistence.database_path(), persistence.Path("/data/samer.sqlite3"))
+            self.assertTrue(persistence.sqlite_enabled())
+
+    def test_explicit_sqlite_path_overrides_railway_volume_default(self):
+        with patch.dict(os.environ, {
+            "SAMER_SQLITE_PATH": "/custom/db.sqlite3",
+            "RAILWAY_VOLUME_MOUNT_PATH": "/data",
+        }, clear=True):
+            self.assertEqual(persistence.database_path(), persistence.Path("/custom/db.sqlite3"))
 
     def test_push_subscriptions_are_deduplicated_and_removable(self):
         with tempfile.TemporaryDirectory() as directory:

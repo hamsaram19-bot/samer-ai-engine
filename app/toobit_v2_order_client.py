@@ -276,9 +276,8 @@ class ToobitV2OrderClient:
     ) -> dict[str, Any]:
         """Read every open TP/SL page using the endpoint's default page size.
 
-        The live endpoint rejects the optional limit=1000 query with -1130
-        despite the documented range. Omit optional limit and recvWindow and
-        advance with the documented orderId cursor instead.
+        Use a conservative documented page size and explicit USDT-M category.
+        Avoid the maximum 1000-row request while retaining cursor pagination.
         """
         normalized = None if symbol is None else str(symbol).upper()
         if normalized is not None and not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
@@ -291,10 +290,14 @@ class ToobitV2OrderClient:
         cursor = None
         seen_cursors: set[str] = set()
         for _ in range(int(max_pages)):
-            params = {"stopCategory": "STOP_PROFIT_LOSS"}
+            params = {
+                "stopCategory": "STOP_PROFIT_LOSS",
+                "limit": int(page_size),
+                "category": "USDT",
+            }
             if cursor is not None:
                 params["orderId"] = cursor
-            query = self._signed_query(params, include_recv_window=False)
+            query = self._signed_query(params)
             try:
                 response = await self._http.get(
                     f"/api/v2/futures/open-algo-orders?{query}", headers=self._headers()

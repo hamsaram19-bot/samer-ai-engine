@@ -71,11 +71,15 @@ class PreparedOrder:
 # immutable client-order ledger. Leverage and position protection are manual.
 # The strategy loop remains separately opt-in through SAMER_LIVE_TRADING_ENABLED.
 LIVE_SUBMISSION_IMPLEMENTED = True
+# The pure risk evaluator is not yet wired to fresh live portfolio and daily-PnL
+# snapshots at the final order boundary. Keep this false until that integration
+# and its fault tests are complete.
+LIVE_RISK_CONTROLS_ENFORCED = False
 
 
 def live_release_gates_satisfied() -> bool:
-    """Only the actual implementation state gates live order submission."""
-    return LIVE_SUBMISSION_IMPLEMENTED
+    """Require both the order path and enforceable live risk controls."""
+    return LIVE_SUBMISSION_IMPLEMENTED and LIVE_RISK_CONTROLS_ENFORCED
 
 
 def live_trading_environment_enabled() -> bool:

@@ -109,6 +109,13 @@ def calculate_verified_open_risk(
     return total
 
 
+def require_no_open_regular_orders(open_orders_payload: Any) -> None:
+    """Reject new entries while any account-wide regular order can still fill."""
+    rows = _rows(open_orders_payload, "open_orders")
+    if rows:
+        raise LiveRiskSnapshotError("account_has_open_regular_orders")
+
+
 def calculate_daily_realized_pnl(history_payload: Any, *, maximum_rows: int = 1000) -> Decimal:
     """Sum Toobit's closed-position realizedPnL for the requested UTC-day window."""
     rows = _rows(history_payload, "history_positions")

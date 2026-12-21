@@ -3158,8 +3158,7 @@ def live_trading_readiness_report():
         "live_exchange_api_key_present": bool(os.getenv("TOOBIT_LIVE_API_KEY", "").strip()),
         "live_exchange_api_secret_present": bool(os.getenv("TOOBIT_LIVE_API_SECRET", "").strip()),
         "internal_api_token_present": internal_token_is_configured(os.getenv("SAMER_INTERNAL_API_TOKEN", "")),
-        "persistent_order_storage_configured": bool(os.getenv("SAMER_SQLITE_PATH", "/data/samer.db").strip())
-            and os.getenv("SAMER_SQLITE_PATH", "/data/samer.db") != ":memory:",
+        "persistent_order_storage_configured": persistence.sqlite_enabled(),
         "live_order_router_registered": any(
             route.path == "/api/private/toobit/order" and "POST" in (route.methods or set())
             for route in app.routes

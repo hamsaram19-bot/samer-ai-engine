@@ -1,7 +1,7 @@
 """Dependency-injected read-only adapter for adaptive position audits.
 
-This module deliberately owns no exchange client and cannot mutate orders.
-Production wiring must inject authenticated read-only position and market readers.
+Position and protection snapshots are read independently and joined by exact
+(symbol, side) identity. No exchange client or mutation method exists here.
 """
 from __future__ import annotations
 
@@ -12,21 +12,32 @@ from typing import Any
 
 from app.adaptive_position_audit import audit_adaptive_positions
 
-PositionReader = Callable[[], Awaitable[list[Any]]]
+PositionReader = Callable[[], Awaitable[Any]]
+ProtectionReader = Callable[[], Awaitable[dict[str, Any]]]
 MarketReader = Callable[[str], Awaitable[dict[str, Any]]]
 
 
+def _value(record: Any, name: str, default: Any = None) -> Any:
+    return record.get(name, default) if isinstance(record, Mapping) else getattr(record, name, default)
+
+
 def _position_snapshot(position: Any) -> dict[str, Any]:
-    """Normalize dict- or object-shaped position values without retaining secrets."""
-    fields = (
-        "symbol", "side", "average_price", "mark_price", "unrealized_pnl",
-        "stop_loss", "take_profit",
-    )
-    if isinstance(position, Mapping):
-        result = {name: position.get(name) for name in fields}
-    else:
-        result = {name: getattr(position, name, None) for name in fields}
-    if not result["symbol"] or not result["side"]:
+    """Normalize the actual private positions endpoint's field names."""
+    symbol = _value(position, "symbol")
+    side = _value(position, "side")
+    result = {
+        "symbol": symbol,
+        "side": side,
+        "average_price": _value(position, "average_price"),
+        "mark_price": _value(position, "mark_price"),
+        "unrealized_pnl": _value(position, "unrealized_pnl", "0"),
+        "contracts": _value(position, "contracts"),
+        "available_contracts": _value(position, "available_contracts"),
+        "stop_loss": None,
+        "take_profit": None,
+        "protection_verified": False,
+    }
+    if not symbol or not side:
         raise ValueError("invalid_position_snapshot")
     return result
 
@@ -34,29 +45,60 @@ def _position_snapshot(position: Any) -> dict[str, Any]:
 async def run_read_only_adaptive_position_audit(
     *,
     positions_reader: PositionReader,
+    protection_reader: ProtectionReader,
     market_reader: MarketReader,
     interval_ms: int = 900_000,
 ) -> dict[str, Any]:
-    """Read positions and per-symbol candles/ATR, then return pure audit decisions.
+    """Read positions, exchange-confirmed protection, and market data.
 
-    market_reader(symbol) must return normalized candles and positive ATR.
-    Freshness is timestamped after the market read. Any read failure is fail-closed.
+    Protection reader must return the read-only Toobit protection-audit response.
+    Only exact symbol+side rows with both full-coverage flags and FULLY_PROTECTED
+    status are accepted. Missing, duplicate, or ambiguous data fails closed.
     """
-    if not callable(positions_reader) or not callable(market_reader):
+    if not all(callable(reader) for reader in (positions_reader, protection_reader, market_reader)):
         raise ValueError("read_only_readers_required")
     if not isinstance(interval_ms, int) or isinstance(interval_ms, bool) or interval_ms <= 0:
         raise ValueError("invalid_interval_ms")
 
     raw_positions = await positions_reader()
+    if isinstance(raw_positions, Mapping):
+        raw_positions = raw_positions.get("positions")
     if not isinstance(raw_positions, (list, tuple)):
         raise ValueError("invalid_positions_snapshot")
     positions = [_position_snapshot(item) for item in raw_positions]
+
+    protection_snapshot = await protection_reader()
+    if not isinstance(protection_snapshot, Mapping) or not isinstance(protection_snapshot.get("results"), list):
+        raise ValueError("invalid_protection_snapshot")
+    protection_index: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
+    for item in protection_snapshot["results"]:
+        if isinstance(item, Mapping):
+            key = (str(item.get("symbol", "")).upper(), str(item.get("side", "")).upper())
+            protection_index.setdefault(key, []).append(item)
+
+    for position in positions:
+        key = (str(position["symbol"]).upper(), str(position["side"]).upper())
+        matches = protection_index.get(key, [])
+        if len(matches) != 1:
+            continue
+        item = matches[0]
+        if (
+            item.get("status") == "FULLY_PROTECTED"
+            and item.get("stop_loss_active") is True
+            and item.get("take_profit_active") is True
+            and item.get("stop_loss_full_coverage_count") == 1
+            and item.get("take_profit_full_coverage_count") == 1
+        ):
+            position["stop_loss"] = item.get("stop_loss_price")
+            position["take_profit"] = item.get("take_profit_price")
+            position["protection_verified"] = True
+
     symbols = sorted({str(item["symbol"]).upper() for item in positions})
 
     async def read_market(symbol: str) -> tuple[str, dict[str, Any] | None]:
         try:
             snapshot = await market_reader(symbol)
-            if not isinstance(snapshot, dict):
+            if not isinstance(snapshot, Mapping):
                 return symbol, None
             return symbol, {
                 "candles": snapshot.get("candles"),
@@ -69,4 +111,5 @@ async def run_read_only_adaptive_position_audit(
 
     market_results = await asyncio.gather(*(read_market(symbol) for symbol in symbols))
     market_by_symbol = {symbol: data for symbol, data in market_results if data is not None}
-    return audit_adaptive_positions(positions, market_by_symbol)
+    result = audit_adaptive_positions(positions, market_by_symbol)
+    return result

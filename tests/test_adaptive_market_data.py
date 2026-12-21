@@ -1,6 +1,9 @@
 import unittest
 
-from app.adaptive_market_data import (\n    build_adaptive_market_snapshot,\n    toobit_quote_kline_symbol,\n)
+from app.adaptive_market_data import (
+    build_adaptive_market_snapshot,
+    toobit_quote_kline_symbol,
+)
 
 
 class AdaptiveMarketDataTests(unittest.TestCase):

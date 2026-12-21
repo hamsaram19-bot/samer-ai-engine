@@ -1659,6 +1659,7 @@ async def compare_backtest_strategies(
 
 
 INTELLIGENCE_CACHE = {"news": None, "whales": None, "sentiment": None, "updated_at": None}
+INTELLIGENCE_INITIAL_REFRESH_DONE = asyncio.Event()
 # A five-minute cadence reduces repeated load on public publishers while keeping
 # the 90-minute high-impact-news veto supplied with reasonably fresh data.
 INTELLIGENCE_REFRESH_SECONDS = 300
@@ -2075,6 +2076,7 @@ async def intelligence_whales(min_btc: float = Query(100.0, ge=10, le=10000)):
 
 
 async def intelligence_background_worker():
+    first_refresh = True
     while True:
         try:
             news, whales, sentiment = await asyncio.gather(
@@ -2090,6 +2092,13 @@ async def intelligence_background_worker():
                         news.get("feeds_connected", 0), news.get("feeds_total", 0), whales.get("status"))
         except Exception as exc:
             logger.warning("Background intelligence refresh failed error=%s", type(exc).__name__)
+        finally:
+            if first_refresh:
+                # The live scanner must not mistake the startup cache race for
+                # a failed news provider. A completed unavailable result still
+                # remains fail-closed; this event only marks the first attempt.
+                INTELLIGENCE_INITIAL_REFRESH_DONE.set()
+                first_refresh = False
         await asyncio.sleep(INTELLIGENCE_REFRESH_SECONDS)
 
 
@@ -3351,7 +3360,26 @@ async def paper_scan_once():
     paper_equity()
     paper_persist()
 
+async def wait_for_initial_intelligence_refresh(
+    event: asyncio.Event, timeout_seconds: float = 90.0
+) -> bool:
+    """Wait for the first news/intelligence refresh before the live scan starts."""
+    try:
+        await asyncio.wait_for(event.wait(), timeout=timeout_seconds)
+        return True
+    except asyncio.TimeoutError:
+        logger.warning(
+            "Initial intelligence refresh timed out; live news gate remains fail-closed"
+        )
+        return False
+
+
 async def paper_worker():
+    if _live_strategy_execution_enabled():
+        # The first live scan waits for a complete news-source attempt. If that
+        # attempt times out or providers are unavailable, the normal news gate
+        # still rejects entries rather than treating startup as clean news.
+        await wait_for_initial_intelligence_refresh(INTELLIGENCE_INITIAL_REFRESH_DONE)
     while True:
         try:
             await paper_scan_once()

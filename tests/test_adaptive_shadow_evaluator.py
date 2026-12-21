@@ -124,6 +124,28 @@ class AdaptiveShadowEvaluatorTests(unittest.TestCase):
                 {}, event_id="live-2", observed_at="2026-12-21T00:00:00Z"
             )
 
+    def test_shadow_audit_rejects_untrusted_mode_or_mutation_claim(self):
+        for audit in (
+            {"mode": "UNKNOWN", "exchange_mutations": 0, "results": []},
+            {"mode": "READ_ONLY_ADAPTIVE_AUDIT", "exchange_mutations": 1, "results": []},
+        ):
+            with self.subTest(audit=audit):
+                with self.assertRaisesRegex(ValueError, "invalid_shadow_audit_result"):
+                    record_adaptive_shadow_audit_result(
+                        audit, event_id="live-3", observed_at="2026-12-21T00:00:00Z"
+                    )
+
+    def test_shadow_audit_rejects_non_object_rows_instead_of_dropping_them(self):
+        audit = {
+            "mode": "READ_ONLY_ADAPTIVE_AUDIT",
+            "exchange_mutations": 0,
+            "results": [{"symbol": "BTCUSDT"}, None],
+        }
+        with self.assertRaisesRegex(ValueError, "invalid_shadow_audit_result"):
+            record_adaptive_shadow_audit_result(
+                audit, event_id="live-4", observed_at="2026-12-21T00:00:00Z"
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

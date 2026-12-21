@@ -58,7 +58,7 @@ class AdaptivePositionDataTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["hold"], 1)
         self.assertEqual(
             result["results"][0]["reason"],
-            "invalid_or_incomplete_market_or_position_data",
+            "existing_protection_not_bracketing_live_mark",
         )
         self.assertEqual(result["exchange_mutations"], 0)
 

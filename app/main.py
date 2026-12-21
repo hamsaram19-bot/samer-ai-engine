@@ -129,9 +129,15 @@ async def toobit_get(path: str) -> Any:
 
 
 def _live_strategy_execution_enabled() -> bool:
-    # Do not stop Paper mode or enter LIVE_ONLY until every source-controlled
-    # execution gate, including enforced live risk controls, is satisfied.
-    return live_trading_environment_enabled() and live_release_gates_satisfied()
+    # Keep Paper running until the explicit flag, source gates, and the complete
+    # runtime readiness report all pass. Missing credentials or storage must not
+    # silently switch the engine into a blocked LIVE_ONLY mode.
+    if not live_trading_environment_enabled() or not live_release_gates_satisfied():
+        return False
+    try:
+        return bool(live_trading_readiness_report().get("ready_for_live_trading"))
+    except Exception:
+        return False
 
 
 def toobit_futures_symbol(symbol: str) -> str | None:

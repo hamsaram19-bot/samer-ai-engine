@@ -480,6 +480,15 @@ class DurableProtectionIntentFenceTests(unittest.TestCase):
         # confirms that one or both protection legs are now missing.
         self.assertTrue(protection._begin_protection_intent("ALICE-SWAP-USDT|SHORT|3"))
 
+    def test_superseded_intent_does_not_fence_a_reopened_same_size_position(self):
+        key = "BTC-SWAP-USDT|LONG|1"
+        self.assertTrue(protection._begin_protection_intent(key))
+        protection._finish_protection_intent(key, "AMBIGUOUS", "exchange_readback_timeout")
+        self.assertEqual(protection._supersede_closed_ambiguous_protection_intents([key]), 1)
+        self.assertTrue(protection._begin_protection_intent(key))
+        # The reclaimed intent is in flight again and must stay fenced.
+        self.assertFalse(protection._begin_protection_intent(key))
+
     def test_unresolved_intent_blocks_same_position_side(self):
         self.assertTrue(protection._begin_protection_intent("SOL-SWAP-USDT|LONG|10"))
         self.assertFalse(protection._begin_protection_intent("SOL-SWAP-USDT|LONG|11"))

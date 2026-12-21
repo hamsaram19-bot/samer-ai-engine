@@ -36,10 +36,10 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.url.path, "/api/v1/futures/openOrders")
             query = parse_qs(request.url.query.decode("ascii"))
             self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
-            self.assertNotIn("limit", query)
+            self.assertEqual(query["limit"], ["1000"])
             self.assertEqual(query["category"], ["USDT"])
             self.assertIn("timestamp", query)
-            self.assertNotIn("recvWindow", query)
+            self.assertIn("recvWindow", query)
             self.assertRegex(query["signature"][0], r"^[0-9a-f]{64}$")
             return httpx.Response(200, json=[
                 {"symbol": "BTC-SWAP-USDT", "side": "BUY_OPEN", "status": "NEW"},

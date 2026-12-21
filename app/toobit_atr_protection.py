@@ -402,7 +402,7 @@ async def _atr_15m(symbol: str) -> Decimal:
 async def protect_uncovered_positions_from_atr(
     response: Response,
     symbols: str = Query("", description="Legacy comma-separated symbol allowlist"),
-    position_sides: str = Query("", description="Comma-separated exact SYMBOL:SIDE targets, e.g. BTC-SWAP-USDT:SHORT"),
+    position_sides: str = "",
     confirm: bool = Query(False),
     authorization: str | None = Header(default=None),
 ):

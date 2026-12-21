@@ -62,6 +62,25 @@ class AdaptivePositionDataTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(result["exchange_mutations"], 0)
 
+    async def test_mapping_shaped_positions_are_normalized(self):
+        now_ms = 1_800_000_000_000
+        position = {
+            "symbol": "BTCUSDT", "side": "LONG", "average_price": "100",
+            "mark_price": "101", "unrealized_pnl": "1",
+            "stop_loss": "90", "take_profit": "110",
+        }
+        positions_reader = AsyncMock(return_value=[position])
+        market_reader = AsyncMock(return_value={
+            "candles": self._candles(now_ms), "atr": "2",
+        })
+        with patch("app.adaptive_position_data.time.time", return_value=now_ms / 1000):
+            result = await run_read_only_adaptive_position_audit(
+                positions_reader=positions_reader,
+                market_reader=market_reader,
+            )
+        self.assertEqual(result["positions"], 1)
+        self.assertEqual(result["exchange_mutations"], 0)
+
     async def test_market_reader_failure_fails_closed(self):
         position = SimpleNamespace(
             symbol="BTCUSDT", side="LONG", average_price="100",

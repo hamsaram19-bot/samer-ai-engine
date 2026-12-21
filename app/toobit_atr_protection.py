@@ -397,9 +397,10 @@ async def protect_uncovered_positions_from_atr(
                             results.append({**result, "status": "SKIPPED", "reason": "atr_target_does_not_bracket_live_mark"})
                             continue
 
-                    # Reapply both levels for partial coverage; do not rely on undocumented omission semantics.
-                    stop_to_apply = format(stop, "f")
-                    target_to_apply = format(target, "f")
+                    # Only submit the missing leg. The client omits None fields from
+                    # the signed request, preserving the already-verified exchange order.
+                    stop_to_apply = None if sl_price_existing is not None else format(stop, "f")
+                    target_to_apply = None if tp_price_existing is not None else format(target, "f")
                     intent_key = f"{symbol}|{side}|{format(position.contracts, 'f')}"
                     if not _begin_protection_intent(intent_key):
                         results.append({**result, "status": "SKIPPED", "reason": "prior_or_ambiguous_protection_intent_exists"})

@@ -67,11 +67,11 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.url.path, "/api/v2/futures/open-algo-orders")
             query = parse_qs(request.url.query.decode("ascii"))
             self.assertEqual(query["stopCategory"], ["STOP_PROFIT_LOSS"])
-            self.assertNotIn("limit", query)
+            self.assertEqual(query["limit"], ["20"])
             self.assertNotIn("symbol", query)
-            self.assertNotIn("category", query)
+            self.assertEqual(query["category"], ["USDT"])
             self.assertIn("timestamp", query)
-            self.assertNotIn("recvWindow", query)
+            self.assertIn("recvWindow", query)
             self.assertRegex(query["signature"][0], r"^[0-9a-f]{64}$")
             unsigned = request.url.query.decode("ascii").split("&signature=", 1)[0]
             expected = hmac.new(b"secret", unsigned.encode("ascii"), hashlib.sha256).hexdigest()
@@ -95,8 +95,9 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
     async def test_list_open_algo_orders_rejects_saturated_unfiltered_page(self):
         def handler(request):
             query = parse_qs(request.url.query.decode("ascii"))
-            self.assertNotIn("limit", query)
-            self.assertNotIn("recvWindow", query)
+            self.assertEqual(query["limit"], ["20"])
+            self.assertIn("recvWindow", query)
+            self.assertEqual(query["category"], ["USDT"])
             self.assertNotIn("symbol", query)
             cursor = query.get("orderId", ["0"])[0]
             base = int(cursor or "0")

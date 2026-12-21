@@ -37,6 +37,7 @@ async def protection_audit_background_worker() -> None:
     startup_state = (
         "TOOBIT_PROTECTION_AUDIT_WORKER_STARTED "
         f"enabled={protection_audit_worker_enabled()} "
+        f"repair_enabled={protection_repair_worker_enabled()} "
         f"internal_auth_configured={bool(os.getenv('SAMER_INTERNAL_API_TOKEN', '').strip())}"
     )
     print(startup_state, flush=True)
@@ -65,11 +66,75 @@ async def protection_audit_background_worker() -> None:
             )
             print(audit_summary, flush=True)
             logger.info("%s", audit_summary)
+            audit_details = [
+                {
+                    "symbol": item.get("symbol"),
+                    "side": item.get("side"),
+                    "detail": item.get("protection_detail") or item.get("reason") or item.get("status"),
+                    "stop_loss_active": item.get("stop_loss_active"),
+                    "take_profit_active": item.get("take_profit_active"),
+                    "stop_loss_count": item.get("stop_loss_active_count"),
+                    "take_profit_count": item.get("take_profit_active_count"),
+                }
+                for item in result.get("results", [])
+            ]
+            detail_line = f"TOOBIT_PROTECTION_AUDIT_DETAIL {audit_details}"
+            print(detail_line, flush=True)
+            logger.info("%s", detail_line)
+            intent_line = f"TOOBIT_PROTECTION_INTENTS {_read_protection_intent_summary()}"
+            print(intent_line, flush=True)
+            logger.info("%s", intent_line)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             logger.error("Read-only Toobit protection audit failed error=%s", type(exc).__name__)
         await asyncio.sleep(60)
+
+
+def _read_protection_intent_summary() -> dict[str, Any]:
+    """Read durable repair intents without creating tables or mutating SQLite state."""
+    raw_path = os.getenv("SAMER_SQLITE_PATH", "/data/samer.db").strip()
+    if not raw_path or raw_path == ":memory:":
+        return {"available": False, "reason": "persistent_database_path_unavailable"}
+    path = Path(raw_path)
+    if not path.is_file():
+        return {"available": False, "reason": "database_file_missing"}
+    db = None
+    try:
+        db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=3)
+        table = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='samer_protection_intents'"
+        ).fetchone()
+        if not table:
+            return {"available": True, "table_exists": False, "state_counts": {}, "unresolved": []}
+        counts = {
+            str(state): int(count)
+            for state, count in db.execute(
+                "SELECT state, COUNT(*) FROM samer_protection_intents GROUP BY state"
+            ).fetchall()
+        }
+        unresolved = []
+        for intent_key, state in db.execute(
+            "SELECT intent_key, state FROM samer_protection_intents "
+            "WHERE state IN ('SUBMITTING', 'AMBIGUOUS') ORDER BY created_at"
+        ).fetchall():
+            parts = str(intent_key).split("|")
+            unresolved.append({
+                "symbol": parts[0] if len(parts) > 0 else "UNKNOWN",
+                "side": parts[1] if len(parts) > 1 else "UNKNOWN",
+                "state": str(state),
+            })
+        return {
+            "available": True,
+            "table_exists": True,
+            "state_counts": counts,
+            "unresolved": unresolved,
+        }
+    except (OSError, sqlite3.Error, ValueError):
+        return {"available": False, "reason": "read_only_intent_inspection_failed"}
+    finally:
+        if db is not None:
+            db.close()
 
 
 def protection_repair_worker_enabled() -> bool:
@@ -95,7 +160,13 @@ async def protection_repair_background_worker() -> None:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            logger.error("Automatic Toobit protection repair cycle failed error=%s", type(exc).__name__)
+            if isinstance(exc, HTTPException):
+                logger.error(
+                    "Automatic Toobit protection repair cycle failed error=HTTPException status_code=%s detail=%s",
+                    exc.status_code, str(exc.detail)[:160],
+                )
+            else:
+                logger.error("Automatic Toobit protection repair cycle failed error=%s", type(exc).__name__)
 
 
 

@@ -3298,6 +3298,34 @@ async def paper_scan_once():
                         market_context.get("orderbook_fallback_age_ms"),
                         market_context.get("orderbook_imbalance"),
                     )
+                elif reason == "INSUFFICIENT_CONFIRMATION":
+                    oi_detail = market_context.get("oi_trend") or {}
+                    logger.warning(
+                        "LIVE_SCAN_CONFIRMATION_REJECTED symbol=%s side=%s score=%s "
+                        "orderbook_confirmed=%s orderbook_imbalance=%s orderbook_source=%s "
+                        "orderbook_age_ms=%s funding_rate=%s long_account=%s "
+                        "trade_flow_imbalance=%s trade_flow_age_ms=%s "
+                        "oi_change_pct=%s price_change_pct=%s oi_15m_change_pct=%s "
+                        "price_15m_change_pct=%s oi_signal=%s oi_15m_signal=%s "
+                        "trade_flow_signal=%s",
+                        candidate_symbol, candidate_side,
+                        candidate_gate.get("score"),
+                        candidate_gate.get("orderbook_confirmed"),
+                        market_context.get("orderbook_imbalance"),
+                        market_context.get("orderbook_source"),
+                        market_context.get("orderbook_age_ms"),
+                        market_context.get("funding_rate"),
+                        market_context.get("long_account"),
+                        market_context.get("trade_flow_imbalance"),
+                        market_context.get("trade_flow_age_ms"),
+                        oi_detail.get("oi_change_pct"),
+                        oi_detail.get("price_change_pct"),
+                        oi_detail.get("oi_15m_change_pct"),
+                        oi_detail.get("price_15m_change_pct"),
+                        candidate_gate.get("oi_signal"),
+                        candidate_gate.get("oi_15m_signal"),
+                        candidate_gate.get("trade_flow_signal"),
+                    )
                 continue
             live_gate_eligible_count += 1
             futures_symbol = toobit_futures_symbol(candidate_symbol)

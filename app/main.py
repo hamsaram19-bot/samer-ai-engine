@@ -990,6 +990,21 @@ async def analysis_signal(
         optional_toobit_get(f"/quote/v1/globalLongShortAccountRatio?symbol={futures_symbol}&period=15m&limit=10"),
     )
 
+    # Re-check the snapshot after the other market requests complete so a slow
+    # funding/OI endpoint cannot make an earlier depth response appear fresh.
+    if orderbook_source == "DEPTH":
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        depth_age_ms = now_ms - depth_received_at_ms
+        depth_stamp = int(depth_data.get("t") or 0) if isinstance(depth_data, dict) else 0
+        depth_matching_time_age_ms = now_ms - depth_stamp if depth_stamp else None
+        if (
+            not 0 <= depth_age_ms <= 30000
+            or depth_matching_time_age_ms is None
+            or depth_matching_time_age_ms < -5000
+        ):
+            imbalance = None
+            orderbook_source = "UNAVAILABLE"
+
     if imbalance is None:
         orderbook_fallback_status = "NO_RESPONSE"
         book_ticker_data = await optional_toobit_get(

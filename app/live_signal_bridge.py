@@ -17,10 +17,15 @@ from urllib.parse import urlencode
 import httpx
 
 from app.live_execution import ContractFilters, InvalidOrderIntent, prepare_order_intent
-from app.position_sync import parse_futures_positions
+from app.position_sync import parse_futures_positions, PositionSnapshotError
 from app.toobit_contracts_readonly import ContractSpecError, parse_contract_spec
-from app.toobit_tpsl_lifecycle import ProtectionVerificationError, verify_effective_stop_loss
 from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
+from app.live_risk_snapshot import (
+    LiveRiskSnapshotError, calculate_daily_realized_pnl,
+    calculate_verified_open_risk, validate_existing_position_leverage,
+)
+from app.risk_guard import RiskPolicy, RiskSnapshot, RiskRejected, require_risk_approval
+from app.live_kill_switch import DurableLiveKillSwitch, KillSwitchUnavailable
 
 
 BASE_URL = "https://api.toobit.com"
@@ -183,6 +188,43 @@ def _minimum_compliant_quantity(
     return underlying, contracts
 
 
+def _risk_compliant_quantity(
+    *,
+    max_underlying: Decimal,
+    minimum_underlying: Decimal,
+    exchange_max_underlying: Decimal,
+    underlying_step: Decimal,
+    contract_multiplier: Decimal,
+    contract_precision: Decimal,
+) -> tuple[Decimal, Decimal]:
+    """Round a risk-budget ceiling down; never round a position up to fit."""
+    if min(
+        max_underlying, minimum_underlying, exchange_max_underlying,
+        underlying_step, contract_multiplier, contract_precision,
+    ) <= 0:
+        raise LiveSignalPreflightError("invalid_exchange_quantity_step")
+    ceiling = min(max_underlying, exchange_max_underlying)
+    underlying_ceiling = _floor_step(ceiling, underlying_step)
+    contracts = _floor_step(underlying_ceiling / contract_multiplier, contract_precision)
+    underlying = contracts * contract_multiplier
+    # Some Toobit contracts express LOT_SIZE in underlying units and contract
+    # precision in contracts. Walk down until both exchange grids agree.
+    for _ in range(10000):
+        if contracts <= 0 or underlying <= 0:
+            break
+        if underlying / underlying_step == (underlying / underlying_step).to_integral_value():
+            break
+        contracts -= contract_precision
+        underlying = contracts * contract_multiplier
+    if contracts <= 0 or underlying < minimum_underlying:
+        raise LiveSignalPreflightError("risk_budget_below_exchange_minimum")
+    if underlying > ceiling or underlying > exchange_max_underlying:
+        raise LiveSignalPreflightError("risk_sized_quantity_exceeds_ceiling")
+    if underlying / underlying_step != (underlying / underlying_step).to_integral_value():
+        raise LiveSignalPreflightError("risk_sized_quantity_not_representable")
+    return underlying, contracts
+
+
 async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     """Read fresh Toobit account settings and size at the exchange minimum.
 
@@ -215,24 +257,33 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     headers = {"X-BB-APIKEY": key}
     started = time.monotonic()
     timeout = httpx.Timeout(12.0, connect=5.0)
+    now = datetime.now(timezone.utc)
+    utc_day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    history_params = {
+        "startTime": int(utc_day_start.timestamp() * 1000),
+        "endTime": int(now.timestamp() * 1000),
+        "limit": 1000,
+    }
     try:
         async with httpx.AsyncClient(base_url=BASE_URL, timeout=timeout, follow_redirects=False) as client:
-            balance_response, leverage_response, exchange_response, commission_response = await __import__("asyncio").gather(
+            balance_response, leverage_response, exchange_response, commission_response, positions_response, history_response = await __import__("asyncio").gather(
                 client.get(_signed_path("/api/v1/futures/balance", secret), headers=headers),
                 client.get(_signed_path("/api/v1/futures/accountLeverage", secret, {"symbol": symbol}), headers=headers),
                 client.get("/api/v1/exchangeInfo"),
                 client.get(_signed_path("/api/v1/futures/commissionRate", secret, {"symbol": symbol}), headers=headers),
+                client.get(_signed_path("/api/v1/futures/positions", secret), headers=headers),
+                client.get(_signed_path("/api/v1/futures/historyPositions", secret, history_params), headers=headers),
             )
             named_responses = (
                 ("futures_balance", balance_response),
                 ("futures_account_leverage", leverage_response),
                 ("futures_exchange_info", exchange_response),
                 ("futures_commission_rate", commission_response),
+                ("futures_positions", positions_response),
+                ("futures_history_positions", history_response),
             )
             for endpoint, response in named_responses:
                 if response.is_error:
-                    # Only allowlisted exchange error metadata is logged. Never include
-                    # request URLs, signed query strings, API headers, or response bodies.
                     exchange_code = "unknown"
                     exchange_message = "unavailable"
                     try:
@@ -259,13 +310,20 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             leverage_payload = leverage_response.json()
             exchange_payload = exchange_response.json()
             commission_payload = commission_response.json()
+            positions_payload = positions_response.json()
+            history_payload = history_response.json()
+            algo_client = ToobitV2OrderClient(
+                key, secret, http_client=client, mutations_enabled=False, timeout=12.0
+            )
+            open_tpsl_payload = await algo_client.list_open_algo_orders_all(
+                page_size=1000, max_pages=20
+            )
     except LiveSignalPreflightError:
         raise
-    except (httpx.RequestError, httpx.HTTPStatusError, ValueError) as exc:
+    except (httpx.RequestError, httpx.HTTPStatusError, ValueError, ToobitV2OrderError) as exc:
         raise LiveSignalPreflightError(f"toobit_account_snapshot_unavailable:{type(exc).__name__}") from None
 
-    # This measures how long the three fresh exchange reads took, not the age of
-    # a cached account record. All required account and contract reads are fresh.
+    # This measures the complete fresh account, positions, history and TP/SL read.
     fetch_duration = _validated_snapshot_fetch_duration(started, time.monotonic())
     balances = _rows(balance_payload, "futures_balance")
     usdt = [row for row in balances if str(row.get("coin", "")).upper() == "USDT"]
@@ -281,10 +339,49 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     if available_margin <= 0:
         raise LiveSignalPreflightError("no_available_futures_margin")
 
-    # Automatic daily-loss, aggregate-risk and leverage caps are intentionally
-    # not applied; the account owner controls leverage and risk manually.
     configured_leverage = _validate_symbol_leverage(leverage_payload, symbol)
     open_taker_fee_rate, close_taker_fee_rate = _commission_rates(commission_payload)
+    try:
+        position_rows = _rows(positions_payload, "futures_positions")
+        positions = parse_futures_positions(position_rows)
+        daily_realized_pnl = calculate_daily_realized_pnl(history_payload)
+        existing_open_risk = calculate_verified_open_risk(
+            positions=positions,
+            open_tpsl_payload=open_tpsl_payload,
+            exchange_info=exchange_payload,
+        )
+        policy = RiskPolicy(max_snapshot_age_seconds=MAX_ACCOUNT_SNAPSHOT_FETCH_SECONDS)
+        validate_existing_position_leverage(
+            positions, maximum_leverage=policy.max_leverage
+        )
+        daily_unrealized_pnl = sum(
+            (position.unrealized_pnl for position in positions), Decimal("0")
+        )
+        # Conservative daily-loss basis: UTC-day realized PnL plus current
+        # unrealized PnL on every open position, including positions opened earlier.
+        daily_pnl = daily_realized_pnl + daily_unrealized_pnl
+        kill_state = DurableLiveKillSwitch().status()
+        kill_verified = isinstance(kill_state, dict) and isinstance(
+            kill_state.get("stopped"), bool
+        )
+        kill_active = bool(kill_state["stopped"]) if kill_verified else True
+        risk_snapshot = RiskSnapshot(
+            equity=equity,
+            available_margin=available_margin,
+            daily_realized_pnl=daily_pnl,
+            portfolio_open_risk=existing_open_risk,
+            snapshot_age_seconds=fetch_duration,
+            kill_switch_state_verified=kill_verified,
+            kill_switch_active=kill_active,
+        )
+    except (LiveRiskSnapshotError, PositionSnapshotError, KillSwitchUnavailable) as exc:
+        raise LiveSignalPreflightError(
+            f"live_risk_snapshot_unverified:{str(exc)[:120]}"
+        ) from None
+    except Exception:
+        # Unknown account/kill-switch schema or persistence failures are never
+        # converted into an approval.
+        raise LiveSignalPreflightError("live_risk_snapshot_unverified:unexpected_error") from None
 
     try:
         spec = parse_contract_spec(exchange_payload, symbol)
@@ -314,11 +411,33 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     # This route sends contract quantity, not valueQuantity. Toobit MIN_NOTIONAL
     # applies to valueQuantity; quantity-based orders use LOT_SIZE filters.
     minimum_for_filters = exchange_minimum
-    # Exactly the smallest contract quantity satisfying Toobit's live filters.
-    # Do not silently upscale to a strategy risk budget or exceed exchange max.
-    underlying_quantity, contract_quantity = _minimum_compliant_quantity(
+    # Size downward from the strictest of per-trade risk, remaining portfolio
+    # stop risk, and single-position notional. Never upscale to exchange minimum.
+    fee_adjusted_risk_per_underlying = (
+        distance + entry * open_taker_fee_rate + stop * close_taker_fee_rate
+    )
+    per_trade_budget = equity * policy.per_trade_risk_pct
+    portfolio_budget = equity * policy.portfolio_open_risk_pct - existing_open_risk
+    if daily_pnl <= -(equity * policy.daily_loss_limit_pct):
+        raise LiveSignalPreflightError("daily_loss_lock_active")
+    if portfolio_budget <= 0:
+        raise LiveSignalPreflightError("portfolio_open_risk_limit_exhausted")
+    max_underlying_by_trade = per_trade_budget / fee_adjusted_risk_per_underlying
+    max_underlying_by_portfolio = portfolio_budget / fee_adjusted_risk_per_underlying
+    max_underlying_by_notional = equity * policy.max_single_position_notional_pct / entry
+    risk_quantity_ceiling = min(
+        max_underlying_by_trade,
+        max_underlying_by_portfolio,
+        max_underlying_by_notional,
         _d(spec.get("max_qty_underlying"), "max_qty_underlying"),
-        minimum_for_filters, underlying_step, multiplier, precision
+    )
+    underlying_quantity, contract_quantity = _risk_compliant_quantity(
+        max_underlying=risk_quantity_ceiling,
+        minimum_underlying=minimum_for_filters,
+        exchange_max_underlying=_d(spec.get("max_qty_underlying"), "max_qty_underlying"),
+        underlying_step=underlying_step,
+        contract_multiplier=multiplier,
+        contract_precision=precision,
     )
     notional = underlying_quantity * entry
     risk_amount = underlying_quantity * distance
@@ -351,6 +470,23 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         raise LiveSignalPreflightError("sized_quantity_not_aligned_to_exchange_precision")
     notional = underlying_quantity * entry
     risk_amount = underlying_quantity * distance
+    try:
+        risk_decision = require_risk_approval(
+            side=side_order,
+            quantity=intent.quantity,
+            entry_price=entry,
+            stop_price=stop,
+            leverage=configured_leverage,
+            snapshot=risk_snapshot,
+            contract_multiplier=multiplier,
+            policy=policy,
+        )
+    except RiskRejected as exc:
+        raise LiveSignalPreflightError(f"live_risk_rejected:{str(exc)[:120]}") from None
+    if net_loss_estimate > per_trade_budget:
+        raise LiveSignalPreflightError("fee_adjusted_per_trade_risk_limit_exceeded")
+    if existing_open_risk + net_loss_estimate > equity * policy.portfolio_open_risk_pct:
+        raise LiveSignalPreflightError("fee_adjusted_portfolio_risk_limit_exceeded")
 
     return {
         "status": "PREPARED",
@@ -379,10 +515,27 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         "minimum_net_reward_risk_ratio": format(MIN_NET_REWARD_RISK_RATIO, "f"),
         "open_taker_fee_rate": format(open_taker_fee_rate, "f"),
         "close_taker_fee_rate": format(close_taker_fee_rate, "f"),
-        "existing_open_risk_usdt": "0",
+        "existing_open_risk_usdt": format(existing_open_risk, "f"),
+        "daily_pnl_basis": "UTC_REALIZED_PLUS_ALL_CURRENT_OPEN_UNREALIZED",
+        "daily_pnl_usdt": format(daily_pnl, "f"),
+        "risk_decision": {
+            "approved": risk_decision.approved,
+            "reasons": list(risk_decision.reasons),
+            "risk_amount_usdt": risk_decision.risk_amount,
+            "notional_usdt": risk_decision.notional,
+            "required_margin_usdt": risk_decision.required_margin,
+        },
         "notional_usdt": format(notional, "f"),
         "required_margin_at_configured_leverage_usdt": format(required_margin, "f"),
-        "risk_limits": {"automatic_limits": "disabled", "quantity_policy": "toobit_minimum_compliant"},
+        "risk_limits": {
+            "automatic_limits": "enforced",
+            "per_trade_risk_pct": format(policy.per_trade_risk_pct, "f"),
+            "portfolio_open_risk_pct": format(policy.portfolio_open_risk_pct, "f"),
+            "daily_loss_limit_pct": format(policy.daily_loss_limit_pct, "f"),
+            "max_leverage": format(policy.max_leverage, "f"),
+            "max_single_position_notional_pct": format(policy.max_single_position_notional_pct, "f"),
+            "quantity_policy": "risk_budget_rounded_down_to_exchange_filters",
+        },
         "snapshot_age_seconds": format(fetch_duration, "f"),
         "snapshot_fetch_duration_seconds": format(fetch_duration, "f"),
         "snapshot_freshness_basis": "fresh_exchange_reads_completed_on_this_request",

@@ -49,7 +49,10 @@ from app.adaptive_shadow_worker import adaptive_shadow_background_worker
 from app.adaptive_paper_management import manage_paper_position
 from app.paper_sample_quality import assess_paper_sample
 from app.live_signal_bridge import LiveSignalPreflightError, prepare_live_signal
-from app.live_execution import LIVE_SUBMISSION_IMPLEMENTED, live_trading_environment_enabled
+from app.live_execution import (
+    LIVE_SUBMISSION_IMPLEMENTED, LIVE_RISK_CONTROLS_ENFORCED,
+    live_trading_environment_enabled,
+)
 from app.live_candidate_selector import rank_live_candidates, live_preflight_is_executable, exclude_candidates_with_open_positions
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -3295,6 +3298,7 @@ def live_trading_readiness_report():
         "kill_switch_storage_available": kill_switch_available,
         "kill_switch_stopped": kill_switch_stopped,
         "live_submission_implemented": bool(LIVE_SUBMISSION_IMPLEMENTED),
+        "live_risk_controls_enforced": bool(LIVE_RISK_CONTROLS_ENFORCED),
     }
     blockers = []
     for key in ("live_exchange_api_key_present", "live_exchange_api_secret_present",
@@ -3302,7 +3306,7 @@ def live_trading_readiness_report():
                 "live_order_router_registered", "live_order_reconciliation_registered",
                 "live_signal_account_sizing_wired", "live_strategy_loop_wired",
                 "live_trading_environment_enabled", "kill_switch_storage_available",
-                "live_submission_implemented"):
+                "live_submission_implemented", "live_risk_controls_enforced"):
         if not checks[key]:
             blockers.append({"code": key.upper(), "message": "پیش‌نیاز فنی این بخش هنوز برقرار نیست."})
     if not checks["live_exchange_api_key_present"] or not checks["live_exchange_api_secret_present"]:

@@ -994,8 +994,6 @@ async def analysis_signal(
                 pass
     if imbalance is None:
         orderbook_source = "UNAVAILABLE"
-    if imbalance is None:
-        orderbook_source = "UNAVAILABLE"
         logger.warning(
             "LIVE_ORDERBOOK_CONTEXT_UNAVAILABLE symbol=%s response_shape_ok=%s "
             "bid_levels=%s ask_levels=%s depth_timestamp=%s depth_age_ms=%s "
@@ -2755,6 +2753,8 @@ async def fetch_paper_market_confirmation(symbol):
                     orderbook_source = "FUTURES_BOOK_TICKER_FALLBACK"
             except (TypeError, ValueError, OverflowError):
                 pass
+    if imbalance is None:
+        orderbook_source = "UNAVAILABLE"
     funding_rows = funding_data if isinstance(funding_data, list) else [funding_data] if isinstance(funding_data, dict) else []
     funding = next((x for x in funding_rows if isinstance(x, dict) and x.get("symbol") == futures_symbol), None) if futures_symbol else None
     try:

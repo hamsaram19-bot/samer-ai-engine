@@ -119,14 +119,14 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
         existing_stop = {
             "orderId": "sl-1", "clientOrderId": "sl-client-1", "symbol": "BTC-SWAP-USDT",
             "positionSide": "LONG", "side": "SELL",
-            "status": "ORDER_NEW", "stopOrderType": "STOP_LOSS",
+            "status": "ORDER_NEW", "stopOrderType": "STOP_LOSS", "stopType": "FIXED_STOP",
             "origQty": "1", "stopPrice": "90",
             # triggerBy intentionally omitted: Toobit default is CONTRACT_PRICE.
         }
         take_profit = {
             "orderId": "tp-1", "clientOrderId": "tp-client-1", "symbol": "BTC-SWAP-USDT",
             "positionSide": "LONG", "side": "SELL",
-            "status": "ORDER_NEW", "stopOrderType": "TAKE_PROFIT",
+            "status": "ORDER_NEW", "stopOrderType": "TAKE_PROFIT", "stopType": "FIXED_STOP",
             "triggerBy": "MARK_PRICE", "origQty": "1", "stopPrice": "130",
         }
 
@@ -200,10 +200,10 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
                 self.set_calls.append(kwargs)
                 self.rows.extend([
                     {"orderId":"sl-2","clientOrderId":"sl-client-2","symbol":kwargs["symbol"],"positionSide":"LONG",
-                     "side":"SELL","status":"ORDER_NEW","stopOrderType":"STOP_LOSS",
+                     "side":"SELL","status":"ORDER_NEW","stopOrderType":"STOP_LOSS","stopType":"FIXED_STOP",
                      "triggerBy":"MARK_PRICE","origQty":"1","stopPrice":kwargs["stop_loss"]},
                     {"orderId":"tp-2","clientOrderId":"tp-client-2","symbol":kwargs["symbol"],"positionSide":"LONG",
-                     "side":"SELL","status":"ORDER_NEW","stopOrderType":"TAKE_PROFIT",
+                     "side":"SELL","status":"ORDER_NEW","stopOrderType":"TAKE_PROFIT","stopType":"FIXED_STOP",
                      "triggerBy":"MARK_PRICE","origQty":"1","stopPrice":kwargs["take_profit"]},
                 ])
                 return {"code":0}
@@ -241,10 +241,10 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
         )
         rows = [
             {"orderId":"sl-3","clientOrderId":"sl-client-3","symbol":"BTC-SWAP-USDT","positionSide":"LONG",
-             "side":"SELL","status":"ORDER_NEW","stopOrderType":"STOP_LOSS",
+             "side":"SELL","status":"ORDER_NEW","stopOrderType":"STOP_LOSS","stopType":"FIXED_STOP",
              "triggerBy":"MARK_PRICE","origQty":"1","stopPrice":"90"},
             {"orderId":"tp-3","clientOrderId":"tp-client-3","symbol":"BTC-SWAP-USDT","positionSide":"LONG",
-             "side":"SELL","status":"ORDER_NEW","stopOrderType":"TAKE_PROFIT",
+             "side":"SELL","status":"ORDER_NEW","stopOrderType":"TAKE_PROFIT","stopType":"FIXED_STOP",
              "triggerBy":"MARK_PRICE","origQty":"1","stopPrice":"130"},
         ]
         class FakeClient:

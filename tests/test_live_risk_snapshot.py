@@ -5,6 +5,7 @@ from app.live_risk_snapshot import (
     LiveRiskSnapshotError,
     calculate_daily_realized_pnl,
     calculate_verified_open_risk,
+    require_no_open_regular_orders,
     validate_existing_position_leverage,
 )
 from app.position_sync import FuturesPosition
@@ -111,6 +112,16 @@ class LiveRiskSnapshotTests(unittest.TestCase):
                 open_tpsl_payload=stop_payload(),
                 exchange_info=payload,
             )
+
+    def test_any_account_wide_open_regular_order_blocks_new_entry(self):
+        with self.assertRaisesRegex(LiveRiskSnapshotError, "account_has_open_regular_orders"):
+            require_no_open_regular_orders({"code": 200, "data": [{
+                "symbol": "ETH-SWAP-USDT", "side": "BUY", "positionSide": "LONG",
+                "status": "NEW", "origQty": "1",
+            }]})
+
+    def test_empty_account_wide_open_order_snapshot_passes(self):
+        require_no_open_regular_orders({"code": 200, "data": []})
 
     def test_daily_realized_pnl_sums_closed_positions_only(self):
         result = calculate_daily_realized_pnl({

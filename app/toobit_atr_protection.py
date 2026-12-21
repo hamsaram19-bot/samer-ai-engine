@@ -970,7 +970,7 @@ async def audit_live_position_protection(
                     ]
                     if not stale_active_protection:
                         safe_closed_intents.append(intent_key)
-                except (ValueError, ArithmeticError, ToobitV2OrderError, ProtectionVerificationError):
+                except (ValueError, ArithmeticError, ToobitV2OrderError, ProtectionVerificationError, HTTPException):
                     continue
             superseded_ambiguous_intents = _supersede_closed_ambiguous_protection_intents(
                 safe_closed_intents

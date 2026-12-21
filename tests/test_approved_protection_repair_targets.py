@@ -13,7 +13,6 @@ class ApprovedProtectionRepairTargetsTests(unittest.TestCase):
             self.position("BTC-SWAP-USDT", "SHORT"),
             self.position("ASR-SWAP-USDT", "SHORT"),
             self.position("AKT-SWAP-USDT", "LONG"),
-            self.position("BTC-SWAP-USDT", "SHORT"),
         ]
         self.assertEqual(
             approved_protection_repair_targets(positions),

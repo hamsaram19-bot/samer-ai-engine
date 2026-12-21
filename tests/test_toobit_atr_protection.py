@@ -138,6 +138,12 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
             async def list_open_algo_orders(self, *, symbol):
                 return {"code": 0, "data": list(self.rows)}
 
+            async def list_open_algo_orders_all(self, *, symbol=None, page_size=20, max_pages=20):
+                return {"code": 0, "data": list(self.rows)}
+
+            async def list_open_algo_orders_all(self, *, symbol=None, page_size=20, max_pages=20):
+                return {"code": 0, "data": list(self.rows)}
+
             async def set_trading_stop(self, **kwargs):
                 self.set_calls.append(kwargs)
                 self.rows.append(take_profit)
@@ -246,6 +252,8 @@ class AtrProtectionRouteTests(unittest.IsolatedAsyncioTestCase):
             def __init__(self, *args, **kwargs):
                 self.set_calls = []
             async def list_open_algo_orders(self, *, symbol):
+                return {"code":0,"data":rows}
+            async def list_open_algo_orders_all(self, *, symbol=None, page_size=20, max_pages=20):
                 return {"code":0,"data":rows}
             async def set_trading_stop(self, **kwargs):
                 self.set_calls.append(kwargs)

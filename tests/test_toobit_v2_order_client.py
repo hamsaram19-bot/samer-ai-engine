@@ -58,59 +58,79 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(len(seen), 1)
 
-    async def test_list_open_algo_orders_uses_v2_without_symbol_and_filters_locally(self):
+    async def test_list_open_algo_orders_uses_v1_tpsl_type_and_normalizes_locally(self):
         seen = []
 
         def handler(request):
             seen.append(request)
             self.assertEqual(request.method, "GET")
-            self.assertEqual(request.url.path, "/api/v2/futures/open-algo-orders")
+            self.assertEqual(request.url.path, "/api/v1/futures/openOrders")
             query = parse_qs(request.url.query.decode("ascii"))
-            self.assertEqual(query["stopCategory"], ["STOP_PROFIT_LOSS"])
-            self.assertEqual(query["limit"], ["20"])
-            self.assertNotIn("symbol", query)
+            self.assertEqual(query["type"], ["STOP_PROFIT_LOSS"])
+            self.assertEqual(query["limit"], ["1000"])
             self.assertEqual(query["category"], ["USDT"])
+            self.assertNotIn("symbol", query)
             self.assertIn("timestamp", query)
             self.assertIn("recvWindow", query)
             self.assertRegex(query["signature"][0], r"^[0-9a-f]{64}$")
             unsigned = request.url.query.decode("ascii").split("&signature=", 1)[0]
             expected = hmac.new(b"secret", unsigned.encode("ascii"), hashlib.sha256).hexdigest()
             self.assertEqual(query["signature"][0], expected)
-            return httpx.Response(200, json={"code": 200, "data": [
-                {"symbol": "BTC-SWAP-USDT", "status": "ORDER_NEW", "stopOrderType": "STOP_LOSS"},
-                {"symbol": "ETH-SWAP-USDT", "status": "ORDER_NEW", "stopOrderType": "TAKE_PROFIT"},
-            ]})
+            return httpx.Response(200, json=[
+                {
+                    "symbol": "BTC-SWAP-USDT", "type": "STOP_PROFIT_LOSS",
+                    "orderType": "STOP_LONG_LOSS", "side": "SELL_CLOSE",
+                    "status": "ORDER_NEW", "origQty": "1", "stopPrice": "90000",
+                    "triggerBy": "MARK_PRICE", "orderId": "10",
+                    "clientOrderId": "STOP_LONG_LOSS_10", "triggerType": 0,
+                    "activePrice": "0", "fallQuantity": "0",
+                },
+                {
+                    "symbol": "ETH-SWAP-USDT", "type": "STOP_PROFIT_LOSS",
+                    "orderType": "STOP_SHORT_PROFIT", "side": "BUY_CLOSE",
+                    "status": "ORDER_NEW", "origQty": "2", "stopPrice": "4000",
+                    "triggerBy": "CONTRACT_PRICE", "orderId": "20",
+                    "clientOrderId": "STOP_SHORT_PROFIT_20", "triggerType": 0,
+                    "activePrice": "0", "fallQuantity": "0",
+                },
+            ])
 
         transport = httpx.MockTransport(handler)
         async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
             client = ToobitV2OrderClient("key", "secret", http_client=http)
             result = await client.list_open_algo_orders(symbol="BTC-SWAP-USDT")
-        self.assertEqual(result, {
-            "code": 200,
-            "data": [{"symbol": "BTC-SWAP-USDT", "status": "ORDER_NEW", "stopOrderType": "STOP_LOSS"}],
-            "source": "V2_OPEN_ALGO_ORDERS_PAGED",
-        })
+        self.assertEqual(result["source"], "V1_OPEN_ORDERS_STOP_PROFIT_LOSS_PAGED")
+        self.assertEqual(len(result["data"]), 1)
+        self.assertEqual(result["data"][0]["positionSide"], "LONG")
+        self.assertEqual(result["data"][0]["side"], "SELL")
+        self.assertEqual(result["data"][0]["stopOrderType"], "STOP_LOSS")
+        self.assertEqual(result["data"][0]["stopType"], "FIXED_STOP")
         self.assertEqual(len(seen), 1)
 
-    async def test_list_open_algo_orders_rejects_saturated_unfiltered_page(self):
+    async def test_list_open_algo_orders_fails_closed_when_v1_page_limit_is_saturated(self):
         def handler(request):
             query = parse_qs(request.url.query.decode("ascii"))
-            self.assertEqual(query["limit"], ["20"])
-            self.assertIn("recvWindow", query)
+            self.assertEqual(query["type"], ["STOP_PROFIT_LOSS"])
+            self.assertEqual(query["limit"], ["2"])
             self.assertEqual(query["category"], ["USDT"])
-            self.assertNotIn("symbol", query)
-            cursor = query.get("orderId", ["0"])[0]
-            base = int(cursor or "0")
             rows = [
-                {"orderId": str(base + i + 1), "symbol": "BTC-SWAP-USDT"}
-                for i in range(20)
+                {
+                    "orderId": str(i + 1), "symbol": "BTC-SWAP-USDT",
+                    "type": "STOP_PROFIT_LOSS", "orderType": "STOP_LONG_LOSS",
+                    "side": "SELL_CLOSE", "status": "ORDER_NEW", "origQty": "1",
+                    "stopPrice": "90000", "triggerBy": "MARK_PRICE",
+                    "clientOrderId": f"STOP_LONG_LOSS_{i+1}",
+                }
+                for i in range(2)
             ]
-            return httpx.Response(200, json={"code": 200, "data": rows})
+            return httpx.Response(200, json=rows)
         transport = httpx.MockTransport(handler)
         async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
             client = ToobitV2OrderClient("key", "secret", http_client=http)
             with self.assertRaisesRegex(Exception, "page_limit_reached"):
-                await client.list_open_algo_orders(symbol="BTC-SWAP-USDT")
+                await client.list_open_algo_orders_all(
+                    symbol="BTC-SWAP-USDT", page_size=2, max_pages=1
+                )
 
     async def test_get_algo_order_queries_exact_exchange_id_read_only(self):
         def handler(request):
@@ -128,14 +148,25 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_open_algo_orders_paginates_and_filters_symbol_locally(self):
         calls = []
+        def row(order_id, symbol):
+            return {
+                "orderId": order_id, "symbol": symbol,
+                "type": "STOP_PROFIT_LOSS", "orderType": "STOP_LONG_LOSS",
+                "side": "SELL_CLOSE", "status": "ORDER_NEW", "origQty": "1",
+                "stopPrice": "90000", "triggerBy": "MARK_PRICE",
+                "clientOrderId": "STOP_LONG_LOSS_" + order_id,
+            }
         def handler(request):
-            calls.append(parse_qs(request.url.query.decode('ascii')))
+            calls.append(parse_qs(request.url.query.decode("ascii")))
+            query = calls[-1]
+            self.assertEqual(query["type"], ["STOP_PROFIT_LOSS"])
+            self.assertEqual(query["limit"], ["2"])
             if len(calls) == 1:
-                rows = [{"orderId": "10", "symbol": "BTC-SWAP-USDT"}, {"orderId": "20", "symbol": "ETH-SWAP-USDT"}]
+                rows = [row("10", "BTC-SWAP-USDT"), row("20", "ETH-SWAP-USDT")]
             else:
-                self.assertEqual(calls[-1]["orderId"], ["20"])
-                rows = [{"orderId": "30", "symbol": "BTC-SWAP-USDT"}]
-            return httpx.Response(200, json={"code": 200, "data": rows})
+                self.assertEqual(query["orderId"], ["20"])
+                rows = [row("30", "BTC-SWAP-USDT")]
+            return httpx.Response(200, json=rows)
         transport = httpx.MockTransport(handler)
         async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
             client = ToobitV2OrderClient("key", "secret", http_client=http)

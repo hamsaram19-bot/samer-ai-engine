@@ -3074,6 +3074,34 @@ async def paper_scan_once():
             if not candidate_gate.get("eligible"):
                 reason = str(candidate_gate.get("reason") or "UNKNOWN")
                 live_gate_rejections[reason] = live_gate_rejections.get(reason, 0) + 1
+                if reason == "FRESH_HIGH_IMPACT_NEWS":
+                    news_detail = market_context.get("news_risk") or {}
+                    headlines = [
+                        {
+                            "title": str(item.get("title") or "")[:160],
+                            "source": str(item.get("source") or "")[:80],
+                            "age_minutes": item.get("age_minutes"),
+                            "tags": item.get("tags") or [],
+                        }
+                        for item in (news_detail.get("matched_headlines") or [])[:3]
+                        if isinstance(item, dict)
+                    ]
+                    logger.warning(
+                        "LIVE_SCAN_REJECTION_DETAIL symbol=%s side=%s reason=%s "
+                        "news_count=%s news_source_status=%s headlines=%s",
+                        candidate_symbol, candidate_side, reason,
+                        news_detail.get("matched_count"),
+                        news_detail.get("source_status"), headlines,
+                    )
+                elif reason == "ORDERBOOK_UNAVAILABLE":
+                    logger.warning(
+                        "LIVE_SCAN_REJECTION_DETAIL symbol=%s side=%s reason=%s "
+                        "orderbook_source=%s orderbook_age_ms=%s imbalance=%s",
+                        candidate_symbol, candidate_side, reason,
+                        market_context.get("orderbook_source"),
+                        market_context.get("orderbook_age_ms"),
+                        market_context.get("orderbook_imbalance"),
+                    )
                 continue
             live_gate_eligible_count += 1
             futures_symbol = toobit_futures_symbol(candidate_symbol)

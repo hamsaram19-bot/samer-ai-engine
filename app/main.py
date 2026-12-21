@@ -2668,7 +2668,7 @@ def paper_open(symbol,side,entry,atr,market_context=None):
     paper_event("opened",f"ورود آزمایشی {side} روی {symbol}",symbol=symbol,entry=entry,stop=stop,target=target)
 
 
-def market_confirmation_decision(side, orderbook_imbalance, funding_rate=None, long_account=None, oi_change_pct=None, price_change_pct=None, trade_flow_imbalance=None, news_risk=None, orderbook_source="DEPTH"):
+def market_confirmation_decision(side, orderbook_imbalance, funding_rate=None, long_account=None, oi_change_pct=None, price_change_pct=None, trade_flow_imbalance=None, news_risk=None, orderbook_source="DEPTH", oi_15m_change_pct=None, price_15m_change_pct=None):
     """Conservative confirmation gate. Open interest is context only without a time series."""
     if side not in ("LONG", "SHORT") or orderbook_imbalance is None:
         return {"eligible": False, "score": 0, "reason": "ORDERBOOK_UNAVAILABLE"}
@@ -2722,6 +2722,25 @@ def market_confirmation_decision(side, orderbook_imbalance, funding_rate=None, l
             trade_flow_signal = "INVALID"
     news_blocked = bool((news_risk or {}).get("blocked"))
     oi_signal = "NO_HISTORY"
+    oi_15m_signal = "NO_HISTORY"
+    if oi_15m_change_pct is not None and price_15m_change_pct is not None:
+        try:
+            oi_15m_delta = float(oi_15m_change_pct)
+            price_15m_delta = float(price_15m_change_pct)
+            if math.isfinite(oi_15m_delta) and math.isfinite(price_15m_delta):
+                if oi_15m_delta >= 1.0 and abs(price_15m_delta) >= 0.5:
+                    if price_15m_delta * direction > 0:
+                        oi_15m_signal = "15M_BUILDUP_CONFIRMS"
+                        score += 1
+                    else:
+                        oi_15m_signal = "15M_BUILDUP_OPPOSES"
+                        score -= 1
+                elif oi_15m_delta <= -1.0:
+                    oi_15m_signal = "15M_DELEVERAGING"
+                else:
+                    oi_15m_signal = "15M_NEUTRAL"
+        except (TypeError, ValueError):
+            oi_15m_signal = "INVALID"
     if oi_change_pct is not None and price_change_pct is not None:
         try:
             oi_delta = float(oi_change_pct)
@@ -2751,6 +2770,7 @@ def market_confirmation_decision(side, orderbook_imbalance, funding_rate=None, l
     )
     return {"eligible": eligible, "score": score,
             "orderbook_confirmed": book_confirmed, "oi_signal": oi_signal,
+            "oi_15m_signal": oi_15m_signal,
             "trade_flow_signal": trade_flow_signal, "news_blocked": news_blocked,
             "reason": rejection_reason}
 
@@ -2772,7 +2792,7 @@ def update_oi_history(symbol, open_interest, price, now_ms=None):
         return None
     previous = samples[-1] if samples else None
     samples.append({"time_ms": stamp, "open_interest": oi, "price": px})
-    del samples[:-2]
+    del samples[:-24]
     if len(history) > 1200:
         oldest = sorted(history, key=lambda key: history[key][-1]["time_ms"] if history[key] else 0)
         for key in oldest[:len(history) - 1200]:
@@ -2781,8 +2801,18 @@ def update_oi_history(symbol, open_interest, price, now_ms=None):
         return None
     oi_change = (oi / float(previous["open_interest"]) - 1) * 100
     price_change = (px / float(previous["price"]) - 1) * 100
-    return {"oi_change_pct": round(oi_change, 4), "price_change_pct": round(price_change, 4),
-            "sample_gap_ms": stamp - int(previous["time_ms"])}
+    result = {"oi_change_pct": round(oi_change, 4), "price_change_pct": round(price_change, 4),
+              "sample_gap_ms": stamp - int(previous["time_ms"])}
+    # Keep a rolling two-hour window (samples are collected at >=5-minute intervals).
+    # Compare against the sample roughly 15 minutes earlier when the spacing is sane.
+    if len(samples) >= 4:
+        reference = samples[-4]
+        reference_gap = stamp - int(reference["time_ms"])
+        if 10 * 60 * 1000 <= reference_gap <= 25 * 60 * 1000:
+            result["oi_15m_change_pct"] = round((oi / float(reference["open_interest"]) - 1) * 100, 4)
+            result["price_15m_change_pct"] = round((px / float(reference["price"]) - 1) * 100, 4)
+            result["sample_gap_15m_ms"] = reference_gap
+    return result
 
 
 async def fetch_paper_market_confirmation(symbol):
@@ -3216,7 +3246,9 @@ async def paper_scan_once():
                 (market_context.get("oi_trend") or {}).get("oi_change_pct"),
                 (market_context.get("oi_trend") or {}).get("price_change_pct"),
                 market_context.get("trade_flow_imbalance"), market_context.get("news_risk"),
-                market_context.get("orderbook_source", "DEPTH")
+                market_context.get("orderbook_source", "DEPTH"),
+                (market_context.get("oi_trend") or {}).get("oi_15m_change_pct"),
+                (market_context.get("oi_trend") or {}).get("price_15m_change_pct"),
             )
             market_context["decision"] = candidate_gate
             if not candidate_gate.get("eligible"):
@@ -3368,7 +3400,8 @@ async def paper_scan_once():
             market_context.get("funding_rate"), market_context.get("long_account"),
             oi_trend.get("oi_change_pct"), oi_trend.get("price_change_pct"),
             market_context.get("trade_flow_imbalance"), market_context.get("news_risk"),
-            market_context.get("orderbook_source", "DEPTH")
+            market_context.get("orderbook_source", "DEPTH"),
+            oi_trend.get("oi_15m_change_pct"), oi_trend.get("price_15m_change_pct"),
         )
         market_context["decision"] = gate
         if not gate["eligible"]:

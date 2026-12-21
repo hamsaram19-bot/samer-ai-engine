@@ -46,6 +46,10 @@ async def open_algo_query_diagnostic(authorization: str | None = Header(default=
         ("tp_sl_with_symbol", "/api/v2/futures/open-algo-orders", {"symbol": "LA-SWAP-USDT", "stopCategory": "STOP_PROFIT_LOSS", "limit": 20, "category": "USDT"}, True),
         ("v2_regular_open_orders", "/api/v2/futures/open-orders", {"limit": 20, "category": "USDT"}, True),
         ("v1_open_orders", "/api/v1/futures/openOrders", {"symbol": "LA-SWAP-USDT", "limit": 20, "category": "USDT"}, True),
+        ("v1_tp_sl_type", "/api/v1/futures/openOrders", {"type": "STOP_PROFIT_LOSS", "limit": 1000, "category": "USDT"}, True),
+        ("v1_stop_type", "/api/v1/futures/openOrders", {"type": "STOP", "limit": 1000, "category": "USDT"}, True),
+        ("v1_limit_type", "/api/v1/futures/openOrders", {"type": "LIMIT", "limit": 1000, "category": "USDT"}, True),
+        ("v1_tp_sl_symbol", "/api/v1/futures/openOrders", {"symbol": "LA-SWAP-USDT", "type": "STOP_PROFIT_LOSS", "limit": 1000, "category": "USDT"}, True),
         ("v1_positions", "/api/v1/futures/positions", {"symbol": "LA-SWAP-USDT", "side": "SHORT", "category": "USDT"}, True),
     ]
     results = []
@@ -61,7 +65,9 @@ async def open_algo_query_diagnostic(authorization: str | None = Header(default=
                     payload = response.json()
                 except ValueError:
                     payload = {}
-                data = payload.get("data") if isinstance(payload, dict) else None
+                data = payload if isinstance(payload, list) else (
+                    payload.get("data") if isinstance(payload, dict) else None
+                )
                 results.append({
                     "variant": name,
                     "http_status": response.status_code,

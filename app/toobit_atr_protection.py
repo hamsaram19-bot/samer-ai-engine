@@ -28,6 +28,52 @@ router = APIRouter()
 logger = logging.getLogger("samer.toobit.protection")
 
 
+@router.get("/api/private/toobit/open-algo-query-diagnostic")
+async def open_algo_query_diagnostic(authorization: str | None = Header(default=None)):
+    """Read-only diagnostic for isolating Toobit -1130 on open TP/SL queries."""
+    _authorize(authorization)
+    key = os.getenv("TOOBIT_LIVE_API_KEY", "")
+    secret = os.getenv("TOOBIT_LIVE_API_SECRET", "")
+    client = ToobitV2OrderClient(key, secret)
+    variants = [
+        ("tp_sl_full_doc", {"stopCategory": "STOP_PROFIT_LOSS", "limit": 20, "category": "USDT"}, True),
+        ("tp_sl_no_recv", {"stopCategory": "STOP_PROFIT_LOSS", "limit": 20, "category": "USDT"}, False),
+        ("tp_sl_no_limit", {"stopCategory": "STOP_PROFIT_LOSS", "category": "USDT"}, True),
+        ("tp_sl_minimal", {"stopCategory": "STOP_PROFIT_LOSS"}, True),
+        ("plan_full_doc", {"stopCategory": "STOP", "limit": 20, "category": "USDT"}, True),
+        ("category_only", {"category": "USDT"}, True),
+        ("category_limit", {"category": "USDT", "limit": 20}, True),
+        ("tp_sl_with_symbol", {"symbol": "LA-SWAP-USDT", "stopCategory": "STOP_PROFIT_LOSS", "limit": 20, "category": "USDT"}, True),
+    ]
+    results = []
+    try:
+        for name, params, include_recv_window in variants:
+            query = client._signed_query(params, include_recv_window=include_recv_window)
+            try:
+                response = await client._http.get(
+                    f"/api/v2/futures/open-algo-orders?{query}",
+                    headers=client._headers(),
+                )
+                try:
+                    payload = response.json()
+                except ValueError:
+                    payload = {}
+                data = payload.get("data") if isinstance(payload, dict) else None
+                results.append({
+                    "variant": name,
+                    "http_status": response.status_code,
+                    "api_code": payload.get("code") if isinstance(payload, dict) else None,
+                    "message": str(payload.get("msg", payload.get("message", "")))[:120] if isinstance(payload, dict) else "",
+                    "rows": len(data) if isinstance(data, list) else None,
+                })
+            except httpx.RequestError as exc:
+                results.append({"variant": name, "transport_error": type(exc).__name__})
+        logger.warning("TOOBIT_OPEN_ALGO_QUERY_DIAGNOSTIC %s", results)
+        return {"status": "diagnostic_complete", "results": results}
+    finally:
+        await client.aclose()
+
+
 def protection_repair_worker_enabled() -> bool:
     return os.getenv("SAMER_TOOBIT_PROTECTION_REPAIR_ENABLED", "").strip().lower() in {"1", "true", "yes"}
 

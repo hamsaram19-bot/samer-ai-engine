@@ -52,7 +52,10 @@ class OpenInterestHistorySamplingTests(unittest.TestCase):
             visited.extend(item[1] for item in market)
             visited.extend(item[1] for item in oi_only)
         self.assertEqual(len(visited), 144)
-        self.assertEqual(len(set(visited[:100])), 100)
+        # Two complete 48-symbol cycles cover 96 symbols; the third cycle
+        # wraps and must include the remaining four before revisiting earlier ones.
+        self.assertEqual(len(set(visited[:96])), 96)
+        self.assertEqual(len(set(visited)), 100)
 
     def test_small_universe_does_not_duplicate_symbols_between_batches(self):
         candidates = [

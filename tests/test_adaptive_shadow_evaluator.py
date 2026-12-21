@@ -1,6 +1,9 @@
 import unittest
 
-from app.adaptive_shadow_evaluator import evaluate_adaptive_shadow_events
+from app.adaptive_shadow_evaluator import (
+    evaluate_adaptive_shadow_events,
+    record_adaptive_shadow_audit_result,
+)
 
 
 def rising_candles():
@@ -92,6 +95,34 @@ class AdaptiveShadowEvaluatorTests(unittest.TestCase):
         self.assertEqual(result["positions_evaluated"], 0)
         self.assertEqual(result["exchange_mutations"], 0)
         self.assertEqual(result["action_counts"]["HOLD"], 0)
+
+    def test_wraps_live_readonly_audit_without_mutation(self):
+        audit = {
+            "mode": "READ_ONLY_ADAPTIVE_AUDIT",
+            "results": [{
+                "symbol": "BTCUSDT", "side": "LONG",
+                "action": "UPDATE_PROTECTION", "reason": "trend_confirmed",
+                "proposed_stop_loss": "101", "proposed_take_profit": "110",
+            }],
+            "exchange_mutations": 0,
+        }
+        result = record_adaptive_shadow_audit_result(
+            audit, event_id="live-1", observed_at="2026-12-21T00:00:00Z"
+        )
+        self.assertEqual(result["source_mode"], "READ_ONLY_ADAPTIVE_AUDIT")
+        self.assertEqual(result["action_counts"]["UPDATE_PROTECTION"], 1)
+        self.assertEqual(result["exchange_mutations"], 0)
+        self.assertFalse(result["live_order_submission"])
+        self.assertFalse(result["reverse_entries_allowed"])
+        decision = result["decision_log"][0]["decisions"][0]
+        self.assertFalse(decision["allow_reverse_entry"])
+        self.assertFalse(decision["exchange_mutation_performed"])
+
+    def test_shadow_audit_rejects_invalid_envelope(self):
+        with self.assertRaisesRegex(ValueError, "invalid_shadow_audit_result"):
+            record_adaptive_shadow_audit_result(
+                {}, event_id="live-2", observed_at="2026-12-21T00:00:00Z"
+            )
 
 
 if __name__ == "__main__":

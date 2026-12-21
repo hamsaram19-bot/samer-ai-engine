@@ -388,6 +388,109 @@ class ToobitV2OrderClient:
             raise ValueError("invalid_futures_symbol")
         return await self.list_open_algo_orders_all(symbol=normalized, page_size=20, max_pages=20)
 
+    async def list_open_tpsl_orders_all(
+        self, *, symbol: str | None = None, limit: int = 1000
+    ) -> dict[str, Any]:
+        """Read effective fixed TP/SL orders through Toobit's verified V1 endpoint.
+
+        The V2 open-algo route currently rejects this account's valid query with
+        -1130. V1 openOrders(type=STOP_PROFIT_LOSS) is read-only and returns
+        legacy combined-side fields; normalize them to the V2 shape used by
+        the protection verifiers. Fail closed if the response is saturated.
+        """
+        normalized = None if symbol is None else str(symbol).upper()
+        if normalized is not None and not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
+            raise ValueError("invalid_futures_symbol")
+        if isinstance(limit, bool) or int(limit) != 1000:
+            raise ValueError("invalid_tpsl_open_orders_limit")
+        query = self._signed_query({
+            "type": "STOP_PROFIT_LOSS", "limit": 1000, "category": "USDT",
+        })
+        try:
+            response = await self._http.get(
+                f"/api/v1/futures/openOrders?{query}", headers=self._headers()
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_v1_open_tpsl_transport:{type(exc).__name__}"
+            ) from None
+        if response.is_error:
+            return self._decode(response)
+        try:
+            payload = response.json()
+        except ValueError:
+            raise ToobitV2OrderError("toobit_v1_open_tpsl_invalid_json") from None
+        if isinstance(payload, list):
+            source_rows = payload
+        elif isinstance(payload, dict):
+            if payload.get("code") not in (None, 0, "0", "SUCCESS", 200, "200"):
+                raise ToobitV2OrderError(
+                    f"toobit_v1_open_tpsl_rejected:{_safe_text(payload.get('code'))}:"
+                    f"{_safe_text(payload.get('msg'))}"
+                )
+            source_rows = payload.get("data")
+        else:
+            source_rows = None
+        if not isinstance(source_rows, list) or any(not isinstance(row, dict) for row in source_rows):
+            raise ToobitV2OrderError("toobit_v1_open_tpsl_unexpected_shape")
+        if len(source_rows) >= 1000:
+            raise ToobitV2OrderError("toobit_v1_open_tpsl_page_saturated")
+
+        close_sides = {
+            "BUY_CLOSE": ("BUY", "SHORT"),
+            "SELL_CLOSE": ("SELL", "LONG"),
+        }
+        order_types = {
+            "STOP_LONG_PROFIT": ("LONG", "TAKE_PROFIT"),
+            "STOP_LONG_LOSS": ("LONG", "STOP_LOSS"),
+            "STOP_SHORT_PROFIT": ("SHORT", "TAKE_PROFIT"),
+            "STOP_SHORT_LOSS": ("SHORT", "STOP_LOSS"),
+        }
+        normalized_rows: list[dict[str, Any]] = []
+        for source in source_rows:
+            if str(source.get("type", "")).upper() != "STOP_PROFIT_LOSS":
+                continue
+            row = dict(source)
+            raw_side = str(source.get("side", "")).upper()
+            side_info = close_sides.get(raw_side)
+            order_info = order_types.get(str(source.get("orderType", "")).upper())
+            if side_info and order_info:
+                row["side"] = side_info[0]
+                row["positionSide"] = (
+                    order_info[0] if side_info[1] == order_info[0] else "INVALID"
+                )
+                row["stopOrderType"] = order_info[1]
+            else:
+                row["positionSide"] = "INVALID"
+            trigger_type = str(source.get("triggerType", "")).strip()
+            active_price = str(source.get("activePrice", "0")).strip()
+            fall_quantity = str(source.get("fallQuantity", "0")).strip()
+            row["stopType"] = (
+                "FIXED_STOP"
+                if trigger_type == "0" and active_price in {"", "0"}
+                and fall_quantity in {"", "0"}
+                else "TRAILING_STOP"
+            )
+            normalized_rows.append(row)
+
+        if normalized is not None:
+            normalized_rows = [
+                row for row in normalized_rows
+                if str(row.get("symbol", "")).upper() == normalized
+            ]
+        return {
+            "code": 200,
+            "data": normalized_rows,
+            "source": "V1_OPEN_ORDERS_TPSL",
+        }
+
+    async def list_open_tpsl_orders(self, *, symbol: str) -> dict[str, Any]:
+        """Read and locally filter the verified V1 TP/SL open-order snapshot."""
+        normalized = str(symbol).upper()
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
+            raise ValueError("invalid_futures_symbol")
+        return await self.list_open_tpsl_orders_all(symbol=normalized)
+
     async def amend_fixed_tpsl_order(
         self,
         *,

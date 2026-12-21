@@ -103,7 +103,7 @@ async def protection_repair_background_worker() -> None:
             print("TOOBIT_PROTECTION_REPAIR_STAGE stage=repair_function_entered", flush=True)
             result = await protect_uncovered_positions_from_atr(
                 response=Response(),
-                symbols="ALICE-SWAP-USDT,ACT-SWAP-USDT,AXL-SWAP-USDT,AKT-SWAP-USDT,AERO-SWAP-USDT",
+                position_sides="ALICE-SWAP-USDT:SHORT,ACT-SWAP-USDT:SHORT,AXL-SWAP-USDT:SHORT,AKT-SWAP-USDT:SHORT,AERO-SWAP-USDT:SHORT",
                 confirm=True, authorization=f"Bearer {token}"
             )
             stage = "repair_function_returned"
@@ -401,7 +401,8 @@ async def _atr_15m(symbol: str) -> Decimal:
 @router.post("/api/private/toobit/protect-uncovered-from-atr")
 async def protect_uncovered_positions_from_atr(
     response: Response,
-    symbols: str = Query(..., description="Comma-separated allowlist of position symbols to repair"),
+    symbols: str = "",
+    position_sides: str = "",
     confirm: bool = Query(False),
     authorization: str | None = Header(default=None),
 ):
@@ -411,14 +412,40 @@ async def protect_uncovered_positions_from_atr(
     if confirm is not True:
         raise HTTPException(status_code=400, detail="explicit_protection_confirmation_required")
     requested_symbols = [item.strip().upper() for item in symbols.split(",") if item.strip()]
-    if (
-        not requested_symbols
-        or len(requested_symbols) > 5
-        or len(set(requested_symbols)) != len(requested_symbols)
-        or any(not item.replace("-", "").isalnum() or len(item) > 80 for item in requested_symbols)
-    ):
-        raise HTTPException(status_code=400, detail="invalid_protection_symbol_allowlist")
-    target_symbols = set(requested_symbols)
+    requested_position_sides = [item.strip().upper() for item in position_sides.split(",") if item.strip()]
+    if requested_position_sides:
+        parsed_targets = []
+        for item in requested_position_sides:
+            parts = item.rsplit(":", 1)
+            if len(parts) != 2 or parts[1] not in {"LONG", "SHORT"}:
+                raise HTTPException(status_code=400, detail="invalid_protection_position_side_allowlist")
+            symbol = parts[0]
+            if not symbol.replace("-", "").isalnum() or len(symbol) > 80:
+                raise HTTPException(status_code=400, detail="invalid_protection_position_side_allowlist")
+            parsed_targets.append((symbol, parts[1]))
+        if len(parsed_targets) > 5 or len(set(parsed_targets)) != len(parsed_targets) or requested_symbols:
+            raise HTTPException(status_code=400, detail="invalid_protection_position_side_allowlist")
+        target_position_sides = set(parsed_targets)
+        approved_position_sides = {
+            ("ALICE-SWAP-USDT", "SHORT"),
+            ("ACT-SWAP-USDT", "SHORT"),
+            ("AXL-SWAP-USDT", "SHORT"),
+            ("AKT-SWAP-USDT", "SHORT"),
+            ("AERO-SWAP-USDT", "SHORT"),
+        }
+        if target_position_sides != approved_position_sides:
+            raise HTTPException(status_code=400, detail="protection_position_side_targets_not_approved")
+        target_symbols = {symbol for symbol, _ in target_position_sides}
+    else:
+        if (
+            not requested_symbols
+            or len(requested_symbols) > 5
+            or len(set(requested_symbols)) != len(requested_symbols)
+            or any(not item.replace("-", "").isalnum() or len(item) > 80 for item in requested_symbols)
+        ):
+            raise HTTPException(status_code=400, detail="invalid_protection_symbol_allowlist")
+        target_symbols = set(requested_symbols)
+        target_position_sides = None
     print("TOOBIT_PROTECTION_REPAIR_FUNCTION stage=before_initial_positions_read", flush=True)
     positions = await get_live_open_positions_readonly()
     print(f"TOOBIT_PROTECTION_REPAIR_FUNCTION stage=initial_positions_read count={len(positions)}", flush=True)
@@ -438,10 +465,19 @@ async def protect_uncovered_positions_from_atr(
             print("TOOBIT_PROTECTION_REPAIR_FUNCTION stage=submit_lock_acquired", flush=True)
             # Refresh positions inside the mutation lock to avoid acting on a stale snapshot.
             positions = await get_live_open_positions_readonly()
-            selected_positions = [p for p in positions if p.symbol.upper() in target_symbols]
-            selected_symbols = [p.symbol.upper() for p in selected_positions]
-            if set(selected_symbols) != target_symbols or len(selected_symbols) != len(target_symbols):
-                raise HTTPException(status_code=409, detail="target_positions_changed_or_not_unique")
+            selected_positions = [
+                p for p in positions
+                if p.symbol.upper() in target_symbols
+                and (target_position_sides is None or (p.symbol.upper(), p.side.upper()) in target_position_sides)
+            ]
+            if target_position_sides is not None:
+                selected_pairs = [(p.symbol.upper(), p.side.upper()) for p in selected_positions]
+                if set(selected_pairs) != target_position_sides or len(selected_pairs) != len(target_position_sides):
+                    raise HTTPException(status_code=409, detail="target_positions_changed_or_not_unique")
+            else:
+                selected_symbols = [p.symbol.upper() for p in selected_positions]
+                if set(selected_symbols) != target_symbols or len(selected_symbols) != len(target_symbols):
+                    raise HTTPException(status_code=409, detail="target_positions_changed_or_not_unique")
             positions = selected_positions
             snapshot = await client.list_open_algo_orders_all(symbol=None, page_size=1000, max_pages=20)
             snapshot_rows = snapshot.get("data") if isinstance(snapshot, dict) else None

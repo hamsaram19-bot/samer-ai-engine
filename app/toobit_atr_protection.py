@@ -95,11 +95,17 @@ async def protection_repair_background_worker() -> None:
             logger.error("Automatic Toobit protection repair skipped: internal authorization is not configured")
             await asyncio.sleep(60)
             continue
+        stage = "cycle_start"
+        print("TOOBIT_PROTECTION_REPAIR_STAGE stage=cycle_start", flush=True)
         logger.info("Automatic Toobit protection repair cycle starting")
         try:
+            stage = "repair_function_entered"
+            print("TOOBIT_PROTECTION_REPAIR_STAGE stage=repair_function_entered", flush=True)
             result = await protect_uncovered_positions_from_atr(
                 response=Response(), confirm=True, authorization=f"Bearer {token}"
             )
+            stage = "repair_function_returned"
+            print("TOOBIT_PROTECTION_REPAIR_STAGE stage=repair_function_returned", flush=True)
             skip_reasons: dict[str, int] = {}
             for item in result.get("results", []):
                 if str(item.get("status", "")).upper() == "SKIPPED":
@@ -113,6 +119,7 @@ async def protection_repair_background_worker() -> None:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            print(f"TOOBIT_PROTECTION_REPAIR_STAGE stage=exception type={type(exc).__name__}", flush=True)
             # HTTPException.detail is a sanitized API error code/message, not a credential.
             # Include it so production failures can be diagnosed without exposing headers or secrets.
             if isinstance(exc, HTTPException):
@@ -382,10 +389,13 @@ async def protect_uncovered_positions_from_atr(
     authorization: str | None = Header(default=None),
 ):
     """Add only missing TP/SL legs; preserve and verify any existing active leg."""
+    print("TOOBIT_PROTECTION_REPAIR_FUNCTION stage=entered", flush=True)
     _authorize(authorization)
     if confirm is not True:
         raise HTTPException(status_code=400, detail="explicit_protection_confirmation_required")
+    print("TOOBIT_PROTECTION_REPAIR_FUNCTION stage=before_initial_positions_read", flush=True)
     positions = await get_live_open_positions_readonly()
+    print(f"TOOBIT_PROTECTION_REPAIR_FUNCTION stage=initial_positions_read count={len(positions)}", flush=True)
     key, secret = __import__("os").getenv("TOOBIT_LIVE_API_KEY", ""), __import__("os").getenv("TOOBIT_LIVE_API_SECRET", "")
     client = ToobitV2OrderClient(key, secret, mutations_enabled=True)
     results: list[dict[str, Any]] = []
@@ -397,11 +407,14 @@ async def protect_uncovered_positions_from_atr(
             raise HTTPException(status_code=503, detail="persistent_protection_state_unavailable") from exc
         if not lease_acquired:
             raise HTTPException(status_code=409, detail="protection_repair_already_running")
+        print("TOOBIT_PROTECTION_REPAIR_FUNCTION stage=lease_acquired", flush=True)
         async with _SUBMIT_LOCK:
+            print("TOOBIT_PROTECTION_REPAIR_FUNCTION stage=submit_lock_acquired", flush=True)
             # Refresh positions inside the mutation lock to avoid acting on a stale snapshot.
             positions = await get_live_open_positions_readonly()
             snapshot = await client.list_open_algo_orders_all(symbol=None, page_size=1000, max_pages=20)
             snapshot_rows = snapshot.get("data") if isinstance(snapshot, dict) else None
+            print(f"TOOBIT_PROTECTION_REPAIR_FUNCTION stage=orders_snapshot_read rows={len(snapshot_rows) if isinstance(snapshot_rows, list) else -1}", flush=True)
             if not isinstance(snapshot_rows, list):
                 raise ToobitV2OrderError("unexpected_open_algo_orders_snapshot")
             for position in positions:

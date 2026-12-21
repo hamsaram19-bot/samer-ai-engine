@@ -64,6 +64,13 @@ class ApprovedProtectionRepairTargetsTests(unittest.TestCase):
             (("AEVO-SWAP-USDT", "SHORT"),),
         )
 
+    def test_includes_owner_approved_banana_long_target(self):
+        positions = [self.position("BANANA-SWAP-USDT", "LONG")]
+        self.assertEqual(
+            approved_protection_repair_targets(positions),
+            (("BANANA-SWAP-USDT", "LONG"),),
+        )
+
     def test_empty_snapshot_means_no_open_allowlisted_targets(self):
         self.assertEqual(approved_protection_repair_targets([]), ())
         self.assertEqual(approved_protection_repair_targets(()), ())

@@ -95,10 +95,16 @@ async def protection_repair_background_worker() -> None:
             logger.error("Automatic Toobit protection repair skipped: internal authorization is not configured")
             await asyncio.sleep(60)
             continue
+        print("TOOBIT_PROTECTION_REPAIR_CYCLE_STARTING", flush=True)
         logger.info("Automatic Toobit protection repair cycle starting")
         try:
             result = await protect_uncovered_positions_from_atr(
                 response=Response(), confirm=True, authorization=f"Bearer {token}"
+            )
+            print(
+                "TOOBIT_PROTECTION_REPAIR_CYCLE_RETURNED "
+                f"processed={result.get('processed')} verified={result.get('verified')} skipped={result.get('skipped')}",
+                flush=True,
             )
             skip_reasons: dict[str, int] = {}
             for item in result.get("results", []):
@@ -115,6 +121,13 @@ async def protection_repair_background_worker() -> None:
         except Exception as exc:
             # HTTPException.detail is a sanitized API error code/message, not a credential.
             # Include it so production failures can be diagnosed without exposing headers or secrets.
+            print(
+                "TOOBIT_PROTECTION_REPAIR_CYCLE_EXCEPTION "
+                f"type={type(exc).__name__} "
+                f"status_code={getattr(exc, 'status_code', None)} "
+                f"detail={str(getattr(exc, 'detail', ''))[:120]}",
+                flush=True,
+            )
             if isinstance(exc, HTTPException):
                 logger.error(
                     "Automatic Toobit protection repair cycle failed error=%s status_code=%s detail=%s",
@@ -382,30 +395,42 @@ async def protect_uncovered_positions_from_atr(
     authorization: str | None = Header(default=None),
 ):
     """Add only missing TP/SL legs; preserve and verify any existing active leg."""
+    print("TOOBIT_REPAIR_STAGE authorization_check", flush=True)
     _authorize(authorization)
     if confirm is not True:
         raise HTTPException(status_code=400, detail="explicit_protection_confirmation_required")
+    print("TOOBIT_REPAIR_STAGE initial_positions_read_start", flush=True)
     positions = await get_live_open_positions_readonly()
+    print(f"TOOBIT_REPAIR_STAGE initial_positions_read_done count={len(positions)}", flush=True)
     key, secret = __import__("os").getenv("TOOBIT_LIVE_API_KEY", ""), __import__("os").getenv("TOOBIT_LIVE_API_SECRET", "")
     client = ToobitV2OrderClient(key, secret, mutations_enabled=True)
     results: list[dict[str, Any]] = []
     lease_owner = uuid.uuid4().hex
     try:
         try:
+            print("TOOBIT_REPAIR_STAGE lease_acquire_start", flush=True)
             lease_acquired = _acquire_protection_lease(lease_owner)
+            print(f"TOOBIT_REPAIR_STAGE lease_acquire_done acquired={lease_acquired}", flush=True)
         except (OSError, sqlite3.Error, RuntimeError) as exc:
             raise HTTPException(status_code=503, detail="persistent_protection_state_unavailable") from exc
         if not lease_acquired:
             raise HTTPException(status_code=409, detail="protection_repair_already_running")
+        print("TOOBIT_REPAIR_STAGE submit_lock_wait", flush=True)
         async with _SUBMIT_LOCK:
+            print("TOOBIT_REPAIR_STAGE submit_lock_acquired", flush=True)
             # Refresh positions inside the mutation lock to avoid acting on a stale snapshot.
+            print("TOOBIT_REPAIR_STAGE refreshed_positions_read_start", flush=True)
             positions = await get_live_open_positions_readonly()
+            print(f"TOOBIT_REPAIR_STAGE refreshed_positions_read_done count={len(positions)}", flush=True)
+            print("TOOBIT_REPAIR_STAGE exchange_orders_snapshot_start", flush=True)
             snapshot = await client.list_open_algo_orders_all(symbol=None, page_size=1000, max_pages=20)
+            print("TOOBIT_REPAIR_STAGE exchange_orders_snapshot_done", flush=True)
             snapshot_rows = snapshot.get("data") if isinstance(snapshot, dict) else None
             if not isinstance(snapshot_rows, list):
                 raise ToobitV2OrderError("unexpected_open_algo_orders_snapshot")
             for position in positions:
                 symbol, side = position.symbol, position.side
+                print(f"TOOBIT_REPAIR_POSITION_START symbol={symbol} side={side}", flush=True)
                 intent_key = None
                 if not _renew_protection_lease(lease_owner):
                     raise HTTPException(status_code=409, detail="protection_repair_lease_lost")
@@ -543,6 +568,7 @@ async def protect_uncovered_positions_from_atr(
                     ):
                         raise ProtectionVerificationError("position_changed_during_protection")
                     _finish_protection_intent(intent_key, "VERIFIED", "both_legs_exchange_verified")
+                    print(f"TOOBIT_REPAIR_POSITION_VERIFIED symbol={symbol} side={side}", flush=True)
                     results.append({
                         **result, "status": "VERIFIED",
                         "stop_loss": format(stop, "f"),
@@ -558,11 +584,13 @@ async def protect_uncovered_positions_from_atr(
                             _finish_protection_intent(intent_key, "AMBIGUOUS", reason)
                         except (OSError, sqlite3.Error, RuntimeError):
                             logger.exception("Could not persist ambiguous TP/SL intent symbol=%s side=%s", symbol, side)
+                    print(f"TOOBIT_REPAIR_POSITION_EXCEPTION symbol={symbol} side={side} reason={reason}", flush=True)
                     results.append({
                         **result, "status": "SKIPPED",
                         "reason": reason,
                         "intent_state": "MANUAL_RECONCILIATION_REQUIRED" if intent_key is not None else None,
                     })
+        print(f"TOOBIT_REPAIR_STAGE all_positions_processed count={len(results)}", flush=True)
         response.headers["Cache-Control"] = "no-store"
         status_counts: dict[str, int] = {}
         for item in results:

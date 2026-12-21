@@ -37,7 +37,7 @@ from app.toobit_atr_protection import (
     protection_audit_background_worker,
     audit_live_position_protection,
 )
-from app.adaptive_market_data import build_adaptive_market_snapshot
+from app.adaptive_market_data import (\n    build_adaptive_market_snapshot,\n    toobit_quote_kline_symbol,\n)
 from app.adaptive_position_data import run_read_only_adaptive_position_audit
 from app.live_signal_bridge import LiveSignalPreflightError, prepare_live_signal
 from app.live_execution import LIVE_SUBMISSION_IMPLEMENTED
@@ -785,7 +785,10 @@ async def toobit_adaptive_position_audit_readonly(
     _require_internal_admin(authorization)
 
     async def read_market(symbol: str) -> dict[str, Any]:
-        candles = await fetch_closed_candles(symbol, "15m", limit=100)
+        # Private position APIs return BASE-SWAP-USDT; public quote klines
+        # require BASEUSDT. Never pass an unnormalized contract ID upstream.
+        quote_symbol = toobit_quote_kline_symbol(symbol)
+        candles = await fetch_closed_candles(quote_symbol, "15m", limit=100)
         now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
         return build_adaptive_market_snapshot(
             candles, interval_ms=900_000, now_ms=now_ms, atr_period=14

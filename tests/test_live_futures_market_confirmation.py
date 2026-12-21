@@ -162,7 +162,7 @@ class AnalysisSignalOrderBookTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result["orderbook_source"], "FUTURES_BOOK_TICKER_FALLBACK")
         self.assertEqual(result["orderbook_fallback_status"], "ACCEPTED")
-        self.assertGreaterEqual(result["orderbook_fallback_exchange_time_age_ms"], 60_000)
+        self.assertLessEqual(result["orderbook_fallback_exchange_time_age_ms"], 30_000)
 
     async def test_analysis_signal_returns_502_when_both_book_sources_unavailable(self):
         async def fake_get(path):

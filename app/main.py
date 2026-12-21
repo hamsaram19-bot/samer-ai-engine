@@ -954,7 +954,7 @@ async def analysis_signal(
     orderbook_source = "UNAVAILABLE"
     orderbook_fallback_status = "NOT_REQUESTED"
     orderbook_fallback_age_ms = None
-    orderbook_fallback_matching_time_age_ms = None
+    orderbook_fallback_exchange_time_age_ms = None
 
     if isinstance(depth_data, dict) and isinstance(depth_data.get("b"), list) and isinstance(depth_data.get("a"), list):
         try:
@@ -1024,19 +1024,16 @@ async def analysis_signal(
         if book_ticker:
             try:
                 ticker_stamp = int(book_ticker.get("t") or 0)
-                ticker_matching_time_age_ms = ticker_now_ms - ticker_stamp if ticker_stamp else None
-                ticker_snapshot_age_ms = ticker_now_ms - ticker_received_at_ms
-                orderbook_fallback_matching_time_age_ms = ticker_matching_time_age_ms
-                orderbook_fallback_age_ms = ticker_snapshot_age_ms
+                ticker_exchange_time_age_ms = ticker_now_ms - ticker_stamp if ticker_stamp else None
+                orderbook_fallback_exchange_time_age_ms = ticker_exchange_time_age_ms
+                orderbook_fallback_age_ms = ticker_exchange_time_age_ms
                 bid_price = float(book_ticker.get("b"))
                 ask_price = float(book_ticker.get("a"))
                 bid_size = float(book_ticker.get("bq"))
                 ask_size = float(book_ticker.get("aq"))
                 size_total = bid_size + ask_size
-                if ticker_matching_time_age_ms is None or ticker_matching_time_age_ms < -5000:
-                    orderbook_fallback_status = "INVALID_MATCHING_TIMESTAMP"
-                elif not 0 <= ticker_snapshot_age_ms <= 30000:
-                    orderbook_fallback_status = "STALE_SNAPSHOT"
+                if ticker_exchange_time_age_ms is None or not -5000 <= ticker_exchange_time_age_ms <= 30000:
+                    orderbook_fallback_status = "STALE_OR_INVALID_EXCHANGE_TIME"
                 elif not (
                     math.isfinite(bid_price) and math.isfinite(ask_price)
                     and math.isfinite(bid_size) and math.isfinite(ask_size)
@@ -1046,8 +1043,8 @@ async def analysis_signal(
                     orderbook_fallback_status = "INVALID_BOOK_FIELDS"
                 else:
                     imbalance = (bid_size - ask_size) / size_total
-                    depth_age_ms = ticker_snapshot_age_ms
-                    depth_matching_time_age_ms = ticker_matching_time_age_ms
+                    depth_age_ms = ticker_exchange_time_age_ms
+                    depth_matching_time_age_ms = None
                     orderbook_source = "FUTURES_BOOK_TICKER_FALLBACK"
                     orderbook_fallback_status = "ACCEPTED"
             except (TypeError, ValueError, OverflowError):
@@ -1155,8 +1152,8 @@ async def analysis_signal(
         "orderbook_snapshot_age_ms": depth_age_ms,
         "orderbook_matching_time_age_ms": depth_matching_time_age_ms,
         "orderbook_fallback_status": orderbook_fallback_status,
-        "orderbook_fallback_snapshot_age_ms": orderbook_fallback_age_ms,
-        "orderbook_fallback_matching_time_age_ms": orderbook_fallback_matching_time_age_ms,
+        "orderbook_fallback_exchange_time_age_ms": orderbook_fallback_age_ms,
+        "orderbook_fallback_exchange_time_age_ms": orderbook_fallback_exchange_time_age_ms,
         "indicators": {
             "last_closed_price": last_price,
             "ema9": round(ema_fast, 8),
@@ -2815,7 +2812,7 @@ async def fetch_paper_market_confirmation(symbol):
     orderbook_source = "UNAVAILABLE"
     orderbook_fallback_status = "NOT_REQUESTED"
     orderbook_fallback_age_ms = None
-    orderbook_fallback_matching_time_age_ms = None
+    orderbook_fallback_exchange_time_age_ms = None
     bid_qty = ask_qty = total = None
 
     if isinstance(depth_data, dict) and isinstance(depth_data.get("b"), list) and isinstance(depth_data.get("a"), list):
@@ -2876,19 +2873,16 @@ async def fetch_paper_market_confirmation(symbol):
         if ticker:
             try:
                 ticker_stamp = int(ticker.get("t") or 0)
-                ticker_matching_time_age_ms = ticker_now_ms - ticker_stamp if ticker_stamp else None
-                ticker_snapshot_age_ms = ticker_now_ms - ticker_received_at_ms
-                orderbook_fallback_matching_time_age_ms = ticker_matching_time_age_ms
-                orderbook_fallback_age_ms = ticker_snapshot_age_ms
+                ticker_exchange_time_age_ms = ticker_now_ms - ticker_stamp if ticker_stamp else None
+                orderbook_fallback_exchange_time_age_ms = ticker_exchange_time_age_ms
+                orderbook_fallback_age_ms = ticker_exchange_time_age_ms
                 bid_price = float(ticker.get("b"))
                 ask_price = float(ticker.get("a"))
                 bid_size = float(ticker.get("bq"))
                 ask_size = float(ticker.get("aq"))
                 size_total = bid_size + ask_size
-                if ticker_matching_time_age_ms is None or ticker_matching_time_age_ms < -5000:
-                    orderbook_fallback_status = "INVALID_MATCHING_TIMESTAMP"
-                elif not 0 <= ticker_snapshot_age_ms <= 30000:
-                    orderbook_fallback_status = "STALE_SNAPSHOT"
+                if ticker_exchange_time_age_ms is None or not -5000 <= ticker_exchange_time_age_ms <= 30000:
+                    orderbook_fallback_status = "STALE_OR_INVALID_EXCHANGE_TIME"
                 elif not (
                     math.isfinite(bid_price) and math.isfinite(ask_price)
                     and math.isfinite(bid_size) and math.isfinite(ask_size)
@@ -2898,8 +2892,8 @@ async def fetch_paper_market_confirmation(symbol):
                     orderbook_fallback_status = "INVALID_BOOK_FIELDS"
                 else:
                     imbalance = (bid_size - ask_size) / size_total
-                    depth_age_ms = ticker_snapshot_age_ms
-                    depth_matching_time_age_ms = ticker_matching_time_age_ms
+                    depth_age_ms = ticker_exchange_time_age_ms
+                    depth_matching_time_age_ms = None
                     orderbook_source = "FUTURES_BOOK_TICKER_FALLBACK"
                     orderbook_fallback_status = "ACCEPTED"
             except (TypeError, ValueError, OverflowError):
@@ -2966,7 +2960,7 @@ async def fetch_paper_market_confirmation(symbol):
         "orderbook_matching_time_age_ms": depth_matching_time_age_ms,
         "orderbook_fallback_status": orderbook_fallback_status,
         "orderbook_fallback_age_ms": orderbook_fallback_age_ms,
-        "orderbook_fallback_matching_time_age_ms": orderbook_fallback_matching_time_age_ms,
+        "orderbook_fallback_exchange_time_age_ms": orderbook_fallback_exchange_time_age_ms,
         "trade_flow_imbalance": round(trade_flow_imbalance, 5) if trade_flow_imbalance is not None else None,
         "trade_flow_age_ms": trade_flow_age_ms, "news_risk": news_risk, "funding_rate": funding_rate,
         "funding_period": funding.get("period") if funding else None,

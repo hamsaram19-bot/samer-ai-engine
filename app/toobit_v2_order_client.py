@@ -1,4 +1,6 @@
-"""Authenticated Toobit Futures V2 transport used by the live order adapter.
+"""Authenticated Toobit Futures transport used by the live order adapter.
+
+V2 is used for supported order mutations; V1 openOrders is used to read TP/SL
 
 Mutating methods require explicit constructor opt-in and never retry because a
 timed-out write can leave exchange state ambiguous. Production calls are made
@@ -89,7 +91,7 @@ def _normalize_v1_tpsl_order(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 class ToobitV2OrderClient:
-    """Authenticated V2 order client; mutations are disabled by default.
+    """Authenticated Toobit order client; mutations are disabled by default.
 
     http_client is injectable for deterministic tests. Production mutation
     opt-in is confined to the authenticated live adapter.

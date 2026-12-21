@@ -51,8 +51,17 @@ jobs:
           allowed_modes = {"LIVE_ONLY", "AUTOMATED_LIVE_AND_PAPER"} if live_enabled else {"AUTOMATED_PAPER_ONLY", "PAPER_ONLY"}
           assert paper.get("mode") in allowed_modes, f"mode/live flag mismatch: {paper.get('mode')!r}/{live_enabled!r}"
           assert readiness.get("live_trading_enabled") is live_enabled, "readiness/live status mismatch"
-          assert paper.get("worker_running") is True, "paper worker is not running"
-          assert paper.get("worker_stale") is False, "paper worker is stale"
+          assert paper.get("worker_running") is True, "paper worker task is not running"
+          paper_enabled = paper.get("enabled")
+          assert isinstance(paper_enabled, bool), "paper status has invalid enabled flag"
+          worker_stale = paper.get("worker_stale")
+          assert isinstance(worker_stale, bool), "paper status has invalid worker_stale flag"
+          if paper_enabled:
+              assert worker_stale is False, "enabled paper engine has a stale market scan"
+          else:
+              # A deliberately paused Paper engine does not scan markets; its
+              # last scan can be stale without indicating a worker crash.
+              assert live_enabled is False, "paused paper engine must not coexist with live execution"
           assert isinstance(readiness.get("ready_for_live_trading"), bool), "readiness flag is missing or invalid"
           assert readiness.get("secrets_returned") is False, "readiness response must not expose secrets"
 

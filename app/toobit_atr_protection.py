@@ -401,7 +401,7 @@ async def _atr_15m(symbol: str) -> Decimal:
 @router.post("/api/private/toobit/protect-uncovered-from-atr")
 async def protect_uncovered_positions_from_atr(
     response: Response,
-    symbols: str = Query("", description="Legacy comma-separated symbol allowlist"),
+    symbols: str = "",
     position_sides: str = "",
     confirm: bool = Query(False),
     authorization: str | None = Header(default=None),
@@ -426,6 +426,15 @@ async def protect_uncovered_positions_from_atr(
         if len(parsed_targets) > 5 or len(set(parsed_targets)) != len(parsed_targets) or requested_symbols:
             raise HTTPException(status_code=400, detail="invalid_protection_position_side_allowlist")
         target_position_sides = set(parsed_targets)
+        approved_position_sides = {
+            ("ALICE-SWAP-USDT", "SHORT"),
+            ("ACT-SWAP-USDT", "SHORT"),
+            ("AXL-SWAP-USDT", "SHORT"),
+            ("AKT-SWAP-USDT", "SHORT"),
+            ("AERO-SWAP-USDT", "SHORT"),
+        }
+        if target_position_sides != approved_position_sides:
+            raise HTTPException(status_code=400, detail="protection_position_side_targets_not_approved")
         target_symbols = {symbol for symbol, _ in target_position_sides}
     else:
         if (

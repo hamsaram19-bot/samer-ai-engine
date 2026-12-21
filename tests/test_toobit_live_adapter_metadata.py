@@ -95,7 +95,7 @@ class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
         class ReadOnlyExchange:
             async def get_algo_order(self, *, order_id):
                 return {"code": 200, "data": old if order_id == "sl-101" else candidate}
-            async def list_open_algo_orders_all(self, *, symbol):
+            async def list_open_tpsl_orders_all(self, *, symbol):
                 return {"code": 200, "data": [candidate]}
             async def list_history_algo_orders(self, *, symbol, start_time_ms, end_time_ms):
                 return {"code": 200, "data": []}
@@ -142,7 +142,7 @@ class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
         class ReadOnlyExchange:
             async def get_algo_order(self, *, order_id):
                 return {"code": 200, "data": old}
-            async def list_open_algo_orders_all(self, *, symbol):
+            async def list_open_tpsl_orders_all(self, *, symbol):
                 return {"code": 200, "data": candidates}
             async def list_history_algo_orders(self, *, symbol, start_time_ms, end_time_ms):
                 return {"code": 200, "data": []}
@@ -341,7 +341,7 @@ class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
                     "symbol": "BTC-SWAP-USDT", "side": "SELL",
                     "positionSide": "LONG", "stopOrderType": "STOP_LOSS",
                 }}
-            async def list_open_algo_orders(self, *, symbol):
+            async def list_open_tpsl_orders(self, *, symbol):
                 return {"code": 200, "data": [new_row], "source": "TEST"}
             async def get_positions(self, *, symbol, side):
                 return {"code": 200, "data": [{

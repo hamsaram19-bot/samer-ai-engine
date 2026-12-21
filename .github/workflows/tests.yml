@@ -19,4 +19,9 @@ jobs:
         run: pip install -r requirements.txt
       - name: Run safety tests
         run: python -m unittest discover -s tests -v
-      - name: Set up Node.js\n        uses: actions/setup-node@v4\n        with:\n          node-version: '22'\n      - name: Run JavaScript risk-guard tests\n        run: node --test tests-js/*.test.mjs\n
+      - name: Set up Node.js\n        uses: actions/setup-node@v4\n        with:\n          node-version: '22'\n      - name: Run JavaScript risk-guard tests\n        run: node --test tests-js/*.test.mjs\n      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run JavaScript risk-guard tests
+        run: node --test tests-js/*.test.mjs

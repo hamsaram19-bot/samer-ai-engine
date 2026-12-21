@@ -102,7 +102,9 @@ async def protection_repair_background_worker() -> None:
             stage = "repair_function_entered"
             print("TOOBIT_PROTECTION_REPAIR_STAGE stage=repair_function_entered", flush=True)
             result = await protect_uncovered_positions_from_atr(
-                response=Response(), confirm=True, authorization=f"Bearer {token}"
+                response=Response(),
+                symbols="ALICE-SWAP-USDT,ACT-SWAP-USDT,AXL-SWAP-USDT,AKT-SWAP-USDT,AERO-SWAP-USDT",
+                confirm=True, authorization=f"Bearer {token}"
             )
             stage = "repair_function_returned"
             print("TOOBIT_PROTECTION_REPAIR_STAGE stage=repair_function_returned", flush=True)
@@ -209,8 +211,9 @@ def _release_protection_lease(owner: str) -> None:
 def _begin_protection_intent(intent_key: str) -> bool:
     db = _protection_db_connect()
     now = time.time()
-    # A previous ambiguous/in-flight attempt for this position must block retries
-    # even if its quantity changed after the request outcome became unknown.
+    # Unknown/in-flight outcomes remain fenced. A previously VERIFIED key may
+    # be retried only after the caller's fresh exchange snapshot proved a leg
+    # is currently missing; the caller invokes this function only after that check.
     position_prefix = intent_key.rsplit("|", 1)[0] + "|"
     try:
         with db:
@@ -223,6 +226,14 @@ def _begin_protection_intent(intent_key: str) -> bool:
             ).fetchone()
             if unresolved:
                 return False
+            cursor = db.execute(
+                """UPDATE samer_protection_intents
+                   SET state='SUBMITTING', updated_at=?, detail=NULL
+                   WHERE intent_key=? AND state='VERIFIED'""",
+                (now, intent_key),
+            )
+            if cursor.rowcount == 1:
+                return True
             cursor = db.execute(
                 """INSERT OR IGNORE INTO samer_protection_intents
                    (intent_key, state, created_at, updated_at, detail)
@@ -390,6 +401,7 @@ async def _atr_15m(symbol: str) -> Decimal:
 @router.post("/api/private/toobit/protect-uncovered-from-atr")
 async def protect_uncovered_positions_from_atr(
     response: Response,
+    symbols: str = Query(..., description="Comma-separated allowlist of position symbols to repair"),
     confirm: bool = Query(False),
     authorization: str | None = Header(default=None),
 ):
@@ -398,6 +410,15 @@ async def protect_uncovered_positions_from_atr(
     _authorize(authorization)
     if confirm is not True:
         raise HTTPException(status_code=400, detail="explicit_protection_confirmation_required")
+    requested_symbols = [item.strip().upper() for item in symbols.split(",") if item.strip()]
+    if (
+        not requested_symbols
+        or len(requested_symbols) > 5
+        or len(set(requested_symbols)) != len(requested_symbols)
+        or any(not item.replace("-", "").isalnum() or len(item) > 80 for item in requested_symbols)
+    ):
+        raise HTTPException(status_code=400, detail="invalid_protection_symbol_allowlist")
+    target_symbols = set(requested_symbols)
     print("TOOBIT_PROTECTION_REPAIR_FUNCTION stage=before_initial_positions_read", flush=True)
     positions = await get_live_open_positions_readonly()
     print(f"TOOBIT_PROTECTION_REPAIR_FUNCTION stage=initial_positions_read count={len(positions)}", flush=True)
@@ -417,6 +438,11 @@ async def protect_uncovered_positions_from_atr(
             print("TOOBIT_PROTECTION_REPAIR_FUNCTION stage=submit_lock_acquired", flush=True)
             # Refresh positions inside the mutation lock to avoid acting on a stale snapshot.
             positions = await get_live_open_positions_readonly()
+            selected_positions = [p for p in positions if p.symbol.upper() in target_symbols]
+            selected_symbols = [p.symbol.upper() for p in selected_positions]
+            if set(selected_symbols) != target_symbols or len(selected_symbols) != len(target_symbols):
+                raise HTTPException(status_code=409, detail="target_positions_changed_or_not_unique")
+            positions = selected_positions
             snapshot = await client.list_open_algo_orders_all(symbol=None, page_size=1000, max_pages=20)
             snapshot_rows = snapshot.get("data") if isinstance(snapshot, dict) else None
             print(f"TOOBIT_PROTECTION_REPAIR_FUNCTION stage=orders_snapshot_read rows={len(snapshot_rows) if isinstance(snapshot_rows, list) else -1}", flush=True)

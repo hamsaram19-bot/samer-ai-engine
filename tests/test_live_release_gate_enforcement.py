@@ -10,15 +10,17 @@ from app import main
 
 class LiveReleaseGateTests(unittest.TestCase):
     def test_live_submission_requires_implemented_order_path(self):
-        names = ("LIVE_SUBMISSION_IMPLEMENTED",)
+        names = ("LIVE_SUBMISSION_IMPLEMENTED", "LIVE_RISK_CONTROLS_ENFORCED")
         with patch.multiple(gates, **{name: True for name in names}):
             self.assertTrue(gates.live_release_gates_satisfied())
             for missing in names:
                 with patch.object(gates, missing, False):
                     self.assertFalse(gates.live_release_gates_satisfied())
 
-    def test_implemented_live_route_satisfies_source_gate(self):
-        self.assertTrue(gates.live_release_gates_satisfied())
+    def test_live_route_remains_blocked_until_risk_controls_are_integrated(self):
+        with patch.object(gates, "LIVE_SUBMISSION_IMPLEMENTED", True):
+            with patch.object(gates, "LIVE_RISK_CONTROLS_ENFORCED", False):
+                self.assertFalse(gates.live_release_gates_satisfied())
 
 
 class LiveOrderRouteGateTests(unittest.IsolatedAsyncioTestCase):

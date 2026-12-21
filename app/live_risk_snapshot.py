@@ -66,6 +66,8 @@ def calculate_verified_open_risk(
             raise LiveRiskSnapshotError("open_position_not_fully_available")
         try:
             spec = parse_contract_spec(exchange_info, position.symbol)
+            if spec.get("can_close") is not True:
+                raise LiveRiskSnapshotError("open_position_close_not_allowed")
             multiplier = _decimal(spec.get("contract_multiplier"), "contract_multiplier")
         except (ContractSpecError, ValueError, TypeError, KeyError):
             raise LiveRiskSnapshotError("open_position_contract_spec_unverified") from None
@@ -99,8 +101,10 @@ def calculate_verified_open_risk(
         if verified.get("verified") != "true":
             raise LiveRiskSnapshotError("open_position_stop_unverified")
         stop_price = _decimal(verified.get("stop_price"), "verified_stop_price")
-        # Absolute mark-to-stop distance is deliberately conservative, including
-        # stops that have moved into profit; fees are excluded from this sum.
+        if position.side == "LONG" and stop_price >= position.mark_price:
+            raise LiveRiskSnapshotError("long_position_stop_not_below_mark")
+        if position.side == "SHORT" and stop_price <= position.mark_price:
+            raise LiveRiskSnapshotError("short_position_stop_not_above_mark")
         total += position.contracts * multiplier * abs(position.mark_price - stop_price)
     return total
 

@@ -34,13 +34,19 @@ def protection_audit_worker_enabled() -> bool:
 
 async def protection_audit_background_worker() -> None:
     """Periodic read-only exchange audit; never submits or amends orders."""
+    logger.info(
+        "TOOBIT_PROTECTION_AUDIT_WORKER_STARTED enabled=%s internal_auth_configured=%s",
+        protection_audit_worker_enabled(),
+        bool(os.getenv("SAMER_INTERNAL_API_TOKEN", "").strip()),
+    )
     while True:
-        await asyncio.sleep(60)
         if not protection_audit_worker_enabled():
+            await asyncio.sleep(60)
             continue
         token = os.getenv("SAMER_INTERNAL_API_TOKEN", "").strip()
         if not token:
             logger.error("Read-only Toobit protection audit skipped: internal authorization is not configured")
+            await asyncio.sleep(60)
             continue
         try:
             result = await audit_live_position_protection(authorization=f"Bearer {token}")
@@ -56,6 +62,7 @@ async def protection_audit_background_worker() -> None:
             raise
         except Exception as exc:
             logger.error("Read-only Toobit protection audit failed error=%s", type(exc).__name__)
+        await asyncio.sleep(60)
 
 
 def protection_repair_worker_enabled() -> bool:

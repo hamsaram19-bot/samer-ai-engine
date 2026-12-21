@@ -112,6 +112,74 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(Exception, "page_limit_reached"):
                 await client.list_open_algo_orders(symbol="BTC-SWAP-USDT")
 
+    async def test_list_open_tpsl_orders_uses_v1_and_normalizes_legacy_rows(self):
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(request.url.path, "/api/v1/futures/openOrders")
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertEqual(query["type"], ["STOP_PROFIT_LOSS"])
+            self.assertEqual(query["limit"], ["1000"])
+            self.assertEqual(query["category"], ["USDT"])
+            self.assertNotIn("symbol", query)
+            self.assertIn("timestamp", query)
+            self.assertIn("recvWindow", query)
+            rows = [
+                {
+                    "symbol": "BTC-SWAP-USDT", "type": "STOP_PROFIT_LOSS",
+                    "side": "SELL_CLOSE", "status": "ORDER_NEW",
+                    "orderType": "STOP_LONG_LOSS", "triggerType": 0,
+                    "activePrice": "0", "fallQuantity": "0",
+                    "origQty": "2", "stopPrice": "90000",
+                    "triggerBy": "MARK_PRICE", "orderId": "11",
+                },
+                {
+                    "symbol": "BTC-SWAP-USDT", "type": "STOP_PROFIT_LOSS",
+                    "side": "SELL_CLOSE", "status": "ORDER_NEW",
+                    "orderType": "STOP_LONG_PROFIT", "triggerType": 0,
+                    "activePrice": "0", "fallQuantity": "0",
+                    "origQty": "2", "stopPrice": "110000",
+                    "triggerBy": "MARK_PRICE", "orderId": "12",
+                },
+                {
+                    "symbol": "ETH-SWAP-USDT", "type": "STOP_PROFIT_LOSS",
+                    "side": "BUY_CLOSE", "status": "ORDER_NEW",
+                    "orderType": "STOP_SHORT_LOSS", "triggerType": 1,
+                    "activePrice": "2500", "fallQuantity": "0.01",
+                    "origQty": "1", "stopPrice": "3000",
+                    "triggerBy": "CONTRACT_PRICE", "orderId": "13",
+                },
+            ]
+            return httpx.Response(200, json=rows)
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client.list_open_tpsl_orders(symbol="BTC-SWAP-USDT")
+        self.assertEqual(result["source"], "V1_OPEN_ORDERS_TPSL")
+        self.assertEqual(len(result["data"]), 2)
+        self.assertEqual(
+            [(r["side"], r["positionSide"], r["stopOrderType"], r["stopType"])
+             for r in result["data"]],
+            [("SELL", "LONG", "STOP_LOSS", "FIXED_STOP"),
+             ("SELL", "LONG", "TAKE_PROFIT", "FIXED_STOP")],
+        )
+        self.assertEqual(len(seen), 1)
+
+    async def test_list_open_tpsl_orders_fails_closed_on_saturated_page(self):
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, json=[
+                {"type": "STOP_PROFIT_LOSS", "orderId": str(i)}
+                for i in range(1000)
+            ])
+        )
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            with self.assertRaisesRegex(ToobitV2OrderError, "page_saturated"):
+                await client.list_open_tpsl_orders_all()
+
     async def test_get_algo_order_queries_exact_exchange_id_read_only(self):
         def handler(request):
             self.assertEqual(request.method, "GET")

@@ -78,29 +78,52 @@ def protection_repair_worker_enabled() -> bool:
 
 async def protection_repair_background_worker() -> None:
     """Opt-in, fail-closed periodic TP/SL repair; disabled unless its dedicated flag is true."""
+    startup_state = (
+        "TOOBIT_PROTECTION_REPAIR_WORKER_STARTED "
+        f"enabled={protection_repair_worker_enabled()} "
+        f"internal_auth_configured={bool(os.getenv('SAMER_INTERNAL_API_TOKEN', '').strip())}"
+    )
+    print(startup_state, flush=True)
+    logger.info("%s", startup_state)
     while True:
         await asyncio.sleep(60)
         if not protection_repair_worker_enabled():
             continue
         token = os.getenv("SAMER_INTERNAL_API_TOKEN", "").strip()
         if not token:
-            logger.error("Automatic Toobit protection repair skipped: internal authorization is not configured")
+            message = "Automatic Toobit protection repair skipped: internal authorization is not configured"
+            print(message, flush=True)
+            logger.error(message)
             continue
         try:
             result = await protect_uncovered_positions_from_atr(
                 response=Response(), confirm=True, authorization=f"Bearer {token}"
             )
-            logger.info("Automatic Toobit protection repair completed processed=%s verified=%s skipped=%s",
-                        result.get("processed"), result.get("verified"), result.get("skipped"))
+            summary = (
+                "Automatic Toobit protection repair completed "
+                f"processed={result.get('processed')} verified={result.get('verified')} "
+                f"skipped={result.get('skipped')} status_counts={result.get('status_counts')}"
+            )
+            print(summary, flush=True)
+            logger.info("%s", summary)
         except asyncio.CancelledError:
             raise
+        except HTTPException as exc:
+            message = (
+                "Automatic Toobit protection repair cycle failed "
+                f"http_status={exc.status_code} detail={str(exc.detail)[:120]}"
+            )
+            print(message, flush=True)
+            logger.error("%s", message)
         except Exception as exc:
-            logger.error("Automatic Toobit protection repair cycle failed error=%s", type(exc).__name__)
-
+            message = f"Automatic Toobit protection repair cycle failed error={type(exc).__name__}"
+            print(message, flush=True)
+            logger.error("%s", message)
 
 
 _PROTECTION_LEASE_NAME = "toobit_atr_protection_repair"
 _PROTECTION_LEASE_SECONDS = 900
+_PROTECTION_LEASE_STALE_SECONDS = 300
 
 
 def _protection_db_connect() -> sqlite3.Connection:
@@ -131,7 +154,10 @@ def _acquire_protection_lease(owner: str) -> bool:
                VALUES(?, ?, ?)
                ON CONFLICT(lease_name) DO UPDATE SET owner=excluded.owner, expires_at=excluded.expires_at
                WHERE samer_protection_leases.expires_at <= ?""",
-            (_PROTECTION_LEASE_NAME, owner, now + _PROTECTION_LEASE_SECONDS, now),
+            (
+                _PROTECTION_LEASE_NAME, owner, now + _PROTECTION_LEASE_SECONDS,
+                now + _PROTECTION_LEASE_SECONDS - _PROTECTION_LEASE_STALE_SECONDS,
+            ),
         )
         acquired = cursor.rowcount == 1
         db.execute("COMMIT")
@@ -140,6 +166,51 @@ def _acquire_protection_lease(owner: str) -> bool:
         if db.in_transaction:
             db.execute("ROLLBACK")
         raise
+    finally:
+        db.close()
+
+
+def _protection_repair_state() -> dict[str, Any]:
+    """Read-only persistent lease and intent summary; never exposes lease owners."""
+    db = _protection_db_connect()
+    now = time.time()
+    try:
+        lease = db.execute(
+            "SELECT expires_at FROM samer_protection_leases WHERE lease_name=?",
+            (_PROTECTION_LEASE_NAME,),
+        ).fetchone()
+        intent_rows = db.execute(
+            "SELECT state, COUNT(*), MIN(updated_at) FROM samer_protection_intents GROUP BY state"
+        ).fetchall()
+        intent_counts = {str(state): int(count) for state, count, _ in intent_rows}
+        unresolved_times = [
+            float(oldest)
+            for state, _, oldest in intent_rows
+            if str(state) in {"SUBMITTING", "AMBIGUOUS"} and oldest is not None
+        ]
+        if lease is None:
+            lease_expires_in = 0
+            lease_heartbeat_age = None
+            lease_active = False
+            lease_stale = False
+        else:
+            expires_at = float(lease[0])
+            lease_expires_in = max(0, int(expires_at - now))
+            lease_heartbeat_age = max(0, int(now - (expires_at - _PROTECTION_LEASE_SECONDS)))
+            lease_active = expires_at > now
+            lease_stale = expires_at <= now + _PROTECTION_LEASE_SECONDS - _PROTECTION_LEASE_STALE_SECONDS
+        oldest_unresolved_age = (
+            max(0, int(now - min(unresolved_times))) if unresolved_times else 0
+        )
+        return {
+            "lease_active": lease_active,
+            "lease_stale_by_heartbeat": lease_stale,
+            "lease_expires_in_seconds": lease_expires_in,
+            "lease_heartbeat_age_seconds": lease_heartbeat_age,
+            "intent_counts": intent_counts,
+            "unresolved_intent_count": intent_counts.get("SUBMITTING", 0) + intent_counts.get("AMBIGUOUS", 0),
+            "oldest_unresolved_intent_age_seconds": oldest_unresolved_age,
+        }
     finally:
         db.close()
 
@@ -528,6 +599,18 @@ async def protect_uncovered_positions_from_atr(
                 _release_protection_lease(lease_owner)
             except (OSError, sqlite3.Error, RuntimeError):
                 logger.exception("Could not release persistent TP/SL repair lease")
+
+
+@router.get("/api/private/toobit/protection-repair-state")
+async def protection_repair_state(
+    authorization: str | None = Header(default=None),
+):
+    """Read-only status for the persistent repair lease and per-position intents."""
+    _authorize(authorization)
+    try:
+        return _protection_repair_state()
+    except (OSError, sqlite3.Error, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail="persistent_protection_state_unavailable") from exc
 
 
 @router.get("/api/private/toobit/protection-audit")

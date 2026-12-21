@@ -994,6 +994,8 @@ async def analysis_signal(
                 pass
     if imbalance is None:
         orderbook_source = "UNAVAILABLE"
+    if imbalance is None:
+        orderbook_source = "UNAVAILABLE"
         logger.warning(
             "LIVE_ORDERBOOK_CONTEXT_UNAVAILABLE symbol=%s response_shape_ok=%s "
             "bid_levels=%s ask_levels=%s depth_timestamp=%s depth_age_ms=%s "

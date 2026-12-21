@@ -34,6 +34,7 @@ from app.toobit_tpsl_lifecycle import (
 )
 from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
 from app.live_kill_switch import DurableLiveKillSwitch, live_execution_must_be_blocked
+from app.live_execution import live_trading_environment_enabled
 
 router = APIRouter()
 logger = logging.getLogger("samer.toobit.live")
@@ -1415,6 +1416,8 @@ async def submit_toobit_live_order(
 ):
     """Submit one Toobit opening order with attached TP/SL and verify both exits."""
     _authorize(authorization)
+    if not live_trading_environment_enabled():
+        raise HTTPException(status_code=503, detail="Live execution is disabled by SAMER_LIVE_TRADING_ENABLED")
     if live_execution_must_be_blocked() or not live_release_gates_satisfied():
         raise HTTPException(status_code=503, detail="Live execution release gates are not fully certified")
     symbol = str(intent.get("symbol", "")).strip().upper()

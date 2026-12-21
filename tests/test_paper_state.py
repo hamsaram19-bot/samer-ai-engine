@@ -1069,8 +1069,7 @@ class LiveTradingReadinessGateTests(unittest.TestCase):
             main.PAPER["state_restored"] = True
             main.PAPER["enabled"] = True
             with patch.dict(main.os.environ, {
-                "SAMER_ENABLE_LIVE_TRADING": "true",
-                "SAMER_LIVE_RISK_ACK": "I_ACCEPT_LIVE_TRADING_RISK",
+                "SAMER_LIVE_TRADING_ENABLED": "true",
                 "TOOBIT_API_KEY": "test-key",
                 "TOOBIT_API_SECRET": "test-secret",
             }, clear=True):
@@ -1081,7 +1080,7 @@ class LiveTradingReadinessGateTests(unittest.TestCase):
             self.assertTrue(result["live_orders_supported"])
             self.assertFalse(result["secrets_returned"])
             codes = {item["code"] for item in result["blockers"]}
-            self.assertIn("LIVE_TRADING_ENVIRONMENT_ENABLED", codes)
+            self.assertIn("LIVE_RISK_CONTROLS_ENFORCED", codes)
             self.assertIn("LIVE_KILL_SWITCH_STOPPED", codes)
             self.assertIn("LIVE_TRADE_API_CREDENTIALS_REQUIRED", codes)
             self.assertNotIn("TESTNET_CERTIFICATION_MISSING", codes)
@@ -1094,11 +1093,14 @@ class LiveTradingReadinessGateTests(unittest.TestCase):
                 "live_signal_account_sizing_wired", "live_strategy_loop_wired",
                 "live_trading_environment_enabled", "kill_switch_storage_available",
                 "kill_switch_stopped", "live_submission_implemented",
+                "live_risk_controls_enforced",
             })
             self.assertTrue(result["checks"]["kill_switch_stopped"])
             self.assertTrue(result["checks"]["live_submission_implemented"])
+            self.assertFalse(result["checks"]["live_risk_controls_enforced"])
             self.assertTrue(result["checks"]["live_strategy_loop_wired"])
-            self.assertFalse(result["checks"]["live_trading_environment_enabled"])
+            self.assertTrue(result["checks"]["live_trading_environment_enabled"])
+            self.assertFalse(result["checks"]["live_risk_controls_enforced"])
         finally:
             for key, value in old.items():
                 if value is None:

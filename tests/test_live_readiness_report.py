@@ -27,6 +27,8 @@ class LiveReadinessReportTests(unittest.TestCase):
         self.assertTrue(report["checks"]["kill_switch_storage_available"])
         self.assertTrue(report["checks"]["kill_switch_stopped"])
         self.assertTrue(report["checks"]["live_submission_implemented"])
+        self.assertFalse(report["checks"]["live_risk_controls_enforced"])
+        self.assertIn("LIVE_RISK_CONTROLS_ENFORCED", {item["code"] for item in report["blockers"]})
         self.assertTrue(report["checks"]["live_strategy_loop_wired"])
         self.assertFalse(report["checks"]["live_trading_environment_enabled"])
         self.assertFalse(report["checks"]["live_exchange_api_key_present"])

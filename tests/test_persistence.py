@@ -78,6 +78,96 @@ class SQLitePersistenceTests(unittest.TestCase):
             self.assertFalse(persistence.verify_volume_restart_marker("0" * 32))
             self.assertFalse(persistence.cleanup_volume_restart_marker("0" * 32))
 
+    def test_oi_history_round_trip_is_separate_from_paper_ledger(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "samer.sqlite3")
+            history = {
+                "BTC-SWAP-USDT": [
+                    {"time_ms": 1_800_000_000_000, "open_interest": 100.5, "price": 50000.0},
+                    {"time_ms": 1_800_000_900_000, "open_interest": 101.5, "price": 50100.0},
+                ],
+                "ETH-SWAP-USDT": [
+                    {"time_ms": 1_800_000_000_000, "open_interest": 200.0, "price": 3000.0},
+                ],
+            }
+            with patch.dict(os.environ, {"SAMER_SQLITE_PATH": path}, clear=True):
+                paper_state = {"balance": 123.45, "positions": {}, "trades": []}
+                persistence.save_paper_state(paper_state)
+                self.assertEqual(persistence.save_oi_history(history), 2)
+                self.assertEqual(persistence.load_oi_history(), history)
+                self.assertEqual(persistence.load_paper_state(), paper_state)
+
+    def test_oi_history_selective_update_and_stale_symbol_pruning(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "samer.sqlite3")
+            first = {
+                "BTC-SWAP-USDT": [
+                    {"time_ms": 1000, "open_interest": 10.0, "price": 100.0},
+                ],
+                "ETH-SWAP-USDT": [
+                    {"time_ms": 1000, "open_interest": 20.0, "price": 200.0},
+                ],
+            }
+            with patch.dict(os.environ, {"SAMER_SQLITE_PATH": path}, clear=True):
+                persistence.save_oi_history(first)
+                updated = {
+                    "BTC-SWAP-USDT": [
+                        {"time_ms": 2000, "open_interest": 11.0, "price": 101.0},
+                    ],
+                }
+                self.assertEqual(
+                    persistence.save_oi_history(updated, symbols=["BTC-SWAP-USDT"]), 1
+                )
+                self.assertEqual(persistence.load_oi_history(), updated)
+
+    def test_oi_history_rejects_invalid_or_unbounded_samples(self):
+        invalid = {
+            "BTC-SWAP-USDT": [
+                {"time_ms": 1000, "open_interest": float("nan"), "price": 100.0},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(os.environ, {
+                "SAMER_SQLITE_PATH": os.path.join(directory, "samer.sqlite3")
+            }, clear=True):
+                with self.assertRaisesRegex(ValueError, "invalid_oi_history_open_interest"):
+                    persistence.save_oi_history(invalid)
+                with self.assertRaisesRegex(ValueError, "invalid_oi_history_symbol"):
+                    persistence.save_oi_history({
+                        "BTC": [{"time_ms": 1000, "open_interest": 1.0, "price": 1.0}]
+                    })
+
+    def test_oi_history_no_database_configuration_is_explicitly_disabled(self):
+        with patch.dict(os.environ, {"SAMER_SQLITE_PATH": ""}, clear=True):
+            self.assertEqual(persistence.load_oi_history(), {})
+            self.assertEqual(
+                persistence.save_oi_history({
+                    "BTC-SWAP-USDT": [
+                        {"time_ms": 1000, "open_interest": 1.0, "price": 1.0}
+                    ]
+                }),
+                0,
+            )
+
+    def test_oi_history_load_skips_corrupt_symbol_rows(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "samer.sqlite3")
+            with patch.dict(os.environ, {"SAMER_SQLITE_PATH": path}, clear=True):
+                conn = persistence._connect()
+                with conn:
+                    conn.execute(
+                        """CREATE TABLE samer_oi_history (
+                            symbol TEXT PRIMARY KEY, samples_json TEXT NOT NULL,
+                            updated_at TEXT NOT NULL
+                        )"""
+                    )
+                    conn.execute(
+                        "INSERT INTO samer_oi_history VALUES (?, ?, ?)",
+                        ("BTC-SWAP-USDT", "{not-json", "now"),
+                    )
+                conn.close()
+                self.assertEqual(persistence.load_oi_history(), {})
+
     def test_push_subscriptions_are_deduplicated_and_removable(self):
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "samer.sqlite3")

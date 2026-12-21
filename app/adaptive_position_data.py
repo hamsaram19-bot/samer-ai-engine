@@ -83,15 +83,40 @@ async def run_read_only_adaptive_position_audit(
             continue
         item = matches[0]
         if (
-            item.get("status") == "FULLY_PROTECTED"
-            and item.get("stop_loss_active") is True
-            and item.get("take_profit_active") is True
-            and item.get("stop_loss_full_coverage_count") == 1
-            and item.get("take_profit_full_coverage_count") == 1
+            item.get("status") != "FULLY_PROTECTED"
+            or item.get("stop_loss_active") is not True
+            or item.get("take_profit_active") is not True
+            or item.get("stop_loss_full_coverage_count") != 1
+            or item.get("take_profit_full_coverage_count") != 1
         ):
-            position["stop_loss"] = item.get("stop_loss_price")
-            position["take_profit"] = item.get("take_profit_price")
-            position["protection_verified"] = True
+            continue
+        # The protection audit is a separate exchange snapshot. Never join it
+        # to a position if its quantity changed between the two reads.
+        try:
+            from decimal import Decimal, InvalidOperation
+            position_qty = Decimal(str(position.get("contracts")))
+            position_available = Decimal(str(position.get("available_contracts")))
+            audited_qty = Decimal(str(item.get("contracts")))
+            audited_available = Decimal(str(item.get("available_contracts")))
+            if not all(value.is_finite() for value in (
+                position_qty, position_available, audited_qty, audited_available
+            )):
+                continue
+            if (
+                position_qty <= 0 or position_available != position_qty
+                or audited_qty != position_qty
+                or audited_available != position_available
+            ):
+                continue
+            stop_price = Decimal(str(item.get("stop_loss_price")))
+            target_price = Decimal(str(item.get("take_profit_price")))
+            if not stop_price.is_finite() or not target_price.is_finite() or stop_price <= 0 or target_price <= 0:
+                continue
+        except (InvalidOperation, ValueError, TypeError):
+            continue
+        position["stop_loss"] = str(stop_price)
+        position["take_profit"] = str(target_price)
+        position["protection_verified"] = True
 
     from decimal import Decimal, InvalidOperation
     eligible_symbols = set()

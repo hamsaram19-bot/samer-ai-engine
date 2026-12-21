@@ -205,6 +205,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                     },
                     "/api/v1/futures/positions": [],
                     "/api/v1/futures/historyPositions": {"code": 200, "data": []},
+                    "/api/v1/futures/fundingRate": [{"symbol": "BTC-SWAP-USDT", "rate": "0.0001", "period": 8}],
                     "/api/v1/futures/openOrders": {"code": 200, "data": []},
                     "/api/v2/futures/open-algo-orders": {"code": 200, "data": []},
                 }

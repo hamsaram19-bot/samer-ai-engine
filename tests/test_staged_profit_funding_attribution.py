@@ -87,6 +87,12 @@ class FundingAttributionTests(unittest.TestCase):
         )
         self.assertEqual(result["funding_cashflow_usdt"], "-0.25")
 
+    def test_target_side_must_be_flat_at_entry_snapshot(self):
+        with self.assertRaisesRegex(
+            FundingAttributionError, "target_position_not_flat"
+        ):
+            self.resolve(pre_entry_target_contracts="0.1")
+
     def test_reconstructed_balances_must_match_both_exchange_sides(self):
         with self.assertRaisesRegex(FundingAttributionError, "balances_do_not_match"):
             self.resolve(current_opposite_contracts="0.1")

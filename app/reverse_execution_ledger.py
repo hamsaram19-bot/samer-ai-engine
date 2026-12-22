@@ -92,6 +92,13 @@ class SQLiteReverseExecutionLedger:
                     updated_at TEXT NOT NULL
                 )
             """)
+            columns = {row[1] for row in db.execute(
+                "PRAGMA table_info(samer_reverse_execution_intents)"
+            )}
+            if "protected_quantity" not in columns:
+                db.execute(
+                    "ALTER TABLE samer_reverse_execution_intents ADD COLUMN protected_quantity TEXT"
+                )
             db.execute("""
                 CREATE INDEX IF NOT EXISTS samer_reverse_state_updated_idx
                 ON samer_reverse_execution_intents(state, updated_at)

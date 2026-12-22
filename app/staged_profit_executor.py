@@ -514,6 +514,29 @@ async def run_staged_profit_taking_cycle(
                     stop, target = _protection_legs(
                         tpsl_payload, symbol=symbol, side=side, require_full_position=True,
                     )
+                    saved_protection = fresh_candidate.get("protection")
+                    if not isinstance(saved_protection, Mapping):
+                        raise StagedProfitExecutionError("saved_protection_identity_missing")
+                    if (
+                        str(stop.get("orderId") or "") != str(saved_protection.get("stop_loss_order_id") or "")
+                        or str(stop.get("clientOrderId") or "") != str(saved_protection.get("stop_loss_client_order_id") or "")
+                        or str(target.get("orderId") or "") != str(saved_protection.get("take_profit_order_id") or "")
+                        or str(target.get("clientOrderId") or "") != str(saved_protection.get("take_profit_client_order_id") or "")
+                    ):
+                        raise StagedProfitExecutionError("saved_protection_identity_changed")
+                    algo_rows = _data(tpsl_payload)
+                    known_protection_ids = {
+                        str(stop.get("orderId") or ""), str(target.get("orderId") or ""),
+                    }
+                    if any(
+                        isinstance(row, Mapping)
+                        and str(row.get("symbol") or "").upper() == symbol
+                        and str(row.get("positionSide") or "").upper() == side
+                        and str(row.get("status") or "").upper() == "ORDER_NEW"
+                        and str(row.get("orderId") or "") not in known_protection_ids
+                        for row in algo_rows
+                    ):
+                        raise StagedProfitExecutionError("unrecognized_active_algo_order")
                     stop_price = _decimal(stop.get("stopPrice"), "stop_price")
                     target_price = _decimal(target.get("stopPrice"), "take_profit_price")
                     if side == "LONG" and not stop_price < live_mark < target_price:
@@ -524,15 +547,13 @@ async def run_staged_profit_taking_cycle(
                     regular_rows = _data(regular_payload)
                     if not isinstance(regular_rows, list):
                         raise StagedProfitExecutionError("open_order_snapshot_invalid")
-                    close_side = "SELL" if side == "LONG" else "BUY"
                     if any(
                         isinstance(row, Mapping)
                         and str(row.get("symbol", "")).upper() == symbol
                         and str(row.get("positionSide", "")).upper() == side
-                        and str(row.get("side", "")).upper() == close_side
                         for row in regular_rows
                     ):
-                        results.append({"status": "SKIPPED", "symbol": symbol, "side": side, "reason": "existing_regular_close_order"})
+                        results.append({"status": "SKIPPED", "symbol": symbol, "side": side, "reason": "existing_regular_order_on_position_side"})
                         continue
 
                     # Persist the unique intent before the only close submission.

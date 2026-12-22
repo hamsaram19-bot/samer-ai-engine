@@ -318,6 +318,31 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.ledger.get("toobit-entry:entry-123:exchange-456", "P1"))
         self.assertEqual(result["live_close_submissions"], 0)
 
+    async def test_gate_closing_after_durable_claim_releases_unsubmitted_intent(self):
+        calls = 0
+        def gate():
+            nonlocal calls
+            calls += 1
+            return calls == 1
+        async def audit_reader():
+            return {
+                "mode": "READ_ONLY_STAGED_PROFIT_LIFECYCLE_AUDIT",
+                "live_order_submission": False,
+                "positions_closed": False,
+                "results": [audit_candidate()],
+            }
+        client = FakeStagedProfitClient()
+        result = await run_staged_profit_taking_cycle(
+            audit_reader=audit_reader, client_factory=lambda: client,
+            ledger=self.ledger, submit_lock=asyncio.Lock(),
+            protection_metadata_writer=lambda *args: None,
+            submission_allowed=gate,
+        )
+        self.assertEqual(calls, 2)
+        self.assertEqual(client.close_calls, 0)
+        self.assertIsNone(self.ledger.get("toobit-entry:entry-123:exchange-456", "P1"))
+        self.assertEqual(result["live_close_submissions"], 0)
+
     async def test_any_pending_regular_order_on_symbol_blocks_stage_close(self):
         class PendingOppositeOrderClient(FakeStagedProfitClient):
             async def list_open_orders(self, *, symbol):

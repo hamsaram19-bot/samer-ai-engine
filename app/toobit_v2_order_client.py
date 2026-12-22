@@ -707,10 +707,10 @@ class ToobitV2OrderClient:
         }:
             raise ToobitV2OrderError("toobit_tpsl_preflight_wrong_order_family")
 
-        identity_parameter = (
-            {"origClientOrderId": normalized_client_id}
-            if normalized_client_id else {"orderId": normalized_id}
-        )
+        # The Toobit V2 amendment endpoint requires the exchange orderId
+        # in its mutation body. Client ID is used only for the fresh V1
+        # preflight identity check.
+        identity_parameter = {"orderId": normalized_id}
         body = {
             **identity_parameter,
             "type": "STOP_PROFIT_LOSS",

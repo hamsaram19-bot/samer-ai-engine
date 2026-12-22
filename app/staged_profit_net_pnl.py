@@ -26,6 +26,15 @@ def _decimal(value: Any, field: str, *, signed: bool = False, zero_ok: bool = Tr
     return result
 
 
+def _matches_reported_precision(reported: Decimal, expected: Decimal) -> bool:
+    """Match Toobit's truncation toward zero at the precision it reports."""
+    exponent = reported.as_tuple().exponent
+    if reported == 0 and exponent >= 0 and expected != 0:
+        return False
+    quantum = Decimal(1).scaleb(exponent)
+    return expected.quantize(quantum, rounding=ROUND_DOWN) == reported
+
+
 def calculate_verified_net_profit_after_costs(
     *,
     position_side: str,
@@ -49,11 +58,11 @@ def calculate_verified_net_profit_after_costs(
 
     Toobit position realizedPnL is accepted only if it matches either the
     trade-fill realized PnL before fees or that same PnL net of all recorded
-    opening/closing commissions and rebates. Unrealized PnL is checked against
-    signed contract geometry at the decimal scale reported by Toobit. Live
-    evidence shows the exchange truncates this field toward zero; a strict
-    truncation equality avoids false mismatches without introducing a broad
-    numeric tolerance. Estimated remaining exit fee and slippage are mandatory.
+    opening/closing commissions and rebates. Both realized and unrealized
+    exchange PnL are checked at the decimal scale actually reported by Toobit,
+    which truncates toward zero. A small explicit tolerance remains for
+    documented serialization noise; it is not widened to hide mismatches.
+    Estimated remaining exit fee and slippage are mandatory.
     """
     side = str(position_side or "").strip().upper()
     if side not in {"LONG", "SHORT"}:
@@ -79,29 +88,28 @@ def calculate_verified_net_profit_after_costs(
 
     price_delta = mark - avg if side == "LONG" else avg - mark
     expected_unrealized = qty * multiplier * price_delta
-    exchange_exponent = exchange_unrealized.as_tuple().exponent
-    exchange_quantum = Decimal(1).scaleb(exchange_exponent)
-    expected_at_exchange_precision = expected_unrealized.quantize(
-        exchange_quantum, rounding=ROUND_DOWN
-    )
-    # A zero reported without decimal places carries no usable precision.
-    # Do not let it silently truncate any sub-unit nonzero geometry to zero.
-    precision_unavailable = (
-        exchange_unrealized == 0 and exchange_exponent >= 0
-        and expected_unrealized != 0
-    )
-    if precision_unavailable or expected_at_exchange_precision != exchange_unrealized:
+    if not _matches_reported_precision(exchange_unrealized, expected_unrealized):
+        exponent = exchange_unrealized.as_tuple().exponent
+        expected_truncated = expected_unrealized.quantize(
+            Decimal(1).scaleb(exponent), rounding=ROUND_DOWN
+        )
         raise NetProfitAccountingError(
             "exchange_unrealized_pnl_geometry_mismatch:"
             f"reported={exchange_unrealized};expected={expected_unrealized};"
-            f"expected_truncated={expected_at_exchange_precision};"
+            f"expected_truncated={expected_truncated};"
             f"qty={qty};multiplier={multiplier};avg={avg};mark={mark}"
         )
 
     historical_net_commission = opening_fee + closing_fee
     realized_if_net = trade_realized - historical_net_commission
-    matches_gross = abs(exchange_realized - trade_realized) <= tolerance
-    matches_net = abs(exchange_realized - realized_if_net) <= tolerance
+    matches_gross = (
+        _matches_reported_precision(exchange_realized, trade_realized)
+        or abs(exchange_realized - trade_realized) <= tolerance
+    )
+    matches_net = (
+        _matches_reported_precision(exchange_realized, realized_if_net)
+        or abs(exchange_realized - realized_if_net) <= tolerance
+    )
     if matches_gross and matches_net:
         if historical_net_commission > tolerance:
             raise NetProfitAccountingError("realized_pnl_fee_basis_ambiguous")

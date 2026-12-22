@@ -191,3 +191,33 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - Production protection audit at `02:44:07.869 UTC`: 2 open positions, both `FULLY_PROTECTED`, 0 needing attention, 0 `SUBMITTING`, 0 `AMBIGUOUS`, 94 verified historical protection intents. The adaptive shadow result evaluated both positions, held both, and reported `exchange_mutations=0`. Point-in-time only.
 - During startup, the public RSS/market-feed transport reported transient `ReadTimeout` events, including Decrypt. The scanner still completed a cycle; do not treat external feed availability as guaranteed. Continue monitoring feed freshness and keep the high-impact-news safety behavior.
 - Next work: continue observing subsequent live scans and protection audits. Do not change the 1% per-trade risk, 3% portfolio open-risk, 50% single-position notional, exchange-minimum or 2.0 net-RR constraints without explicit review. Never place a live test order or claim guaranteed profitability.
+
+
+## 16. Owner-approved risk ceiling reduction with mandatory adaptive profit protection (2026-12-22)
+
+- User explicitly approved reducing the remaining entry restrictions, with the requirement that profit protection apply to every live trade.
+- Updated live preflight ceilings in `app/live_signal_bridge.py`:
+  - Per-trade maximum modeled net loss: `1.5%` of equity (previously `1.0%`).
+  - Aggregate open risk: `5%` of equity (previously `3.0%`).
+  - Single-position notional: `150%` of equity (previously `50%`).
+  - Minimum net reward/risk remains `2.0`; no relaxation to the net-profit floor.
+  - Exchange minimum quantity, contract precision, configured exchange leverage, available margin, fresh account snapshots, funding/fees/slippage estimates, kill switch, duplicate-position checks, and attached protection checks remain enforced. The new limits are ceilings, not sizing targets.
+- Updated `app/toobit_live_adapter.py`: a new live entry is rejected unless `SAMER_TOOBIT_ADAPTIVE_PROFIT_PROTECTION_ENABLED=true`. Each entry still carries attached stop-loss and take-profit prices, and the adapter verifies both protection legs against fresh exchange reads for the filled quantity. The adaptive worker separately tightens stops only after verified conditions; it does not loosen stops or open positions.
+- Regression tests added for the approved risk ceilings, unchanged 2.0 net-RR floor, and the adaptive-protection entry prerequisite. One first CI run exposed an expected sizing fixture change (quantity 61 to 92 after the 1.5% risk cap); the regression expectation was corrected and the final run passed.
+- Final code/test commit: `de666652a332ebba7ebc8136efced79b82699897`.
+- Final GitHub Actions for that commit passed:
+  - Automated tests `50958195907`.
+  - Toobit regression tests `50958196074`.
+  - Production smoke `50958195975`.
+  - Production watchdog `50958195940`.
+  - Paper-state backup `50958195959`.
+  - Combined commit status: success.
+- Railway production deployment `b3b4873f-7fab-43b3-8e54-dcc83fbfaa4c` reached `SUCCESS` at `2026-12-22T02:54:43.824Z`. Production is online with one running replica, zero crashed replicas, zero warnings/criticals, zero recent failures, and no pending work.
+- Post-deployment verification:
+  - `/health`, `/api/live/readiness`, `/api/paper/status`, `/api/paper/positions` and `/api/paper/metrics` returned HTTP 200.
+  - Startup log confirmed `ADAPTIVE_PROFIT_PROTECTION_FLAG enabled=True` and the protection audit worker started.
+  - Protection audit at `02:54:41.956 UTC`: 2 open positions, both `FULLY_PROTECTED`, 0 needing attention, 0 `SUBMITTING`, 0 `AMBIGUOUS`, 94 verified historical intents.
+  - Adaptive profit-protection cycle ran at `02:55:25.055 UTC` and evaluated 0 candidates; no stop amendment was needed in that cycle.
+  - Live scan at `02:55:23.225 UTC`: 12 pending candidates, 27 market contexts, 2 passed market confirmation. AAVE failed the revised ceilings because Toobit minimum quantity implied about `2.5074%` net risk and `288.38%` notional, above the new `1.5%` and `150%` ceilings. 1000PEPE failed the unchanged net reward/risk floor at about `1.4692` versus `2.0`. No new order was submitted.
+- Public RSS/news sources emitted transient `ReadTimeout` errors during the observation window. The scanner completed a cycle and the high-impact-news gate remains fail-closed; monitor source freshness rather than bypassing this safety check.
+- Do not further increase these risk ceilings or reduce the 2.0 net-RR floor without a separate explicit review. Never place live test orders or claim guaranteed profitability.

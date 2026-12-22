@@ -60,7 +60,7 @@ class FakeStagedProfitClient:
         qty = "1" if self.position_calls == 1 else "0.75"
         return {"code": 200, "data": [{
             "symbol": symbol, "side": side,
-            "position": qty, "available": qty,
+            "position": qty, "available": qty, "markPrice": "100",
         }]}
 
     async def list_open_algo_orders(self, *, symbol):
@@ -163,7 +163,7 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
                 qty = "1" if self.position_calls == 1 else "0.9"
                 return {"code": 200, "data": [{
                     "symbol": symbol, "side": side,
-                    "position": qty, "available": qty,
+                    "position": qty, "available": qty, "markPrice": "100",
                 }]}
             async def list_open_algo_orders(self, *, symbol):
                 self.algo_calls += 1

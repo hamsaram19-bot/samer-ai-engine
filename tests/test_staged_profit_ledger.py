@@ -167,6 +167,24 @@ class StagedProfitLedgerTests(unittest.TestCase):
                 stop_protection_quantity="0.75", take_profit_protection_quantity="0.75",
             )
 
+    def test_unsubmitted_claim_can_be_released_only_before_exchange_write(self):
+        self._register()
+        self.ledger.release_unsubmitted_submission(
+            position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+            client_order_id="samer-stage-p1-123",
+        )
+        self.assertIsNone(self.ledger.get("BTC-SWAP-USDT|LONG|entry-123", "P1"))
+        self._register()
+        self.ledger.mark_acknowledged(
+            position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+            exchange_order_id="order-1",
+        )
+        with self.assertRaisesRegex(StagedProfitLifecycleError, "cannot_release"):
+            self.ledger.release_unsubmitted_submission(
+                position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+                client_order_id="samer-stage-p1-123",
+            )
+
     def test_pending_intents_are_discoverable_for_reconciliation(self):
         self._register()
         self.assertEqual(len(self.ledger.list_pending()), 1)

@@ -270,10 +270,6 @@ async def _reconcile_record(
             final_client_id = str(final_order.get("clientOrderId") or final_order.get("origClientOrderId") or "").strip()
             if final_symbol != symbol or final_client_id != client_order_id:
                 return {"status": "UNRESOLVED", "symbol": symbol, "side": side, "reason": "post_cancel_order_identity_mismatch"}
-            final_symbol = str(final_order.get("symbol") or "").strip().upper()
-            final_client_id = str(final_order.get("clientOrderId") or final_order.get("origClientOrderId") or "").strip()
-            if final_symbol != symbol or final_client_id != client_order_id:
-                return {"status": "UNRESOLVED", "symbol": symbol, "side": side, "reason": "post_cancel_order_identity_mismatch"}
             final_status = str(final_order.get("status") or "").upper()
             if not final_status:
                 return {"status": "UNRESOLVED", "symbol": symbol, "side": side, "reason": "post_cancel_order_status_missing"}
@@ -324,7 +320,7 @@ async def _reconcile_record(
             detail = str(updated.get("detail") or "")
             if detail.startswith("partial_protection_resize_attempted"):
                 try:
-                    return await _resize_readback_only(client=client, ledger=ledger, record=updated, partial=True)
+                    return await _resize_readback_only(client=client, ledger=ledger, record=updated, partial=True, protection_metadata_writer=protection_metadata_writer)
                 except Exception as exc:
                     return {"status": "PARTIAL_FILL_PROTECTION_PENDING", "symbol": symbol, "side": side, "reason": type(exc).__name__}
             try:

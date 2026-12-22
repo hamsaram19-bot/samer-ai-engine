@@ -43,10 +43,19 @@ def _project_candidate(
         return None
     if str(entry.get("position_side") or "").strip().upper() != position_side:
         return None
-    if str(entry.get("state") or "").strip().upper() not in {
-        "FILLED", "PARTIALLY_FILLED", "CANCELED",
-    }:
-        return None
+    state = str(entry.get("state") or "").strip().upper()
+    if state in {"REJECTED", "CANCELLED", "EXPIRED"}:
+        # A terminal order with no executed quantity cannot own the current
+        # position. If it claims a fill, its lifecycle needs explicit review.
+        executed_raw = entry.get("executed_quantity", "0")
+        executed_value = _decimal(
+            executed_raw, "entry_executed_quantity", allow_zero=True
+        )
+        if executed_value == 0:
+            return None
+        raise StagedPositionLifecycleError("terminal_entry_has_unexpected_fill")
+    if state not in {"FILLED", "PARTIALLY_FILLED", "CANCELED"}:
+        raise StagedPositionLifecycleError("entry_order_state_not_reconciled")
 
     client_id = _required_text(entry, "client_order_id")
     exchange_id = _required_text(entry, "exchange_order_id")

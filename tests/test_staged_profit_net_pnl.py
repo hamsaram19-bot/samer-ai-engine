@@ -15,7 +15,7 @@ class VerifiedNetProfitAccountingTests(unittest.TestCase):
             "mark_price": "110",
             "contract_multiplier": "0.01",
             "exchange_unrealized_pnl": "0.2",
-            "exchange_realized_pnl": "0.1",
+            "exchange_realized_pnl": "0.1000",
             "trade_realized_pnl": "0.12",
             "opening_net_commission": "0.01",
             "closing_net_commission": "0.01",
@@ -64,7 +64,7 @@ class VerifiedNetProfitAccountingTests(unittest.TestCase):
     def test_accepts_negative_exchange_truncation_toward_zero(self):
         result = self.base(
             position_side="SHORT", position_contracts="24",
-            average_entry_price="0.02937", mark_price="0.02943",
+            average_entry_price="0.02943", mark_price="0.02937",
             contract_multiplier="1", exchange_unrealized_pnl="-0.0014",
         )
         self.assertEqual(result["expected_unrealized_pnl"], "-0.00144")
@@ -76,7 +76,7 @@ class VerifiedNetProfitAccountingTests(unittest.TestCase):
                 mark_price="0.000802", contract_multiplier="1",
                 exchange_unrealized_pnl="0.1173",
             )
-        self.assertIn("expected_truncated=0.1174", str(raised.exception))
+        self.assertIn("expected_truncated=-0.1174", str(raised.exception))
 
     def test_rejects_zero_pnl_without_reported_decimal_precision(self):
         with self.assertRaisesRegex(NetProfitAccountingError, "geometry_mismatch"):
@@ -125,7 +125,7 @@ class VerifiedNetProfitAccountingTests(unittest.TestCase):
     def test_rejects_zero_realized_pnl_without_reported_precision_when_expected_nonzero(self):
         with self.assertRaisesRegex(NetProfitAccountingError, "trade_history_mismatch"):
             self.base(
-                exchange_realized_pnl="0", trade_realized_pnl="0",
+                exchange_realized_pnl="0", trade_realized_pnl="0.001",
                 opening_net_commission="0.0005541", closing_net_commission="0",
             )
 

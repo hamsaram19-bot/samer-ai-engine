@@ -49,6 +49,13 @@ class AdaptivePositionAuditTests(unittest.TestCase):
         self.assertEqual(result["close_and_reevaluate_candidates"], 1)
         self.assertEqual(result["exchange_mutations"], 0)
         self.assertFalse(result["results"][0]["allow_reverse_entry"])
+        self.assertEqual(
+            result["results"][0]["reversal_signal_quality"]["status"], "CONFIRMED"
+        )
+        self.assertEqual(
+            result["results"][0]["reversal_signal_quality"]["timeframe_directions"],
+            {"5m": "SHORT", "15m": "SHORT", "1h": "SHORT"},
+        )
 
 
     def test_opposite_trend_without_multitimeframe_evidence_is_held(self):

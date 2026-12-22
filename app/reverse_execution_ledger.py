@@ -70,6 +70,7 @@ class SQLiteReverseExecutionLedger:
             raise ValueError("file_backed_database_path_required")
         self.database_path = database_path
         with closing(self._connect()) as db:
+            db.execute("PRAGMA journal_mode=WAL")
             db.execute("""
                 CREATE TABLE IF NOT EXISTS samer_reverse_execution_intents (
                     intent_id TEXT PRIMARY KEY,
@@ -108,6 +109,7 @@ class SQLiteReverseExecutionLedger:
         db = sqlite3.connect(self.database_path, timeout=15, isolation_level=None)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA busy_timeout=15000")
+        db.execute("PRAGMA synchronous=FULL")
         return db
 
     @staticmethod

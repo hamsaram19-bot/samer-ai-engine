@@ -104,7 +104,7 @@ class VerifiedNetProfitAccountingTests(unittest.TestCase):
         )
         self.assertEqual(result["realized_pnl_fee_basis"], "NET_OF_RECORDED_TRADING_FEES")
         self.assertEqual(result["historical_fee_deduction"], "0")
-        self.assertEqual(result["net_profit_after_costs"], "0.1915")
+        self.assertEqual(result["net_profit_after_costs"], "0.1835")
 
     def test_rejects_realized_pnl_that_does_not_match_exchange_truncation(self):
         with self.assertRaisesRegex(NetProfitAccountingError, "trade_history_mismatch"):

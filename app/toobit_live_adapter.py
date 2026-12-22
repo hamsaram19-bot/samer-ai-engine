@@ -851,11 +851,14 @@ async def read_staged_profit_lifecycle_audit(
                 """
                 SELECT l.client_order_id, l.exchange_order_id, l.symbol,
                        l.side, l.state, l.executed_quantity,
-                       CASE UPPER(l.side)
-                           WHEN 'BUY' THEN 'LONG'
-                           WHEN 'SELL' THEN 'SHORT'
-                           ELSE ''
-                       END AS position_side,
+                       COALESCE(
+                           NULLIF(UPPER(m.position_side), ''),
+                           CASE UPPER(l.side)
+                               WHEN 'BUY' THEN 'LONG'
+                               WHEN 'SELL' THEN 'SHORT'
+                               ELSE ''
+                           END
+                       ) AS position_side,
                        m.stop_loss_order_id, m.stop_loss_client_order_id,
                        m.take_profit_order_id, m.take_profit_client_order_id,
                        m.stop_price, m.take_profit_price, m.protected_quantity

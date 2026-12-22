@@ -178,6 +178,37 @@ class SQLiteStagedProfitLedger:
         created["submission_claimed"] = True
         return created
 
+    def release_unsubmitted_submission(
+        self, *, position_key: str, stage: str, client_order_id: str,
+    ) -> None:
+        """Release a claim only when no exchange request could have been sent."""
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                row = db.execute(
+                    """SELECT state, client_order_id, exchange_order_id, executed_quantity
+                       FROM samer_staged_profit_intents
+                       WHERE position_key=? AND stage=?""",
+                    (position_key, stage),
+                ).fetchone()
+                if row is None:
+                    raise StagedProfitLifecycleError("unknown_stage_intent")
+                if (
+                    row["state"] != "SUBMITTING"
+                    or row["client_order_id"] != client_order_id
+                    or row["exchange_order_id"] not in (None, "")
+                    or Decimal(str(row["executed_quantity"])) != 0
+                ):
+                    raise StagedProfitLifecycleError("cannot_release_exchange_visible_stage_intent")
+                db.execute(
+                    "DELETE FROM samer_staged_profit_intents WHERE position_key=? AND stage=?",
+                    (position_key, stage),
+                )
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+
     def mark_acknowledged(
         self, *, position_key: str, stage: str, exchange_order_id: str
     ) -> dict[str, Any]:

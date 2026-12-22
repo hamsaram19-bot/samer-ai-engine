@@ -535,7 +535,7 @@ class ReadOnlyProtectionIntentAuditTests(unittest.TestCase):
 
 
 class ApprovedRepairTargetTests(unittest.TestCase):
-    def test_exact_twenty_six_approved_positions_are_allowlisted(self):
+    def test_exact_twenty_seven_approved_positions_are_allowlisted(self):
         expected = {
             ("BTC-SWAP-USDT", "SHORT"), ("ASR-SWAP-USDT", "SHORT"),
             ("AKT-SWAP-USDT", "LONG"), ("AT-SWAP-USDT", "SHORT"),
@@ -554,6 +554,7 @@ class ApprovedRepairTargetTests(unittest.TestCase):
             ("AEVO-SWAP-USDT", "SHORT"),
             ("BANANA-SWAP-USDT", "LONG"),
             ("AIXBT-SWAP-USDT", "SHORT"),
+            ("ARPA-SWAP-USDT", "SHORT"),
         }
         self.assertEqual(protection._APPROVED_PROTECTION_REPAIR_TARGETS, expected)
         positions = [SimpleNamespace(symbol=symbol, side=side) for symbol, side in expected]

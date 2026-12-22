@@ -1116,18 +1116,19 @@ async def _fetch_complete_futures_balance_flow(
             if not flow_id.isdigit() or int(flow_id) <= 0:
                 raise ToobitV2OrderError("balance_flow_page_missing_id")
             numeric_ids.append(int(flow_id))
-            _balance_flow_row_matches_symbol(row, symbol)  # validate identity; filter after full pagination
-            try:
-                created = int(str(row.get("created")))
-            except (TypeError, ValueError):
-                raise ToobitV2OrderError("balance_flow_page_invalid_timestamp") from None
-            if created < start_time_ms or created > end_time_ms:
-                raise ToobitV2OrderError("balance_flow_page_outside_requested_time_range")
+            is_target_symbol = _balance_flow_row_matches_symbol(row, symbol)
             previous = by_id.get(flow_id)
             if previous is not None and previous != row:
                 raise ToobitV2OrderError("conflicting_duplicate_balance_flow")
             if previous is None:
-                by_id[flow_id] = dict(row)
+                if is_target_symbol:
+                    try:
+                        created = int(str(row.get("created")))
+                    except (TypeError, ValueError):
+                        raise ToobitV2OrderError("balance_flow_page_invalid_timestamp") from None
+                    if created < start_time_ms or created > end_time_ms:
+                        raise ToobitV2OrderError("balance_flow_page_outside_requested_time_range")
+                    by_id[flow_id] = dict(row)
                 new_ids += 1
         if any(
             numeric_ids[index] <= numeric_ids[index + 1]
@@ -1146,10 +1147,7 @@ async def _fetch_complete_futures_balance_flow(
     if not complete:
         raise ToobitV2OrderError("balance_flow_history_page_limit_reached")
     return sorted(
-        [
-            row for row in by_id.values()
-            if _balance_flow_row_matches_symbol(row, symbol)
-        ],
+        by_id.values(),
         key=lambda row: (int(str(row["created"])), int(str(row["id"]))),
     )
 

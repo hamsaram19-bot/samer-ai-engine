@@ -1230,6 +1230,8 @@ def _history_close_time(row: dict[str, Any]) -> int:
         stamp = int(text_value)
     except (TypeError, ValueError, OverflowError):
         raise HTTPException(status_code=502, detail="Toobit history row has invalid closeTime") from None
+    if stamp <= 0:
+        raise HTTPException(status_code=502, detail="Toobit history row has invalid closeTime")
     return stamp
 
 

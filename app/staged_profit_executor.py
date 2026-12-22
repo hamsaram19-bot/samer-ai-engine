@@ -390,11 +390,15 @@ async def _resize_readback_only(
     verified_stop, verified_target = await _verify_protection_readback(
         client=client, symbol=symbol, side=side, expected_quantity=expected,
     )
-    _assert_protection_identities(record, verified_stop, verified_target)
     stop_qty = _decimal(verified_stop.get("origQty"), "stop_quantity", allow_zero=True)
     tp_qty = _decimal(verified_target.get("origQty"), "take_profit_quantity", allow_zero=True)
     if protection_metadata_writer is not None:
+        # The exchange may have replaced both plan-order IDs before a process
+        # restart. The writer CAS-checks the recorded pre-close IDs in both
+        # durable tables before accepting the unique, exact-size readback IDs.
         protection_metadata_writer(record, verified_stop, verified_target, expected)
+    else:
+        _assert_protection_identities(record, verified_stop, verified_target)
     if partial:
         verified = ledger.verify_partial_fill_protection(
             position_key=str(record["position_key"]), stage=str(record["stage"]),

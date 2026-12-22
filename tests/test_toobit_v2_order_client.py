@@ -760,6 +760,31 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([request.method for request in seen], ["GET", "POST"])
 
 
+    async def test_amend_fixed_tpsl_preserves_full_position_close_quantity_zero(self):
+        def handler(request):
+            query = parse_qs(request.url.query.decode("ascii"))
+            if request.method == "GET":
+                self.assertEqual(query["origClientOrderId"], ["old-stop-client"])
+                return httpx.Response(200, json={"code": 200, "data": self._valid_existing_algo()})
+            body = json.loads(request.content)
+            self.assertEqual(body["quantity"], "0")
+            self.assertEqual(body["origClientOrderId"], "old-stop-client")
+            response = self._amended_algo()
+            response["origQty"] = "0"
+            return httpx.Response(200, json={"code": 200, "data": response})
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient(
+                "key", "secret", http_client=http, mutations_enabled=True
+            )
+            args = self._valid_amend_args()
+            args["client_order_id"] = "old-stop-client"
+            args["full_position_close"] = True
+            result = await client.amend_fixed_tpsl_order(**args)
+        self.assertEqual(result["data"]["origQty"], "0")
+
+
     async def test_amend_fixed_tpsl_refuses_mismatched_preflight_without_post(self):
         def handler(request):
             if request.method == "GET":

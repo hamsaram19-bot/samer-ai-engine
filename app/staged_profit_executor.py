@@ -238,12 +238,18 @@ async def _reconcile_record(
     returned_client_id = str(order.get("clientOrderId") or order.get("origClientOrderId") or "").strip()
     if returned_symbol != symbol or returned_client_id != client_order_id:
         return {"status": "UNRESOLVED", "symbol": symbol, "side": side, "reason": "order_lookup_identity_mismatch"}
+    returned_symbol = str(order.get("symbol") or "").strip().upper()
+    returned_client_id = str(order.get("clientOrderId") or order.get("origClientOrderId") or "").strip()
+    if returned_symbol != symbol or returned_client_id != client_order_id:
+        return {"status": "UNRESOLVED", "symbol": symbol, "side": side, "reason": "order_lookup_identity_mismatch"}
     exchange_order_id = str(order.get("orderId") or record.get("exchange_order_id") or "").strip() or None
     exchange_status = str(order.get("status") or "").upper()
     executed_raw = order.get("executedQty", order.get("executeQty"))
     if executed_raw is None:
         return {"status": "UNRESOLVED", "symbol": symbol, "side": side, "reason": "executed_quantity_missing"}
     try:
+        if exchange_status == "EXPIRED":
+            exchange_status = "CANCELLED"
         executed_value = _decimal(executed_raw, "executed_quantity", allow_zero=True)
         if exchange_status == "PARTIALLY_FILLED" and executed_value > 0:
             try:
@@ -264,6 +270,10 @@ async def _reconcile_record(
                     "status": "UNRESOLVED", "symbol": symbol, "side": side,
                     "reason": f"post_cancel_order_lookup:{type(exc).__name__}",
                 }
+            final_symbol = str(final_order.get("symbol") or "").strip().upper()
+            final_client_id = str(final_order.get("clientOrderId") or final_order.get("origClientOrderId") or "").strip()
+            if final_symbol != symbol or final_client_id != client_order_id:
+                return {"status": "UNRESOLVED", "symbol": symbol, "side": side, "reason": "post_cancel_order_identity_mismatch"}
             final_symbol = str(final_order.get("symbol") or "").strip().upper()
             final_client_id = str(final_order.get("clientOrderId") or final_order.get("origClientOrderId") or "").strip()
             if final_symbol != symbol or final_client_id != client_order_id:
@@ -289,7 +299,7 @@ async def _reconcile_record(
                     "executed_quantity": str(updated.get("executed_quantity", "0")),
                     "detail": "cancel_remainder_not_yet_terminal",
                 }
-            exchange_status = final_status
+            exchange_status = "CANCELLED" if final_status == "EXPIRED" else final_status
             executed_raw = final_executed
         if exchange_status == "EXPIRED":
             exchange_status = "CANCELLED"

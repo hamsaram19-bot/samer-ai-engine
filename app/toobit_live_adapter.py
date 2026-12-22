@@ -1021,11 +1021,6 @@ async def _fetch_complete_futures_balance_flow(
             for index in range(len(numeric_ids) - 1)
         ):
             raise ToobitV2OrderError("balance_flow_page_not_strictly_descending")
-        if any(
-            numeric_ids[index] <= numeric_ids[index + 1]
-            for index in range(len(numeric_ids) - 1)
-        ):
-            raise ToobitV2OrderError("balance_flow_page_not_strictly_descending")
         if len(rows) < page_limit:
             complete = True
             break
@@ -1082,6 +1077,8 @@ async def _fetch_complete_funding_settlements(
                 raise ToobitV2OrderError("unexpected_flow_type_in_funding_query")
             if str(row.get("coin") or "").strip().upper() != "USDT":
                 raise ToobitV2OrderError("unexpected_funding_settlement_asset")
+            if str(row.get("accountType") or "").strip().upper() != "FUTURES":
+                raise ToobitV2OrderError("unexpected_funding_settlement_account")
             flow_symbol = str(row.get("symbol") or row.get("symbolId") or "").strip().upper()
             if not flow_symbol:
                 raise ToobitV2OrderError("funding_settlement_symbol_missing")
@@ -1097,6 +1094,11 @@ async def _fetch_complete_funding_settlements(
             if previous is None:
                 by_id[flow_id] = dict(row)
                 new_ids += 1
+        if any(
+            numeric_ids[index] <= numeric_ids[index + 1]
+            for index in range(len(numeric_ids) - 1)
+        ):
+            raise ToobitV2OrderError("funding_settlement_page_not_strictly_descending")
         if len(rows) < page_limit:
             complete = True
             break

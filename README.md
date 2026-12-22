@@ -1,9 +1,9 @@
 # SAMER OODA PRO
 
-Mobile-first Persian market-intelligence and automated paper-trading platform.
+Mobile-first Persian market-intelligence and live-trading platform.
 
 ## Safety state
-- Automated strategy remains paper-only. A private Toobit V2 order-lifecycle adapter is present, but source-level release gates keep live submission disabled.
+- Production runs in live-only mode only when the explicit operator flag, authenticated Toobit trading credentials, persistent order storage, risk checks and durable emergency-stop controls all pass. If any gate fails, live order submission remains blocked; paper results are never substituted for live account performance.
 - Withdrawals are not implemented.
 - Public market-data adapters do not require exchange API credentials.
 - The optional `GROQ_API_KEY` is used only for the configured AI features; never commit secrets.
@@ -30,7 +30,7 @@ Mobile-first Persian market-intelligence and automated paper-trading platform.
 - Whale observations cover BTC mempool only and do not identify wallet owners or exchange deposits/withdrawals.
 - Funding history can be incomplete. Backtests do not model full historical order-book liquidity, market impact or liquidation mechanics.
 - Paper results are not evidence of future profitability. The 70/30 holdout and five rolling out-of-sample folds use fixed EMA/RSI/ATR parameters; they are not walk-forward parameter optimization. Rolling fold samples may be small, boundary-crossing trades are excluded, and incomplete funding/order-book data can materially distort results. A long observation period is still required.
-- iOS push notifications and a native iOS app are not implemented.
+- A native SwiftUI iOS wrapper source is included. The CI job builds an unsigned simulator target only; physical-device installation and App Store distribution still require Apple signing credentials. Native APNs push is not configured.
 - Free GitHub snapshot persistence is not a transactional database; backup scheduling can be delayed. The snapshot branch contains public virtual trading state, never secrets.
 
 ## Local development
@@ -46,10 +46,6 @@ Open `/` for the responsive Persian dashboard and `/health` for liveness. Useful
 
 GitHub Actions runs automated unit tests, production smoke checks, a production watchdog and a free paper-state backup. Production checks verify paper-only mode, restored state, worker freshness, unique open-position symbols and risk-lock consistency.
 
-
-### Dashboard historical backtest
-
-The mobile dashboard includes a historical backtest panel. Select a Toobit contract and candle interval, then run a 500/1,000/2,000 closed-candle simulation. The panel displays total metrics, chronological 70/30 holdout, five expanding-window rolling out-of-sample folds, boundary-trade exclusions, and recent simulated trades. Fees (5 bps per side) and adverse slippage (2 bps per side) are included by default; historical funding is included where the public feed provides it. Results are educational only, do not model historical order-book execution impact, and never submit live orders.
 
 ## Execution-surface security audit
 - Private Toobit V2 order submission, reconciliation, cancellation, kill-switch stop and emergency position-close routes are registered. They require internal bearer authorization and exchange credentials.

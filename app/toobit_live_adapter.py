@@ -1144,6 +1144,54 @@ async def protect_existing_positions_from_stored_intents(
     }
 
 
+async def _fetch_history_positions_range(
+    http: httpx.AsyncClient, *, key: str, secret: str,
+    start_ms: int, end_ms: int, limit: int, depth: int = 0,
+) -> list[dict[str, Any]]:
+    """Fetch every closed-position row in an inclusive time range.
+
+    Toobit sorts historyPositions by closeTime but its ID cursor is not the
+    sort key. Split saturated time windows instead of risking skipped rows.
+    """
+    if depth > 32:
+        raise HTTPException(status_code=502, detail="Toobit history pagination depth exceeded")
+    params = {
+        "startTime": start_ms, "endTime": end_ms, "limit": limit,
+        "timestamp": int(datetime.now(timezone.utc).timestamp() * 1000),
+        "recvWindow": 5000,
+    }
+    query = _signed_v1_query(secret, params)
+    result = await http.get(
+        f"/api/v1/futures/historyPositions?{query}",
+        headers={"X-BB-APIKEY": key},
+    )
+    result.raise_for_status()
+    payload = result.json()
+    rows = payload if isinstance(payload, list) else (
+        payload.get("data", []) if isinstance(payload, dict)
+        and isinstance(payload.get("data"), list) else None
+    )
+    if rows is None or any(not isinstance(row, dict) for row in rows):
+        raise HTTPException(status_code=502, detail="Unexpected Toobit history-position response")
+    if len(rows) < limit:
+        return rows
+    if start_ms >= end_ms:
+        raise HTTPException(
+            status_code=502,
+            detail="Toobit history range is saturated at one millisecond; completeness cannot be proven",
+        )
+    midpoint = (start_ms + end_ms) // 2
+    left = await _fetch_history_positions_range(
+        http, key=key, secret=secret, start_ms=start_ms,
+        end_ms=midpoint, limit=limit, depth=depth + 1,
+    )
+    right = await _fetch_history_positions_range(
+        http, key=key, secret=secret, start_ms=midpoint + 1,
+        end_ms=end_ms, limit=limit, depth=depth + 1,
+    )
+    return left + right
+
+
 @router.get("/api/private/toobit/reports")
 async def read_live_toobit_reports(
     response: Response,
@@ -1151,7 +1199,7 @@ async def read_live_toobit_reports(
     limit: int = 500,
     authorization: str | None = Header(default=None),
 ):
-    """Read-only account-wide closed-position report directly from Toobit."""
+    """Read-only, paginated account-wide closed-position PnL from Toobit."""
     _authorize(authorization)
     if days not in (1, 7, 30, 90) or limit < 1 or limit > 1000:
         raise HTTPException(status_code=422, detail="days must be 1, 7, 30 or 90 and limit 1..1000")
@@ -1159,30 +1207,29 @@ async def read_live_toobit_reports(
     now = datetime.now(timezone.utc)
     start_ms = int((now.timestamp() - days * 86400) * 1000)
     end_ms = int(now.timestamp() * 1000)
-    params = {
-        "startTime": start_ms,
-        "endTime": end_ms,
-        "limit": limit,
-        "timestamp": int(now.timestamp() * 1000),
-        "recvWindow": 5000,
-    }
-    query = _signed_v1_query(secret, params)
     try:
-        async with httpx.AsyncClient(base_url=BASE_URL, timeout=httpx.Timeout(15.0, connect=5.0)) as http:
-            result = await http.get(
-                f"/api/v1/futures/historyPositions?{query}",
-                headers={"X-BB-APIKEY": key},
+        async with httpx.AsyncClient(
+            base_url=BASE_URL, timeout=httpx.Timeout(15.0, connect=5.0)
+        ) as http:
+            rows = await _fetch_history_positions_range(
+                http, key=key, secret=secret, start_ms=start_ms,
+                end_ms=end_ms, limit=limit,
             )
-            result.raise_for_status()
-            payload = result.json()
+    except HTTPException:
+        raise
     except (httpx.RequestError, httpx.HTTPStatusError, ValueError) as exc:
-        raise HTTPException(status_code=502, detail="Unable to fetch Toobit closed-position history") from exc
+        raise HTTPException(status_code=502, detail="Unable to fetch complete Toobit closed-position history") from exc
 
-    rows = payload if isinstance(payload, list) else (
-        payload.get("data", []) if isinstance(payload, dict) and isinstance(payload.get("data"), list) else None
-    )
-    if rows is None or any(not isinstance(row, dict) for row in rows):
-        raise HTTPException(status_code=502, detail="Unexpected Toobit history-position response")
+    by_id: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        row_id = str(row.get("id", "")).strip()
+        if not row_id:
+            raise HTTPException(status_code=502, detail="Toobit history row is missing its stable position ID")
+        previous = by_id.get(row_id)
+        if previous is not None and previous != row:
+            raise HTTPException(status_code=502, detail="Conflicting duplicate Toobit history position")
+        by_id[row_id] = row
+    closed = [row for row in by_id.values() if str(row.get("status", "")).upper() == "CLOSED"]
 
     def dec(value: Any) -> Decimal:
         try:
@@ -1191,16 +1238,23 @@ async def read_live_toobit_reports(
         except (InvalidOperation, TypeError, ValueError):
             return Decimal("0")
 
-    closed = [row for row in rows if str(row.get("status", "")).upper() == "CLOSED"]
     pnl_values = [dec(row.get("realizedPnL")) for row in closed]
-    total_pnl = sum(pnl_values, Decimal("0"))
+    gross_values = [
+        dec(row.get("realizedPnlWithoutFee"))
+        if row.get("realizedPnlWithoutFee") not in (None, "")
+        else dec(row.get("realizedPnL")) + dec(row.get("openFee")) + dec(row.get("closeFee"))
+        for row in closed
+    ]
+    total_net = sum(pnl_values, Decimal("0"))
+    gross_profit = sum((max(value, Decimal("0")) for value in gross_values), Decimal("0"))
+    gross_loss = abs(sum((min(value, Decimal("0")) for value in gross_values), Decimal("0")))
     wins = sum(1 for value in pnl_values if value > 0)
     losses = sum(1 for value in pnl_values if value < 0)
     fees = sum((dec(row.get("openFee")) + dec(row.get("closeFee")) for row in closed), Decimal("0"))
     safe_rows = []
-    for row in closed:
+    for row in sorted(closed, key=lambda item: int(item.get("closeTime") or 0), reverse=True):
         safe_rows.append({
-            "id": str(row.get("id", "")),
+            "id": str(row["id"]),
             "symbol": str(row.get("symbol", "")),
             "side": str(row.get("side", "")),
             "status": "CLOSED",
@@ -1224,17 +1278,21 @@ async def read_live_toobit_reports(
         "source": "Toobit authenticated GET /api/v1/futures/historyPositions",
         "scope": "تمام معاملات حساب توبیت؛ انتساب اختصاصی به ربات از این endpoint قابل اثبات نیست.",
         "period_days": days,
-        "limit": limit,
+        "page_limit": limit,
+        "records_complete": True,
         "returned_closed_positions": len(safe_rows),
         "win_count": wins,
         "loss_count": losses,
         "breakeven_count": len(closed) - wins - losses,
         "win_rate_pct": str((Decimal(wins) * 100 / Decimal(len(closed))).quantize(Decimal("0.01"))) if closed else None,
-        "realized_pnl_usdt": str(total_pnl),
+        "gross_profit_usdt": str(gross_profit),
+        "gross_loss_usdt": str(gross_loss),
+        "realized_net_pnl_usdt": str(total_net),
+        "realized_pnl_usdt": str(total_net),
         "reported_open_and_close_fees_usdt": str(fees),
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "positions": safe_rows,
-        "note": "آمار از تاریخچه پوزیشن‌های بسته‌شده صرافی است؛ محدود به رکوردهای برگشتی و بازه درخواستی. سود تحقق‌یافته از فیلد رسمی realizedPnL صرافی جمع شده و کارمزدها جداگانه گزارش شده‌اند.",
+        "note": "تاریخچهٔ بسته‌شدهٔ حساب توبیت با تقسیم بازه‌های اشباع‌شده و حذف شناسه‌های تکراری دریافت می‌شود. سود و زیان ناخالص از realizedPnlWithoutFee و خالص تحقق‌یافته از realizedPnL رسمی صرافی است. این گزارش حساب‌گسترده است و معاملات دستی را از معاملات ربات تفکیک نمی‌کند.",
     }
 
 

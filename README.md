@@ -7,7 +7,7 @@ Mobile-first Persian market-intelligence and live-trading platform.
 - Withdrawals are not implemented.
 - Public market-data adapters do not require exchange API credentials.
 - The optional `GROQ_API_KEY` is used only for the configured AI features; never commit secrets.
-- Paper state is restored from the free GitHub Actions snapshot. If restoration fails, the paper engine fails closed and stays paused.
+- Paper state is restored from the free GitHub Actions snapshot only in paper mode. In live-only mode, paper balances, simulated positions and trades are neither restored nor persisted; public OI history is stored separately in SQLite on the persistent Railway volume and restored across deployments.
 
 ## Implemented market intelligence
 - Toobit public perpetual-market tickers, contract catalog, candles, order book, funding, open interest, long/short account ratio and recent trade flow.
@@ -17,12 +17,12 @@ Mobile-first Persian market-intelligence and live-trading platform.
 - BTC unconfirmed mempool observations through mempool.space. This is not wallet attribution, exchange-flow tracking or multi-chain whale intelligence.
 - TradingView chart embed in the mobile dashboard. Chart symbols are mapped to Binance USDT perpetual markets where available; prices may differ from Toobit.
 
-## Paper engine and risk controls
+## Paper engine, live execution and risk controls
 - Closed-candle strategy with EMA/RSI, ATR-derived stop, 2R target and reversal monitoring. Historical backtests report both a chronological 70/30 holdout and five expanding-window rolling out-of-sample folds. Strategy parameters remain fixed; this is not parameter optimization. Trades crossing each test-window boundary are excluded from that fold.
 - Market confirmation checks order-book freshness, funding, positioning, open-interest trend, trade flow and fresh news risk. Missing critical data blocks new entries.
-- Live preflight risk ceilings: 1% per trade and 3% aggregate open risk, owner-approved; the independent 10% single-position notional cap, exchange quantity filters, margin checks, and protective-stop requirements remain enforced. The daily loss lock is disabled by explicit owner approval. Paper/backtest settings remain separate.
+- Live preflight ceilings: 1% per trade and 3% aggregate open risk; the owner-approved single-position notional ceiling is 50%. Exchange minimum quantity, contract precision, available margin, fresh account snapshots, net reward/risk, and verified TP/SL protection checks remain enforced. The daily-loss entry lock is disabled by explicit owner approval. Paper/backtest settings remain separate.
 - Simulated adverse slippage and trading fees; historical funding is applied where settlement data is available.
-- Eight new symbols are scanned per 60-second cycle using a stable symbol-based round-robin cursor; liquidity is ranked within each selected batch. Open positions are monitored each cycle. With roughly 915 contracts, a full new-symbol rotation takes about 115 minutes under a stable universe.
+- The live scanner uses a stable symbol-based round-robin cursor, a full market-confirmation batch plus a separate OI-only sampling batch, and liquidity ranking within each selected batch. Current production has roughly 899 contracts and 41–45 valid OI samples per 60-second cycle, giving an observed OI refresh estimate of about 20–22 minutes. The estimate changes with universe size and endpoint availability; contracts without valid OI remain explicitly unavailable.
 - Thin-history, stale or malformed market data is skipped rather than traded.
 
 ## Important limitations
@@ -30,6 +30,7 @@ Mobile-first Persian market-intelligence and live-trading platform.
 - Whale observations cover BTC mempool only and do not identify wallet owners or exchange deposits/withdrawals.
 - Funding history can be incomplete. Backtests do not model full historical order-book liquidity, market impact or liquidation mechanics.
 - Paper results are not evidence of future profitability. The 70/30 holdout and five rolling out-of-sample folds use fixed EMA/RSI/ATR parameters; they are not walk-forward parameter optimization. Rolling fold samples may be small, boundary-crossing trades are excluded, and incomplete funding/order-book data can materially distort results. A long observation period is still required.
+- The live closed-position report uses Toobit's account-wide history. It cannot prove which trades were opened by SAMER versus manually or by another client; report totals must not be presented as bot-only performance.
 - A native SwiftUI iOS wrapper source is included. The CI job builds an unsigned simulator target only; physical-device installation and App Store distribution still require Apple signing credentials. Native APNs push is not configured.
 - Free GitHub snapshot persistence is not a transactional database; backup scheduling can be delayed. The snapshot branch contains public virtual trading state, never secrets.
 
@@ -44,13 +45,13 @@ Open `/` for the responsive Persian dashboard and `/health` for liveness. Useful
 
 ## Verification
 
-GitHub Actions runs automated unit tests, production smoke checks, a production watchdog and a free paper-state backup. Production checks verify paper-only mode, restored state, worker freshness, unique open-position symbols and risk-lock consistency.
+GitHub Actions runs automated unit tests, production smoke checks, a production watchdog and a free paper-state backup. Production checks verify live-only mode, durable OI-history restore/persistence, worker freshness, live-position protection, and paper-ledger isolation. The free snapshot backup remains for paper mode.
 
 
 ## Execution-surface security audit
 - Private Toobit V2 order submission, reconciliation, cancellation, kill-switch stop and emergency position-close routes are registered. They require internal bearer authorization and exchange credentials.
 - The order adapter includes exchange-filter validation, durable order-state tracking, duplicate-position/open-order checks and native attached TP/SL verification. These code paths are not equivalent to a certified live release.
-- Source-code release gates keep live submission disabled. The readiness endpoint reports the gates explicitly; environment flags or dummy credentials cannot override the source constants.
+- Live submission is implemented but remains disabled unless `SAMER_LIVE_TRADING_ENABLED` is explicitly enabled and every runtime gate passes: dedicated Toobit trading credentials, internal authorization token, persistent order storage, order/reconciliation routes, live risk controls and durable emergency-stop storage. The readiness endpoint reports each gate; dummy credentials cannot satisfy them.
 - Toobit confirms that it does not offer a dedicated external API testnet. The application therefore does not require an unavailable testnet certification or a fictional exchange-side kill-switch certification. Its local durable kill switch remains an operational stop control; live submission stays disabled until account-level risk sizing, order lifecycle, and effective protection are implemented and verified in the actual order path.
 - No transfer or withdrawal routes are implemented. Do not enable live trading until a separately reviewed release has passed end-to-end execution, partial-fill, timeout/reconciliation, protection and emergency-stop verification.
 

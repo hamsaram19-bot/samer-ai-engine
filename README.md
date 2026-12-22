@@ -25,6 +25,11 @@ Mobile-first Persian market-intelligence and live-trading platform.
 - The live scanner uses a stable symbol-based round-robin cursor, a full market-confirmation batch plus a separate OI-only sampling batch, and liquidity ranking within each selected batch. Current production has roughly 899 contracts and 41–45 valid OI samples per 60-second cycle, giving an observed OI refresh estimate of about 20–22 minutes. The estimate changes with universe size and endpoint availability; contracts without valid OI remain explicitly unavailable.
 - Thin-history, stale or malformed market data is skipped rather than traded.
 
+## Quantitative financial advisory engine
+- The deterministic read-only SAMER financial advisor is attached to every successfully prepared live candidate. It reviews modeled net reward/risk, gross-to-net cost drag, entry/exit taker fees, funding, slippage assumptions, available-margin headroom, per-trade budget headroom and aggregate portfolio-risk headroom.
+- It returns a transparent FAVORABLE / CAUTION / UNFAVORABLE opinion, a financial-setup quality score (not a win probability), concerns and actionable recommendations. The opinion is logged for the trading engine and returned with preflight data.
+- The advisor has no order authority and does not replace, weaken or override the exchange preflight, risk controls, minimum-size checks, protection verification or execution engine. No probability of winning or guaranteed return is fabricated; calibrated win probability requires validated out-of-sample strategy statistics.
+
 ## Important limitations
 - The RSS sources are a narrow official-source set, not a complete global financial/geopolitical newswire.
 - Whale observations cover BTC mempool only and do not identify wallet owners or exchange deposits/withdrawals.

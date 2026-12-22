@@ -743,6 +743,16 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         portfolio_open_risk_limit_pct=policy.portfolio_open_risk_pct,
         minimum_net_reward_risk_ratio=MIN_NET_REWARD_RISK_RATIO,
     )
+    logger.info(
+        "LIVE_FINANCIAL_ADVICE symbol=%s side=%s verdict=%s quality_score=%s net_rr=%s "
+        "cost_drag_pct=%s margin_headroom=%s execution_authority=%s",
+        symbol, side, financial_advice.get("verdict", "UNAVAILABLE"),
+        financial_advice.get("financial_setup_quality_score", "UNAVAILABLE"),
+        financial_advice.get("net_reward_risk_ratio", "UNAVAILABLE"),
+        financial_advice.get("modeled_cost_drag_pct_of_gross_reward", "UNAVAILABLE"),
+        financial_advice.get("margin_headroom_multiple", "UNAVAILABLE"),
+        financial_advice.get("execution_authority", "NONE"),
+    )
     if net_reward_estimate <= 0 or net_loss_estimate <= 0:
         raise LiveSignalPreflightError("expected_net_profit_not_positive_after_taker_fees")
     net_reward_risk_ratio = net_reward_estimate / net_loss_estimate

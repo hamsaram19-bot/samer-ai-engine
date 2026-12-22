@@ -88,3 +88,9 @@ An Xcode SwiftUI project is provided under `ios/SAMERApp`. It wraps the hosted d
 - Quantity is constrained by Toobit's actual contract limits and quantity precision, configured account leverage, and verified available margin. The size calculation reserves estimated opening taker fees and entry slippage.
 - Invalid symbols, contract status/permissions, malformed quantities, stale/unverified account data, insufficient margin, kill switch, duplicate/conflicting orders, and mandatory exchange-confirmed stop-loss/take-profit protection remain fail-closed.
 - Every live entry still requires attached stop-loss and take-profit verification; adaptive profit protection remains mandatory. This does not guarantee a profitable outcome.
+
+
+### Margin rejection hardening
+- Live sizing reserves a 1.20x headroom multiple over initial margin plus estimated opening taker fee and entry slippage. This is a margin-availability sizing reserve, not a per-trade or portfolio risk cap.
+- Toobit's explicit `-1131 Balance insufficient` response is recorded as a definitive rejected order, not an ambiguous submission. Transport/timeouts and other uncertain writes remain UNKNOWN and are never blindly retried.
+- Strategy-order error logs include the client order ID for safe reconciliation.

@@ -5,10 +5,24 @@ from unittest.mock import patch
 
 from app.live_execution import PreparedOrder
 from app.order_ledger import SQLiteOrderLedger
-from app.toobit_live_adapter import _credentials, _reconcile
+from app.toobit_live_adapter import (
+    _credentials, _reconcile, _is_definitive_insufficient_margin_rejection,
+)
 
 
 class ToobitLiveAdapterCredentialTests(unittest.TestCase):
+    def test_explicit_toobit_balance_rejection_is_not_misclassified_as_ambiguous(self):
+        rejected = Exception(
+            "toobit_http_400:POST /api/v2/futures/order:-1131:Balance insufficient"
+        )
+        self.assertTrue(_is_definitive_insufficient_margin_rejection(rejected))
+        self.assertTrue(_is_definitive_insufficient_margin_rejection(
+            Exception("toobit_rejected_request:-1131:Balance insufficient")
+        ))
+        self.assertFalse(_is_definitive_insufficient_margin_rejection(
+            Exception("toobit_submission_state_unknown:ConnectTimeout")
+        ))
+
     def test_credentials_preserve_valid_key_characters(self):
         with patch.dict(os.environ, {
             "TOOBIT_LIVE_API_KEY": "  tRnfV-123\t\r\n\v\f ",

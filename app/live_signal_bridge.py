@@ -51,6 +51,7 @@ def _emit_financial_advice_log(message: str) -> None:
 BASE_URL = "https://api.toobit.com"
 MAX_ACCOUNT_SNAPSHOT_FETCH_SECONDS = Decimal("15")
 MAX_FUNDING_OBSERVATION_AGE_SECONDS = Decimal("30")
+LIVE_MARGIN_HEADROOM_MULTIPLE = Decimal("1.20")
 MIN_NET_REWARD_RISK_RATIO = Decimal("2.0")
 
 
@@ -342,7 +343,7 @@ def _minimum_compliant_quantity(
     return underlying, contracts
 
 
-def _risk_compliant_quantity(
+def _margin_compliant_quantity(
     *,
     max_underlying: Decimal,
     minimum_underlying: Decimal,
@@ -351,7 +352,7 @@ def _risk_compliant_quantity(
     contract_multiplier: Decimal,
     contract_precision: Decimal,
 ) -> tuple[Decimal, Decimal]:
-    """Round a risk-budget ceiling down; never round a position up to fit."""
+    """Round the available-margin ceiling down to valid exchange quantity grids."""
     if min(
         max_underlying, minimum_underlying, exchange_max_underlying,
         underlying_step, contract_multiplier, contract_precision,
@@ -371,11 +372,11 @@ def _risk_compliant_quantity(
         contracts -= contract_precision
         underlying = contracts * contract_multiplier
     if contracts <= 0 or underlying < minimum_underlying:
-        raise LiveSignalPreflightError("risk_budget_below_exchange_minimum")
+        raise LiveSignalPreflightError("available_margin_below_exchange_minimum")
     if underlying > ceiling or underlying > exchange_max_underlying:
-        raise LiveSignalPreflightError("risk_sized_quantity_exceeds_ceiling")
+        raise LiveSignalPreflightError("margin_sized_quantity_exceeds_ceiling")
     if underlying / underlying_step != (underlying / underlying_step).to_integral_value():
-        raise LiveSignalPreflightError("risk_sized_quantity_not_representable")
+        raise LiveSignalPreflightError("margin_sized_quantity_not_representable")
     return underlying, contracts
 
 
@@ -438,7 +439,7 @@ def _build_exchange_minimum_advice(
             "advisory_context": "HYPOTHETICAL_EXCHANGE_MINIMUM",
             "executable": False,
             "execution_authority": "NONE",
-            "sizing_block_reason": "risk_budget_below_exchange_minimum",
+            "sizing_block_reason": "available_margin_below_exchange_minimum",
             "hypothetical_minimum_quantity_underlying": format(minimum_underlying, "f"),
             "hypothetical_minimum_notional_usdt": format(notional, "f"),
             "hypothetical_minimum_risk_usdt": format(economics["net_loss_usdt"], "f"),
@@ -451,7 +452,7 @@ def _build_exchange_minimum_advice(
         return {}
 
 async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
-    """Read fresh Toobit account settings and size at the exchange minimum.
+    """Read fresh Toobit account settings and size within margin and exchange rules.
 
     A successful result is only a preflight, not an order acknowledgement.
     Leverage and position protection remain under the account owner's control.
@@ -474,7 +475,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         raise LiveSignalPreflightError("non_positive_signal_price_or_atr")
     distance = max(atr * Decimal("1.5"), entry * Decimal("0.001"))
     stop = entry - distance if side == "LONG" else entry + distance
-    # A 2.5R gross target leaves room for fees, slippage and funding while preserving the 2.0 net-RR floor.
+    # Strategy target is 2.5R gross; actual net reward is recalculated from fees, slippage and funding.
     target = entry + distance * Decimal("2.5") if side == "LONG" else entry - distance * Decimal("2.5")
     if stop <= 0 or target <= 0:
         raise LiveSignalPreflightError("invalid_signal_protection_prices")
@@ -680,10 +681,13 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     )
     if margin_cost_per_underlying <= 0:
         raise LiveSignalPreflightError("invalid_margin_cost_per_underlying")
-    max_underlying_by_margin = available_margin / margin_cost_per_underlying
+    max_underlying_by_margin = (
+        available_margin
+        / (margin_cost_per_underlying * LIVE_MARGIN_HEADROOM_MULTIPLE)
+    )
     exchange_max_underlying = _d(spec.get("max_qty_underlying"), "max_qty_underlying")
     quantity_ceiling = min(max_underlying_by_margin, exchange_max_underlying)
-    underlying_quantity, contract_quantity = _risk_compliant_quantity(
+    underlying_quantity, contract_quantity = _margin_compliant_quantity(
         max_underlying=quantity_ceiling,
         minimum_underlying=minimum_for_filters,
         exchange_max_underlying=exchange_max_underlying,
@@ -828,7 +832,8 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             "daily_loss_limit_pct": "DISABLED",
             "max_leverage": format(policy.max_leverage, "f"),
             "max_single_position_notional_pct": "DISABLED",
-            "quantity_policy": "available_margin_and_exchange_filters",
+            "quantity_policy": "available_margin_with_1_20x_headroom_and_exchange_filters",
+            "margin_headroom_reserve_multiple": format(LIVE_MARGIN_HEADROOM_MULTIPLE, "f"),
         },
         "snapshot_age_seconds": format(fetch_duration, "f"),
         "snapshot_fetch_duration_seconds": format(fetch_duration, "f"),

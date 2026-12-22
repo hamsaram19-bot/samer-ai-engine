@@ -3692,8 +3692,9 @@ async def paper_scan_once():
                             )
                 except HTTPException as exc:
                     logger.warning(
-                        "Toobit live strategy order blocked symbol=%s status=%s reason=%s",
-                        futures_symbol, exc.status_code, str(exc.detail)[:160],
+                        "Toobit live strategy order blocked symbol=%s client_order_id=%s status=%s reason=%s",
+                        futures_symbol, live_intent["newClientOrderId"],
+                        exc.status_code, str(exc.detail)[:160],
                     )
                 except Exception as exc:
                     logger.exception(

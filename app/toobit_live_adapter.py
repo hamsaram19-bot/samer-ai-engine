@@ -1653,6 +1653,15 @@ async def _ensure_saved_position_protection(
     return stop_verified, tp_verified
 
 
+def _is_definitive_insufficient_margin_rejection(exc: ToobitV2OrderError) -> bool:
+    """Recognize Toobit's explicit business rejection; it cannot represent a fill."""
+    message = str(exc)
+    return (
+        "POST /api/v2/futures/order:-1131:" in message
+        or "toobit_rejected_request:-1131:" in message
+    )
+
+
 @router.post("/api/private/toobit/order")
 async def submit_toobit_live_order(
     response: Response,
@@ -1766,10 +1775,18 @@ async def submit_toobit_live_order(
                 submitted = await client.create_order(body)
                 data = _order_data(submitted)
             except ToobitV2OrderError as submit_exc:
-                # A failed write can still have reached the exchange. Persist
-                # UNKNOWN and perform read-only reconciliation; never retry the
-                # order. Preserve sanitized exchange diagnostics so production
-                # logs identify whether submission or lookup failed.
+                # Toobit -1131 is an explicit business rejection, not an
+                # ambiguous transport result: persist terminal REJECTED.
+                if _is_definitive_insufficient_margin_rejection(submit_exc):
+                    ledger.apply_exchange_update(
+                        cid, status="REJECTED", executed_quantity="0"
+                    )
+                    raise HTTPException(
+                        status_code=409,
+                        detail="exchange_rejected_order:insufficient_available_margin",
+                    ) from submit_exc
+                # Any other failed write may have reached the exchange. Persist
+                # UNKNOWN and perform read-only reconciliation; never retry.
                 ledger.mark_unknown(cid)
                 try:
                     data = _order_data(await client.get_order(symbol=symbol, orig_client_order_id=cid))

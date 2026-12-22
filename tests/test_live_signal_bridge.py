@@ -16,7 +16,7 @@ from app.live_signal_bridge import (
     _validated_snapshot_fetch_duration,
     _validate_symbol_leverage,
     _validate_exchange_minimum,
-    _risk_compliant_quantity,
+    _margin_compliant_quantity,
     _build_exchange_minimum_advice,
     MIN_NET_REWARD_RISK_RATIO,
     _commission_rates,
@@ -90,8 +90,8 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
     def test_exchange_minimum_accepts_exact_minimum(self):
         _validate_exchange_minimum(Decimal("1"), Decimal("1"))
 
-    def test_risk_sizing_rounds_down_to_both_toobit_quantity_grids(self):
-        underlying, contracts = _risk_compliant_quantity(
+    def test_margin_sizing_rounds_down_to_both_toobit_quantity_grids(self):
+        underlying, contracts = _margin_compliant_quantity(
             max_underlying=Decimal("0.0109"),
             minimum_underlying=Decimal("0.001"),
             exchange_max_underlying=Decimal("100"),
@@ -102,9 +102,9 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(underlying, Decimal("0.010"))
         self.assertEqual(contracts, Decimal("10"))
 
-    def test_risk_budget_below_exchange_minimum_is_rejected_not_upscaled(self):
-        with self.assertRaisesRegex(LiveSignalPreflightError, "risk_budget_below_exchange_minimum"):
-            _risk_compliant_quantity(
+    def test_available_margin_below_exchange_minimum_is_rejected(self):
+        with self.assertRaisesRegex(LiveSignalPreflightError, "available_margin_below_exchange_minimum"):
+            _margin_compliant_quantity(
                 max_underlying=Decimal("0.0009"),
                 minimum_underlying=Decimal("0.001"),
                 exchange_max_underlying=Decimal("100"),
@@ -246,10 +246,15 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["risk_limits"]["per_trade_risk_pct"], "DISABLED")
         self.assertEqual(result["risk_limits"]["portfolio_open_risk_pct"], "DISABLED")
         self.assertEqual(result["risk_limits"]["max_single_position_notional_pct"], "DISABLED")
-        self.assertEqual(result["notional_usdt"], "19950.000")
+        self.assertEqual(result["notional_usdt"], "16600.000")
         self.assertEqual(result["existing_open_risk_usdt"], "0")
         self.assertTrue(result["risk_decision"]["approved"])
-        self.assertEqual(result["quantity_contracts"], "399")
+        self.assertEqual(result["quantity_contracts"], "332")
+        self.assertEqual(result["risk_limits"]["margin_headroom_reserve_multiple"], "1.20")
+        self.assertGreaterEqual(
+            Decimal(result["financial_advice"]["margin_headroom_multiple"]),
+            Decimal("1.20"),
+        )
         self.assertEqual(result["minimum_net_reward_risk_ratio"], "ADVISORY_ONLY")
         self.assertEqual(result["daily_pnl_usdt"], "DISABLED")
         self.assertEqual(result["financial_advice"]["engine"], "SAMER_DETERMINISTIC_FINANCIAL_ADVISOR")

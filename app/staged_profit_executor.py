@@ -614,6 +614,13 @@ async def run_staged_profit_taking_cycle(
                         results.append({"status": "SKIPPED", "symbol": symbol, "side": side, "reason": "existing_regular_order_on_symbol"})
                         continue
 
+                    if protection_metadata_writer is None:
+                        results.append({
+                            "status": "SKIPPED", "symbol": symbol, "side": side,
+                            "reason": "durable_protection_metadata_writer_required",
+                        })
+                        continue
+
                     # Persist the unique intent before the only close submission.
                     intent = ledger.register_submission(
                         position_key=position_key, stage=stage, symbol=symbol,

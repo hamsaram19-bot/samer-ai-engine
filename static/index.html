@@ -392,7 +392,8 @@ async function refreshLiveReportsWithToken(token){
   if(data.status!=='connected'||data.mode!=='TOOBIT_ACCOUNT_WIDE_CLOSED_POSITIONS'||data.records_complete!==true||!Array.isArray(data.positions))throw Error('گزارش کامل تاریخچهٔ واقعی توبیت تأیید نشد.');
   document.getElementById('reportClosedCount').textContent=fmt(data.returned_history_positions??data.returned_closed_positions);
   document.getElementById('reportWinRate').textContent=data.win_rate_pct===null?'بدون نمونه':fmt(data.win_rate_pct)+'٪';
-  document.getElementById('reportGrossProfit').textContent=fmt(data.gross_profit_usdt);\n  document.getElementById('reportGrossLoss').textContent=fmt(data.gross_loss_usdt);\n  document.getElementById('reportRealizedPnl').textContent=fmt(data.realized_net_pnl_usdt??data.realized_pnl_usdt);
+  document.getElementById('reportGrossProfit').textContent=fmt(data.gross_profit_usdt);
+  document.getElementById('reportGrossLoss').textContent=fmt(data.gross_loss_usdt);\n  document.getElementById('reportRealizedPnl').textContent=fmt(data.realized_net_pnl_usdt??data.realized_pnl_usdt);
   document.getElementById('reportFees').textContent=fmt(data.reported_open_and_close_fees_usdt);
   document.getElementById('liveReportRows').innerHTML=data.positions.map(p=>'<tr><td>'+esc(p.symbol)+'</td><td>'+esc(p.side)+'</td><td>'+(p.status==='PARTIAL_CLOSE'?'بسته‌شدن جزئی':'بسته‌شده')+'</td><td>'+fmt(p.open_avg_price)+'</td><td>'+fmt(p.close_avg_price)+'</td><td>'+esc(p.leverage??'—')+'×</td><td>'+fmt(p.realized_pnl_usdt)+'</td><td>'+(p.close_time?new Date(Number(p.close_time)).toLocaleString('fa-IR'):'—')+'</td></tr>').join('')||'<tr><td colspan="8">در بازه انتخاب‌شده سابقه بسته‌شدن پوزیشنی از توبیت دریافت نشد.</td></tr>';
   state.textContent='منبع: تاریخچه واقعی Toobit · بازه '+fmt(data.period_days)+' روز · '+(data.checked_at?new Date(data.checked_at).toLocaleString('fa-IR'):'زمان نامشخص')+' · '+data.scope;

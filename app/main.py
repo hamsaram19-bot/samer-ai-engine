@@ -3824,6 +3824,9 @@ async def paper_worker():
         staged_profit_enabled = os.getenv(
             "SAMER_TOOBIT_STAGED_PROFIT_TAKING_ENABLED", "false"
         ).strip().lower() in {"1", "true", "yes", "on"}
+        staged_profit_armed = os.getenv(
+            "SAMER_TOOBIT_STAGED_PROFIT_TAKING_ARMED", "false"
+        ).strip().lower() in {"1", "true", "yes", "on"}
         staged_db_path = os.getenv("SAMER_SQLITE_PATH", "/data/samer.db")
         staged_ledger = SQLiteStagedProfitLedger(staged_db_path)
         staged_pending = staged_ledger.list_pending(limit=1)
@@ -3849,6 +3852,7 @@ async def paper_worker():
                     protection_metadata_writer=persist_staged_protection_metadata,
                     submission_allowed=lambda: (
                         staged_profit_enabled
+                        and staged_profit_armed
                         and _live_strategy_execution_enabled()
                         and not live_execution_must_be_blocked()
                     ),
@@ -3896,8 +3900,12 @@ async def start_paper_worker():
     staged_profit_taking_enabled = os.getenv(
         "SAMER_TOOBIT_STAGED_PROFIT_TAKING_ENABLED", "false"
     ).strip().lower() in {"1", "true", "yes", "on"}
+    staged_profit_taking_armed = os.getenv(
+        "SAMER_TOOBIT_STAGED_PROFIT_TAKING_ARMED", "false"
+    ).strip().lower() in {"1", "true", "yes", "on"}
     print(
-        f"STAGED_NET_PROFIT_TAKING_FLAG enabled={staged_profit_taking_enabled}",
+        f"STAGED_NET_PROFIT_TAKING_FLAG enabled={staged_profit_taking_enabled} "
+        f"armed={staged_profit_taking_armed}",
         flush=True,
     )
     if _live_strategy_execution_enabled():

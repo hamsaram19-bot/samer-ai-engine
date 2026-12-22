@@ -30,12 +30,16 @@ from app.toobit_live_adapter import (
     submit_toobit_live_order,
     get_live_open_positions_readonly,
     reconcile_live_protection_growth_once,
+    _SUBMIT_LOCK,
+    _contract_filters,
 )
 from app.toobit_atr_protection import (
     router as toobit_atr_protection_router,
     protection_repair_background_worker,
     protection_audit_background_worker,
     audit_live_position_protection,
+    _begin_protection_intent,
+    _finish_protection_intent,
 )
 from app.adaptive_market_data import (
     build_adaptive_market_snapshot,
@@ -43,6 +47,8 @@ from app.adaptive_market_data import (
     normalize_toobit_mark_price_klines,
 )
 from app.adaptive_position_data import run_read_only_adaptive_position_audit
+from app.adaptive_profit_protection_worker import run_adaptive_profit_protection_cycle
+from app.toobit_v2_order_client import ToobitV2OrderClient
 from app.adaptive_shadow_evaluator import record_adaptive_shadow_audit_result
 from app.adaptive_audit_worker import adaptive_readonly_audit_background_worker
 from app.adaptive_shadow_worker import adaptive_shadow_background_worker

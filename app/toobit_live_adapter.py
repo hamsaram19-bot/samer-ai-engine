@@ -106,7 +106,8 @@ def _meta_db(path: str) -> None:
                 pre_entry_opposite_position_contracts TEXT,
                 pre_entry_snapshot_at TEXT,
                 initial_net_risk_estimate_usdt TEXT,
-                initial_order_quantity TEXT
+                initial_order_quantity TEXT,
+                protection_resize_target_quantity TEXT
             )
         """)
         columns = {row[1] for row in db.execute("PRAGMA table_info(samer_live_order_protection)")}
@@ -122,7 +123,7 @@ def _meta_db(path: str) -> None:
             "amendment_replacement_client_order_id",
             "pre_entry_position_contracts", "pre_entry_opposite_position_contracts",
             "pre_entry_snapshot_at", "initial_net_risk_estimate_usdt",
-            "initial_order_quantity",
+            "initial_order_quantity", "protection_resize_target_quantity",
         ):
             if column not in columns:
                 db.execute(
@@ -159,7 +160,7 @@ def _save_meta(path: str, cid: str, position_side: str, stop_price: str, trigger
                       take_profit_price, tp_trigger_by,
                       pre_entry_position_contracts, pre_entry_opposite_position_contracts,
                       pre_entry_snapshot_at, initial_net_risk_estimate_usdt,
-                      initial_order_quantity
+                      initial_order_quantity, protection_resize_target_quantity
                FROM samer_live_order_protection WHERE client_order_id=?""",
             (cid,),
         ).fetchone()
@@ -209,11 +210,57 @@ def _save_verified_protection_ids(
             """UPDATE samer_live_order_protection
                SET stop_loss_order_id=?, stop_loss_client_order_id=?,
                    take_profit_order_id=?, take_profit_client_order_id=?,
-                   protected_quantity=?
+                   protected_quantity=?, protection_resize_target_quantity=NULL
                WHERE client_order_id=?""",
             (*values, cid),
         )
         db.commit()
+
+
+def _set_protection_resize_target(
+    path: str, cid: str, *, expected_protected_quantity: Any,
+    target_quantity: Any,
+) -> None:
+    """Persist one exact two-leg resize target before either TP/SL amendment."""
+    try:
+        expected = Decimal(str(expected_protected_quantity))
+        target = Decimal(str(target_quantity))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ProtectionVerificationError("invalid_protection_resize_target") from None
+    if (
+        not expected.is_finite() or expected <= 0
+        or not target.is_finite() or target <= 0
+    ):
+        raise ProtectionVerificationError("invalid_protection_resize_target")
+    _meta_db(path)
+    with closing(sqlite3.connect(path, timeout=10)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            row = db.execute(
+                "SELECT protected_quantity, protection_resize_target_quantity "
+                "FROM samer_live_order_protection WHERE client_order_id=?",
+                (cid,),
+            ).fetchone()
+            if row is None:
+                raise ProtectionVerificationError("protection_metadata_missing")
+            baseline = Decimal(str(row[0]))
+            pending = Decimal(str(row[1])) if row[1] not in (None, "") else Decimal("0")
+            if baseline != expected:
+                if pending == target and baseline == expected:
+                    db.commit()
+                    return
+                raise ProtectionVerificationError("protection_resize_baseline_stale")
+            if pending not in (Decimal("0"), target):
+                raise ProtectionVerificationError("protection_resize_target_conflict")
+            db.execute(
+                "UPDATE samer_live_order_protection SET protection_resize_target_quantity=? "
+                "WHERE client_order_id=?",
+                (format(target, "f"), cid),
+            )
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
 
 
 def _set_protection_amendment_state(
@@ -395,8 +442,20 @@ async def _sync_one_fixed_protection_leg(
     pending_state = "STOP_LOSS_VERIFY_PENDING" if normalized_leg == "STOP_LOSS" else "TAKE_PROFIT_VERIFY_PENDING"
     in_flight_state = "STOP_LOSS_AMENDMENT_IN_FLIGHT" if normalized_leg == "STOP_LOSS" else "TAKE_PROFIT_AMENDMENT_IN_FLIGHT"
     amendment_state = str(meta.get("amendment_state") or "")
+    resize_target_text = str(meta.get("protection_resize_target_quantity") or "").strip()
+    try:
+        resize_target = Decimal(resize_target_text) if resize_target_text else Decimal("0")
+    except (InvalidOperation, TypeError, ValueError):
+        raise ProtectionVerificationError("protection_resize_target_invalid") from None
+    if not resize_target.is_finite() or resize_target < 0:
+        raise ProtectionVerificationError("protection_resize_target_invalid")
+    if resize_target not in (Decimal("0"), quantity):
+        raise ProtectionVerificationError("another_protection_resize_target_is_pending")
     if configured_quantity > 0 and configured_quantity != previously_protected:
-        if not (configured_quantity == quantity and amendment_state == pending_state):
+        if not (
+            configured_quantity == quantity
+            and (amendment_state == pending_state or resize_target == quantity)
+        ):
             raise ProtectionVerificationError("exchange_protection_quantity_differs_from_saved_baseline")
 
     fresh_position = await client.get_positions(symbol=symbol, side=meta["position_side"])

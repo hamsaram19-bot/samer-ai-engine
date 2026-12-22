@@ -89,6 +89,7 @@ class AdaptiveProfitWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["new_positions_opened"], 0)
         self.assertEqual(len(client.amendments), 1)
         self.assertEqual(client.amendments[0]["stop_price"], "100.5")
+        self.assertEqual(result["take_profit_price"], "110")
         self.assertEqual(states[-1][0], "VERIFIED")
 
     async def test_worker_refuses_to_mutate_when_audit_is_not_read_only(self):

@@ -101,6 +101,34 @@ class VerifiedNetProfitAccountingTests(unittest.TestCase):
                 pnl_tolerance="0.01",
             )
 
+    def test_accepts_positive_realized_net_pnl_truncation(self):
+        result = self.base(
+            exchange_realized_pnl="0.0994", trade_realized_pnl="0",
+            opening_net_commission="0.0005541", closing_net_commission="0",
+        )
+        self.assertEqual(result["realized_pnl_fee_basis"], "NET_OF_RECORDED_TRADING_FEES")
+
+    def test_accepts_negative_realized_net_pnl_truncation_toward_zero(self):
+        result = self.base(
+            exchange_realized_pnl="-0.0005", trade_realized_pnl="0",
+            opening_net_commission="0.0005541", closing_net_commission="0",
+        )
+        self.assertEqual(result["realized_pnl_fee_basis"], "NET_OF_RECORDED_TRADING_FEES")
+
+    def test_rejects_realized_pnl_mismatch_at_reported_precision(self):
+        with self.assertRaisesRegex(NetProfitAccountingError, "trade_history_mismatch"):
+            self.base(
+                exchange_realized_pnl="-0.0004", trade_realized_pnl="0",
+                opening_net_commission="0.0005541", closing_net_commission="0",
+            )
+
+    def test_rejects_zero_realized_pnl_without_reported_precision_when_expected_nonzero(self):
+        with self.assertRaisesRegex(NetProfitAccountingError, "trade_history_mismatch"):
+            self.base(
+                exchange_realized_pnl="0", trade_realized_pnl="0",
+                opening_net_commission="0.0005541", closing_net_commission="0",
+            )
+
     def test_incomplete_trade_history_blocks_net_profit(self):
         with self.assertRaisesRegex(NetProfitAccountingError, "trade_history_incomplete"):
             self.base(trade_history_complete=False)

@@ -984,6 +984,7 @@ async def read_staged_profit_lifecycle_audit(
     results: list[dict[str, Any]] = []
     key_secret = _credentials()
     trade_client = ToobitV2OrderClient(*key_secret)
+    contract_filters_by_symbol: dict[str, Any] = {}
     try:
         for position in positions:
             key = (position.symbol.upper(), position.side.upper())
@@ -1043,7 +1044,9 @@ async def read_staged_profit_lifecycle_audit(
                         if str(item.get("position_key") or "") == position_key
                     )
                     authorized_close_ids.discard("")
-                    filters = await _contract_filters(position.symbol)
+                    if position.symbol not in contract_filters_by_symbol:
+                        contract_filters_by_symbol[position.symbol] = await _contract_filters(position.symbol)
+                    filters = contract_filters_by_symbol[position.symbol]
                     try:
                         reconcile_current_position_trade_lifecycle(
                             symbol=position.symbol,

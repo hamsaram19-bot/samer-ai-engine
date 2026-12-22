@@ -20,7 +20,7 @@ class FakeClient:
     async def get_positions(self, *, symbol, side):
         return {"data": [{
             "symbol": symbol, "side": side,
-            "position": "2", "available": "2",
+            "position": "2", "available": "2", "markPrice": "102",
         }]}
 
     async def list_open_algo_orders(self, *, symbol):

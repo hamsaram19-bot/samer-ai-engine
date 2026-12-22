@@ -57,11 +57,11 @@ class CompleteFundingFlowFetchTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_symbol_mismatch_fails_closed(self):
         client = FakeFlowClient({None: [flow(30, 3000, symbol="ETH-SWAP-USDT")]})
-        with self.assertRaisesRegex(ToobitV2OrderError, "symbol_mismatch"):
-            await _fetch_complete_futures_balance_flow(
-                client, symbol="BTC-SWAP-USDT",
-                start_time_ms=900, end_time_ms=3100, page_limit=2,
-            )
+        result = await _fetch_complete_futures_balance_flow(
+            client, symbol="BTC-SWAP-USDT",
+            start_time_ms=900, end_time_ms=3100, page_limit=2,
+        )
+        self.assertEqual(result, [])
 
     async def test_out_of_range_flow_timestamp_fails_closed(self):
         client = FakeFlowClient({None: [flow(30, 800)]})
@@ -87,7 +87,29 @@ class CompleteFundingFlowFetchTests(unittest.IsolatedAsyncioTestCase):
         item["symbol"] = "BTCUSDT"
         item["symbolId"] = "ETH-SWAP-USDT"
         client = FakeFlowClient({None: [item]})
-        with self.assertRaisesRegex(ToobitV2OrderError, "symbol_mismatch"):
+        with self.assertRaisesRegex(ToobitV2OrderError, "symbol_conflict"):
+            await _fetch_complete_futures_balance_flow(
+                client, symbol="BTC-SWAP-USDT",
+                start_time_ms=900, end_time_ms=3100, page_limit=2,
+            )
+
+    async def test_unrelated_symbol_rows_are_ignored_and_pagination_continues(self):
+        client = FakeFlowClient({
+            None: [flow(30, 3000, symbol="ETH-SWAP-USDT"), flow(20, 2000)],
+            "20": [flow(10, 1000)],
+        })
+        result = await _fetch_complete_futures_balance_flow(
+            client, symbol="BTC-SWAP-USDT",
+            start_time_ms=900, end_time_ms=3100, page_limit=2,
+        )
+        self.assertEqual([row["id"] for row in result], ["10", "20"])
+        self.assertEqual([call.get("from_id") for call in client.calls], [None, "20"])
+
+    async def test_missing_symbol_identity_fails_closed(self):
+        client = FakeFlowClient({
+            None: [{"id": "30", "created": "3000", "coin": "USDT"}]
+        })
+        with self.assertRaisesRegex(ToobitV2OrderError, "symbol_missing"):
             await _fetch_complete_futures_balance_flow(
                 client, symbol="BTC-SWAP-USDT",
                 start_time_ms=900, end_time_ms=3100, page_limit=2,

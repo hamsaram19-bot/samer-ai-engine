@@ -184,7 +184,7 @@ async def amend_and_verify_adaptive_stop(
             raise AdaptiveProtectionError("replacement_stop_id_readback_mismatch")
         if verified_stop["stop_client_order_id"] != new_client_id:
             raise AdaptiveProtectionError("replacement_stop_client_id_readback_mismatch")
-        finish_intent(intent_key, "VERIFIED", "stop_and_take_profit_exchange_readback_verified")
+        finish_intent(intent_key, "VERIFIED", f"stop_id={new_order_id};tp_id={verified_tp['order_id']};exchange_readback_verified")
         return {
             "status": "VERIFIED",
             "symbol": symbol,

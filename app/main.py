@@ -51,6 +51,7 @@ from app.adaptive_market_data import (
 from app.adaptive_position_data import run_read_only_adaptive_position_audit
 from app.adaptive_profit_protection_worker import run_adaptive_profit_protection_cycle
 from app.staged_profit_ledger import SQLiteStagedProfitLedger
+from app.staged_profit_flags import should_run_staged_profit_executor
 from app.staged_profit_executor import run_staged_profit_taking_cycle
 from app.toobit_v2_order_client import ToobitV2OrderClient
 from app.adaptive_shadow_evaluator import record_adaptive_shadow_audit_result
@@ -3901,7 +3902,11 @@ async def paper_worker():
         staged_db_path = os.getenv("SAMER_SQLITE_PATH", "/data/samer.db")
         staged_ledger = SQLiteStagedProfitLedger(staged_db_path)
         staged_pending = staged_ledger.list_pending(limit=1)
-        if staged_profit_enabled or staged_pending:
+        if should_run_staged_profit_executor(
+            enabled=staged_profit_enabled,
+            armed=staged_profit_armed,
+            pending_intent=bool(staged_pending),
+        ):
             print("STAGED_NET_PROFIT_TAKING_CYCLE_START", flush=True)
             try:
                 api_key = os.getenv("TOOBIT_LIVE_API_KEY", "")
@@ -3946,7 +3951,11 @@ async def paper_worker():
             # Keep lifecycle discovery running even while live staged execution
             # is disabled. This path is strictly read-only and never creates,
             # cancels, or amends exchange orders.
-            print("STAGED_PROFIT_READ_ONLY_AUDIT_START", flush=True)
+            print(
+                "STAGED_PROFIT_READ_ONLY_AUDIT_START "
+                f"enabled={staged_profit_enabled} armed={staged_profit_armed}",
+                flush=True,
+            )
             try:
                 token = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
                 if not token:

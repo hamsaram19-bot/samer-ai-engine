@@ -182,7 +182,7 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.resize_calls, 1)
         record = self.ledger.get("BTC-SWAP-USDT|LONG|entry-123", "P1")
         self.assertEqual(record["state"], "PARTIALLY_FILLED")
-        self.assertTrue(record["detail"].startswith("partial_fill_protected"))
+        self.assertTrue(record["detail"].startswith("partial_fill_protected"), msg=str(second))
         await self._run(client)
         self.assertEqual(client.resize_calls, 1)
 

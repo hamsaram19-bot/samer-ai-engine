@@ -89,6 +89,28 @@ class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(meta["protected_quantity"], "0.75")
         self.assertEqual(meta["protection_resize_target_quantity"], "")
 
+    def test_staged_protection_metadata_updates_only_after_verified_same_identity_readback(self):
+        _save_verified_protection_ids(
+            self.db_path, "entry-123", stop=self.stop,
+            take_profit=self.take_profit, protected_quantity=Decimal("1"),
+        )
+        persist_staged_protection_metadata(
+            {"position_key": "toobit-entry:entry-123:exchange-1"},
+            {"orderId": "sl-101", "clientOrderId": "sl-client-101"},
+            {"orderId": "tp-202", "clientOrderId": "tp-client-202"},
+            Decimal("0.75"), path=self.db_path,
+        )
+        meta = _get_meta(self.db_path, "entry-123")
+        self.assertEqual(meta["protected_quantity"], "0.75")
+        with self.assertRaisesRegex(ProtectionVerificationError, "identity_conflict"):
+            persist_staged_protection_metadata(
+                {"position_key": "toobit-entry:entry-123:exchange-1"},
+                {"orderId": "sl-replaced", "clientOrderId": "sl-client-replaced"},
+                {"orderId": "tp-202", "clientOrderId": "tp-client-202"},
+                Decimal("0.5"), path=self.db_path,
+            )
+        self.assertEqual(_get_meta(self.db_path, "entry-123")["protected_quantity"], "0.75")
+
     def test_amendment_intent_is_durably_recorded_before_exchange_write(self):
         _save_verified_protection_ids(
             self.db_path, "entry-123", stop=self.stop,

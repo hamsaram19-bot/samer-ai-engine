@@ -445,3 +445,18 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - The executor file was briefly committed to main without any import or call, then removed; the cleanup deployment above succeeded. Current main contains no reference to the staged executor.
 - No live test order was submitted. No staged close has been applied to any production position. The production read-only lifecycle audit endpoint has not yet been invoked.
 - Remaining before merge/deploy: perform an authenticated production read-only lifecycle audit and verify all current positions' mapping/accounting/protection results; review any unresolved positions. Keep the staged-profit flag disabled and do not merge/deploy or enable stage mutations until this audit and all remaining regression checks pass.
+
+
+
+### 19.10. Final staged-executor hardening and exact-head verification (2026-12-22)
+- Added pre-close SL/TP exchange order IDs and client IDs to each durable stage intent. The executor now compares the active exchange protection identities with those saved identities before changing either leg.
+- Reworked post-close protection persistence into one SQLite `BEGIN IMMEDIATE` compare-and-swap transaction that updates both `samer_live_order_protection` and `samer_staged_profit_intents` only when both still match the exact pre-close identities. The replacement IDs and protected quantity are committed together; stale identity or partial DB update rolls back both tables.
+- Added migration coverage for all pre-close protection identity columns and tests for successful ID replacement, stale-CAS rejection, metadata persistence failure, and no repeated TP/SL mutation after an ambiguous readback.
+- The main loop now continues reconciling durable pending stage intents even when the new-stage feature flag is switched off. The feature flag, live readiness and kill switch gate only new staged close submissions. Pending partial fills are still cancelled/reconciled and TP/SL protection read back.
+- Pending stage reconciliation runs before the fresh candidate audit. When new submissions are disabled, the expensive candidate audit is skipped; pending close and protection recovery still runs.
+- The submission gate is checked before claiming and again immediately before the V1 exchange write. A claim can be released only while still `SUBMITTING`, with no exchange order ID and zero execution.
+- Final implementation head `0fdac75cc202b05493948236940b28eeefcd5874` passed all required CI:
+  - SAMER automated tests `51024224943`: SUCCESS.
+  - Toobit regression tests `51024224974`: SUCCESS.
+  - Supplementary read-only production safety watch `51024224991`: SUCCESS.
+- No production merge/deploy or staged feature-flag enablement has occurred. No live staged order has been submitted. After merge/deploy, perform the read-only production lifecycle audit before enabling new staged closes.

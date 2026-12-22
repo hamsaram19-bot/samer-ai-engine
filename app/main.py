@@ -3824,7 +3824,10 @@ async def paper_worker():
         staged_profit_enabled = os.getenv(
             "SAMER_TOOBIT_STAGED_PROFIT_TAKING_ENABLED", "false"
         ).strip().lower() in {"1", "true", "yes", "on"}
-        if staged_profit_enabled:
+        staged_db_path = os.getenv("SAMER_SQLITE_PATH", "/data/samer.db")
+        staged_ledger = SQLiteStagedProfitLedger(staged_db_path)
+        staged_pending = staged_ledger.list_pending(limit=1)
+        if staged_profit_enabled or staged_pending:
             print("STAGED_NET_PROFIT_TAKING_CYCLE_START", flush=True)
             try:
                 api_key = os.getenv("TOOBIT_LIVE_API_KEY", "")
@@ -3841,13 +3844,12 @@ async def paper_worker():
                     client_factory=lambda: ToobitV2OrderClient(
                         api_key, api_secret, mutations_enabled=True
                     ),
-                    ledger=SQLiteStagedProfitLedger(
-                        os.getenv("SAMER_SQLITE_PATH", "/data/samer.db")
-                    ),
+                    ledger=staged_ledger,
                     submit_lock=_SUBMIT_LOCK,
                     protection_metadata_writer=persist_staged_protection_metadata,
                     submission_allowed=lambda: (
-                        _live_strategy_execution_enabled()
+                        staged_profit_enabled
+                        and _live_strategy_execution_enabled()
                         and not live_execution_must_be_blocked()
                     ),
                 )

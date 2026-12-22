@@ -1,3 +1,4 @@
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -31,6 +32,28 @@ class ReverseExecutionLedgerTests(unittest.TestCase):
         self.assertFalse(again["created"])
         self.assertEqual(self.ledger.get("intent-1")["state"], "INTENT_RECORDED")
         self.assertFalse(again["execution_authorized"])
+
+    def test_existing_ledger_schema_is_migrated_forward(self):
+        with sqlite3.connect(self.db) as db:
+            db.execute("""
+                CREATE TABLE samer_reverse_execution_intents (
+                    intent_id TEXT PRIMARY KEY, symbol TEXT NOT NULL,
+                    old_side TEXT NOT NULL, new_side TEXT NOT NULL,
+                    quantity TEXT NOT NULL, account_mode TEXT NOT NULL,
+                    evidence_fingerprint TEXT NOT NULL, state TEXT NOT NULL,
+                    attempt_count INTEGER NOT NULL DEFAULT 0,
+                    exchange_order_id TEXT, old_position_quantity TEXT,
+                    new_position_quantity TEXT, protection_stop_id TEXT,
+                    protection_take_profit_id TEXT, detail_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                )
+            """)
+        SQLiteReverseExecutionLedger(self.db)
+        with sqlite3.connect(self.db) as db:
+            columns = {row[1] for row in db.execute(
+                "PRAGMA table_info(samer_reverse_execution_intents)"
+            )}
+        self.assertIn("protected_quantity", columns)
 
     def test_conflicting_id_and_unknown_mode_fail_closed(self):
         self.create()

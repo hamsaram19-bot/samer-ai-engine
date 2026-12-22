@@ -7,6 +7,7 @@ from fastapi import HTTPException
 
 from app.toobit_live_adapter import (
     _fetch_history_positions_range,
+    _closed_history_rows,
     _history_close_time,
     _summarize_history_positions,
 )
@@ -122,6 +123,20 @@ class LiveHistoryPnlTests(unittest.TestCase):
             with self.subTest(row=row):
                 with self.assertRaises(HTTPException) as raised:
                     _summarize_history_positions([row])
+                self.assertEqual(raised.exception.status_code, 502)
+
+    def test_history_status_filter_keeps_closed_and_excludes_partial_close(self):
+        rows = [
+            {"id": "1", "status": "CLOSED"},
+            {"id": "2", "status": "PARTIAL_CLOSE"},
+        ]
+        self.assertEqual(_closed_history_rows(rows), [rows[0]])
+
+    def test_history_status_filter_rejects_unknown_or_missing_status(self):
+        for row in ({"id": "1"}, {"id": "2", "status": "OPEN"}, {"id": "3", "status": "UNKNOWN"}):
+            with self.subTest(row=row):
+                with self.assertRaises(HTTPException) as raised:
+                    _closed_history_rows([row])
                 self.assertEqual(raised.exception.status_code, 502)
 
     def test_close_time_must_be_an_integer_timestamp(self):

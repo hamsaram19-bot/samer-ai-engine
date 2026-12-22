@@ -1063,17 +1063,26 @@ async def _fetch_complete_user_trade_history(
     )
 
 
+def _canonicalize_balance_flow_symbol(value: str) -> str:
+    normalized = str(value).strip().upper()
+    if normalized.endswith("USDT") and "-SWAP-" not in normalized:
+        return f"{normalized[:-4]}-SWAP-USDT"
+    return normalized
+
+
 def _balance_flow_row_matches_symbol(row: dict[str, Any], symbol: str) -> bool:
-    """Accept documented V1 symbol aliases, but reject conflicting identities."""
-    target = str(symbol).strip().upper()
-    compact = target.replace("-SWAP-", "")
-    accepted = {target, compact}
+    """Resolve compact/full aliases; fail on missing or conflicting identities."""
+    target = _canonicalize_balance_flow_symbol(symbol)
     observed = [
-        str(row.get(field) or "").strip().upper()
+        _canonicalize_balance_flow_symbol(str(row.get(field)))
         for field in ("symbol", "symbolId")
         if str(row.get(field) or "").strip()
     ]
-    return bool(observed) and all(value in accepted for value in observed)
+    if not observed:
+        raise ToobitV2OrderError("balance_flow_page_symbol_missing")
+    if len(set(observed)) != 1:
+        raise ToobitV2OrderError("balance_flow_page_symbol_conflict")
+    return observed[0] == target
 
 
 async def _fetch_complete_futures_balance_flow(
@@ -1081,7 +1090,7 @@ async def _fetch_complete_futures_balance_flow(
     start_time_ms: int, end_time_ms: int,
     page_limit: int = 1000, max_pages: int = 100,
 ) -> list[dict[str, Any]]:
-    """Read every symbol-scoped V1 futures balance-flow page or fail closed."""
+    """Read complete V1 futures balance-flow pages and retain exact-symbol rows."""
     if start_time_ms <= 0 or end_time_ms < start_time_ms:
         raise ValueError("invalid_balance_flow_range")
     if end_time_ms - start_time_ms > 90 * 24 * 60 * 60 * 1000:
@@ -1107,19 +1116,19 @@ async def _fetch_complete_futures_balance_flow(
             if not flow_id.isdigit() or int(flow_id) <= 0:
                 raise ToobitV2OrderError("balance_flow_page_missing_id")
             numeric_ids.append(int(flow_id))
-            if not _balance_flow_row_matches_symbol(row, symbol):
-                raise ToobitV2OrderError("balance_flow_page_symbol_mismatch")
-            try:
-                created = int(str(row.get("created")))
-            except (TypeError, ValueError):
-                raise ToobitV2OrderError("balance_flow_page_invalid_timestamp") from None
-            if created < start_time_ms or created > end_time_ms:
-                raise ToobitV2OrderError("balance_flow_page_outside_requested_time_range")
+            is_target_symbol = _balance_flow_row_matches_symbol(row, symbol)
             previous = by_id.get(flow_id)
             if previous is not None and previous != row:
                 raise ToobitV2OrderError("conflicting_duplicate_balance_flow")
             if previous is None:
-                by_id[flow_id] = dict(row)
+                if is_target_symbol:
+                    try:
+                        created = int(str(row.get("created")))
+                    except (TypeError, ValueError):
+                        raise ToobitV2OrderError("balance_flow_page_invalid_timestamp") from None
+                    if created < start_time_ms or created > end_time_ms:
+                        raise ToobitV2OrderError("balance_flow_page_outside_requested_time_range")
+                    by_id[flow_id] = dict(row)
                 new_ids += 1
         if any(
             numeric_ids[index] <= numeric_ids[index + 1]
@@ -1148,7 +1157,7 @@ async def _fetch_complete_funding_settlements(
     start_time_ms: int, end_time_ms: int,
     page_limit: int = 1000, max_pages: int = 100,
 ) -> list[dict[str, Any]]:
-    """Read complete symbol-scoped V1 futures flows and retain USDT funding rows.
+    """Read complete V1 futures flows and retain exact-symbol USDT funding rows.
 
     The V2 account-wide balance-flow route is documented, but production has
     repeatedly rejected its request with -1130. The V1 futures route is also

@@ -1078,7 +1078,7 @@ async def _fetch_complete_funding_settlements(
             if str(row.get("coin") or "").strip().upper() != "USDT":
                 raise ToobitV2OrderError("unexpected_funding_settlement_asset")
             if str(row.get("accountType") or "").strip().upper() != "FUTURES":
-                raise ToobitV2OrderError("unexpected_funding_settlement_account")
+                raise ToobitV2OrderError("unexpected_account_type")
             flow_symbol = str(row.get("symbol") or row.get("symbolId") or "").strip().upper()
             if not flow_symbol:
                 raise ToobitV2OrderError("funding_settlement_symbol_missing")

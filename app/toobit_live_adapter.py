@@ -1701,7 +1701,7 @@ async def _reconcile_pending_stage_intent(
     if current is None or current["state"] in {"VERIFIED", "REJECTED", "CANCELLED"}:
         return current
 
-    if current["state"] != "FILLED_PENDING_PROTECTION":
+    if current["state"] not in {"FILLED_PENDING_PROTECTION", "PROTECTION_RESIZE_PENDING_READBACK"}:
         try:
             payload = await client.get_close_order_v1(
                 symbol=symbol, orig_client_order_id=client_order_id,
@@ -1798,7 +1798,7 @@ async def _reconcile_pending_stage_intent(
             )
 
     if current is None or current["state"] not in {
-        "FILLED_PENDING_PROTECTION", "PARTIALLY_FILLED"
+        "FILLED_PENDING_PROTECTION", "PROTECTION_RESIZE_PENDING_READBACK", "PARTIALLY_FILLED"
     }:
         return current
     executed_quantity = Decimal(str(current["executed_quantity"]))
@@ -1813,6 +1813,17 @@ async def _reconcile_pending_stage_intent(
     expected_remaining = pre_close_quantity - executed_quantity
     if expected_remaining <= 0:
         raise StagedPositionLifecycleError("staged_close_would_flatten_position")
+    if current["state"] == "FILLED_PENDING_PROTECTION":
+        current = ledger.mark_protection_resize_attempted(
+            position_key=position_key, stage=stage,
+        )
+    elif (
+        current["state"] == "PARTIALLY_FILLED"
+        and not str(current.get("detail") or "").startswith("partial_protection_resize_attempted")
+    ):
+        current = ledger.mark_partial_protection_resize_attempted(
+            position_key=position_key, stage=stage,
+        )
     async with _SUBMIT_LOCK:
         position_quantity, available_quantity, stop_quantity, take_profit_quantity = (
             await _resize_and_verify_stage_protection(
@@ -1823,7 +1834,7 @@ async def _reconcile_pending_stage_intent(
                 pre_close_quantity=pre_close_quantity,
             )
         )
-        if current["state"] == "FILLED_PENDING_PROTECTION":
+        if current["state"] in {"FILLED_PENDING_PROTECTION", "PROTECTION_RESIZE_PENDING_READBACK"}:
             return ledger.verify_filled_stage(
                 position_key=position_key, stage=stage,
                 position_quantity=position_quantity,

@@ -962,7 +962,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                     "code": -1130, "msg": "invalid parameter",
                 })
             self.assertEqual(request.url.path, "/api/v1/futures/order")
-            self.assertEqual(query["type"], ["LIMIT"])
+            self.assertNotIn("type", query)
             return httpx.Response(200, json={
                 "code": 200,
                 "data": {

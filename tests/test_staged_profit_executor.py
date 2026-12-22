@@ -29,7 +29,13 @@ def audit_candidate():
         "symbol": "BTC-SWAP-USDT",
         "position_side": "LONG",
         "status": "MAPPED",
-        "position_key": "BTC-SWAP-USDT|LONG|entry-123",
+        "position_key": "toobit-entry:entry-123:exchange-456",
+        "protection": {
+            "stop_loss_order_id": "sl-1",
+            "stop_loss_client_order_id": "sl-client-1",
+            "take_profit_order_id": "tp-1",
+            "take_profit_client_order_id": "tp-client-1",
+        },
         "exchange_contracts": "1",
         "available_contracts": "1",
         "available_quantity_matches": True,
@@ -144,7 +150,7 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(persisted_stop["orderId"], "sl-1")
         self.assertEqual(persisted_target["orderId"], "tp-1")
         self.assertEqual(persisted_quantity, Decimal("0.75"))
-        record = self.ledger.get("BTC-SWAP-USDT|LONG|entry-123", "P1")
+        record = self.ledger.get("toobit-entry:entry-123:exchange-456", "P1")
         self.assertEqual(record["state"], "VERIFIED")
         self.assertEqual(record["position_verified_quantity"], "0.75")
         self.assertEqual(record["stop_protection_verified_quantity"], "0.75")
@@ -155,7 +161,7 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
         result = await self._run(client)
         self.assertEqual(result["ambiguous"], 1)
         self.assertEqual(client.close_calls, 1)
-        self.assertEqual(self.ledger.get("BTC-SWAP-USDT|LONG|entry-123", "P1")["state"], "AMBIGUOUS")
+        self.assertEqual(self.ledger.get("toobit-entry:entry-123:exchange-456", "P1")["state"], "AMBIGUOUS")
         await self._run(client)
         self.assertEqual(client.close_calls, 1)
 
@@ -164,7 +170,7 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
         result = await self._run(client)
         self.assertEqual(result["pending_protection"], 1)
         self.assertEqual(client.resize_calls, 1)
-        record = self.ledger.get("BTC-SWAP-USDT|LONG|entry-123", "P1")
+        record = self.ledger.get("toobit-entry:entry-123:exchange-456", "P1")
         self.assertEqual(record["state"], "PROTECTION_RESIZE_PENDING_READBACK")
         await self._run(client)
         self.assertEqual(client.resize_calls, 1)
@@ -194,7 +200,7 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first["partial_fills"], 1)
         self.assertEqual(client.cancel_calls, 1)
         self.assertEqual(client.resize_calls, 1)
-        record = self.ledger.get("BTC-SWAP-USDT|LONG|entry-123", "P1")
+        record = self.ledger.get("toobit-entry:entry-123:exchange-456", "P1")
         self.assertEqual(record["state"], "PARTIALLY_FILLED")
         self.assertTrue(record["detail"].startswith("partial_protection_resize_attempted"), msg=str(first))
         await self._run(client)
@@ -226,7 +232,7 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(calls, 2)
         self.assertEqual(client.close_calls, 0)
-        self.assertIsNone(self.ledger.get("BTC-SWAP-USDT|LONG|entry-123", "P1"))
+        self.assertIsNone(self.ledger.get("toobit-entry:entry-123:exchange-456", "P1"))
         self.assertEqual(result["verified"], 0)
 
     async def test_preexisting_fixed_quantity_protection_blocks_close_submission(self):
@@ -238,7 +244,7 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
         result = await self._run(client)
         self.assertEqual(result["verified"], 0)
         self.assertEqual(client.close_calls, 0)
-        self.assertIsNone(self.ledger.get("BTC-SWAP-USDT|LONG|entry-123", "P1"))
+        self.assertIsNone(self.ledger.get("toobit-entry:entry-123:exchange-456", "P1"))
 
 
 if __name__ == "__main__":

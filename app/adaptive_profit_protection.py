@@ -209,4 +209,11 @@ async def amend_and_verify_adaptive_stop(
             raise
         if isinstance(exc, (ProtectionVerificationError, ValueError)):
             raise AdaptiveProtectionError(str(exc)) from exc
-        raise AdaptiveProtectionError("exchange_amendment_or_readback_failed") from exc
+        safe_reason = (
+            str(exc)[:160]
+            if type(exc).__name__ == "ToobitV2OrderError"
+            else type(exc).__name__
+        )
+        raise AdaptiveProtectionError(
+            f"exchange_amendment_or_readback_failed:{safe_reason}"
+        ) from exc

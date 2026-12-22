@@ -13,7 +13,7 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("SAMER AI")
                         .font(.headline.weight(.bold))
-                    Text("OODA PRO · Paper Trading")
+                    Text("OODA PRO · Live Trading")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

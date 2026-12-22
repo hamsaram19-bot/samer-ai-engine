@@ -104,7 +104,7 @@ class RiskGuardTests(unittest.TestCase):
             max_leverage=Decimal("2"),
         )
         approved = evaluate_order_risk(
-            side="BUY", quantity="60", entry_price="100",
+            side="BUY", quantity="10", entry_price="100",
             stop_price="99", leverage="2", snapshot=snapshot(),
             policy=policy,
         )

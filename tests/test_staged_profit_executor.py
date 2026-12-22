@@ -121,11 +121,15 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
                 "positions_closed": False,
                 "results": [audit_candidate()],
             }
+        self.persisted_protection = []
         return await run_staged_profit_taking_cycle(
             audit_reader=audit_reader,
             client_factory=lambda: client,
             ledger=self.ledger,
             submit_lock=asyncio.Lock(),
+            protection_metadata_writer=lambda record, stop, target, quantity: self.persisted_protection.append(
+                (dict(record), dict(stop), dict(target), quantity)
+            ),
         )
 
     async def test_exact_filled_close_resizes_both_protection_legs_and_verifies(self):
@@ -135,6 +139,11 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.close_calls, 1)
         self.assertEqual(client.resize_calls, 1)
         self.assertEqual(client.assert_sizes, ("0.75", "0.75"))
+        self.assertEqual(len(self.persisted_protection), 1)
+        _, persisted_stop, persisted_target, persisted_quantity = self.persisted_protection[0]
+        self.assertEqual(persisted_stop["orderId"], "sl-1")
+        self.assertEqual(persisted_target["orderId"], "tp-1")
+        self.assertEqual(persisted_quantity, Decimal("0.75"))
         record = self.ledger.get("BTC-SWAP-USDT|LONG|entry-123", "P1")
         self.assertEqual(record["state"], "VERIFIED")
         self.assertEqual(record["position_verified_quantity"], "0.75")

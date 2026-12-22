@@ -22,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from app import persistence
 from app.position_sync import PositionSnapshotError, parse_futures_positions
 from app.internal_auth import internal_token_is_configured, valid_internal_bearer
-from app.live_kill_switch import DurableLiveKillSwitch, KillSwitchUnavailable, live_kill_switch_available
+from app.live_kill_switch import DurableLiveKillSwitch, KillSwitchUnavailable, live_kill_switch_available, live_execution_must_be_blocked
 from app.toobit_v2_readonly import router as toobit_v2_readonly_router
 from app.toobit_contracts_readonly import router as toobit_contracts_readonly_router
 from app.toobit_live_adapter import (
@@ -3827,8 +3827,6 @@ async def paper_worker():
         if staged_profit_enabled:
             print("STAGED_NET_PROFIT_TAKING_CYCLE_START", flush=True)
             try:
-                if not _live_strategy_execution_enabled():
-                    raise RuntimeError("live_strategy_execution_not_enabled")
                 api_key = os.getenv("TOOBIT_LIVE_API_KEY", "")
                 api_secret = os.getenv("TOOBIT_LIVE_API_SECRET", "")
                 if not api_key or not api_secret:
@@ -3848,6 +3846,10 @@ async def paper_worker():
                     ),
                     submit_lock=_SUBMIT_LOCK,
                     protection_metadata_writer=persist_staged_protection_metadata,
+                    submission_allowed=lambda: (
+                        _live_strategy_execution_enabled()
+                        and not live_execution_must_be_blocked()
+                    ),
                 )
                 print(
                     "STAGED_NET_PROFIT_TAKING "

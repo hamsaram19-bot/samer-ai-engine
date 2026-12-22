@@ -105,10 +105,6 @@ class VerifiedNetProfitAccountingTests(unittest.TestCase):
     def test_rejects_zero_pnl_when_geometry_exceeds_whole_unit_precision(self):
         with self.assertRaisesRegex(NetProfitAccountingError, "geometry_mismatch"):
             self.base(
-                position_contracts="7341", average_entry_price="0.000818",
-                mark_price="0.000802", contract_multiplier="1",
-                exchange_unrealized_pnl="0",
-            ) if False else self.base(
                 position_contracts="734100", average_entry_price="0.000818",
                 mark_price="0.000802", contract_multiplier="1",
                 exchange_unrealized_pnl="0",

@@ -78,7 +78,11 @@ def calculate_verified_net_profit_after_costs(
     price_delta = mark - avg if side == "LONG" else avg - mark
     expected_unrealized = qty * multiplier * price_delta
     if abs(expected_unrealized - exchange_unrealized) > tolerance:
-        raise NetProfitAccountingError("exchange_unrealized_pnl_geometry_mismatch")
+        raise NetProfitAccountingError(
+            "exchange_unrealized_pnl_geometry_mismatch:"
+            f"reported={exchange_unrealized};expected={expected_unrealized};"
+            f"qty={qty};multiplier={multiplier};avg={avg};mark={mark}"
+        )
 
     historical_net_commission = opening_fee + closing_fee
     realized_if_net = trade_realized - historical_net_commission
@@ -96,7 +100,11 @@ def calculate_verified_net_profit_after_costs(
         realized_basis = "BEFORE_RECORDED_TRADING_FEES"
         historical_fee_deduction = historical_net_commission
     else:
-        raise NetProfitAccountingError("exchange_realized_pnl_trade_history_mismatch")
+        raise NetProfitAccountingError(
+            "exchange_realized_pnl_trade_history_mismatch:"
+            f"exchange={exchange_realized};trade={trade_realized};"
+            f"fees={historical_net_commission};funding={funding}"
+        )
 
     net = (
         exchange_realized + exchange_unrealized + funding

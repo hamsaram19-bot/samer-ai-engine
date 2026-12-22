@@ -1703,7 +1703,7 @@ async def _reconcile_pending_stage_intent(
 
     if current["state"] != "FILLED_PENDING_PROTECTION":
         try:
-            payload = await client.get_order(
+            payload = await client.get_close_order_v1(
                 symbol=symbol, orig_client_order_id=client_order_id,
             )
             data = _order_data(payload)
@@ -1765,13 +1765,13 @@ async def _reconcile_pending_stage_intent(
         if status == "PARTIALLY_FILLED" and Decimal(str(executed)) > 0:
             try:
                 async with _SUBMIT_LOCK:
-                    await client.cancel_order(
+                    await client.cancel_close_order_v1(
                         symbol=symbol, orig_client_order_id=client_order_id,
                     )
             except ToobitV2OrderError:
                 pass
             try:
-                final_payload = await client.get_order(
+                final_payload = await client.get_close_order_v1(
                     symbol=symbol, orig_client_order_id=client_order_id,
                 )
                 final_data = _order_data(final_payload)

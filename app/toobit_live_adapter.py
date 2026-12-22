@@ -1328,12 +1328,12 @@ async def _build_staged_profit_lifecycle_audit(response: Response) -> dict[str, 
                                 symbol=position.symbol, orig_client_order_id=client_id
                             )
                             exchange_data = _order_data(exchange_payload)
-                            returned_symbol = str(exchange_data.get("symbol") or position.symbol).upper()
+                            returned_symbol = str(exchange_data.get("symbol") or "").upper()
                             returned_client_id = str(
                                 exchange_data.get("clientOrderId")
                                 or exchange_data.get("origClientOrderId")
-                                or client_id
-                            )
+                                or ""
+                            ).strip()
                             returned_exchange_id = str(exchange_data.get("orderId") or "").strip()
                             exchange_status = str(exchange_data.get("status") or "").upper()
                             if (
@@ -1341,7 +1341,6 @@ async def _build_staged_profit_lifecycle_audit(response: Response) -> dict[str, 
                                 or returned_client_id != client_id
                                 or (
                                     candidate.get("exchange_order_id")
-                                    and returned_exchange_id
                                     and returned_exchange_id != str(candidate["exchange_order_id"])
                                 )
                             ):
@@ -1359,7 +1358,7 @@ async def _build_staged_profit_lifecycle_audit(response: Response) -> dict[str, 
                                 "STAGED_PROFIT_ENTRY_ORDER_READONLY_RECONCILED symbol=%s client_order_id=%s state=%s executed=%s",
                                 position.symbol, client_id, state, executed,
                             )
-                        except (ToobitV2OrderError, InvalidOperation, TypeError, ValueError) as reconcile_exc:
+                        except (ToobitV2OrderError, HTTPException, InvalidOperation, TypeError, ValueError) as reconcile_exc:
                             logger.warning(
                                 "STAGED_PROFIT_ENTRY_ORDER_READONLY_RECONCILE_FAILED symbol=%s reason=%s",
                                 position.symbol, type(reconcile_exc).__name__,

@@ -94,6 +94,27 @@ class VerifiedNetProfitAccountingTests(unittest.TestCase):
         self.assertIn("fees=0.02", str(raised.exception))
         self.assertIn("funding=-0.005", str(raised.exception))
 
+    def test_accepts_new_entry_exchange_realized_pnl_truncated_opening_fee(self):
+        result = self.base(
+            exchange_realized_pnl="-0.0005",
+            trade_realized_pnl="0",
+            opening_net_commission="0.0005541",
+            closing_net_commission="0",
+            pnl_tolerance="0.000001",
+        )
+        self.assertEqual(result["realized_pnl_fee_basis"], "NET_OF_RECORDED_TRADING_FEES")
+        self.assertEqual(result["historical_fee_deduction"], "0")
+        self.assertEqual(result["net_profit_after_costs"], "0.1835")
+
+    def test_rejects_realized_pnl_that_does_not_match_exchange_truncation(self):
+        with self.assertRaisesRegex(NetProfitAccountingError, "trade_history_mismatch"):
+            self.base(
+                exchange_realized_pnl="-0.0006",
+                trade_realized_pnl="0",
+                opening_net_commission="0.0005541",
+                closing_net_commission="0",
+            )
+
     def test_nonzero_fee_basis_ambiguity_is_rejected(self):
         with self.assertRaisesRegex(NetProfitAccountingError, "fee_basis_ambiguous"):
             self.base(

@@ -100,8 +100,26 @@ def calculate_verified_net_profit_after_costs(
 
     historical_net_commission = opening_fee + closing_fee
     realized_if_net = trade_realized - historical_net_commission
-    matches_gross = abs(exchange_realized - trade_realized) <= tolerance
-    matches_net = abs(exchange_realized - realized_if_net) <= tolerance
+
+    def matches_exchange_precision(expected: Decimal) -> bool:
+        exponent = exchange_realized.as_tuple().exponent
+        quantum = Decimal(1).scaleb(exponent)
+        # A zero value with no decimal places carries no usable precision.
+        if exchange_realized == 0 and exponent >= 0 and expected != 0:
+            return False
+        return expected.quantize(quantum, rounding=ROUND_DOWN) == exchange_realized
+
+    # Toobit position realizedPnL is also truncated to its reported decimal
+    # scale. For a newly opened position, exchange realizedPnL can therefore
+    # be the negative opening commission while trade-fill realized PnL is zero.
+    matches_gross = (
+        abs(exchange_realized - trade_realized) <= tolerance
+        or matches_exchange_precision(trade_realized)
+    )
+    matches_net = (
+        abs(exchange_realized - realized_if_net) <= tolerance
+        or matches_exchange_precision(realized_if_net)
+    )
     if matches_gross and matches_net:
         if historical_net_commission > tolerance:
             raise NetProfitAccountingError("realized_pnl_fee_basis_ambiguous")

@@ -991,6 +991,80 @@ async def _fetch_complete_futures_balance_flow(
     )
 
 
+async def _fetch_complete_funding_flows(
+    client: ToobitV2OrderClient, *, start_time_ms: int, end_time_ms: int,
+    page_limit: int = 1000, max_pages: int = 100,
+) -> list[dict[str, Any]]:
+    """Read every FUTURES/USDT funding-settlement flow page or fail closed."""
+    if start_time_ms <= 0 or end_time_ms < start_time_ms:
+        raise ValueError("invalid_funding_flow_range")
+    if end_time_ms - start_time_ms > 90 * 24 * 60 * 60 * 1000:
+        raise ValueError("funding_flow_window_exceeds_90_days")
+    by_id: dict[str, dict[str, Any]] = {}
+    cursor: str | None = None
+    complete = False
+    for _ in range(max_pages):
+        payload = await client.get_funding_flows(
+            start_time_ms=start_time_ms, end_time_ms=end_time_ms,
+            limit=page_limit, from_id=cursor,
+        )
+        rows = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(rows, list) or len(rows) > page_limit or any(not isinstance(row, dict) for row in rows):
+            raise ToobitV2OrderError("funding_flow_page_shape_invalid")
+        if not rows:
+            complete = True
+            break
+        numeric_ids: list[int] = []
+        new_ids = 0
+        for row in rows:
+            flow_id = str(row.get("id") or "").strip()
+            if not flow_id.isdigit() or int(flow_id) <= 0:
+                raise ToobitV2OrderError("funding_flow_missing_id")
+            numeric_ids.append(int(flow_id))
+            if str(row.get("flowType") or "").upper() != "FUNDING_SETTLEMENT":
+                raise ToobitV2OrderError("unexpected_balance_flow_type")
+            if str(row.get("accountType") or "").upper() != "FUTURES":
+                raise ToobitV2OrderError("unexpected_funding_account_type")
+            if str(row.get("coin") or "").upper() != "USDT":
+                raise ToobitV2OrderError("unexpected_funding_coin")
+            symbol = str(row.get("symbol") or "").strip().upper()
+            if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", symbol):
+                raise ToobitV2OrderError("funding_flow_symbol_missing_or_invalid")
+            try:
+                created = int(str(row.get("created")))
+                change = Decimal(str(row.get("change")))
+            except (InvalidOperation, TypeError, ValueError):
+                raise ToobitV2OrderError("funding_flow_amount_or_time_invalid") from None
+            if created < start_time_ms or created > end_time_ms or not change.is_finite():
+                raise ToobitV2OrderError("funding_flow_outside_range_or_non_finite")
+            previous = by_id.get(flow_id)
+            if previous is not None and previous != row:
+                raise ToobitV2OrderError("conflicting_duplicate_funding_flow")
+            if previous is None:
+                by_id[flow_id] = dict(row)
+                new_ids += 1
+        if any(
+            numeric_ids[index] <= numeric_ids[index + 1]
+            for index in range(len(numeric_ids) - 1)
+        ):
+            raise ToobitV2OrderError("funding_flow_page_not_strictly_descending")
+        if len(rows) < page_limit:
+            complete = True
+            break
+        if new_ids == 0:
+            raise ToobitV2OrderError("funding_flow_pagination_made_no_progress")
+        next_cursor = str(min(numeric_ids))
+        if cursor is not None and int(next_cursor) >= int(cursor):
+            raise ToobitV2OrderError("funding_flow_cursor_did_not_decrease")
+        cursor = next_cursor
+    if not complete:
+        raise ToobitV2OrderError("funding_flow_page_limit_reached")
+    return sorted(
+        by_id.values(),
+        key=lambda row: (int(str(row["created"])), int(str(row["id"]))),
+    )
+
+
 @router.get("/api/private/toobit/staged-profit/lifecycle-audit")
 async def read_staged_profit_lifecycle_audit(
     response: Response,

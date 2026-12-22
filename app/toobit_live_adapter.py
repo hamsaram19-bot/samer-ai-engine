@@ -224,58 +224,88 @@ def persist_staged_protection_metadata(
     *,
     path: str | None = None,
 ) -> None:
-    """CAS-persist both exchange-read-back protection identities and size."""
+    """Atomically CAS-update both saved TP/SL identities and stage-intent identity."""
     position_key = str(record.get("position_key") or "")
     parts = position_key.split(":")
-    if len(parts) != 3 or parts[0] != "toobit-entry":
+    stage = str(record.get("stage") or "").upper()
+    if len(parts) != 3 or parts[0] != "toobit-entry" or stage not in {"P1", "P2", "P3"}:
         raise ProtectionVerificationError("staged_position_key_entry_identity_invalid")
     cid = parts[1]
-    stop_id = str(stop.get("orderId") or "").strip()
-    stop_client_id = str(stop.get("clientOrderId") or "").strip()
-    tp_id = str(take_profit.get("orderId") or "").strip()
-    tp_client_id = str(take_profit.get("clientOrderId") or "").strip()
+    expected = tuple(
+        str(record.get(field) or "").strip()
+        for field in (
+            "pre_close_stop_order_id", "pre_close_stop_client_order_id",
+            "pre_close_take_profit_order_id", "pre_close_take_profit_client_order_id",
+        )
+    )
+    replacement = (
+        str(stop.get("orderId") or "").strip(),
+        str(stop.get("clientOrderId") or "").strip(),
+        str(take_profit.get("orderId") or "").strip(),
+        str(take_profit.get("clientOrderId") or "").strip(),
+    )
     try:
         quantity = Decimal(str(protected_quantity))
     except (InvalidOperation, TypeError, ValueError):
         raise ProtectionVerificationError("staged_protection_quantity_invalid") from None
     if (
-        not all((stop_id, stop_client_id, tp_id, tp_client_id))
-        or stop_id == tp_id or stop_client_id == tp_client_id
+        not all(expected) or len(set(expected)) != 4
+        or not all(replacement) or len(set(replacement)) != 4
         or not quantity.is_finite() or quantity <= 0
     ):
         raise ProtectionVerificationError("staged_protection_readback_invalid")
 
-    path = path or _db_path()
-    _meta_db(path)
-    with closing(sqlite3.connect(path, timeout=10)) as db:
+    database_path = path or _db_path()
+    _meta_db(database_path)
+    SQLiteStagedProfitLedger(database_path)
+    with closing(sqlite3.connect(database_path, timeout=10)) as db:
+        db.row_factory = sqlite3.Row
         db.execute("BEGIN IMMEDIATE")
-        row = db.execute(
-            """SELECT stop_loss_order_id, stop_loss_client_order_id,
-                      take_profit_order_id, take_profit_client_order_id
-               FROM samer_live_order_protection WHERE client_order_id=?""",
-            (cid,),
-        ).fetchone()
-        if row is None:
-            raise ProtectionVerificationError("protection_metadata_missing")
-        expected = tuple(str(value or "") for value in row)
-        if not all(expected) or len(set(expected)) != 4:
-            raise ProtectionVerificationError("existing_protection_identity_incomplete")
-        cursor = db.execute(
-            """UPDATE samer_live_order_protection
-               SET stop_loss_order_id=?, stop_loss_client_order_id=?,
-                   take_profit_order_id=?, take_profit_client_order_id=?,
-                   protected_quantity=?, protection_resize_target_quantity=NULL
-               WHERE client_order_id=? AND stop_loss_order_id=?
-                 AND stop_loss_client_order_id=? AND take_profit_order_id=?
-                 AND take_profit_client_order_id=?""",
-            (
-                stop_id, stop_client_id, tp_id, tp_client_id, format(quantity, "f"),
-                cid, *expected,
-            ),
-        )
-        if cursor.rowcount != 1:
-            raise ProtectionVerificationError("staged_protection_metadata_compare_and_swap_failed")
-        db.commit()
+        try:
+            meta = db.execute(
+                """SELECT stop_loss_order_id, stop_loss_client_order_id,
+                          take_profit_order_id, take_profit_client_order_id
+                   FROM samer_live_order_protection WHERE client_order_id=?""",
+                (cid,),
+            ).fetchone()
+            intent = db.execute(
+                """SELECT pre_close_stop_order_id, pre_close_stop_client_order_id,
+                          pre_close_take_profit_order_id, pre_close_take_profit_client_order_id
+                   FROM samer_staged_profit_intents
+                   WHERE position_key=? AND stage=?""",
+                (position_key, stage),
+            ).fetchone()
+            if meta is None or intent is None:
+                raise ProtectionVerificationError("staged_protection_metadata_or_intent_missing")
+            current_meta = tuple(str(value or "") for value in meta)
+            current_intent = tuple(str(value or "") for value in intent)
+            if current_meta != expected or current_intent != expected:
+                raise ProtectionVerificationError("staged_protection_metadata_compare_and_swap_failed")
+            meta_update = db.execute(
+                """UPDATE samer_live_order_protection
+                   SET stop_loss_order_id=?, stop_loss_client_order_id=?,
+                       take_profit_order_id=?, take_profit_client_order_id=?,
+                       protected_quantity=?
+                   WHERE client_order_id=? AND stop_loss_order_id=?
+                     AND stop_loss_client_order_id=? AND take_profit_order_id=?
+                     AND take_profit_client_order_id=?""",
+                (*replacement, format(quantity, "f"), cid, *expected),
+            )
+            intent_update = db.execute(
+                """UPDATE samer_staged_profit_intents
+                   SET pre_close_stop_order_id=?, pre_close_stop_client_order_id=?,
+                       pre_close_take_profit_order_id=?, pre_close_take_profit_client_order_id=?
+                   WHERE position_key=? AND stage=?
+                     AND pre_close_stop_order_id=? AND pre_close_stop_client_order_id=?
+                     AND pre_close_take_profit_order_id=? AND pre_close_take_profit_client_order_id=?""",
+                (*replacement, position_key, stage, *expected),
+            )
+            if meta_update.rowcount != 1 or intent_update.rowcount != 1:
+                raise ProtectionVerificationError("staged_protection_metadata_compare_and_swap_failed")
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
 
 
 def _set_protection_amendment_state(

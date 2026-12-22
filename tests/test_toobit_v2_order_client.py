@@ -521,6 +521,53 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                 )
         self.assertEqual(seen, [])
 
+    async def test_get_funding_flows_reads_signed_v2_futures_settlements(self):
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(request.url.path, "/api/v2/account/balance-flow")
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertEqual(query["accountType"], ["FUTURES"])
+            self.assertEqual(query["coin"], ["USDT"])
+            self.assertEqual(query["flowType"], ["FUNDING_SETTLEMENT"])
+            self.assertEqual(query["startTime"], ["1000"])
+            self.assertEqual(query["endTime"], ["2000"])
+            self.assertEqual(query["limit"], ["1000"])
+            self.assertEqual(query["fromId"], ["900"])
+            self.assertIn("timestamp", query)
+            self.assertIn("recvWindow", query)
+            unsigned = request.url.query.decode("ascii").split("&signature=", 1)[0]
+            expected = hmac.new(b"secret", unsigned.encode("ascii"), hashlib.sha256).hexdigest()
+            self.assertEqual(query["signature"][0], expected)
+            return httpx.Response(200, json={"code": 200, "data": [{
+                "id": "899", "accountType": "FUTURES", "coin": "USDT",
+                "symbol": "BTC-SWAP-USDT", "flowType": "FUNDING_SETTLEMENT",
+                "change": "-0.1", "created": "1500",
+            }]})
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client.get_funding_flows(
+                start_time_ms=1000, end_time_ms=2000,
+                limit=1000, from_id="900",
+            )
+        self.assertEqual(result["data"][0]["flowType"], "FUNDING_SETTLEMENT")
+        self.assertEqual(len(seen), 1)
+
+    async def test_get_funding_flows_rejects_invalid_cursor_before_io(self):
+        seen = []
+        transport = httpx.MockTransport(lambda request: seen.append(request))
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            with self.assertRaisesRegex(ValueError, "invalid_funding_flow_cursor"):
+                await client.get_funding_flows(
+                    start_time_ms=1000, end_time_ms=2000, from_id="bad",
+                )
+        self.assertEqual(seen, [])
+
     async def test_get_positions_reads_signed_v1_position_and_available_quantity(self):
         seen = []
 

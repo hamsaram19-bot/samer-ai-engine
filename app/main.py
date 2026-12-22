@@ -30,6 +30,7 @@ from app.toobit_live_adapter import (
     submit_toobit_live_order,
     get_live_open_positions_readonly,
     reconcile_live_protection_growth_once,
+    reconcile_staged_profit_once,
     read_staged_profit_lifecycle_audit,
     _SUBMIT_LOCK,
     _contract_filters,
@@ -3873,6 +3874,21 @@ async def paper_worker():
             except Exception as exc:
                 logger.warning(
                     "Automatic TP/SL growth worker unavailable error=%s",
+                    type(exc).__name__,
+                )
+            try:
+                staged_stats = await reconcile_staged_profit_once(limit=10)
+                if staged_stats.get("submitted") or staged_stats.get("verified") or staged_stats.get("errors"):
+                    logger.info(
+                        "Staged net-profit worker status=%s pending=%s submitted=%s verified=%s partial_protected=%s ambiguous=%s blocked=%s errors=%s",
+                        staged_stats.get("status"), staged_stats.get("pending_seen"),
+                        staged_stats.get("submitted"), staged_stats.get("verified"),
+                        staged_stats.get("partial_protected"), staged_stats.get("ambiguous"),
+                        staged_stats.get("blocked"), staged_stats.get("errors"),
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "Staged net-profit worker unavailable error=%s",
                     type(exc).__name__,
                 )
         await asyncio.sleep(60)

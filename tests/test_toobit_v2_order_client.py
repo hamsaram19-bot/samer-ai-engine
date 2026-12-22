@@ -717,21 +717,21 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                 return httpx.Response(200, json=[self._valid_existing_v1_tpsl()])
             self.assertEqual(request.method, "POST")
             self.assertEqual(request.url.path, "/api/v2/futures/algo-order/update")
-            body = request.content
-            expected_body = (
-                b'{"orderId":"123456789","type":"STOP_PROFIT_LOSS",'
-                b'"quantity":"0.7","stopPrice":"64000",'
-                b'"triggerBy":"MARK_PRICE","executionType":"MARKET"}'
-            )
-            self.assertEqual(body, expected_body)
+            self.assertEqual(request.content, b"")
+            self.assertEqual(query["orderId"], ["123456789"])
+            self.assertEqual(query["type"], ["STOP_PROFIT_LOSS"])
+            self.assertEqual(query["quantity"], ["0.7"])
+            self.assertEqual(query["stopPrice"], ["64000"])
+            self.assertEqual(query["triggerBy"], ["MARK_PRICE"])
+            self.assertEqual(query["executionType"], ["MARKET"])
+            self.assertEqual(query["category"], ["USDT"])
             signed = query.copy()
             signature = signed.pop("signature")[0]
             raw_query = request.url.query.decode("ascii").split("&signature=")[0]
             expected_signature = hmac.new(
-                b"secret", raw_query.encode("utf-8") + body, hashlib.sha256
+                b"secret", raw_query.encode("utf-8"), hashlib.sha256
             ).hexdigest()
             self.assertEqual(signature, expected_signature)
-            self.assertEqual(query["category"], ["USDT"])
             return httpx.Response(200, json={"code": 200, "data": self._amended_algo()})
 
         transport = httpx.MockTransport(handler)
@@ -756,14 +756,15 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
                 self.assertEqual(query["category"], ["USDT"])
                 return httpx.Response(200, json=[self._valid_existing_v1_tpsl()])
-            body = request.content
-            self.assertIn(b'"orderId":"123456789"', body)
-            self.assertNotIn(b'"origClientOrderId":', body)
+            self.assertEqual(request.content, b"")
+            self.assertEqual(query["orderId"], ["123456789"])
+            self.assertEqual(query["type"], ["STOP_PROFIT_LOSS"])
+            self.assertNotIn("origClientOrderId", query)
             signed = query.copy()
             signature = signed.pop("signature")[0]
             raw_query = request.url.query.decode("ascii").split("&signature=")[0]
             expected_signature = hmac.new(
-                b"secret", raw_query.encode("utf-8") + body, hashlib.sha256
+                b"secret", raw_query.encode("utf-8"), hashlib.sha256
             ).hexdigest()
             self.assertEqual(signature, expected_signature)
             return httpx.Response(200, json={"code": 200, "data": self._amended_algo()})
@@ -787,9 +788,9 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                 row = self._valid_existing_v1_tpsl()
                 row["origQty"] = "0"
                 return httpx.Response(200, json=[row])
-            body = json.loads(request.content)
-            self.assertEqual(body["quantity"], "0")
-            self.assertEqual(body["orderId"], "123456789")
+            self.assertEqual(request.content, b"")
+            self.assertEqual(query["quantity"], ["0"])
+            self.assertEqual(query["orderId"], ["123456789"])
             response = self._amended_algo()
             response["origQty"] = "0"
             return httpx.Response(200, json={"code": 200, "data": response})

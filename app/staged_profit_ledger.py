@@ -98,6 +98,21 @@ class SQLiteStagedProfitLedger:
     def _record(row: sqlite3.Row | None) -> dict[str, Any] | None:
         return dict(row) if row is not None else None
 
+    def list_pending(self, *, limit: int = 100) -> list[dict[str, Any]]:
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise ValueError("invalid_pending_stage_limit")
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                """SELECT * FROM samer_staged_profit_intents
+                   WHERE state IN (
+                       'SUBMITTING', 'ACKNOWLEDGED', 'AMBIGUOUS',
+                       'PARTIALLY_FILLED', 'FILLED_PENDING_PROTECTION'
+                   )
+                   ORDER BY updated_at ASC LIMIT ?""",
+                (limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def get(self, position_key: str, stage: str) -> dict[str, Any] | None:
         with closing(self._connect()) as db:
             row = db.execute(
@@ -277,6 +292,40 @@ class SQLiteStagedProfitLedger:
             stop_protection_verified_quantity=format(observed["stop"], "f"),
             take_profit_protection_verified_quantity=format(observed["take_profit"], "f"),
             detail=None,
+        )
+
+    def verify_partial_fill_protection(
+        self, *, position_key: str, stage: str,
+        position_quantity: Any, available_quantity: Any,
+        stop_protection_quantity: Any, take_profit_protection_quantity: Any,
+    ) -> dict[str, Any]:
+        """Record protection readback for a partial fill without completing the stage."""
+        current = self.get(position_key, stage)
+        if current is None:
+            raise StagedProfitLifecycleError("unknown_stage_intent")
+        if current["state"] != "PARTIALLY_FILLED":
+            raise StagedProfitLifecycleError("stage_is_not_partially_filled")
+        requested = Decimal(current["requested_quantity"])
+        executed = Decimal(current["executed_quantity"])
+        pre_close = requested + Decimal(current["expected_remaining_quantity"])
+        expected_remaining = pre_close - executed
+        if executed <= 0 or executed >= requested or expected_remaining <= 0:
+            raise StagedProfitLifecycleError("partial_fill_quantity_not_incomplete")
+        observed = {
+            "position": _quantity_allow_zero(position_quantity, "position_quantity"),
+            "available": _quantity_allow_zero(available_quantity, "available_quantity"),
+            "stop": _quantity_allow_zero(stop_protection_quantity, "stop_protection_quantity"),
+            "take_profit": _quantity_allow_zero(take_profit_protection_quantity, "take_profit_protection_quantity"),
+        }
+        if any(value != expected_remaining for value in observed.values()):
+            raise StagedProfitLifecycleError("partial_fill_position_or_protection_quantity_mismatch")
+        return self._transition(
+            position_key, stage, {"PARTIALLY_FILLED"},
+            state="PARTIALLY_FILLED",
+            position_verified_quantity=format(observed["position"], "f"),
+            stop_protection_verified_quantity=format(observed["stop"], "f"),
+            take_profit_protection_verified_quantity=format(observed["take_profit"], "f"),
+            detail="partial_fill_protected; stage_incomplete_manual_reconciliation_required",
         )
 
     def _transition(self, position_key: str, stage: str, allowed: set[str], **fields: Any) -> dict[str, Any]:

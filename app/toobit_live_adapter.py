@@ -1071,17 +1071,15 @@ async def _fetch_complete_funding_settlements(
             if not flow_id.isdigit() or int(flow_id) <= 0:
                 raise ToobitV2OrderError("funding_settlement_missing_id")
             numeric_ids.append(int(flow_id))
-            if str(row.get("accountType") or "").strip().upper() != "FUTURES":
-                raise ToobitV2OrderError("unexpected_account_type_in_funding_query")
             if str(row.get("flowType") or "").strip().upper() != "FUNDING_SETTLEMENT":
                 raise ToobitV2OrderError("unexpected_flow_type_in_funding_query")
             if str(row.get("coin") or "").strip().upper() != "USDT":
                 raise ToobitV2OrderError("unexpected_funding_settlement_asset")
-            if str(row.get("accountType") or "").strip().upper() != "FUTURES":
-                raise ToobitV2OrderError("unexpected_account_type")
             flow_symbol = str(row.get("symbol") or row.get("symbolId") or "").strip().upper()
             if not flow_symbol:
                 raise ToobitV2OrderError("funding_settlement_symbol_missing")
+            if str(row.get("accountType") or "").strip().upper() != "FUTURES":
+                raise ToobitV2OrderError("unexpected_account_type")
             try:
                 created = int(str(row.get("created")))
             except (TypeError, ValueError):

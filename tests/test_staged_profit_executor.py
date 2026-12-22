@@ -176,6 +176,35 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
         await self._run(client)
         self.assertEqual(client.resize_calls, 1)
 
+    async def test_metadata_persistence_failure_keeps_stage_pending_without_repeating_resize(self):
+        client = FakeStagedProfitClient()
+        async def audit_reader():
+            return {
+                "mode": "READ_ONLY_STAGED_PROFIT_LIFECYCLE_AUDIT",
+                "live_order_submission": False,
+                "positions_closed": False,
+                "results": [audit_candidate()],
+            }
+        def fail_metadata(*args):
+            raise RuntimeError("metadata persistence unavailable")
+        async def run_once():
+            return await run_staged_profit_taking_cycle(
+                audit_reader=audit_reader, client_factory=lambda: client,
+                ledger=self.ledger, submit_lock=asyncio.Lock(),
+                protection_metadata_writer=fail_metadata,
+            )
+        first = await run_once()
+        self.assertEqual(first["pending_protection"], 1)
+        self.assertEqual(client.resize_calls, 1)
+        self.assertEqual(
+            self.ledger.get("BTC-SWAP-USDT|LONG|entry-123", "P1")["state"],
+            "PROTECTION_RESIZE_PENDING_READBACK",
+        )
+        second = await run_once()
+        self.assertEqual(second["pending_protection"], 1)
+        self.assertEqual(client.resize_calls, 1)
+        self.assertEqual(client.close_calls, 1)
+
     async def test_terminal_partial_fill_resizes_both_legs_and_never_retries_stage(self):
         class PartialFillClient(FakeStagedProfitClient):
             def __init__(self):

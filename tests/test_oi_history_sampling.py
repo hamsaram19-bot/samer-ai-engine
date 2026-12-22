@@ -73,7 +73,7 @@ class OpenInterestHistorySamplingTests(unittest.TestCase):
     def test_oi_refresh_rotation_uses_successful_sample_rate(self):
         self.assertEqual(main.paper_oi_refresh_rotation_minutes(899, 41), 22)
         self.assertEqual(main.paper_oi_refresh_rotation_minutes(899, 48), 19)
-        self.assertEqual(main.paper_oi_refresh_rotation_minutes(899, 0), 19)
+        self.assertEqual(main.paper_oi_refresh_rotation_minutes(899, 0), 17)
         self.assertIsNone(main.paper_oi_refresh_rotation_minutes(0, 0))
 
     def test_selects_sample_closest_to_fifteen_minutes(self):

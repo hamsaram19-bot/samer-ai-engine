@@ -1123,7 +1123,7 @@ async def read_staged_profit_lifecycle_audit(
     response: Response,
     authorization: str | None = Header(default=None),
 ):
-    """Read-only exact lifecycle mapping; never calculates a profit trigger or mutates an order."""
+    """Read-only lifecycle and net-R stage planner; never submits or mutates an order."""
     _authorize(authorization)
     path = _db_path()
     positions = await get_live_open_positions_readonly()

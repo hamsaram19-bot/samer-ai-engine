@@ -102,15 +102,14 @@ def _meta_db(path: str) -> None:
                 created_at TEXT NOT NULL,
                 pre_entry_position_contracts TEXT,
                 pre_entry_opposite_position_contracts TEXT,
-                pre_entry_snapshot_at TEXT
+                pre_entry_snapshot_at TEXT,
+                initial_net_risk_estimate_usdt TEXT,
+                initial_order_quantity TEXT
             )
         """)
         columns = {row[1] for row in db.execute("PRAGMA table_info(samer_live_order_protection)")}
-        if "take_profit_price" not in columns:
-            db.execute("ALTER TABLE samer_live_order_protection ADD COLUMN take_profit_price TEXT")
-        if "tp_trigger_by" not in columns:
-            db.execute("ALTER TABLE samer_live_order_protection ADD COLUMN tp_trigger_by TEXT")
         for column in (
+            "take_profit_price", "tp_trigger_by",
             "stop_loss_order_id", "stop_loss_client_order_id",
             "take_profit_order_id", "take_profit_client_order_id",
             "protected_quantity", "amendment_state", "amendment_status",
@@ -120,7 +119,8 @@ def _meta_db(path: str) -> None:
             "amendment_trigger_by", "amendment_replacement_order_id",
             "amendment_replacement_client_order_id",
             "pre_entry_position_contracts", "pre_entry_opposite_position_contracts",
-            "pre_entry_snapshot_at",
+            "pre_entry_snapshot_at", "initial_net_risk_estimate_usdt",
+            "initial_order_quantity",
         ):
             if column not in columns:
                 db.execute(
@@ -133,7 +133,9 @@ def _save_meta(path: str, cid: str, position_side: str, stop_price: str, trigger
                close_side: str, take_profit_price: str, tp_trigger_by: str, *,
                pre_entry_position_contracts: str | None = None,
                pre_entry_opposite_position_contracts: str | None = None,
-               pre_entry_snapshot_at: str | None = None) -> None:
+               pre_entry_snapshot_at: str | None = None,
+               initial_net_risk_estimate_usdt: str | None = None,
+               initial_order_quantity: str | None = None) -> None:
     _meta_db(path)
     with closing(sqlite3.connect(path, timeout=10)) as db:
         db.execute(
@@ -141,18 +143,21 @@ def _save_meta(path: str, cid: str, position_side: str, stop_price: str, trigger
                (client_order_id, position_side, stop_price, trigger_by, close_side,
                 take_profit_price, tp_trigger_by, created_at,
                 pre_entry_position_contracts, pre_entry_opposite_position_contracts,
-                pre_entry_snapshot_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                pre_entry_snapshot_at, initial_net_risk_estimate_usdt,
+                initial_order_quantity)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (cid, position_side, stop_price, trigger_by, close_side,
              take_profit_price, tp_trigger_by, datetime.now(timezone.utc).isoformat(),
              pre_entry_position_contracts, pre_entry_opposite_position_contracts,
-             pre_entry_snapshot_at),
+             pre_entry_snapshot_at, initial_net_risk_estimate_usdt,
+             initial_order_quantity),
         )
         existing = db.execute(
             """SELECT position_side, stop_price, trigger_by, close_side,
                       take_profit_price, tp_trigger_by,
                       pre_entry_position_contracts, pre_entry_opposite_position_contracts,
-                      pre_entry_snapshot_at
+                      pre_entry_snapshot_at, initial_net_risk_estimate_usdt,
+                      initial_order_quantity
                FROM samer_live_order_protection WHERE client_order_id=?""",
             (cid,),
         ).fetchone()
@@ -160,7 +165,8 @@ def _save_meta(path: str, cid: str, position_side: str, stop_price: str, trigger
             position_side, stop_price, trigger_by, close_side,
             take_profit_price, tp_trigger_by,
             pre_entry_position_contracts, pre_entry_opposite_position_contracts,
-            pre_entry_snapshot_at,
+            pre_entry_snapshot_at, initial_net_risk_estimate_usdt,
+            initial_order_quantity,
         )
         if existing is None or tuple(existing) != expected:
             raise HTTPException(status_code=409, detail="client_order_id_protection_conflict")

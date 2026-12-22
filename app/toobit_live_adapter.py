@@ -1090,7 +1090,7 @@ async def _fetch_complete_futures_balance_flow(
     start_time_ms: int, end_time_ms: int,
     page_limit: int = 1000, max_pages: int = 100,
 ) -> list[dict[str, Any]]:
-    """Read every symbol-scoped V1 futures balance-flow page or fail closed."""
+    """Read complete V1 futures balance-flow pages and retain exact-symbol rows."""
     if start_time_ms <= 0 or end_time_ms < start_time_ms:
         raise ValueError("invalid_balance_flow_range")
     if end_time_ms - start_time_ms > 90 * 24 * 60 * 60 * 1000:
@@ -1159,7 +1159,7 @@ async def _fetch_complete_funding_settlements(
     start_time_ms: int, end_time_ms: int,
     page_limit: int = 1000, max_pages: int = 100,
 ) -> list[dict[str, Any]]:
-    """Read complete symbol-scoped V1 futures flows and retain USDT funding rows.
+    """Read complete V1 futures flows and retain exact-symbol USDT funding rows.
 
     The V2 account-wide balance-flow route is documented, but production has
     repeatedly rejected its request with -1130. The V1 futures route is also

@@ -103,7 +103,7 @@ class VerifiedNetProfitAccountingTests(unittest.TestCase):
 
     def test_accepts_positive_realized_net_pnl_truncation(self):
         result = self.base(
-            exchange_realized_pnl="0.0994", trade_realized_pnl="0",
+            exchange_realized_pnl="0.0005", trade_realized_pnl="0.0010541",
             opening_net_commission="0.0005541", closing_net_commission="0",
         )
         self.assertEqual(result["realized_pnl_fee_basis"], "NET_OF_RECORDED_TRADING_FEES")

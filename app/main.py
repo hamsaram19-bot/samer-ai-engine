@@ -30,6 +30,7 @@ from app.toobit_live_adapter import (
     submit_toobit_live_order,
     get_live_open_positions_readonly,
     reconcile_live_protection_growth_once,
+    read_staged_profit_lifecycle_audit,
     _SUBMIT_LOCK,
     _contract_filters,
 )
@@ -48,6 +49,8 @@ from app.adaptive_market_data import (
 )
 from app.adaptive_position_data import run_read_only_adaptive_position_audit
 from app.adaptive_profit_protection_worker import run_adaptive_profit_protection_cycle
+from app.staged_profit_ledger import SQLiteStagedProfitLedger
+from app.staged_profit_executor import run_staged_profit_taking_cycle
 from app.toobit_v2_order_client import ToobitV2OrderClient
 from app.adaptive_shadow_evaluator import record_adaptive_shadow_audit_result
 from app.adaptive_audit_worker import adaptive_readonly_audit_background_worker
@@ -3817,6 +3820,47 @@ async def paper_worker():
                     f"ADAPTIVE_PROFIT_PROTECTION_FAILED error={type(exc).__name__}",
                     flush=True,
                 )
+        staged_profit_enabled = os.getenv(
+            "SAMER_TOOBIT_STAGED_PROFIT_TAKING_ENABLED", "false"
+        ).strip().lower() in {"1", "true", "yes", "on"}
+        if staged_profit_enabled:
+            print("STAGED_NET_PROFIT_TAKING_CYCLE_START", flush=True)
+            try:
+                if not _live_strategy_execution_enabled():
+                    raise RuntimeError("live_strategy_execution_not_enabled")
+                api_key = os.getenv("TOOBIT_LIVE_API_KEY", "")
+                api_secret = os.getenv("TOOBIT_LIVE_API_SECRET", "")
+                if not api_key or not api_secret:
+                    raise RuntimeError("toobit_credentials_unavailable")
+                token = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
+                if not token:
+                    raise RuntimeError("internal_api_token_unavailable")
+                staged_result = await run_staged_profit_taking_cycle(
+                    audit_reader=lambda: read_staged_profit_lifecycle_audit(
+                        Response(), authorization=f"Bearer {token}"
+                    ),
+                    client_factory=lambda: ToobitV2OrderClient(
+                        api_key, api_secret, mutations_enabled=True
+                    ),
+                    ledger=SQLiteStagedProfitLedger(
+                        os.getenv("SAMER_SQLITE_PATH", "/data/samer.db")
+                    ),
+                    submit_lock=_SUBMIT_LOCK,
+                )
+                print(
+                    "STAGED_NET_PROFIT_TAKING "
+                    f"candidates={staged_result.get('candidates')} "
+                    f"verified={staged_result.get('verified')} "
+                    f"partial_fills={staged_result.get('partial_fills')} "
+                    f"pending_protection={staged_result.get('pending_protection')} "
+                    f"ambiguous={staged_result.get('ambiguous')}",
+                    flush=True,
+                )
+            except Exception as exc:
+                print(
+                    f"STAGED_NET_PROFIT_TAKING_FAILED error={type(exc).__name__}",
+                    flush=True,
+                )
         if _live_strategy_execution_enabled():
             try:
                 protection_stats = await reconcile_live_protection_growth_once(limit=50)
@@ -3841,6 +3885,13 @@ async def start_paper_worker():
     ).strip().lower() in {"1", "true", "yes", "on"}
     print(
         f"ADAPTIVE_PROFIT_PROTECTION_FLAG enabled={adaptive_profit_protection_enabled}",
+        flush=True,
+    )
+    staged_profit_taking_enabled = os.getenv(
+        "SAMER_TOOBIT_STAGED_PROFIT_TAKING_ENABLED", "false"
+    ).strip().lower() in {"1", "true", "yes", "on"}
+    print(
+        f"STAGED_NET_PROFIT_TAKING_FLAG enabled={staged_profit_taking_enabled}",
         flush=True,
     )
     if _live_strategy_execution_enabled():

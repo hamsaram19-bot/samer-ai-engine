@@ -687,8 +687,20 @@ class ToobitV2OrderClient:
                 actual = "CONTRACT_PRICE"
             if actual.upper() != value.upper():
                 raise ToobitV2OrderError(f"toobit_tpsl_preflight_mismatch:{field}")
+        try:
+            original_quantity = Decimal(str(lookup.get("origQty")))
+            expected_quantity = Decimal("0") if full_position_close else qty
+        except (InvalidOperation, TypeError, ValueError):
+            raise ToobitV2OrderError("toobit_tpsl_preflight_invalid_quantity") from None
+        if not original_quantity.is_finite() or original_quantity != expected_quantity:
+            raise ToobitV2OrderError("toobit_tpsl_preflight_mismatch:origQty")
         if expected_current_stop_price is not None:
-            if str(lookup.get("stopPrice", "")).strip() != str(expected_current_stop_price).strip():
+            try:
+                actual_stop_price = Decimal(str(lookup.get("stopPrice")))
+                expected_stop_price = Decimal(str(expected_current_stop_price))
+            except (InvalidOperation, TypeError, ValueError):
+                raise ToobitV2OrderError("toobit_tpsl_preflight_invalid_stop_price") from None
+            if not actual_stop_price.is_finite() or actual_stop_price != expected_stop_price:
                 raise ToobitV2OrderError("toobit_tpsl_preflight_mismatch:stopPrice")
         if str(lookup.get("type", "")).upper() not in {
             "STOP_PROFIT_LOSS", "STOP_PROFIT_LOSS_MARKET",

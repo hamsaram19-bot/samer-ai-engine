@@ -1191,6 +1191,48 @@ class ToobitV2OrderClient:
             ) from None
         return self._decode(response)
 
+    async def amend_tp_sl_quantity_v1(
+        self, *, order_id: str, quantity: Any,
+    ) -> dict[str, Any]:
+        """Amend exactly one existing TP/SL plan order's contract quantity.
+
+        Toobit replaces the plan order and returns new order/client IDs.
+        The caller must persist those IDs and read back the replacement before
+        considering protection restored. This method never cancels separately.
+        """
+        if not self._mutations_enabled:
+            raise LiveMutationDisabled("live_tp_sl_amendment_disabled")
+        normalized_order_id = str(order_id).strip()
+        if not normalized_order_id.isdigit() or int(normalized_order_id) <= 0:
+            raise ValueError("invalid_tp_sl_order_id")
+        if isinstance(quantity, bool) or quantity is None:
+            raise ValueError("invalid_tp_sl_quantity")
+        try:
+            qty = Decimal(str(quantity))
+        except (InvalidOperation, TypeError, ValueError):
+            raise ValueError("invalid_tp_sl_quantity") from None
+        if not qty.is_finite() or qty <= 0:
+            raise ValueError("invalid_tp_sl_quantity")
+        params = {
+            "orderId": normalized_order_id,
+            "type": "STOP_PROFIT_LOSS",
+            "quantity": format(qty, "f"),
+            "category": "USDT",
+        }
+        query = self._signed_query(params)
+        try:
+            response = await self._http.post(
+                f"/api/v1/futures/order/update?{query}",
+                headers=self._headers(),
+            )
+        except httpx.RequestError as exc:
+            # The exchange may have replaced the old plan order before timeout.
+            # Caller must query both known IDs and the open-plan-order list.
+            raise ToobitV2OrderError(
+                f"toobit_tp_sl_amendment_state_unknown:{type(exc).__name__}"
+            ) from None
+        return self._decode(response)
+
     async def create_close_order_v1(
         self,
         *,

@@ -100,8 +100,26 @@ def calculate_verified_net_profit_after_costs(
 
     historical_net_commission = opening_fee + closing_fee
     realized_if_net = trade_realized - historical_net_commission
-    matches_gross = abs(exchange_realized - trade_realized) <= tolerance
-    matches_net = abs(exchange_realized - realized_if_net) <= tolerance
+    realized_exponent = exchange_realized.as_tuple().exponent
+    realized_quantum = Decimal(1).scaleb(realized_exponent)
+    realized_gross_at_precision = trade_realized.quantize(
+        realized_quantum, rounding=ROUND_DOWN
+    )
+    realized_net_at_precision = realized_if_net.quantize(
+        realized_quantum, rounding=ROUND_DOWN
+    )
+    realized_precision_unavailable = (
+        exchange_realized == 0 and realized_exponent >= 0
+        and (trade_realized != 0 or realized_if_net != 0)
+    )
+    matches_gross = (
+        not realized_precision_unavailable
+        and exchange_realized == realized_gross_at_precision
+    )
+    matches_net = (
+        not realized_precision_unavailable
+        and exchange_realized == realized_net_at_precision
+    )
     if matches_gross and matches_net:
         if historical_net_commission > tolerance:
             raise NetProfitAccountingError("realized_pnl_fee_basis_ambiguous")
@@ -117,12 +135,20 @@ def calculate_verified_net_profit_after_costs(
         raise NetProfitAccountingError(
             "exchange_realized_pnl_trade_history_mismatch:"
             f"exchange={exchange_realized};trade={trade_realized};"
+            f"gross_at_precision={realized_gross_at_precision};"
+            f"net_at_precision={realized_net_at_precision};"
             f"fees={historical_net_commission};funding={funding}"
         )
 
+    # Use the more conservative of the exact trade-ledger net and the
+    # exchange-reported net after fee-basis reconciliation. The exchange
+    # truncates PnL toward zero, so this avoids overstating small profits.
+    exchange_realized_net = exchange_realized - historical_fee_deduction
+    conservative_realized_net = min(realized_if_net, exchange_realized_net)
+    conservative_unrealized = min(expected_unrealized, exchange_unrealized)
     net = (
-        exchange_realized + exchange_unrealized + funding
-        - historical_fee_deduction - exit_fee - exit_slippage
+        conservative_realized_net + conservative_unrealized + funding
+        - exit_fee - exit_slippage
     )
     return {
         "verified": True,
@@ -132,6 +158,8 @@ def calculate_verified_net_profit_after_costs(
         "expected_unrealized_pnl": str(expected_unrealized),
         "realized_pnl_fee_basis": realized_basis,
         "historical_fee_deduction": str(historical_fee_deduction),
+        "realized_net_pnl": str(conservative_realized_net),
+        "conservative_unrealized_pnl": str(conservative_unrealized),
         "funding_cashflow": str(funding),
         "estimated_exit_fee": str(exit_fee),
         "estimated_exit_slippage_cost": str(exit_slippage),

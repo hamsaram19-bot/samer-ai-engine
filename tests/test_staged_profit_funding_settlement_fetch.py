@@ -36,6 +36,17 @@ class CompleteFundingSettlementFetchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call.get("from_id") for call in client.calls], [None, "20"])
         self.assertTrue(all(call["symbol"] == "BTC-SWAP-USDT" for call in client.calls))
 
+    async def test_compact_symbol_alias_with_contract_symbol_id_is_accepted(self):
+        item = flow(30, 3000)
+        item["symbol"] = "BTCUSDT"
+        item["symbolId"] = "BTC-SWAP-USDT"
+        client = FakeV1FundingClient({None: [item]})
+        result = await _fetch_complete_funding_settlements(
+            client, target_symbol="BTC-SWAP-USDT",
+            start_time_ms=900, end_time_ms=3100, page_limit=2,
+        )
+        self.assertEqual([row["id"] for row in result], ["30"])
+
     async def test_missing_symbol_fails_closed(self):
         client = FakeV1FundingClient({
             None: [{

@@ -1063,6 +1063,19 @@ async def _fetch_complete_user_trade_history(
     )
 
 
+def _balance_flow_row_matches_symbol(row: dict[str, Any], symbol: str) -> bool:
+    """Accept documented V1 symbol aliases, but reject conflicting identities."""
+    target = str(symbol).strip().upper()
+    compact = target.replace("-SWAP-", "")
+    accepted = {target, compact}
+    observed = [
+        str(row.get(field) or "").strip().upper()
+        for field in ("symbol", "symbolId")
+        if str(row.get(field) or "").strip()
+    ]
+    return bool(observed) and all(value in accepted for value in observed)
+
+
 async def _fetch_complete_futures_balance_flow(
     client: ToobitV2OrderClient, *, symbol: str,
     start_time_ms: int, end_time_ms: int,
@@ -1094,8 +1107,7 @@ async def _fetch_complete_futures_balance_flow(
             if not flow_id.isdigit() or int(flow_id) <= 0:
                 raise ToobitV2OrderError("balance_flow_page_missing_id")
             numeric_ids.append(int(flow_id))
-            flow_symbol = str(row.get("symbol") or row.get("symbolId") or "").strip().upper()
-            if flow_symbol != symbol.upper():
+            if not _balance_flow_row_matches_symbol(row, symbol):
                 raise ToobitV2OrderError("balance_flow_page_symbol_mismatch")
             try:
                 created = int(str(row.get("created")))
@@ -1156,8 +1168,7 @@ async def _fetch_complete_funding_settlements(
         coin = str(row.get("coin") or row.get("coinId") or "").strip().upper()
         if coin != "USDT":
             raise ToobitV2OrderError("unexpected_funding_settlement_asset")
-        flow_symbol = str(row.get("symbol") or row.get("symbolId") or "").strip().upper()
-        if flow_symbol != target:
+        if not _balance_flow_row_matches_symbol(row, target):
             raise ToobitV2OrderError("funding_settlement_symbol_mismatch")
         try:
             created = int(str(row.get("created")))

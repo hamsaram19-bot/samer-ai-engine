@@ -71,6 +71,28 @@ class CompleteFundingFlowFetchTests(unittest.IsolatedAsyncioTestCase):
                 start_time_ms=900, end_time_ms=3100, page_limit=2,
             )
 
+    async def test_symbol_aliases_are_accepted_when_both_identify_same_contract(self):
+        item = flow(30, 3000)
+        item["symbol"] = "BTCUSDT"
+        item["symbolId"] = "BTC-SWAP-USDT"
+        client = FakeFlowClient({None: [item]})
+        result = await _fetch_complete_futures_balance_flow(
+            client, symbol="BTC-SWAP-USDT",
+            start_time_ms=900, end_time_ms=3100, page_limit=2,
+        )
+        self.assertEqual([row["id"] for row in result], ["30"])
+
+    async def test_conflicting_symbol_aliases_fail_closed(self):
+        item = flow(30, 3000)
+        item["symbol"] = "BTCUSDT"
+        item["symbolId"] = "ETH-SWAP-USDT"
+        client = FakeFlowClient({None: [item]})
+        with self.assertRaisesRegex(ToobitV2OrderError, "symbol_mismatch"):
+            await _fetch_complete_futures_balance_flow(
+                client, symbol="BTC-SWAP-USDT",
+                start_time_ms=900, end_time_ms=3100, page_limit=2,
+            )
+
     async def test_history_window_over_90_days_is_rejected_before_io(self):
         client = FakeFlowClient({})
         with self.assertRaisesRegex(ValueError, "window_exceeds"):

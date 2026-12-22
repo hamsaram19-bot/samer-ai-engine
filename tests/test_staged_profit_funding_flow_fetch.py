@@ -86,7 +86,7 @@ class CompleteFundingFlowFetchTests(unittest.IsolatedAsyncioTestCase):
         })
         result = await _fetch_complete_funding_settlements(
             client, target_symbol="BTC-SWAP-USDT",
-            start_time_ms=1900, end_time_ms=3100, page_limit=3,
+            start_time_ms=1900, end_time_ms=3100, page_limit=4,
         )
         self.assertEqual([item["id"] for item in result], ["20", "30"])
         self.assertEqual(len(client.calls), 1)

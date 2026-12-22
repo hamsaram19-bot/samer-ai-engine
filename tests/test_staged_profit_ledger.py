@@ -1,0 +1,109 @@
+import os
+import tempfile
+import unittest
+from decimal import Decimal
+
+from app.staged_profit_ledger import (
+    SQLiteStagedProfitLedger, StagedProfitLifecycleError,
+)
+
+
+class StagedProfitLedgerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.temp.name, "staged.db")
+        self.ledger = SQLiteStagedProfitLedger(self.path)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _register(self, **overrides):
+        args = {
+            "position_key": "BTC-SWAP-USDT|LONG|entry-123",
+            "stage": "P1",
+            "symbol": "BTC-SWAP-USDT",
+            "position_side": "LONG",
+            "client_order_id": "samer-stage-p1-123",
+            "requested_quantity": "0.25",
+        }
+        args.update(overrides)
+        return self.ledger.register_submission(**args)
+
+    def test_registration_is_durable_and_idempotent_without_reopening_intent(self):
+        first = self._register()
+        self.assertEqual(first["state"], "SUBMITTING")
+        second = SQLiteStagedProfitLedger(self.path).register_submission(
+            position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+            symbol="BTC-SWAP-USDT", position_side="LONG",
+            client_order_id="samer-stage-p1-123", requested_quantity="0.25",
+        )
+        self.assertEqual(second["state"], "SUBMITTING")
+        with self.assertRaises(StagedProfitLifecycleError):
+            self._register(client_order_id="new-client-id")
+
+    def test_acknowledgement_does_not_complete_stage(self):
+        self._register()
+        record = self.ledger.mark_acknowledged(
+            position_key="BTC-SWAP-USDT|LONG|entry-123",
+            stage="P1", exchange_order_id="order-1",
+        )
+        self.assertEqual(record["state"], "ACKNOWLEDGED")
+        self.assertNotEqual(record["state"], "VERIFIED")
+
+    def test_only_exact_filled_quantity_verifies_stage(self):
+        self._register()
+        record = self.ledger.reconcile(
+            position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+            exchange_status="FILLED", executed_quantity="0.20",
+            exchange_order_id="order-1",
+        )
+        self.assertEqual(record["state"], "PARTIALLY_FILLED")
+        record = self.ledger.reconcile(
+            position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+            exchange_status="FILLED", executed_quantity="0.25",
+            exchange_order_id="order-1",
+        )
+        self.assertEqual(record["state"], "VERIFIED")
+        self.assertEqual(Decimal(record["executed_quantity"]), Decimal("0.25"))
+
+    def test_ambiguous_and_partial_fill_are_fenced(self):
+        self._register()
+        self.ledger.mark_ambiguous(
+            position_key="BTC-SWAP-USDT|LONG|entry-123",
+            stage="P1", detail="timeout",
+        )
+        again = self._register()
+        self.assertEqual(again["state"], "AMBIGUOUS")
+        record = self.ledger.reconcile(
+            position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+            exchange_status="PARTIALLY_FILLED", executed_quantity="0.10",
+        )
+        self.assertEqual(record["state"], "PARTIALLY_FILLED")
+        self.assertEqual(self._register()["state"], "PARTIALLY_FILLED")
+
+    def test_rejected_without_fill_is_terminal_and_not_blindly_retried(self):
+        self._register()
+        record = self.ledger.reconcile(
+            position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+            exchange_status="REJECTED", executed_quantity="0",
+        )
+        self.assertEqual(record["state"], "REJECTED")
+        self.assertEqual(self._register()["state"], "REJECTED")
+
+    def test_invalid_quantity_and_overfill_rejected(self):
+        with self.assertRaises(ValueError):
+            self._register(requested_quantity="NaN")
+        self._register()
+        with self.assertRaises(StagedProfitLifecycleError):
+            self.ledger.reconcile(
+                position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+                exchange_status="FILLED", executed_quantity="0.26",
+            )
+
+    def test_memory_database_not_allowed(self):
+        with self.assertRaises(ValueError):
+            SQLiteStagedProfitLedger(":memory:")
+
+
+if __name__ == "__main__":
+    unittest.main()

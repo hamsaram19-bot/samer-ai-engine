@@ -71,9 +71,15 @@ class ReverseExecutionLedgerTests(unittest.TestCase):
         self.ledger.transition("intent-1", "PROTECTION_PENDING")
         with self.assertRaises(ReverseExecutionLifecycleError):
             self.ledger.transition("intent-1", "PROTECTION_VERIFIED")
+        with self.assertRaisesRegex(ReverseExecutionLifecycleError, "protection_quantity_does_not_match_live_position"):
+            self.ledger.transition(
+                "intent-1", "PROTECTION_VERIFIED", new_position_quantity="2",
+                protected_quantity="1.9", protection_stop_id="sl-1",
+                protection_take_profit_id="tp-1")
         result = self.ledger.transition(
             "intent-1", "PROTECTION_VERIFIED", new_position_quantity="2",
-            protection_stop_id="sl-1", protection_take_profit_id="tp-1")
+            protected_quantity="2", protection_stop_id="sl-1",
+            protection_take_profit_id="tp-1")
         self.assertEqual(result["state"], "PROTECTION_VERIFIED")
 
     def test_terminal_state_cannot_transition(self):

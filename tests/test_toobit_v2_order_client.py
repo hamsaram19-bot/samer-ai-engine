@@ -807,6 +807,35 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["data"]["origQty"], "0")
 
 
+    async def test_amend_fixed_tpsl_verifies_empty_response_from_fresh_readback(self):
+        get_count = 0
+
+        def handler(request):
+            nonlocal get_count
+            if request.method == "GET":
+                get_count += 1
+                row = self._valid_existing_v1_tpsl()
+                if get_count > 1:
+                    row.update({
+                        "orderId": "123456790",
+                        "clientOrderId": "new-stop-client",
+                        "stopPrice": "64000",
+                    })
+                return httpx.Response(200, json=[row])
+            return httpx.Response(200, json={"code": 200, "data": None})
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient(
+                "key", "secret", http_client=http, mutations_enabled=True
+            )
+            result = await client.amend_fixed_tpsl_order(**self._valid_amend_args())
+        self.assertEqual(result["readback_source"], "V1_OPEN_ORDERS")
+        self.assertEqual(result["data"]["orderId"], "123456790")
+        self.assertEqual(result["data"]["stopPrice"], "64000")
+        self.assertEqual(get_count, 2)
+
+
     async def test_amend_fixed_tpsl_refuses_mismatched_preflight_without_post(self):
         def handler(request):
             if request.method == "GET":

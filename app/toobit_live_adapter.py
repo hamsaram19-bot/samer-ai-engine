@@ -2572,6 +2572,10 @@ async def submit_toobit_live_order(
             raise
 
     async with _SUBMIT_LOCK:
+        # Timestamp the beginning of the authenticated position snapshot, not
+        # its completion: trade-history replay must include every event that
+        # could have occurred while the exchange response was in flight.
+        pre_entry_snapshot_at = datetime.now(timezone.utc).isoformat()
         positions = await _positions(key, secret)
         if any(p.symbol == symbol and p.side == position_side and p.contracts > 0 for p in positions):
             raise HTTPException(status_code=409, detail="existing_position_on_symbol_side; ambiguous_stop_link")
@@ -2586,7 +2590,6 @@ async def submit_toobit_live_order(
             ),
             Decimal("0"),
         )
-        pre_entry_snapshot_at = datetime.now(timezone.utc).isoformat()
         client = ToobitV2OrderClient(key, secret, mutations_enabled=True)
         try:
             open_orders = await client.list_open_orders(symbol=symbol)

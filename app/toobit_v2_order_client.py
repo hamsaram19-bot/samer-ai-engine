@@ -595,6 +595,7 @@ class ToobitV2OrderClient:
         symbol: str,
         client_order_id: str | None = None,
         full_position_close: bool = False,
+        expected_current_stop_price: str | None = None,
         side: str,
         position_side: str,
         stop_order_type: str,
@@ -646,39 +647,49 @@ class ToobitV2OrderClient:
         if trigger_by not in {"MARK_PRICE", "CONTRACT_PRICE"}:
             raise ValueError("invalid_tpsl_amendment_trigger_by")
 
-        # Preflight the exact ID. Never amend based on symbol/side alone.
-        lookup_params = {"category": "USDT"}
-        if normalized_client_id:
-            lookup_params["origClientOrderId"] = normalized_client_id
-        else:
-            lookup_params["orderId"] = normalized_id
-        lookup_query = self._signed_query(lookup_params)
+        # Fresh V1 openOrders snapshot is the compatibility read path for
+        # attached TP/SL orders. Match both exchange identities and the full
+        # protection geometry; never amend by symbol/side alone.
         try:
-            lookup_response = await self._http.get(
-                f"/api/v2/futures/algo-order?{lookup_query}",
-                headers=self._headers(),
-            )
-        except httpx.RequestError as exc:
+            snapshot = await self._list_open_tpsl_orders_v1(normalized=normalized_symbol)
+        except Exception as exc:
             raise ToobitV2OrderError(
-                f"toobit_tpsl_preflight_state_unknown:{type(exc).__name__}"
+                f"toobit_tpsl_preflight_snapshot_failed:{type(exc).__name__}"
             ) from None
-        lookup = self._decode(lookup_response).get("data")
-        if not isinstance(lookup, dict):
-            raise ToobitV2OrderError("toobit_tpsl_preflight_missing_order")
+        rows = snapshot.get("data") if isinstance(snapshot, dict) else None
+        if not isinstance(rows, list):
+            raise ToobitV2OrderError("toobit_tpsl_preflight_snapshot_invalid")
+        matches = [
+            row for row in rows
+            if isinstance(row, dict)
+            and str(row.get("orderId", "")).strip() == normalized_id
+            and (
+                not normalized_client_id
+                or str(row.get("clientOrderId", "")).strip() == normalized_client_id
+            )
+        ]
+        if len(matches) != 1:
+            raise ToobitV2OrderError("toobit_tpsl_preflight_missing_or_ambiguous")
+        lookup = matches[0]
         expected = {
-            "orderId": normalized_id,
             "symbol": normalized_symbol,
             "side": normalized_side,
             "positionSide": normalized_position_side,
             "stopOrderType": normalized_leg,
             "status": "ORDER_NEW",
             "stopType": "FIXED_STOP",
+            "triggerBy": trigger_by,
+            "origQty": "0" if full_position_close else format(qty, "f"),
         }
         for field, value in expected.items():
-            if str(lookup.get(field, "")).upper() != value.upper():
+            actual = str(lookup.get(field, "") or "")
+            if field == "triggerBy" and not actual:
+                actual = "CONTRACT_PRICE"
+            if actual.upper() != value.upper():
                 raise ToobitV2OrderError(f"toobit_tpsl_preflight_mismatch:{field}")
-        if normalized_client_id and str(lookup.get("clientOrderId", "")).strip() != normalized_client_id:
-            raise ToobitV2OrderError("toobit_tpsl_preflight_mismatch:clientOrderId")
+        if expected_current_stop_price is not None:
+            if str(lookup.get("stopPrice", "")).strip() != str(expected_current_stop_price).strip():
+                raise ToobitV2OrderError("toobit_tpsl_preflight_mismatch:stopPrice")
         if str(lookup.get("type", "")).upper() not in {
             "STOP_PROFIT_LOSS", "STOP_PROFIT_LOSS_MARKET",
         }:

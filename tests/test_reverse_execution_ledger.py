@@ -35,6 +35,7 @@ class ReverseExecutionLedgerTests(unittest.TestCase):
 
     def test_existing_ledger_schema_is_migrated_forward(self):
         with sqlite3.connect(self.db) as db:
+            db.execute("DROP TABLE IF EXISTS samer_reverse_execution_intents")
             db.execute("""
                 CREATE TABLE samer_reverse_execution_intents (
                     intent_id TEXT PRIMARY KEY, symbol TEXT NOT NULL,

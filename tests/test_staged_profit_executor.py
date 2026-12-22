@@ -179,11 +179,13 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
     async def test_metadata_persistence_failure_keeps_stage_pending_without_repeating_resize(self):
         client = FakeStagedProfitClient()
         async def audit_reader():
+            candidate = audit_candidate()
+            candidate["position_key"] = "toobit-entry:entry-123:exchange-456"
             return {
                 "mode": "READ_ONLY_STAGED_PROFIT_LIFECYCLE_AUDIT",
                 "live_order_submission": False,
                 "positions_closed": False,
-                "results": [audit_candidate()],
+                "results": [candidate],
             }
         def fail_metadata(*args):
             raise RuntimeError("metadata persistence unavailable")

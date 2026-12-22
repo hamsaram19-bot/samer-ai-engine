@@ -235,6 +235,65 @@ class ToobitV2OrderClient:
             raise ToobitV2OrderError("toobit_account_leverage_unexpected_shape")
         return rows
 
+    async def reverse_position_v1(
+        self,
+        *,
+        symbol: str,
+        position_side: str,
+        quantity: Any,
+        account_position_mode: str,
+        endpoint_supported_for_account_mode: bool,
+        planner_status: str,
+        execution_approved: bool,
+    ) -> dict[str, Any]:
+        """Submit one Toobit one-click reverse; never retry an ambiguous write.
+
+        The caller must persist a unique operation intent and reconcile the
+        resulting fills/position/protection before any further mutation.
+        """
+        if not self._mutations_enabled:
+            raise LiveMutationDisabled("live_reverse_position_disabled")
+        if str(account_position_mode).upper() != "ONE_WAY":
+            raise LiveMutationDisabled("reverse_position_requires_verified_one_way_mode")
+        if endpoint_supported_for_account_mode is not True:
+            raise LiveMutationDisabled("reverse_endpoint_not_verified_for_account_mode")
+        if planner_status != "READY_FOR_SEPARATE_EXECUTION_APPROVAL":
+            raise LiveMutationDisabled("reverse_position_plan_not_ready")
+        if execution_approved is not True:
+            raise LiveMutationDisabled("reverse_position_execution_not_approved")
+        normalized_symbol = str(symbol).upper()
+        normalized_side = str(position_side).upper()
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized_symbol):
+            raise ValueError("invalid_futures_symbol")
+        if normalized_side not in {"LONG", "SHORT"}:
+            raise ValueError("invalid_position_side")
+        if isinstance(quantity, bool) or quantity is None:
+            raise ValueError("invalid_reverse_quantity")
+        try:
+            qty = Decimal(str(quantity))
+        except (InvalidOperation, TypeError, ValueError):
+            raise ValueError("invalid_reverse_quantity") from None
+        if not qty.is_finite() or qty <= 0:
+            raise ValueError("invalid_reverse_quantity")
+        query = self._signed_query({
+            "symbol": normalized_symbol,
+            "side": normalized_side,
+            "quantity": format(qty, "f"),
+            "category": "USDT",
+        })
+        try:
+            response = await self._http.post(
+                f"/api/v1/futures/reversePosition?{query}",
+                headers=self._headers(),
+            )
+        except httpx.RequestError as exc:
+            # The exchange may have closed the old side before the reverse
+            # entry failed. Do not retry; caller must reconcile both sides.
+            raise ToobitV2OrderError(
+                f"toobit_reverse_submission_state_unknown:{type(exc).__name__}"
+            ) from None
+        return self._decode(response)
+
     async def get_order(
         self, *, symbol: str, orig_client_order_id: str,
         exchange_order_id: str | None = None,

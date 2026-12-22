@@ -43,9 +43,11 @@ def _build_financial_advice_safely(**inputs: Any) -> dict[str, Any]:
 
 
 logger = logging.getLogger("samer.toobit")
-# Keep advisory observations visible even when the application root logger is WARNING.
-advice_logger = logging.getLogger("samer.toobit.advisor")
-advice_logger.setLevel(logging.INFO)
+
+
+def _emit_financial_advice_log(message: str) -> None:
+    """Emit advisory observations to stdout so Railway captures them at INFO."""
+    print(message, flush=True)
 
 BASE_URL = "https://api.toobit.com"
 MAX_ACCOUNT_SNAPSHOT_FETCH_SECONDS = Decimal("15")
@@ -784,17 +786,18 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
                 single_position_notional_pct=policy.max_single_position_notional_pct,
             )
             if minimum_advice:
-                advice_logger.info(
+                _emit_financial_advice_log(
                     "LIVE_FINANCIAL_ADVICE_HYPOTHETICAL_MINIMUM symbol=%s side=%s verdict=%s "
                     "quality_score=%s net_rr=%s hypothetical_notional_usdt=%s "
-                    "hypothetical_risk_usdt=%s executable=%s execution_authority=%s",
-                    symbol, side, minimum_advice.get("verdict"),
-                    minimum_advice.get("financial_setup_quality_score"),
-                    minimum_advice.get("net_reward_risk_ratio"),
-                    minimum_advice.get("hypothetical_minimum_notional_usdt"),
-                    minimum_advice.get("hypothetical_minimum_risk_usdt"),
-                    minimum_advice.get("executable"),
-                    minimum_advice.get("execution_authority"),
+                    "hypothetical_risk_usdt=%s executable=%s execution_authority=%s" % (
+                        symbol, side, minimum_advice.get("verdict"),
+                        minimum_advice.get("financial_setup_quality_score"),
+                        minimum_advice.get("net_reward_risk_ratio"),
+                        minimum_advice.get("hypothetical_minimum_notional_usdt"),
+                        minimum_advice.get("hypothetical_minimum_risk_usdt"),
+                        minimum_advice.get("executable"),
+                        minimum_advice.get("execution_authority"),
+                    )
                 )
     except LiveSignalPreflightError:
         # Keep the existing fail-closed quantity check authoritative.
@@ -843,15 +846,16 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         portfolio_open_risk_limit_pct=policy.portfolio_open_risk_pct,
         minimum_net_reward_risk_ratio=MIN_NET_REWARD_RISK_RATIO,
     )
-    advice_logger.info(
+    _emit_financial_advice_log(
         "LIVE_FINANCIAL_ADVICE symbol=%s side=%s verdict=%s quality_score=%s net_rr=%s "
-        "cost_drag_pct=%s margin_headroom=%s execution_authority=%s",
-        symbol, side, financial_advice.get("verdict", "UNAVAILABLE"),
-        financial_advice.get("financial_setup_quality_score", "UNAVAILABLE"),
-        financial_advice.get("net_reward_risk_ratio", "UNAVAILABLE"),
-        financial_advice.get("modeled_cost_drag_pct_of_gross_reward", "UNAVAILABLE"),
-        financial_advice.get("margin_headroom_multiple", "UNAVAILABLE"),
-        financial_advice.get("execution_authority", "NONE"),
+        "cost_drag_pct=%s margin_headroom=%s execution_authority=%s" % (
+            symbol, side, financial_advice.get("verdict", "UNAVAILABLE"),
+            financial_advice.get("financial_setup_quality_score", "UNAVAILABLE"),
+            financial_advice.get("net_reward_risk_ratio", "UNAVAILABLE"),
+            financial_advice.get("modeled_cost_drag_pct_of_gross_reward", "UNAVAILABLE"),
+            financial_advice.get("margin_headroom_multiple", "UNAVAILABLE"),
+            financial_advice.get("execution_authority", "NONE"),
+        )
     )
     if net_reward_estimate <= 0 or net_loss_estimate <= 0:
         raise LiveSignalPreflightError("expected_net_profit_not_positive_after_taker_fees")

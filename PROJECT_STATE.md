@@ -113,7 +113,7 @@
 ## 9. Latest scanner-capacity change (2026-12-22)
 
 - Increased PAPER_SCAN_LIMIT from 24 to 32 symbols per cycle; independent OI-only sampling remains 24 symbols and batches remain non-overlapping.
-- Added a regression test asserting 32 full-context symbols, 24 OI-only symbols, and no overlap.
+- Added a regression test asserting 32 full-context symbols, 24 OI-only symbols, and no overlap; updated the fallback OI rotation estimate test from 19 to 17 minutes to reflect the 56 combined samples per cycle.
 - This increases full-context public market-data request volume by approximately 33%. It does not relax market confirmation, net reward/risk, exchange minimum, margin, position-duplicate, or risk-budget checks.
 - Deployment and production rate-limit/scan-quality verification are pending; do not claim this change is live until CI and Railway show success.
 

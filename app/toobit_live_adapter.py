@@ -1432,6 +1432,24 @@ async def read_staged_profit_lifecycle_audit(
                         minimum_quantity=minimum_close_quantity,
                         completed_stages=completed_stages,
                     )
+                    if position.available_contracts != position.contracts:
+                        stage_plan = {
+                            "action": "HOLD",
+                            "reason": "position_not_fully_available_to_close",
+                            "net_r": stage_plan.get("net_r"),
+                        }
+                    elif stage_plan.get("action") == "PARTIAL_CLOSE":
+                        maximum_close_quantity = (
+                            Decimal(str(filters.max_qty_underlying))
+                            / Decimal(str(filters.contract_multiplier))
+                        )
+                        if Decimal(str(stage_plan["close_quantity"])) > maximum_close_quantity:
+                            stage_plan = {
+                                "action": "HOLD",
+                                "reason": "stage_exceeds_current_exchange_maximum",
+                                "stage": stage_plan.get("stage"),
+                                "net_r": stage_plan.get("net_r"),
+                            }
                 except (InvalidOperation, TypeError, ValueError, KeyError) as plan_exc:
                     initial_net_risk = None
                     stage_plan = {

@@ -87,13 +87,12 @@ def calculate_verified_net_profit_after_costs(
     expected_at_exchange_precision = expected_unrealized.quantize(
         exchange_quantum, rounding=ROUND_DOWN
     )
-    # A zero reported without decimal places carries no usable precision.
-    # Do not let it silently truncate any sub-unit nonzero geometry to zero.
-    precision_unavailable = (
-        exchange_unrealized == 0 and exchange_exponent >= 0
-        and expected_unrealized != 0
-    )
-    if precision_unavailable or expected_at_exchange_precision != exchange_unrealized:
+    # A zero reported with no decimal places is consistent with truncation
+    # toward zero only when the exact geometry is strictly within one whole
+    # USDT. Accept that coarse observation, but retain the conservative lower
+    # of geometry and exchange PnL below (never credit a positive sub-unit
+    # amount that the exchange reported as zero).
+    if expected_at_exchange_precision != exchange_unrealized:
         raise NetProfitAccountingError(
             "exchange_unrealized_pnl_geometry_mismatch:"
             f"reported={exchange_unrealized};expected={expected_unrealized};"
@@ -152,6 +151,12 @@ def calculate_verified_net_profit_after_costs(
         "exchange_realized_pnl": str(exchange_realized),
         "exchange_unrealized_pnl": str(exchange_unrealized),
         "expected_unrealized_pnl": str(expected_unrealized),
+        "unrealized_pnl_precision_basis": (
+            "COARSE_ZERO_CONSERVATIVE"
+            if exchange_unrealized == 0 and exchange_exponent >= 0
+            and expected_unrealized != 0
+            else "EXCHANGE_REPORTED_PRECISION"
+        ),
         "realized_pnl_fee_basis": realized_basis,
         "historical_fee_deduction": str(historical_fee_deduction),
         "realized_net_pnl": str(conservative_realized_net),

@@ -357,3 +357,26 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - Previous head `0102f1d823e87c9953afb901c3acae3e450ca47e` passed automated tests `51014444445`, Toobit regressions `51014444334`, and read-only safety watch `51014444328`.
 - Production remains on Railway deployment `5e6bcc62-2fd8-4b39-93bc-3661100e9ac3`, commit `ed351d00e98de6815d45b917b9abdc6896b71ce5`, state ONLINE, 1 running replica, 0 crashes, 0 warnings, 0 critical issues, 0 recent failures. PR #189 is not deployed.
 - No live test order was submitted.
+
+
+
+### 19.8. Trade-history lifecycle proof and pre-entry snapshot (2026-12-22)
+- Added signed `ToobitV2OrderClient.get_user_trades()` for documented V1 `GET /api/v1/futures/userTrades`, including strict symbol/time/cursor/limit validation and array/data response validation.
+- Added bounded `_fetch_complete_user_trade_history()`: paginates descending trade IDs using exclusive `fromId`, de-duplicates only identical trade IDs, validates requested time range and symbol, and fails closed on cursor stalls, conflicting duplicates, saturation, or more than 100 pages. Query windows are capped at the documented 90-day history index.
+- Added `app/staged_profit_trade_reconciliation.py`. It replays BUY_OPEN/SELL_OPEN/BUY_CLOSE/SELL_CLOSE fills in timestamp/trade-ID order, reconstructs the active non-flat lifecycle, and requires:
+  - The active lifecycle's only opening order ID is the saved SAMER entry order.
+  - Every close fill in the active lifecycle belongs to a saved TP/SL or staged-close order ID.
+  - Reconstructed contract quantity exactly matches the current Toobit position.
+  - Weighted average opening price matches the exchange average within the contract tick size.
+  - Complete history coverage is explicitly asserted by the caller; missing or inconsistent data fails closed.
+- Persisted `pre_entry_position_contracts=0` and an offset-aware pre-entry snapshot timestamp in `samer_live_order_protection` at the final live-entry boundary, immediately after a fresh Toobit read proved that exact symbol/side was flat. Added schema migration and metadata readback.
+- The read-only `/api/private/toobit/staged-profit/lifecycle-audit` now fetches complete trade history from each saved pre-entry snapshot and sets `lifecycle_verified=True` only after trade replay proves the current lifecycle. It also checks saved protection and stage-ledger projection. Existing entries without the pre-entry proof, entries older than the supported 90-day history window, manual scale-ins, unrecognized manual closes, manual reopen, or quantity/average-price drift remain UNRESOLVED.
+- This endpoint remains strictly read-only. It never submits a close, never modifies TP/SL, and `profit_trigger_ready_positions` remains 0 because funding attribution and exchange PnL/fee semantics are not yet fully reconciled.
+- Added tests for trade-history pagination, cursor progress, saturation, symbol/time validation, pre-entry snapshot persistence, and trade lifecycle reconstruction including manual activity.
+- CI for exact implementation head `a5a62b721380774a2253111ea8b0bf8bed681957` passed:
+  - SAMER automated tests `51015851487`: SUCCESS.
+  - Toobit regression tests `51015851439`: SUCCESS.
+  - Supplementary read-only production safety watch `51015851465`: SUCCESS.
+- CI exposed and fixed a nullable SQLite metadata comparison issue: SQL NULL is now compared as None rather than the string `"None"`. No failed check was waived.
+- No live test order was submitted. The new audit endpoint has not yet been invoked against production; PR #189 remains unmerged and undeployed.
+- Remaining work before staged-close activation: verify the read-only audit endpoint on production after a reviewed deployment; implement authoritative net PnL semantics including position-level realized/unrealized PnL, all commissions/rebates, and funding attribution (or fail closed); include conservative remaining exit fee/slippage; implement per-position serialization and live close/fill reconciliation; safely resize and read back both TP/SL legs after each verified partial close; integrate a worker; and pass latest-head CI plus production read-only verification.

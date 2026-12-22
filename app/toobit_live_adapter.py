@@ -901,6 +901,11 @@ async def _fetch_complete_user_trade_history(
             if previous is None:
                 by_id[trade_id] = dict(row)
                 new_ids += 1
+        if any(
+            numeric_ids[index] <= numeric_ids[index + 1]
+            for index in range(len(numeric_ids) - 1)
+        ):
+            raise ToobitV2OrderError("user_trade_page_not_strictly_descending")
         if len(rows) < page_limit:
             complete = True
             break

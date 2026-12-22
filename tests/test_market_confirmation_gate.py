@@ -1,6 +1,9 @@
 import unittest
 
-from app.main import market_confirmation_decision
+from app.main import (
+    market_confirmation_decision,
+    paper_select_market_and_oi_batches,
+)
 
 
 class MarketConfirmationGateTests(unittest.TestCase):
@@ -28,6 +31,17 @@ class MarketConfirmationGateTests(unittest.TestCase):
         )
         self.assertTrue(result["eligible"])
         self.assertEqual(result["oi_signal"], "POSITION_BUILDUP_CONFIRMS")
+
+    def test_full_market_context_batch_is_32_and_oi_batch_is_independent(self):
+        candidates = [(float(1000 - i), f"COIN{i:03d}-SWAP-USDT", 1.0) for i in range(60)]
+        market_batch, oi_batch, _ = paper_select_market_and_oi_batches(
+            candidates, "", market_limit=32, oi_limit=24
+        )
+        market_symbols = {item[1] for item in market_batch}
+        oi_symbols = {item[1] for item in oi_batch}
+        self.assertEqual(len(market_batch), 32)
+        self.assertEqual(len(oi_batch), 24)
+        self.assertEqual(len(market_symbols & oi_symbols), 0)
 
     def test_news_and_orderbook_requirements_remain_enforced(self):
         news = market_confirmation_decision(

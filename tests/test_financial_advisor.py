@@ -1,4 +1,7 @@
 import unittest
+from unittest.mock import patch
+
+from app.live_signal_bridge import _build_financial_advice_safely
 
 from app.financial_advisor import (
     FinancialAdvisorInputError,
@@ -61,6 +64,24 @@ class FinancialAdvisorTests(unittest.TestCase):
     def test_advisor_does_not_claim_guaranteed_profit(self):
         result = self._advice()
         self.assertTrue(any("No win probability" in item for item in result["limitations"]))
+        self.assertEqual(result["execution_authority"], "NONE")
+
+    def test_advisor_failure_is_non_blocking_and_returns_no_opinion(self):
+        with patch("app.live_signal_bridge.build_financial_advice", side_effect=RuntimeError("advisor unavailable")):
+            result = _build_financial_advice_safely(net_reward_usdt="17")
+        self.assertEqual(result, {})
+
+    def test_advisor_is_best_effort_and_has_no_execution_authority(self):
+        result = _build_financial_advice_safely(**{
+            "gross_reward_usdt": "20", "net_reward_usdt": "17", "net_loss_usdt": "5",
+            "entry_fee_usdt": "0.5", "target_exit_fee_usdt": "0.7",
+            "funding_cost_usdt": "0.3", "slippage_rate_each_side": "0.001",
+            "available_margin_usdt": "500", "required_margin_usdt": "100",
+            "equity_usdt": "1000", "per_trade_risk_budget_usdt": "10",
+            "existing_open_risk_usdt": "5", "portfolio_open_risk_limit_pct": "0.03",
+            "minimum_net_reward_risk_ratio": "2",
+        })
+        self.assertTrue(result["advisory_only"])
         self.assertEqual(result["execution_authority"], "NONE")
 
 

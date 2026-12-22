@@ -50,6 +50,39 @@ class VerifiedNetProfitAccountingTests(unittest.TestCase):
         with self.assertRaisesRegex(NetProfitAccountingError, "geometry_mismatch"):
             self.base(exchange_unrealized_pnl="1")
 
+    def test_accepts_positive_exchange_truncation_at_reported_precision(self):
+        result = self.base(
+            position_contracts="7341",
+            average_entry_price="0.000818",
+            mark_price="0.000802",
+            contract_multiplier="1",
+            exchange_unrealized_pnl="0.1174",
+        )
+        self.assertEqual(result["expected_unrealized_pnl"], "0.117456")
+        self.assertEqual(result["expected_unrealized_pnl_at_exchange_precision"], "0.1174")
+
+    def test_accepts_negative_exchange_truncation_toward_zero(self):
+        result = self.base(
+            position_side="SHORT",
+            position_contracts="24",
+            average_entry_price="0.02937",
+            mark_price="0.02943",
+            contract_multiplier="1",
+            exchange_unrealized_pnl="-0.0014",
+        )
+        self.assertEqual(result["expected_unrealized_pnl"], "-0.00144")
+        self.assertEqual(result["expected_unrealized_pnl_at_exchange_precision"], "-0.0014")
+
+    def test_rejects_geometry_value_that_does_not_truncate_to_exchange_value(self):
+        with self.assertRaisesRegex(NetProfitAccountingError, "geometry_mismatch"):
+            self.base(
+                position_contracts="7341",
+                average_entry_price="0.000818",
+                mark_price="0.000802",
+                contract_multiplier="1",
+                exchange_unrealized_pnl="0.1173",
+            )
+
     def test_realized_pnl_fee_basis_must_reconcile(self):
         with self.assertRaisesRegex(NetProfitAccountingError, "trade_history_mismatch"):
             self.base(exchange_realized_pnl="0.5")

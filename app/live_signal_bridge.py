@@ -699,6 +699,9 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         funding_rate=funding_rate, funding_periods=funding_periods,
         slippage_rate=slippage_rate,
     )
+    effective_entry = final_economics["effective_entry_price"]
+    effective_stop = final_economics["effective_stop_price"]
+    effective_target = final_economics["effective_target_price"]
     gross_reward = final_economics["gross_reward_usdt"]
     entry_fee_estimate = final_economics["entry_fee_usdt"]
     stop_exit_fee_estimate = final_economics["stop_exit_fee_usdt"]
@@ -739,7 +742,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         )
     )
     if net_reward_estimate <= 0 or net_loss_estimate <= 0:
-        raise LiveSignalPreflightError("expected_net_profit_not_positive_after_taker_fees")
+        raise LiveSignalPreflightError("expected_net_profit_not_positive_after_all_modeled_costs")
     net_reward_risk_ratio = net_reward_estimate / net_loss_estimate
     if required_margin > available_margin:
         raise LiveSignalPreflightError("minimum_exchange_quantity_exceeds_available_margin")

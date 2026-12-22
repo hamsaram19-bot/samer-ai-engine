@@ -819,7 +819,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             client = ToobitV2OrderClient(
                 "key", "secret", http_client=http, mutations_enabled=True
             )
-            with self.assertRaisesRegex(ToobitV2OrderError, "preflight_mismatch:symbol"):
+            with self.assertRaisesRegex(ToobitV2OrderError, "preflight_missing_or_ambiguous"):
                 await client.amend_fixed_tpsl_order(**self._valid_amend_args())
 
     async def test_amend_fixed_tpsl_is_blocked_without_mutation_opt_in(self):

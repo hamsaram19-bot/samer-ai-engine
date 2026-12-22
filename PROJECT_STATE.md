@@ -230,3 +230,10 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - Preserved: positive modeled net reward after fees/funding/slippage; exact exchange symbol/contract status, minimum/maximum quantity and precision; available margin; configured account leverage; fresh account/position/order snapshots; kill-switch state; duplicate/conflicting-order checks; attached SL/TP; exchange readback verification; adaptive profit protection and monotonic stop tightening.
 - Financial advisor remains advisory-only with no execution authority. Net reward/risk below 2.0 can be reported as a caution but no longer blocks the live preflight.
 - No live test order was submitted. Changes are staged on branch `remove-owner-unrequested-entry-caps`; merge/deploy only after CI and production-safety review succeed.
+
+
+## 18. Production follow-up: exchange insufficient-margin rejections
+- After rollout of section 17, production logs showed strategy candidates reaching Toobit, but several market orders were explicitly rejected with Toobit `-1131 Balance insufficient`. The preflight had sized too close to the entire reported available margin (advisor headroom around 1.01–1.04x).
+- Follow-up branch `fix-toobit-margin-preflight-rejection` adds a 1.20x margin-headroom reserve over initial margin plus estimated opening taker fee and entry slippage. This is a margin-validity sizing reserve, not a trade-quality filter or per-trade/portfolio risk cap.
+- Explicit Toobit `-1131` business rejection is recorded as REJECTED with zero execution instead of being marked UNKNOWN and subjected to a failing lookup. Other uncertain write outcomes remain UNKNOWN and are never blindly retried.
+- Strategy-order error logs now include the generated client order ID for reconciliation. The follow-up has not yet been merged or deployed at this checkpoint.

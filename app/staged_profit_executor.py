@@ -98,6 +98,7 @@ async def _verify_protection_readback(
     position = _position_row(position_payload, symbol=symbol, side=side)
     actual = _decimal(position.get("position"), "position_quantity")
     available = _decimal(position.get("available"), "available_quantity", allow_zero=True)
+    mark = _decimal(position.get("markPrice"), "mark_price")
     if actual != expected_quantity or available != expected_quantity:
         raise StagedProfitExecutionError("post_close_position_quantity_mismatch")
 
@@ -134,6 +135,10 @@ async def _resize_and_verify_protection(
     target_price = _decimal(target.get("stopPrice"), "take_profit_price")
     stop_trigger = str(stop.get("triggerBy") or "CONTRACT_PRICE").upper()
     target_trigger = str(target.get("triggerBy") or "CONTRACT_PRICE").upper()
+    if side == "LONG" and not stop_price < mark < target_price:
+        raise StagedProfitExecutionError("post_close_protection_does_not_bracket_mark")
+    if side == "SHORT" and not target_price < mark < stop_price:
+        raise StagedProfitExecutionError("post_close_protection_does_not_bracket_mark")
     stop_qty = _decimal(stop.get("origQty"), "stop_quantity", allow_zero=True)
     target_qty = _decimal(target.get("origQty"), "take_profit_quantity", allow_zero=True)
 
@@ -368,12 +373,53 @@ async def run_staged_profit_taking_cycle(
 
             async with submit_lock:
                 try:
+                    # Re-run the read-only net-PnL audit under the global lock so
+                    # a stale threshold cannot authorize a close after costs or
+                    # mark price have changed.
+                    fresh_audit = await audit_reader()
+                    if (
+                        not isinstance(fresh_audit, Mapping)
+                        or fresh_audit.get("mode") != "READ_ONLY_STAGED_PROFIT_LIFECYCLE_AUDIT"
+                        or not isinstance(fresh_audit.get("results"), list)
+                    ):
+                        raise StagedProfitExecutionError("fresh_staged_profit_audit_invalid")
+                    fresh_matches = [
+                        item for item in fresh_audit["results"]
+                        if isinstance(item, Mapping)
+                        and item.get("status") == "MAPPED"
+                        and str(item.get("position_key") or "") == position_key
+                    ]
+                    if len(fresh_matches) != 1:
+                        results.append({"status": "SKIPPED", "symbol": symbol, "side": side, "reason": "fresh_position_audit_missing_or_ambiguous"})
+                        continue
+                    fresh_candidate = fresh_matches[0]
+                    fresh_plan = fresh_candidate.get("profit_stage_plan")
+                    if (
+                        fresh_candidate.get("trade_history_verified") is not True
+                        or fresh_candidate.get("funding_attribution_verified") is not True
+                        or fresh_candidate.get("net_profit_accounting_verified") is not True
+                        or fresh_candidate.get("available_quantity_matches") is not True
+                        or not isinstance(fresh_plan, Mapping)
+                        or fresh_plan.get("action") != "PARTIAL_CLOSE"
+                        or str(fresh_plan.get("stage") or "").upper() != stage
+                        or str(fresh_plan.get("close_quantity")) != format(requested, "f")
+                        or str(fresh_plan.get("expected_remaining_quantity")) != format(expected_remaining, "f")
+                    ):
+                        results.append({"status": "SKIPPED", "symbol": symbol, "side": side, "reason": "fresh_net_profit_stage_no_longer_eligible"})
+                        continue
+                    candidate = fresh_candidate
+                    audit_quantity = _decimal(candidate.get("exchange_contracts"), "fresh_audit_position_quantity")
+                    audit_available = _decimal(candidate.get("available_contracts"), "fresh_audit_available_quantity")
+                    if audit_quantity != audit_available:
+                        continue
+
                     # Fresh exchange position and both TP/SL legs are checked
                     # under the same global lock immediately before submission.
                     position_payload = await client.get_positions(symbol=symbol, side=side)
                     position = _position_row(position_payload, symbol=symbol, side=side)
                     live_quantity = _decimal(position.get("position"), "live_position_quantity")
                     live_available = _decimal(position.get("available"), "live_available_quantity")
+                    live_mark = _decimal(position.get("markPrice"), "live_mark_price")
                     if live_quantity != audit_quantity or live_available != audit_quantity:
                         results.append({"status": "SKIPPED", "symbol": symbol, "side": side, "reason": "position_changed_since_audit"})
                         continue
@@ -382,6 +428,12 @@ async def run_staged_profit_taking_cycle(
                     stop, target = _protection_legs(
                         tpsl_payload, symbol=symbol, side=side, require_full_position=True,
                     )
+                    stop_price = _decimal(stop.get("stopPrice"), "stop_price")
+                    target_price = _decimal(target.get("stopPrice"), "take_profit_price")
+                    if side == "LONG" and not stop_price < live_mark < target_price:
+                        raise StagedProfitExecutionError("pre_close_protection_does_not_bracket_mark")
+                    if side == "SHORT" and not target_price < live_mark < stop_price:
+                        raise StagedProfitExecutionError("pre_close_protection_does_not_bracket_mark")
                     regular_payload = await client.list_open_orders(symbol=symbol)
                     regular_rows = _data(regular_payload)
                     if not isinstance(regular_rows, list):

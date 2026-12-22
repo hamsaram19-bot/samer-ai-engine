@@ -3901,7 +3901,7 @@ async def paper_worker():
         staged_db_path = os.getenv("SAMER_SQLITE_PATH", "/data/samer.db")
         staged_ledger = SQLiteStagedProfitLedger(staged_db_path)
         staged_pending = staged_ledger.list_pending(limit=1)
-        if staged_profit_enabled or staged_pending:
+        if (staged_profit_enabled and staged_profit_armed) or staged_pending:
             print("STAGED_NET_PROFIT_TAKING_CYCLE_START", flush=True)
             try:
                 api_key = os.getenv("TOOBIT_LIVE_API_KEY", "")
@@ -3946,7 +3946,11 @@ async def paper_worker():
             # Keep lifecycle discovery running even while live staged execution
             # is disabled. This path is strictly read-only and never creates,
             # cancels, or amends exchange orders.
-            print("STAGED_PROFIT_READ_ONLY_AUDIT_START", flush=True)
+            print(
+                "STAGED_PROFIT_READ_ONLY_AUDIT_START "
+                f"enabled={staged_profit_enabled} armed={staged_profit_armed}",
+                flush=True,
+            )
             try:
                 token = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
                 if not token:

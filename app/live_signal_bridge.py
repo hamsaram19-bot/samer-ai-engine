@@ -787,11 +787,6 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         )
     except RiskRejected as exc:
         raise LiveSignalPreflightError(f"live_risk_rejected:{str(exc)[:120]}") from None
-    if net_loss_estimate > per_trade_budget:
-        raise LiveSignalPreflightError("fee_adjusted_per_trade_risk_limit_exceeded")
-    if existing_open_risk + net_loss_estimate > equity * policy.portfolio_open_risk_pct:
-        raise LiveSignalPreflightError("fee_adjusted_portfolio_risk_limit_exceeded")
-
     return {
         "status": "PREPARED",
         "mode": "READ_ONLY_LIVE_SIGNAL_PREFLIGHT",

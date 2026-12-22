@@ -443,7 +443,21 @@ async def run_staged_profit_taking_cycle(
         # Reconcile existing intents before depending on a fresh market/account
         # audit. A failed audit must never prevent an already-submitted close
         # from being found, cancelled, or protected.
-        audit = await audit_reader()
+        try:
+            audit = await audit_reader()
+        except Exception as audit_exc:
+            return {
+                "mode": "STAGED_NET_PROFIT_TAKING",
+                "audit_unavailable": True,
+                "audit_error": type(audit_exc).__name__,
+                "candidates": 0,
+                "verified": sum(item.get("status") == "VERIFIED" for item in results),
+                "partial_fills": sum(item.get("status") == "PARTIALLY_FILLED" for item in results),
+                "pending_protection": sum(item.get("status") in {"PENDING_PROTECTION", "PARTIAL_FILL_PROTECTION_PENDING"} for item in results),
+                "ambiguous": sum(item.get("status") == "AMBIGUOUS" for item in results),
+                "results": results,
+                "live_close_submissions": 0,
+            }
         if (
             not isinstance(audit, Mapping)
             or audit.get("mode") != "READ_ONLY_STAGED_PROFIT_LIFECYCLE_AUDIT"
@@ -451,7 +465,18 @@ async def run_staged_profit_taking_cycle(
             or audit.get("positions_closed") is not False
             or not isinstance(audit.get("results"), list)
         ):
-            raise StagedProfitExecutionError("staged_profit_audit_contract_invalid")
+            return {
+                "mode": "STAGED_NET_PROFIT_TAKING",
+                "audit_unavailable": True,
+                "audit_error": "staged_profit_audit_contract_invalid",
+                "candidates": 0,
+                "verified": sum(item.get("status") == "VERIFIED" for item in results),
+                "partial_fills": sum(item.get("status") == "PARTIALLY_FILLED" for item in results),
+                "pending_protection": sum(item.get("status") in {"PENDING_PROTECTION", "PARTIAL_FILL_PROTECTION_PENDING"} for item in results),
+                "ambiguous": sum(item.get("status") == "AMBIGUOUS" for item in results),
+                "results": results,
+                "live_close_submissions": 0,
+            }
         for candidate in audit["results"]:
             if not isinstance(candidate, Mapping) or candidate.get("status") != "MAPPED":
                 continue

@@ -64,6 +64,13 @@ def _project_candidate(
         if canceled_fill == 0:
             return None
 
+    # Local entry identity and quantity equality alone cannot prove that
+    # a historical entry is still the currently open exchange position after
+    # manual close/reopen or an out-of-band account action. A separate
+    # authoritative reconciliation step must set this proof flag.
+    if entry.get("lifecycle_verified") is not True:
+        raise StagedPositionLifecycleError("entry_lifecycle_not_authoritatively_verified")
+
     client_id = _required_text(entry, "client_order_id")
     exchange_id = _required_text(entry, "exchange_order_id")
     entry_qty = _decimal(entry.get("executed_quantity"), "entry_executed_quantity")

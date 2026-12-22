@@ -652,6 +652,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             "quantity": "0.7",
             "stop_price": "64000",
             "trigger_by": "MARK_PRICE",
+            "expected_current_stop_price": "63000",
         }
 
     def _valid_existing_algo(self):
@@ -666,6 +667,22 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             "status": "ORDER_NEW",
             "type": "STOP_PROFIT_LOSS_MARKET",
             "origQty": "0.4",
+            "stopPrice": "63000",
+            "triggerBy": "MARK_PRICE",
+        }
+
+    def _valid_existing_v1_tpsl(self):
+        return {
+            "orderId": "123456789",
+            "clientOrderId": "old-stop-client",
+            "symbol": "BTC-SWAP-USDT",
+            "orderType": "STOP_LONG_LOSS",
+            "side": "SELL_CLOSE",
+            "positionSide": "LONG",
+            "status": "ORDER_NEW",
+            "stopType": "FIXED_STOP",
+            "type": "STOP_PROFIT_LOSS_MARKET",
+            "origQty": "0.7",
             "stopPrice": "63000",
             "triggerBy": "MARK_PRICE",
         }
@@ -693,10 +710,11 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             seen.append(request)
             query = parse_qs(request.url.query.decode("ascii"))
             if request.method == "GET":
-                self.assertEqual(request.url.path, "/api/v2/futures/algo-order")
-                self.assertEqual(query["orderId"], ["123456789"])
+                self.assertEqual(request.url.path, "/api/v1/futures/openOrders")
+                self.assertEqual(query["type"], ["STOP_PROFIT_LOSS"])
+                self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
                 self.assertEqual(query["category"], ["USDT"])
-                return httpx.Response(200, json={"code": 200, "data": self._valid_existing_algo()})
+                return httpx.Response(200, json=[self._valid_existing_v1_tpsl()])
             self.assertEqual(request.method, "POST")
             self.assertEqual(request.url.path, "/api/v2/futures/algo-order/update")
             body = request.content
@@ -733,9 +751,11 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             seen.append(request)
             query = parse_qs(request.url.query.decode("ascii"))
             if request.method == "GET":
-                self.assertEqual(query["origClientOrderId"], ["old-stop-client"])
-                self.assertNotIn("orderId", query)
-                return httpx.Response(200, json={"code": 200, "data": self._valid_existing_algo()})
+                self.assertEqual(request.url.path, "/api/v1/futures/openOrders")
+                self.assertEqual(query["type"], ["STOP_PROFIT_LOSS"])
+                self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
+                self.assertEqual(query["category"], ["USDT"])
+                return httpx.Response(200, json=[self._valid_existing_v1_tpsl()])
             body = request.content
             self.assertIn(b'"origClientOrderId":"old-stop-client"', body)
             self.assertNotIn(b'"orderId":', body)
@@ -764,8 +784,9 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
         def handler(request):
             query = parse_qs(request.url.query.decode("ascii"))
             if request.method == "GET":
-                self.assertEqual(query["origClientOrderId"], ["old-stop-client"])
-                return httpx.Response(200, json={"code": 200, "data": self._valid_existing_algo()})
+                row = self._valid_existing_v1_tpsl()
+                row["origQty"] = "0"
+                return httpx.Response(200, json=[row])
             body = json.loads(request.content)
             self.assertEqual(body["quantity"], "0")
             self.assertEqual(body["origClientOrderId"], "old-stop-client")
@@ -788,9 +809,9 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
     async def test_amend_fixed_tpsl_refuses_mismatched_preflight_without_post(self):
         def handler(request):
             if request.method == "GET":
-                data = self._valid_existing_algo()
+                data = self._valid_existing_v1_tpsl()
                 data["symbol"] = "ETH-SWAP-USDT"
-                return httpx.Response(200, json={"code": 200, "data": data})
+                return httpx.Response(200, json=[data])
             raise AssertionError("POST must not be sent after preflight mismatch")
 
         transport = httpx.MockTransport(handler)
@@ -816,7 +837,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
         def handler(request):
             seen.append(request)
             if request.method == "GET":
-                return httpx.Response(200, json={"code": 200, "data": self._valid_existing_algo()})
+                return httpx.Response(200, json=[self._valid_existing_v1_tpsl()])
             raise httpx.ReadTimeout("simulated timeout")
 
         transport = httpx.MockTransport(handler)

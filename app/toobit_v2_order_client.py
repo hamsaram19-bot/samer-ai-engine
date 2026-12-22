@@ -257,9 +257,70 @@ class ToobitV2OrderClient:
         try:
             return self._decode(response)
         except ToobitV2OrderError as exc:
-            raise ToobitV2OrderError(
-                f"toobit_order_lookup_failed:v2={v2_error};v1={exc}"
-            ) from None
+            v1_error = exc
+
+        # A stale exchange order ID can be absent even while the order remains
+        # addressable by the caller-generated client ID. Retry by client ID
+        # only for documented invalid-ID/not-found responses; never turn an
+        # authentication, transport, or server failure into a second lookup.
+        lookup_miss_codes = (":-1130:", ":-2013:")
+        v2_is_lookup_miss = (
+            v2_error is not None
+            and any(code in str(v2_error) for code in lookup_miss_codes)
+        ) or str(v2_error) == "toobit_v2_order_lookup_empty"
+        v1_is_lookup_miss = any(
+            code in str(v1_error) for code in lookup_miss_codes
+        )
+        if normalized_exchange_id and v2_is_lookup_miss and v1_is_lookup_miss:
+            client_identity = {"origClientOrderId": str(orig_client_order_id)}
+            client_v2_error: ToobitV2OrderError | None = None
+            client_v2_query = self._signed_query({
+                **client_identity, "category": "USDT",
+            })
+            try:
+                response = await self._http.get(
+                    f"{ORDER_PATH}?{client_v2_query}", headers=self._headers()
+                )
+                payload = self._decode(response)
+                data = payload.get("data")
+                if isinstance(data, dict) and data:
+                    return payload
+                client_v2_error = ToobitV2OrderError(
+                    "toobit_v2_client_id_lookup_empty"
+                )
+            except httpx.RequestError as retry_exc:
+                raise ToobitV2OrderError(
+                    "toobit_client_id_lookup_transport:"
+                    f"{type(retry_exc).__name__}"
+                ) from None
+            except ToobitV2OrderError as retry_exc:
+                client_v2_error = retry_exc
+
+            # V1 remains a read-only compatibility path for client-ID lookup.
+            client_v1_query = self._signed_query({
+                **client_identity, "type": "LIMIT", "category": "USDT",
+            })
+            try:
+                response = await self._http.get(
+                    f"/api/v1/futures/order?{client_v1_query}",
+                    headers=self._headers(),
+                )
+                return self._decode(response)
+            except httpx.RequestError as retry_exc:
+                raise ToobitV2OrderError(
+                    "toobit_client_id_lookup_v1_transport:"
+                    f"{type(retry_exc).__name__}"
+                ) from None
+            except ToobitV2OrderError as retry_exc:
+                raise ToobitV2OrderError(
+                    f"toobit_order_lookup_failed:exchange_id_v2={v2_error};"
+                    f"exchange_id_v1={v1_error};client_id_v2={client_v2_error};"
+                    f"client_id_v1={retry_exc}"
+                ) from None
+
+        raise ToobitV2OrderError(
+            f"toobit_order_lookup_failed:v2={v2_error};v1={v1_error}"
+        ) from None
 
     async def list_open_orders(self, *, symbol: str) -> dict[str, Any]:
         if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", str(symbol).upper()):

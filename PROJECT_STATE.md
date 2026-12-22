@@ -403,3 +403,23 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - Railway production remains ONLINE, one running replica, zero crashes/warnings/criticals/recent failures. Active deployment `5e6bcc62-2fd8-4b39-93bc-3661100e9ac3` is main commit `ed351d00e98de6815d45b917b9abdc6896b71ce5`; PR #189 is not deployed.
 - No live test order was submitted.
 - Remaining work before activation: implement and test the actual serialized staged-close worker; persist submission intent before transport; reconcile acknowledged/partial/ambiguous/final fills without blind retries; after each verified partial close, amend and read back both TP/SL legs to the exact remaining quantity without cancelling existing protection prematurely; add restart/concurrency and failure-recovery tests; then run latest-head CI and read-only production verification. Do not merge/deploy or enable stage mutations until these are complete.
+
+
+
+### 19.9. Staged-profit executor integration and protection continuity (2026-12-22)
+- Kept the canonical orchestrator in `app/staged_profit_executor.py`; removed a duplicate adapter-local worker so there is exactly one staged execution path.
+- Integrated the executor into the existing 60-second live management cycle behind `SAMER_TOOBIT_STAGED_PROFIT_TAKING_ENABLED` (default false). The worker is invoked when the feature flag is on **or** a durable stage intent remains pending.
+- Pending-intent reconciliation continues even if the staged feature flag is switched off, live-entry readiness is false, or the kill switch blocks new submissions. The separate `submission_allowed` callback gates only new staged close orders on feature flag + live readiness + kill switch.
+- Pending intents are reconciled before the fresh market/account audit. If the feature flag/readiness/kill switch prevents new submissions, the expensive new-candidate audit is skipped, but already-submitted close orders are still looked up, partial remainders cancelled, and protective legs reconciled.
+- Added a safe SQLite release operation for a `SUBMITTING` claim only when no exchange order ID or execution quantity exists and the live submission gate closes before the exchange write. Exchange-visible or ambiguous intents cannot be released.
+- Added V1-specific signed Toobit order lookup and cancellation for the V1 partial-close transport. The executor no longer tries to reconcile V1 close orders through the V2 order endpoint.
+- If a market close is partially filled, the executor cancels the unfilled remainder and requires a terminal V1 order readback before resizing protection. If cancellation remains ambiguous/open, it does not resize or submit another stage.
+- Each stage intent now durably records the exact pre-close SL/TP order IDs and client IDs. The executor rechecks those identities before resizing. After both new protection legs are read back, the metadata writer atomically compare-and-swaps the new SL/TP identities and remaining protected quantity in both the protection metadata table and stage-intent ledger. If readback or CAS fails, the stage remains pending; no blind protection mutation retry occurs.
+- The lifecycle audit exposes saved verified protection identities and a separate `stage_candidate_ready` signal. The read-only audit still reports `profit_trigger_ready=false`; actual execution requires the executor's fresh locked preflight and exchange acknowledgment.
+- Added/updated regression coverage for V1 close lookup/cancel, partial remainder cancellation, exact protection identity, atomic protection metadata CAS, failure recovery without repeating a resize, pending reconciliation when fresh audit fails, kill-switch/readiness submission gating, and safe unsubmitted-claim release.
+- Latest exact implementation head `2d8a3ac4b039445888ce5f0db3715f3cfe6d1df7` passed all required CI:
+  - SAMER automated tests `51024029551`: SUCCESS.
+  - Toobit regression tests `51024029597`: SUCCESS.
+  - Supplementary read-only production safety watch `51024029607`: SUCCESS.
+- The staged feature flag remains disabled by default and has not been enabled in Railway. No staged close order has been submitted; no live test order was placed. PR #189 remains unmerged and undeployed at this checkpoint.
+- After merge/deploy, required next step is a read-only production lifecycle audit. Existing positions without the saved zero-position pre-entry snapshot, complete trade history, attributable funding, and verified TP/SL identities must remain UNRESOLVED and must not be staged. Enable the feature flag only after the production audit and endpoint health checks succeed.

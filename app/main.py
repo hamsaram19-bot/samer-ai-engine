@@ -3793,7 +3793,8 @@ async def paper_worker():
                     "ADAPTIVE_PROFIT_PROTECTION "
                     f"candidates={adaptive_result.get('candidates')} "
                     f"verified={adaptive_result.get('verified')} "
-                    f"skipped={adaptive_result.get('skipped')}",
+                    f"skipped={adaptive_result.get('skipped')} "
+                    f"skip_reasons={adaptive_result.get('skip_reasons')}",
                     flush=True,
                 )
             except Exception as exc:

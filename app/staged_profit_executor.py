@@ -609,10 +609,9 @@ async def run_staged_profit_taking_cycle(
                     if any(
                         isinstance(row, Mapping)
                         and str(row.get("symbol", "")).upper() == symbol
-                        and str(row.get("positionSide", "")).upper() == side
                         for row in regular_rows
                     ):
-                        results.append({"status": "SKIPPED", "symbol": symbol, "side": side, "reason": "existing_regular_order_on_position_side"})
+                        results.append({"status": "SKIPPED", "symbol": symbol, "side": side, "reason": "existing_regular_order_on_symbol"})
                         continue
 
                     # Persist the unique intent before the only close submission.

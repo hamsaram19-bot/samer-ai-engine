@@ -467,6 +467,7 @@ async def run_staged_profit_taking_cycle(
                 "partial_fills": sum(item.get("status") == "PARTIALLY_FILLED" for item in results),
                 "pending_protection": sum(item.get("status") in {"PENDING_PROTECTION", "PARTIAL_FILL_PROTECTION_PENDING"} for item in results),
                 "ambiguous": sum(item.get("status") == "AMBIGUOUS" for item in results),
+                "skipped": sum(item.get("status") == "SKIPPED" for item in results),
                 "results": results,
                 "live_close_submissions": 0,
             }
@@ -738,6 +739,7 @@ async def run_staged_profit_taking_cycle(
         "partial_fills": sum(item.get("status") == "PARTIALLY_FILLED" for item in results),
         "pending_protection": sum(item.get("status") in {"PENDING_PROTECTION", "PARTIAL_FILL_PROTECTION_PENDING"} for item in results),
         "ambiguous": sum(item.get("status") == "AMBIGUOUS" for item in results),
+        "skipped": sum(item.get("status") == "SKIPPED" for item in results),
         "results": results,
         "live_close_submissions": sum(
             item.get("status") in {"VERIFIED", "PARTIALLY_FILLED", "PENDING_PROTECTION", "AMBIGUOUS"}

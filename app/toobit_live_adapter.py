@@ -1582,8 +1582,9 @@ async def _build_staged_profit_lifecycle_audit(response: Response) -> dict[str, 
                     "initial_net_risk_estimate_usdt": str(initial_net_risk) if initial_net_risk is not None else None,
                     "net_r": stage_plan.get("net_r"),
                     "profit_stage_plan": stage_plan,
+                    "stage_candidate_ready": stage_plan.get("action") == "PARTIAL_CLOSE",
                     "profit_trigger_ready": False,
-                    "profit_trigger_block_reason": "staged_close_executor_not_integrated",
+                    "profit_trigger_block_reason": "execution_requires_fresh_locked_preflight_and_exchange_acknowledgment",
                 })
             except (StagedPositionLifecycleError, ToobitV2OrderError, HTTPException, ValueError) as exc:
                 unresolved_reason = str(getattr(exc, "detail", None) or exc)

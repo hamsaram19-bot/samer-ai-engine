@@ -594,6 +594,7 @@ class ToobitV2OrderClient:
         order_id: str,
         symbol: str,
         client_order_id: str | None = None,
+        full_position_close: bool = False,
         side: str,
         position_side: str,
         stop_order_type: str,
@@ -636,8 +637,10 @@ class ToobitV2OrderClient:
             price = Decimal(str(stop_price))
         except (InvalidOperation, TypeError, ValueError):
             raise ValueError("invalid_tpsl_amendment_numeric") from None
-        if not qty.is_finite() or qty <= 0:
+        if not qty.is_finite() or qty < 0 or (qty == 0 and full_position_close is not True):
             raise ValueError("tpsl_amendment_quantity_must_be_positive")
+        if not isinstance(full_position_close, bool):
+            raise ValueError("invalid_full_position_close_flag")
         if not price.is_finite() or price <= 0:
             raise ValueError("tpsl_amendment_stop_price_must_be_positive")
         if trigger_by not in {"MARK_PRICE", "CONTRACT_PRICE"}:
@@ -688,7 +691,7 @@ class ToobitV2OrderClient:
         body = {
             **identity_parameter,
             "type": "STOP_PROFIT_LOSS",
-            "quantity": format(qty, "f"),
+            "quantity": "0" if full_position_close else format(qty, "f"),
             "stopPrice": format(price, "f"),
             "triggerBy": trigger_by,
             "executionType": "MARKET",
@@ -720,7 +723,7 @@ class ToobitV2OrderClient:
             "positionSide": normalized_position_side,
             "stopOrderType": normalized_leg, "status": "ORDER_NEW",
             "stopPrice": format(price, "f"), "triggerBy": trigger_by,
-            "origQty": format(qty, "f"),
+            "origQty": "0" if full_position_close else format(qty, "f"),
         }.items():
             if str(data.get(field, "")).upper() != value.upper():
                 raise ToobitV2OrderError(f"toobit_tpsl_amendment_response_mismatch:{field}")

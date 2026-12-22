@@ -331,6 +331,26 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["skipped"], 1)
         self.assertIsNone(self.ledger.get("toobit-entry:entry-123:exchange-456", "P1"))
 
+    async def test_unfilled_new_market_order_is_cancelled_and_never_resubmitted(self):
+        class NewOrderClient(FakeStagedProfitClient):
+            def __init__(self):
+                super().__init__()
+                self.order_status = "NEW"
+            async def get_close_order_v1(self, *, symbol, orig_client_order_id):
+                return {"code": 200, "data": {
+                    "symbol": symbol, "orderId": "close-1",
+                    "clientOrderId": orig_client_order_id,
+                    "status": self.order_status, "executedQty": "0",
+                }}
+        client = NewOrderClient()
+        result = await self._run(client)
+        self.assertEqual(client.close_calls, 1)
+        self.assertEqual(client.cancel_calls, 1)
+        self.assertEqual(client.resize_calls, 0)
+        record = self.ledger.get("toobit-entry:entry-123:exchange-456", "P1")
+        self.assertEqual(record["state"], "CANCELLED")
+        self.assertEqual(result["live_close_submissions"], 0)
+
     async def test_preexisting_fixed_quantity_protection_blocks_close_submission(self):
         class FixedQuantityClient(FakeStagedProfitClient):
             async def list_open_algo_orders(self, *, symbol):

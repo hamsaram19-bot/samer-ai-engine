@@ -50,6 +50,7 @@ from app.adaptive_market_data import (
 )
 from app.adaptive_position_data import run_read_only_adaptive_position_audit
 from app.reversal_market_evidence import build_reversal_timeframe_evidence
+from app.toobit_position_mode import assess_toobit_position_mode
 from app.adaptive_profit_protection_worker import run_adaptive_profit_protection_cycle
 from app.staged_profit_ledger import SQLiteStagedProfitLedger
 from app.staged_profit_flags import should_run_staged_profit_executor
@@ -1019,6 +1020,38 @@ async def toobit_adaptive_position_audit_readonly(
         market_reader=read_market,
         interval_ms=900_000,
     )
+
+    # Toobit's documented accountLeverage sample exposes leverage and marginType,
+    # not One-Way/Hedge. Inspect the actual signed response for an explicit mode
+    # field and otherwise use only simultaneous opposite-side positions as
+    # positive Hedge evidence. Never infer One-Way from CROSS/ISOLATED.
+    account_mode = {
+        "status": "UNKNOWN",
+        "mode": "UNKNOWN",
+        "source": "TOOBIT_ACCOUNT_LEVERAGE_UNAVAILABLE",
+        "reason": "account_mode_snapshot_not_read",
+    }
+    api_key = os.getenv("TOOBIT_LIVE_API_KEY", "").strip()
+    api_secret = os.getenv("TOOBIT_LIVE_API_SECRET", "").strip()
+    if api_key and api_secret:
+        mode_client = ToobitV2OrderClient(
+            api_key, api_secret, mutations_enabled=False
+        )
+        try:
+            leverage_rows = await mode_client.get_account_leverage()
+            account_mode = assess_toobit_position_mode(
+                leverage_rows, result.get("results", [])
+            )
+        except Exception as exc:
+            account_mode = {
+                "status": "UNKNOWN",
+                "mode": "UNKNOWN",
+                "source": "TOOBIT_ACCOUNT_LEVERAGE_UNAVAILABLE",
+                "reason": type(exc).__name__,
+            }
+        finally:
+            await mode_client.aclose()
+    result = {**result, "account_mode": account_mode}
     return {
         **result,
         "endpoint_mode": "READ_ONLY",

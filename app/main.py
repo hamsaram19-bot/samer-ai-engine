@@ -3767,7 +3767,7 @@ async def paper_worker():
             PAPER["last_error"] = type(exc).__name__
             logger.exception("Paper scan failed: %s", type(exc).__name__)
         if os.getenv("SAMER_TOOBIT_ADAPTIVE_PROFIT_PROTECTION_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}:
-            logger.info("ADAPTIVE_PROFIT_PROTECTION_CYCLE_START")
+            print("ADAPTIVE_PROFIT_PROTECTION_CYCLE_START", flush=True)
             try:
                 api_key = os.getenv("TOOBIT_LIVE_API_KEY", "")
                 api_secret = os.getenv("TOOBIT_LIVE_API_SECRET", "")
@@ -3789,16 +3789,17 @@ async def paper_worker():
                     begin_intent=lambda key, detail: _begin_protection_intent(key),
                     finish_intent=_finish_protection_intent,
                 )
-                logger.info(
-                    "ADAPTIVE_PROFIT_PROTECTION candidates=%s verified=%s skipped=%s",
-                    adaptive_result.get("candidates"),
-                    adaptive_result.get("verified"),
-                    adaptive_result.get("skipped"),
+                print(
+                    "ADAPTIVE_PROFIT_PROTECTION "
+                    f"candidates={adaptive_result.get('candidates')} "
+                    f"verified={adaptive_result.get('verified')} "
+                    f"skipped={adaptive_result.get('skipped')}",
+                    flush=True,
                 )
             except Exception as exc:
-                logger.warning(
-                    "Adaptive profit-protection cycle failed error=%s",
-                    type(exc).__name__,
+                print(
+                    f"ADAPTIVE_PROFIT_PROTECTION_FAILED error={type(exc).__name__}",
+                    flush=True,
                 )
         if _live_strategy_execution_enabled():
             try:
@@ -3822,9 +3823,9 @@ async def start_paper_worker():
     adaptive_profit_protection_enabled = os.getenv(
         "SAMER_TOOBIT_ADAPTIVE_PROFIT_PROTECTION_ENABLED", "false"
     ).strip().lower() in {"1", "true", "yes", "on"}
-    logger.info(
-        "ADAPTIVE_PROFIT_PROTECTION_FLAG enabled=%s",
-        adaptive_profit_protection_enabled,
+    print(
+        f"ADAPTIVE_PROFIT_PROTECTION_FLAG enabled={adaptive_profit_protection_enabled}",
+        flush=True,
     )
     if _live_strategy_execution_enabled():
         # Production live-only mode: never restore or resume virtual positions.

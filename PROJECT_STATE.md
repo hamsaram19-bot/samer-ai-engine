@@ -17,9 +17,10 @@
 
 ## 2. Latest verified repository checkpoint
 
-- Last observed main commit: `72f48bb90068502765e4c0f1856307218ae1a32d`
-- Commit message: `Align malformed-response test with readback verification`
-- Observed timestamp: 2026-12-22 01:20 UTC
+- Last observed main commit: `89c653c6df574ea24b5a1084013b82ddfab2b208`
+- Commit message: `Link canonical project state from README`
+- Observed timestamp: 2026-12-22 01:29:27 UTC
+- The continuity file and README link were committed on `main`; the repository checkpoint was re-verified on 2026-12-22.
 - Recent work includes Toobit fixed TP/SL amendment behavior and exchange readback verification.
 - The repository README is the detailed feature and limitation inventory. Read it alongside this file.
 - Do not assume production is still on this commit without checking the latest Railway deployment and GitHub Actions.
@@ -91,19 +92,20 @@
 
 ## 7. ChatGPT conversation continuity
 
-- Keep project discussions inside one ChatGPT Project named `SAMER AI ENGINE` where possible.
-- Add this file and the repository README to the Project's sources/instructions.
-- Move prior conversations into that Project using ChatGPT's UI where the Move to project action is available. The assistant cannot silently move chats or guarantee access to every historical conversation.
+- The user confirmed on 2026-12-22 that all prior SAMER AI ENGINE project chats have been moved into the ChatGPT Project. Treat those conversations as supporting project context when available.
+- Keep all future project discussions inside that same ChatGPT Project.
+- Add this file and the repository README to the Project's sources/instructions if not already added.
+- Moving chats into a Project does not make the assistant's active context unlimited and does not replace this durable state file. Do not claim every historical message has been exhaustively indexed or reconstructed.
 - For each new chat, begin by reading `PROJECT_STATE.md` and checking current GitHub/Railway state.
 - At the end of each work session, update this file and provide a concise checkpoint summary.
 - This file is the durable source of truth for implementation status; chat history is supporting context, not the deployment ledger.
 
 ## 8. Historical coverage and known gap
 
-- The user reports many separate project chats (conversation numbering observed by user up to at least 133).
-- This snapshot consolidates the currently available project memory and the repository README/current commit evidence.
-- It does **not** yet contain a complete verbatim or exhaustive chronological transcript of all prior chats. Do not claim otherwise.
-- As older chats are moved into the Project or their exports become available, extract decisions, requirements, rejected approaches, completed milestones and outstanding tasks into the appropriate sections above. Preserve dates and evidence where available.
+- The user reports many separate project chats (conversation numbering observed by user up to at least 133) and confirmed that all prior project chats have now been moved into the same ChatGPT Project.
+- This state file consolidates the currently verified repository evidence and available project context; it is not a verbatim transcript of all chats.
+- Historical decisions, requirements, rejected approaches, completed milestones and outstanding tasks should be extracted from the Project conversations when relevant and added here with dates and evidence.
+- Do not claim an item was implemented merely because it was discussed or approved in a chat; verify it in code, tests and deployment.
 
 ## 9. Next session checklist
 
@@ -115,4 +117,4 @@
 - [ ] Update this file with the new verified checkpoint before ending the session.
 
 ---
-Last consolidated: 2026-12-22 (UTC). This is a living record; update after every meaningful project change.
+Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. This is a living record; update after every meaningful project change.

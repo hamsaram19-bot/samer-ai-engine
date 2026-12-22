@@ -273,6 +273,10 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
             symbol="BTC-SWAP-USDT", position_side="LONG",
             client_order_id="samer-stage-p1-123",
             requested_quantity="0.25", expected_remaining_quantity="0.75",
+            pre_close_stop_order_id="sl-1",
+            pre_close_stop_client_order_id="sl-client-1",
+            pre_close_take_profit_order_id="tp-1",
+            pre_close_take_profit_client_order_id="tp-client-1",
         )
         self.ledger.mark_acknowledged(
             position_key="toobit-entry:entry-123:exchange-456", stage="P1",

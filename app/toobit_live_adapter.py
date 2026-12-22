@@ -1489,7 +1489,7 @@ async def _build_staged_profit_lifecycle_audit(response: Response) -> dict[str, 
                                 expected_geometry_pnl,
                             )
                         raise StagedPositionLifecycleError(
-                            f"net_profit_accounting:{str(pnl_exc)[:100]}"
+                            f"net_profit_accounting:{str(pnl_exc)[:220]}"
                         ) from pnl_exc
 
                     candidate["lifecycle_verified"] = True

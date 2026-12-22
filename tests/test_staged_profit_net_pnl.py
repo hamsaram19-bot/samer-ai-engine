@@ -47,12 +47,19 @@ class VerifiedNetProfitAccountingTests(unittest.TestCase):
         self.assertEqual(result["expected_unrealized_pnl"], "0.20")
 
     def test_exchange_unrealized_pnl_must_match_contract_geometry(self):
-        with self.assertRaisesRegex(NetProfitAccountingError, "geometry_mismatch"):
+        with self.assertRaisesRegex(NetProfitAccountingError, "geometry_mismatch") as raised:
             self.base(exchange_unrealized_pnl="1")
+        self.assertIn("reported=1", str(raised.exception))
+        self.assertIn("expected=0.20", str(raised.exception))
+        self.assertIn("multiplier=0.01", str(raised.exception))
 
     def test_realized_pnl_fee_basis_must_reconcile(self):
-        with self.assertRaisesRegex(NetProfitAccountingError, "trade_history_mismatch"):
+        with self.assertRaisesRegex(NetProfitAccountingError, "trade_history_mismatch") as raised:
             self.base(exchange_realized_pnl="0.5")
+        self.assertIn("exchange=0.5", str(raised.exception))
+        self.assertIn("trade=0.12", str(raised.exception))
+        self.assertIn("fees=0.02", str(raised.exception))
+        self.assertIn("funding=-0.005", str(raised.exception))
 
     def test_nonzero_fee_basis_ambiguity_is_rejected(self):
         with self.assertRaisesRegex(NetProfitAccountingError, "fee_basis_ambiguous"):

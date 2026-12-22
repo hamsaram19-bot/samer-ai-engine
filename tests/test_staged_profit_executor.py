@@ -153,6 +153,36 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
         await self._run(client)
         self.assertEqual(client.resize_calls, 1)
 
+    async def test_terminal_partial_fill_resizes_both_legs_and_never_retries_stage(self):
+        class PartialFillClient(FakeStagedProfitClient):
+            def __init__(self):
+                super().__init__()
+                self.order_status = "PARTIALLY_FILLED"
+            async def get_positions(self, *, symbol, side):
+                self.position_calls += 1
+                qty = "1" if self.position_calls == 1 else "0.9"
+                return {"code": 200, "data": [{
+                    "symbol": symbol, "side": side,
+                    "position": qty, "available": qty,
+                }]}
+            async def get_order(self, *, symbol, orig_client_order_id):
+                return {"code": 200, "data": {
+                    "orderId": "close-1", "clientOrderId": orig_client_order_id,
+                    "status": self.order_status, "executedQty": "0.1",
+                }}
+        client = PartialFillClient()
+        first = await self._run(client)
+        self.assertEqual(first["partial_fills"], 1)
+        self.assertEqual(client.resize_calls, 0)
+        client.order_status = "CANCELED"
+        second = await self._run(client)
+        self.assertEqual(client.resize_calls, 1)
+        record = self.ledger.get("BTC-SWAP-USDT|LONG|entry-123", "P1")
+        self.assertEqual(record["state"], "PARTIALLY_FILLED")
+        self.assertTrue(record["detail"].startswith("partial_fill_protected"))
+        await self._run(client)
+        self.assertEqual(client.resize_calls, 1)
+
     async def test_preexisting_fixed_quantity_protection_blocks_close_submission(self):
         class FixedQuantityClient(FakeStagedProfitClient):
             async def list_open_algo_orders(self, *, symbol):

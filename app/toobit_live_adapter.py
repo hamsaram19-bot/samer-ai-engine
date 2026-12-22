@@ -780,7 +780,8 @@ def _get_meta(path: str, cid: str) -> dict[str, str]:
                       amendment_side, amendment_position_side, amendment_leg,
                       amendment_quantity, amendment_stop_price, amendment_trigger_by,
                       amendment_replacement_order_id, amendment_replacement_client_order_id,
-                      pre_entry_position_contracts, pre_entry_snapshot_at
+                      pre_entry_position_contracts, pre_entry_opposite_position_contracts,
+                      pre_entry_snapshot_at
                FROM samer_live_order_protection WHERE client_order_id=?""",
             (cid,),
         ).fetchone()
@@ -796,7 +797,8 @@ def _get_meta(path: str, cid: str) -> dict[str, str]:
         "amendment_side", "amendment_position_side", "amendment_leg",
         "amendment_quantity", "amendment_stop_price", "amendment_trigger_by",
         "amendment_replacement_order_id", "amendment_replacement_client_order_id",
-        "pre_entry_position_contracts", "pre_entry_snapshot_at",
+        "pre_entry_position_contracts", "pre_entry_opposite_position_contracts",
+        "pre_entry_snapshot_at",
     )
     return {key: (str(value) if value is not None else "") for key, value in zip(keys, row)}
 

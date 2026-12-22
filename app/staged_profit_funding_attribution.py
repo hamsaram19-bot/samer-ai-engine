@@ -105,8 +105,8 @@ def attribute_symbol_funding_to_position(
             raise FundingAttributionError("unsupported_trade_side")
         trade_side, is_open = mapping[side]
         trade_id = str(raw.get("id") or "").strip()
-        if not trade_id:
-            raise FundingAttributionError("trade_id_missing")
+        if not trade_id.isdigit() or int(trade_id) <= 0:
+            raise FundingAttributionError("trade_id_missing_or_invalid")
         try:
             timestamp = int(str(raw.get("time")))
         except (TypeError, ValueError):
@@ -122,7 +122,9 @@ def attribute_symbol_funding_to_position(
         if previous is None:
             seen_trade_ids[trade_id] = item
             normalized_trades.append(item)
-    normalized_trades.sort(key=lambda item: (item["time"], item["id"]))
+    # Toobit trade IDs are numeric; same-millisecond fills must be
+    # replayed in exchange order rather than lexicographic string order.
+    normalized_trades.sort(key=lambda item: (item["time"], int(item["id"])))
 
     funding_events: list[dict[str, Any]] = []
     seen_flow_ids: dict[str, dict[str, Any]] = {}
@@ -153,7 +155,7 @@ def attribute_symbol_funding_to_position(
         if previous is None:
             seen_flow_ids[flow_id] = item
             funding_events.append(item)
-    funding_events.sort(key=lambda item: (item["time"], item["id"]))
+    funding_events.sort(key=lambda item: (item["time"], int(item["id"]) if item["id"].isdigit() else item["id"]))
 
     total = Decimal("0")
     trade_index = 0

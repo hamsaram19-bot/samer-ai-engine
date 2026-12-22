@@ -1,0 +1,169 @@
+import asyncio
+import os
+import tempfile
+import unittest
+
+from app.staged_profit_executor import run_staged_profit_taking_cycle
+from app.staged_profit_ledger import SQLiteStagedProfitLedger
+
+
+def tpsl_rows(quantity="0"):
+    return [
+        {
+            "symbol": "BTC-SWAP-USDT", "positionSide": "LONG", "side": "SELL",
+            "status": "ORDER_NEW", "stopOrderType": "STOP_LOSS",
+            "stopType": "FIXED_STOP", "stopPrice": "90", "triggerBy": "MARK_PRICE",
+            "origQty": quantity, "orderId": "sl-1", "clientOrderId": "sl-client-1",
+        },
+        {
+            "symbol": "BTC-SWAP-USDT", "positionSide": "LONG", "side": "SELL",
+            "status": "ORDER_NEW", "stopOrderType": "TAKE_PROFIT",
+            "stopType": "FIXED_STOP", "stopPrice": "120", "triggerBy": "CONTRACT_PRICE",
+            "origQty": quantity, "orderId": "tp-1", "clientOrderId": "tp-client-1",
+        },
+    ]
+
+
+def audit_candidate():
+    return {
+        "symbol": "BTC-SWAP-USDT",
+        "position_side": "LONG",
+        "status": "MAPPED",
+        "position_key": "BTC-SWAP-USDT|LONG|entry-123",
+        "exchange_contracts": "1",
+        "available_contracts": "1",
+        "available_quantity_matches": True,
+        "trade_history_verified": True,
+        "funding_attribution_verified": True,
+        "net_profit_accounting_verified": True,
+        "profit_stage_plan": {
+            "action": "PARTIAL_CLOSE", "stage": "P1",
+            "close_quantity": "0.25",
+            "expected_remaining_quantity": "0.75",
+            "net_r": "1.1",
+        },
+    }
+
+
+class FakeStagedProfitClient:
+    def __init__(self, *, submit_error=False, protection_error=False):
+        self.submit_error = submit_error
+        self.protection_error = protection_error
+        self.close_calls = 0
+        self.resize_calls = 0
+        self.position_calls = 0
+        self.algo_calls = 0
+        self.resized = False
+
+    async def get_positions(self, *, symbol, side):
+        self.position_calls += 1
+        qty = "1" if self.position_calls == 1 else "0.75"
+        return {"code": 200, "data": [{
+            "symbol": symbol, "side": side,
+            "position": qty, "available": qty,
+        }]}
+
+    async def list_open_algo_orders(self, *, symbol):
+        self.algo_calls += 1
+        return {"code": 200, "data": tpsl_rows("0.75" if self.resized else "0")}
+
+    async def list_open_orders(self, *, symbol):
+        return {"code": 200, "data": []}
+
+    async def create_close_order_v1(self, **kwargs):
+        self.close_calls += 1
+        if self.submit_error:
+            raise TimeoutError("simulated timeout")
+        return {"code": 200, "data": {
+            "orderId": "close-1",
+            "clientOrderId": kwargs["new_client_order_id"],
+        }}
+
+    async def get_order(self, *, symbol, orig_client_order_id):
+        return {"code": 200, "data": {
+            "orderId": "close-1", "clientOrderId": orig_client_order_id,
+            "status": "FILLED", "executedQty": "0.25",
+        }}
+
+    async def set_trading_stop(self, **kwargs):
+        self.resize_calls += 1
+        self.assert_sizes = (kwargs["sl_size"], kwargs["tp_size"])
+        if self.protection_error:
+            raise TimeoutError("protection timeout")
+        self.resized = True
+        return {"code": 200, "data": {}}
+
+    async def aclose(self):
+        return None
+
+
+class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.temp.name, "staged.db")
+        self.ledger = SQLiteStagedProfitLedger(self.path)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    async def _run(self, client):
+        async def audit_reader():
+            return {
+                "mode": "READ_ONLY_STAGED_PROFIT_LIFECYCLE_AUDIT",
+                "live_order_submission": False,
+                "positions_closed": False,
+                "results": [audit_candidate()],
+            }
+        return await run_staged_profit_taking_cycle(
+            audit_reader=audit_reader,
+            client_factory=lambda: client,
+            ledger=self.ledger,
+            submit_lock=asyncio.Lock(),
+        )
+
+    async def test_exact_filled_close_resizes_both_protection_legs_and_verifies(self):
+        client = FakeStagedProfitClient()
+        result = await self._run(client)
+        self.assertEqual(result["verified"], 1)
+        self.assertEqual(client.close_calls, 1)
+        self.assertEqual(client.resize_calls, 1)
+        self.assertEqual(client.assert_sizes, ("0.75", "0.75"))
+        record = self.ledger.get("BTC-SWAP-USDT|LONG|entry-123", "P1")
+        self.assertEqual(record["state"], "VERIFIED")
+        self.assertEqual(record["position_verified_quantity"], "0.75")
+        self.assertEqual(record["stop_protection_verified_quantity"], "0.75")
+        self.assertEqual(record["take_profit_protection_verified_quantity"], "0.75")
+
+    async def test_ambiguous_close_submission_is_fenced_without_retry(self):
+        client = FakeStagedProfitClient(submit_error=True)
+        result = await self._run(client)
+        self.assertEqual(result["ambiguous"], 1)
+        self.assertEqual(client.close_calls, 1)
+        self.assertEqual(self.ledger.get("BTC-SWAP-USDT|LONG|entry-123", "P1")["state"], "AMBIGUOUS")
+        await self._run(client)
+        self.assertEqual(client.close_calls, 1)
+
+    async def test_ambiguous_protection_resize_is_never_blindly_retried(self):
+        client = FakeStagedProfitClient(protection_error=True)
+        result = await self._run(client)
+        self.assertEqual(result["pending_protection"], 1)
+        self.assertEqual(client.resize_calls, 1)
+        record = self.ledger.get("BTC-SWAP-USDT|LONG|entry-123", "P1")
+        self.assertEqual(record["state"], "PROTECTION_RESIZE_PENDING_READBACK")
+        await self._run(client)
+        self.assertEqual(client.resize_calls, 1)
+
+    async def test_preexisting_fixed_quantity_protection_blocks_close_submission(self):
+        class FixedQuantityClient(FakeStagedProfitClient):
+            async def list_open_algo_orders(self, *, symbol):
+                self.algo_calls += 1
+                return {"code": 200, "data": tpsl_rows("1")}
+        client = FixedQuantityClient()
+        result = await self._run(client)
+        self.assertEqual(result["verified"], 0)
+        self.assertEqual(client.close_calls, 0)
+        self.assertIsNone(self.ledger.get("BTC-SWAP-USDT|LONG|entry-123", "P1"))
+
+
+if __name__ == "__main__":
+    unittest.main()

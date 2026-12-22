@@ -34,8 +34,8 @@ class AdaptiveAuditRouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(market["candles"], candles)
             self.assertEqual(market["atr"], "1")
             self.assertEqual(market["reversal_timeframes"], evidence)
-            self.assertEqual(market["spread_pct"], 0.02)
-            self.assertEqual(market["funding_rate_pct"], 0.01)
+            self.assertAlmostEqual(market["spread_pct"], 0.02, places=10)
+            self.assertAlmostEqual(market["funding_rate_pct"], 0.01, places=10)
             self.assertEqual(kwargs["interval_ms"], 900_000)
             return audit
 

@@ -976,48 +976,6 @@ class ToobitV2OrderClient:
             raise ToobitV2OrderError("toobit_balance_flow_unexpected_shape")
         return {"code": 200, "data": rows}
 
-    async def get_funding_flows(
-        self, *, start_time_ms: int, end_time_ms: int,
-        limit: int = 1000, from_id: str | None = None,
-    ) -> dict[str, Any]:
-        """Read one signed V2 FUTURES/USDT funding-settlement flow page."""
-        if (
-            isinstance(start_time_ms, bool) or isinstance(end_time_ms, bool)
-            or not isinstance(start_time_ms, int) or not isinstance(end_time_ms, int)
-            or start_time_ms <= 0 or end_time_ms < start_time_ms
-        ):
-            raise ValueError("invalid_funding_flow_time_range")
-        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
-            raise ValueError("invalid_funding_flow_limit")
-        params: dict[str, Any] = {
-            "accountType": "FUTURES",
-            "coin": "USDT",
-            "flowType": "FUNDING_SETTLEMENT",
-            "startTime": start_time_ms,
-            "endTime": end_time_ms,
-            "limit": limit,
-        }
-        if from_id is not None:
-            cursor = str(from_id).strip()
-            if not cursor.isdigit() or int(cursor) <= 0:
-                raise ValueError("invalid_funding_flow_cursor")
-            params["fromId"] = cursor
-        query = self._signed_query(params)
-        try:
-            response = await self._http.get(
-                f"/api/v2/account/balance-flow?{query}",
-                headers=self._headers(),
-            )
-        except httpx.RequestError as exc:
-            raise ToobitV2OrderError(
-                f"toobit_funding_flow_transport:{type(exc).__name__}"
-            ) from None
-        payload = self._decode(response)
-        rows = payload.get("data")
-        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
-            raise ToobitV2OrderError("toobit_funding_flow_unexpected_shape")
-        return {"code": payload.get("code", 200), "data": rows}
-
     async def get_positions(
         self, *, symbol: str, side: str
     ) -> dict[str, Any]:

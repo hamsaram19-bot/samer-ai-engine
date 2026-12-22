@@ -55,7 +55,7 @@ class CompleteFundingSettlementFetchTests(unittest.IsolatedAsyncioTestCase):
                 "change": "-0.01",
             }]
         })
-        with self.assertRaisesRegex(ToobitV2OrderError, "symbol_mismatch"):
+        with self.assertRaisesRegex(ToobitV2OrderError, "symbol_missing"):
             await _fetch_complete_funding_settlements(
                 client, target_symbol="BTC-SWAP-USDT",
                 start_time_ms=900, end_time_ms=3100, page_limit=2,

@@ -1326,6 +1326,8 @@ async def read_staged_profit_lifecycle_audit(
                             f"funding_attribution:{str(funding_exc)[:100]}"
                         ) from funding_exc
 
+                    if not position.unrealized_pnl_reported or not position.realized_pnl_reported:
+                        raise StagedPositionLifecycleError("exchange_pnl_fields_not_reported")
                     commission_payload = await trade_client.get_commission_rate(
                         symbol=position.symbol
                     )
@@ -1344,6 +1346,8 @@ async def read_staged_profit_lifecycle_audit(
                         or not slippage_rate.is_finite() or slippage_rate < 0 or slippage_rate >= 1
                     ):
                         raise StagedPositionLifecycleError("exit_cost_rate_out_of_range")
+                    # Never treat a zero slippage assumption as a verified exit cost.
+                    slippage_rate = max(slippage_rate, Decimal("0.001"))
                     current_notional = (
                         position.contracts * filters.contract_multiplier * position.mark_price
                     )
@@ -1386,6 +1390,52 @@ async def read_staged_profit_lifecycle_audit(
                     entry_orders=verified_entries,
                     stage_intents=stages,
                 )
+                verified_entry = verified_entries[0]
+                try:
+                    initial_order_quantity = Decimal(str(verified_entry.get("initial_order_quantity")))
+                    initial_risk_estimate = Decimal(str(verified_entry.get("initial_net_risk_estimate_usdt")))
+                    filled_initial_quantity = Decimal(str(lifecycle["entry_executed_quantity"]))
+                    if (
+                        not initial_order_quantity.is_finite() or initial_order_quantity <= 0
+                        or not initial_risk_estimate.is_finite() or initial_risk_estimate <= 0
+                        or not filled_initial_quantity.is_finite() or filled_initial_quantity <= 0
+                        or filled_initial_quantity > initial_order_quantity
+                    ):
+                        raise ValueError("initial_net_risk_metadata_invalid")
+                    initial_net_risk = (
+                        initial_risk_estimate * filled_initial_quantity / initial_order_quantity
+                    )
+                    quantity_step, minimum_close_quantity = _staged_close_quantity_rules(filters)
+                    completed_stages = {
+                        str(item.get("stage") or "").upper()
+                        for item in stages
+                        if str(item.get("position_key") or "") == lifecycle["position_key"]
+                        and str(item.get("state") or "").upper() == "VERIFIED"
+                    }
+                    net_profit_value = Decimal(str(verified_entry["net_profit_after_costs"]))
+                    if net_profit_value < 0:
+                        stage_plan = {
+                            "action": "HOLD",
+                            "reason": "net_profit_not_positive",
+                            "net_r": str(net_profit_value / initial_net_risk),
+                        }
+                    else:
+                        stage_plan = plan_staged_profit_take(
+                            side=position.side,
+                            initial_quantity=filled_initial_quantity,
+                            remaining_quantity=position.contracts,
+                            net_profit_after_costs=net_profit_value,
+                            initial_risk_amount=initial_net_risk,
+                            quantity_step=quantity_step,
+                            minimum_quantity=minimum_close_quantity,
+                            completed_stages=completed_stages,
+                        )
+                except (InvalidOperation, TypeError, ValueError, KeyError) as plan_exc:
+                    initial_net_risk = None
+                    stage_plan = {
+                        "action": "HOLD",
+                        "reason": f"stage_plan_unavailable:{str(plan_exc)[:100]}",
+                    }
                 available_matches = position.available_contracts == position.contracts
                 results.append({
                     "symbol": position.symbol,
@@ -1411,10 +1461,13 @@ async def read_staged_profit_lifecycle_audit(
                     "trade_weighted_average_open_price": verified_entries[0]["trade_reconciliation"]["weighted_average_open_price"],
                     "trade_count": verified_entries[0]["trade_reconciliation"]["trade_count"],
                     "net_profit_accounting_verified": True,
-                    "net_profit_after_costs_usdt": verified_entries[0]["net_profit_after_costs"],
-                    "realized_pnl_fee_basis": verified_entries[0]["net_profit_accounting"]["realized_pnl_fee_basis"],
-                    "estimated_exit_fee_usdt": verified_entries[0]["net_profit_accounting"]["estimated_exit_fee"],
-                    "estimated_exit_slippage_cost_usdt": verified_entries[0]["net_profit_accounting"]["estimated_exit_slippage_cost"],
+                    "net_profit_after_costs_usdt": verified_entry["net_profit_after_costs"],
+                    "realized_pnl_fee_basis": verified_entry["net_profit_accounting"]["realized_pnl_fee_basis"],
+                    "estimated_exit_fee_usdt": verified_entry["net_profit_accounting"]["estimated_exit_fee"],
+                    "estimated_exit_slippage_cost_usdt": verified_entry["net_profit_accounting"]["estimated_exit_slippage_cost"],
+                    "initial_net_risk_estimate_usdt": str(initial_net_risk) if initial_net_risk is not None else None,
+                    "net_r": stage_plan.get("net_r"),
+                    "profit_stage_plan": stage_plan,
                     "profit_trigger_ready": False,
                     "profit_trigger_block_reason": "staged_close_executor_not_integrated",
                 })

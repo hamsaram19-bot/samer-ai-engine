@@ -55,7 +55,20 @@ class FinancialAdvisorTests(unittest.TestCase):
     def test_net_reward_risk_below_policy_floor_is_caution(self):
         result = self._advice(net_reward_usdt="8", net_loss_usdt="5")
         self.assertEqual(result["verdict"], "CAUTION")
-        self.assertIn("net_reward_risk_below_policy_floor", result["concerns"])
+        self.assertIn("net_reward_risk_below_advisory_reference", result["concerns"])
+
+    def test_net_reward_risk_is_advisory_when_no_floor_is_supplied(self):
+        result = self._advice(
+            net_reward_usdt="8",
+            net_loss_usdt="5",
+            per_trade_risk_budget_usdt=None,
+            portfolio_open_risk_limit_pct=None,
+            minimum_net_reward_risk_ratio=None,
+        )
+        self.assertEqual(result["verdict"], "FAVORABLE")
+        self.assertIsNone(result["minimum_net_reward_risk_ratio"])
+        self.assertIsNone(result["risk_budget_headroom_usdt"])
+        self.assertIsNone(result["portfolio_risk_headroom_usdt"])
 
     def test_single_position_notional_limit_is_flagged(self):
         result = self._advice(

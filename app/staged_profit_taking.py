@@ -62,12 +62,23 @@ def plan_staged_profit_take(
     remaining = _positive(remaining_quantity, "remaining_quantity")
     if remaining > initial:
         raise ValueError("remaining_quantity_exceeds_initial")
-    net_profit = _positive(net_profit_after_costs, "net_profit_after_costs", allow_zero=True)
+    try:
+        net_profit = Decimal(str(net_profit_after_costs))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError("invalid_net_profit_after_costs") from None
+    if not net_profit.is_finite():
+        raise ValueError("invalid_net_profit_after_costs")
     risk = _positive(initial_risk_amount, "initial_risk_amount")
     step = _positive(quantity_step, "quantity_step")
     minimum = _positive(minimum_quantity, "minimum_quantity")
     completed = _completed(completed_stages)
     net_r = net_profit / risk
+    if net_profit <= 0:
+        return {
+            "action": "HOLD",
+            "reason": "net_profit_not_positive_after_costs",
+            "net_r": format(net_r, "f"),
+        }
 
     for stage, threshold_r, fraction in STAGED_PROFIT_LEVELS:
         if stage in completed or net_r < threshold_r:

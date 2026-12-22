@@ -1,6 +1,9 @@
 import unittest
 
-from app.toobit_live_adapter import (\n    _fetch_complete_funding_settlements,\n    _fetch_complete_futures_balance_flow,\n)
+from app.toobit_live_adapter import (
+    _fetch_complete_funding_settlements,
+    _fetch_complete_futures_balance_flow,
+)
 from app.toobit_v2_order_client import ToobitV2OrderError
 
 
@@ -76,7 +79,6 @@ class CompleteFundingFlowFetchTests(unittest.IsolatedAsyncioTestCase):
                 start_time_ms=1, end_time_ms=90 * 24 * 60 * 60 * 1000 + 2,
             )
         self.assertEqual(client.calls, [])
-
 
     async def test_funding_settlements_use_symbol_scoped_v1_and_filter_other_flows(self):
         fee = flow(31, 3100)

@@ -145,10 +145,13 @@ def resolve_staged_position_lifecycle(
         if candidate is not None and Decimal(candidate["expected_remaining_quantity"]) == current:
             candidates.append(candidate)
 
+    # Any unresolvable historical entry on this symbol/side makes the
+    # exchange position attribution ambiguous; do not silently ignore it just
+    # because another entry happens to have the same current quantity.
+    if errors:
+        raise StagedPositionLifecycleError(errors[0])
     if len(candidates) != 1:
         if len(candidates) > 1:
             raise StagedPositionLifecycleError("entry_lifecycle_match_ambiguous")
-        if errors:
-            raise StagedPositionLifecycleError(errors[0])
         raise StagedPositionLifecycleError("exchange_position_has_no_exact_bot_lifecycle_match")
     return candidates[0]

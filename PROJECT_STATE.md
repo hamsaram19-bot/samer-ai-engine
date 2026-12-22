@@ -17,9 +17,11 @@
 
 ## 2. Latest verified repository checkpoint
 
-- Last implementation commit observed during this task: `1cbd8d472f9c9995ca27ccf6346b0bfd92461cba` (README advisory-contract documentation; preceding implementation commits `98896bd7bd95489dc0363d8b9a74179924a7f367`, `2501b07790c1abc64e013c9b2298e0af9ec52da0`, and `7524d59f4f7e66854e2df1b267bdb8042c6754a2`).
-- Observed timestamp: 2026-12-22 (current task; exact commit timestamp and CI/deployment still need fresh verification).
-- This task changed the advisor integration to best-effort/non-blocking and added focused tests; it is not considered deployed until a Railway SUCCESS deployment is observed.
+- Latest verified implementation commit: `55dae499df23d449806ffead167d12b49d93c795` (best-effort non-blocking financial-advisor integration, advisory logging, focused failure/isolation tests, README and state documentation).
+- Observed timestamp: 2026-12-22 UTC.
+- GitHub Actions for this commit: all four push workflows succeeded, including `SAMER automated tests` run `50950194885`; its `unit-tests` job passed both `python -m unittest discover -s tests -v` and `node --test tests-js/*.test.mjs`.
+- Railway production deployment `11ef70d6-f419-4229-bfbc-393e556f0ac7` reached `SUCCESS` for this commit at `2026-12-22T02:03:36.020Z`.
+- Post-deploy `/health` returned HTTP 200 repeatedly. A few HTTP 502 responses occurred during the rolling deployment window, followed by stable 200 responses in the inspected sample.
 - Recent work includes Toobit fixed TP/SL amendment behavior and exchange readback verification.
 - The repository README is the detailed feature and limitation inventory. Read it alongside this file.
 - Do not assume production is still on this commit without checking the latest Railway deployment and GitHub Actions.
@@ -46,7 +48,8 @@
 - Deterministic, read-only advisor evaluates modeled net reward/risk, costs, fees, funding, slippage, margin and portfolio-risk headroom after a risk-compliant candidate size is available and before remaining independent preflight checks.
 - Returns FAVORABLE / CAUTION / UNFAVORABLE, a setup-quality score, concerns and recommendations; the score is not a win probability.
 - Integration is best-effort and non-blocking: advisor errors or malformed advice inputs return an unavailable opinion and cannot reject, approve, delay, resize, create, cancel or otherwise modify trades. It has no execution authority. Existing trading-engine and exchange/risk decisions remain unchanged.
-- Advice is logged at its evaluation stage, including candidates that later fail independent preflight checks. It is not yet a durable recommendation/outcome learning store or a validated predictive model.
+- Advice is logged at its evaluation stage, including candidates that later fail independent preflight checks after reaching the advisory stage. It is not yet a durable recommendation/outcome learning store or a validated predictive model.
+- Production log review after deployment found no `LIVE_FINANCIAL_ADVICE` event in the sampled window because the scanner's observed candidates were rejected earlier (insufficient confirmation or exchange-minimum/risk-budget sizing); therefore the deployed code path passed CI and health checks, but a real candidate's advice output has not yet been observed in production. Do not claim otherwise.
 
 ### Mobile and persistence
 - Responsive Persian dashboard and PWA shell; offline mode does not present cached market/trading state as current.
@@ -72,9 +75,10 @@
 - Railway environment ID: `40713166-3828-4732-9869-a360b47c04ef`
 - Railway service ID: `28a74676-3dd3-483b-b5cd-7db1c2da6fb6`
 - Service: `samer-ai-engine`
-- Previously observed successful deployment: `e10525e4-66ee-464f-bead-fb4355d1ec29`, commit `72f48bb90068502765e4c0f1856307218ae1a32d`.
-- Previously observed production smoke workflow run: `50943579229` (success).
-- These are historical observations; always query current status before relying on them.
+- Latest verified successful deployment: `11ef70d6-f419-4229-bfbc-393e556f0ac7`, commit `55dae499df23d449806ffead167d12b49d93c795`, status `SUCCESS`.
+- Latest push CI: `SAMER automated tests` run `50950194885` success; production smoke run `50950194803` success; production watchdog run `50950194866` success; paper-trading state backup run `50950194965` success.
+- Latest inspected production protection audit: 2 open positions, 2 fully protected, 0 needing attention; 94 verified historical protection intents, 0 submitting, 0 ambiguous. This is a point-in-time log observation, not a guarantee of future protection.
+- Latest inspected scanner cycles had no new entry: candidates were rejected for insufficient confirmation or exchange minimum order size exceeding risk budget. Do not remove these independent checks merely to increase trade frequency.
 
 ## 6. Non-negotiable development protocol
 
@@ -109,12 +113,12 @@
 ## 9. Next session checklist
 
 - [ ] Read this file and README.
-- [ ] Verify latest `main` commit and GitHub Actions results, including the new advisor isolation tests.
-- [ ] Verify latest Railway deployment and `/health`.
+- [x] Verify latest `main` commit and GitHub Actions results, including the new advisor isolation tests.
+- [x] Verify latest Railway deployment and `/health` (stable 200 responses after brief rollout 502s).
 - [ ] Check current adaptive-profit-protection cycle logs and exchange readback; distinguish skipped candidates from successful amendments.
-- [ ] Verify the advisory-only/non-blocking behavior in CI and production logs after deployment; do not infer trade outcomes from advice scores.
+- [x] Verify advisory isolation tests in CI and deployment success. [ ] Still observe a production candidate reaching the advisor and emitting `LIVE_FINANCIAL_ADVICE`; no such candidate occurred in the sampled post-deploy window.
 - [ ] Identify the highest-priority unfinished task from current code/tests/issues, not from stale assumptions.
 - [ ] Update this file with the new verified checkpoint before ending the session.
 
 ---
-Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. Financial-advisor non-blocking integration committed; CI and production deployment verification pending. This is a living record; update after every meaningful project change.
+Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. Financial-advisor best-effort/non-blocking integration, tests, CI and Railway deployment verified. A production candidate has not yet reached the advisor in the sampled window. This is a living record; update after every meaningful project change.

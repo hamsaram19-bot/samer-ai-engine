@@ -197,7 +197,7 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first["pending_protection"], 1)
         self.assertEqual(client.resize_calls, 1)
         self.assertEqual(
-            self.ledger.get("BTC-SWAP-USDT|LONG|entry-123", "P1")["state"],
+            self.ledger.get("toobit-entry:entry-123:exchange-456", "P1")["state"],
             "PROTECTION_RESIZE_PENDING_READBACK",
         )
         second = await run_once()
@@ -267,13 +267,13 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_pending_intent_reconciles_even_when_fresh_audit_fails(self):
         self.ledger.register_submission(
-            position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+            position_key="toobit-entry:entry-123:exchange-456", stage="P1",
             symbol="BTC-SWAP-USDT", position_side="LONG",
             client_order_id="samer-stage-p1-123",
             requested_quantity="0.25", expected_remaining_quantity="0.75",
         )
         self.ledger.mark_acknowledged(
-            position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+            position_key="toobit-entry:entry-123:exchange-456", stage="P1",
             exchange_order_id="close-1",
         )
         client = FakeStagedProfitClient()
@@ -286,7 +286,7 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
                 ledger=self.ledger, submit_lock=asyncio.Lock(),
             )
         self.assertEqual(
-            self.ledger.get("BTC-SWAP-USDT|LONG|entry-123", "P1")["state"],
+            self.ledger.get("toobit-entry:entry-123:exchange-456", "P1")["state"],
             "VERIFIED",
         )
         self.assertEqual(client.close_calls, 0)
@@ -307,7 +307,7 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
             submission_allowed=lambda: False,
         )
         self.assertEqual(client.close_calls, 0)
-        self.assertIsNone(self.ledger.get("BTC-SWAP-USDT|LONG|entry-123", "P1"))
+        self.assertIsNone(self.ledger.get("toobit-entry:entry-123:exchange-456", "P1"))
         self.assertEqual(result["live_close_submissions"], 0)
 
     async def test_preexisting_fixed_quantity_protection_blocks_close_submission(self):

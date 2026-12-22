@@ -294,11 +294,12 @@ def persist_staged_protection_metadata(
             intent_update = db.execute(
                 """UPDATE samer_staged_profit_intents
                    SET pre_close_stop_order_id=?, pre_close_stop_client_order_id=?,
-                       pre_close_take_profit_order_id=?, pre_close_take_profit_client_order_id=?
+                       pre_close_take_profit_order_id=?, pre_close_take_profit_client_order_id=?,
+                       updated_at=?
                    WHERE position_key=? AND stage=?
                      AND pre_close_stop_order_id=? AND pre_close_stop_client_order_id=?
                      AND pre_close_take_profit_order_id=? AND pre_close_take_profit_client_order_id=?""",
-                (*replacement, position_key, stage, *expected),
+                (*replacement, datetime.now(timezone.utc).isoformat(), position_key, stage, *expected),
             )
             if meta_update.rowcount != 1 or intent_update.rowcount != 1:
                 raise ProtectionVerificationError("staged_protection_metadata_compare_and_swap_failed")

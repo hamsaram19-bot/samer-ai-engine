@@ -565,7 +565,19 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         raise LiveSignalPreflightError("usdt_futures_balance_missing_or_ambiguous")
     balance = usdt[0]
     wallet_balance = _d(balance.get("balance"), "wallet_balance")
-    available_margin = _d(balance.get("availableBalance"), "available_balance")
+    try:
+        available_margin = _d(balance.get("availableBalance"), "available_balance")
+    except LiveSignalPreflightError:
+        # Diagnostic only: never log account amounts or credentials. This distinguishes
+        # a missing/renamed field from an invalid numeric value without weakening the gate.
+        print(
+            "TOOBIT_BALANCE_SCHEMA_MISMATCH "
+            f"row_keys={','.join(sorted(str(key) for key in balance.keys()))[:300]} "
+            f"availableBalance_present={'availableBalance' in balance} "
+            f"availableBalance_type={type(balance.get('availableBalance')).__name__}",
+            flush=True,
+        )
+        raise
     unrealized = _d(balance.get("crossUnRealizedPnl", "0"), "cross_unrealized_pnl", allow_negative=True)
     equity = wallet_balance + unrealized
     if equity <= 0:

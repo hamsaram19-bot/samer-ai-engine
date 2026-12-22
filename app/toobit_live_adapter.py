@@ -1063,17 +1063,26 @@ async def _fetch_complete_user_trade_history(
     )
 
 
+def _canonicalize_balance_flow_symbol(value: str) -> str:
+    normalized = str(value).strip().upper()
+    if normalized.endswith("USDT") and "-SWAP-" not in normalized:
+        return f"{normalized[:-4]}-SWAP-USDT"
+    return normalized
+
+
 def _balance_flow_row_matches_symbol(row: dict[str, Any], symbol: str) -> bool:
-    """Accept documented V1 symbol aliases, but reject conflicting identities."""
-    target = str(symbol).strip().upper()
-    compact = target.replace("-SWAP-", "")
-    accepted = {target, compact}
+    """Resolve compact/full aliases; fail on missing or conflicting identities."""
+    target = _canonicalize_balance_flow_symbol(symbol)
     observed = [
-        str(row.get(field) or "").strip().upper()
+        _canonicalize_balance_flow_symbol(str(row.get(field)))
         for field in ("symbol", "symbolId")
         if str(row.get(field) or "").strip()
     ]
-    return bool(observed) and all(value in accepted for value in observed)
+    if not observed:
+        raise ToobitV2OrderError("balance_flow_page_symbol_missing")
+    if len(set(observed)) != 1:
+        raise ToobitV2OrderError("balance_flow_page_symbol_conflict")
+    return observed[0] == target
 
 
 async def _fetch_complete_futures_balance_flow(
@@ -1107,8 +1116,7 @@ async def _fetch_complete_futures_balance_flow(
             if not flow_id.isdigit() or int(flow_id) <= 0:
                 raise ToobitV2OrderError("balance_flow_page_missing_id")
             numeric_ids.append(int(flow_id))
-            if not _balance_flow_row_matches_symbol(row, symbol):
-                raise ToobitV2OrderError("balance_flow_page_symbol_mismatch")
+            _balance_flow_row_matches_symbol(row, symbol)  # validate identity; filter after full pagination
             try:
                 created = int(str(row.get("created")))
             except (TypeError, ValueError):
@@ -1138,7 +1146,10 @@ async def _fetch_complete_futures_balance_flow(
     if not complete:
         raise ToobitV2OrderError("balance_flow_history_page_limit_reached")
     return sorted(
-        by_id.values(),
+        [
+            row for row in by_id.values()
+            if _balance_flow_row_matches_symbol(row, symbol)
+        ],
         key=lambda row: (int(str(row["created"])), int(str(row["id"]))),
     )
 

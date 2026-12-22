@@ -1286,8 +1286,13 @@ async def read_staged_profit_lifecycle_audit(
                     "trade_realized_pnl_from_close_trades_usdt": verified_entries[0]["trade_reconciliation"]["realized_pnl_from_close_trades"],
                     "trade_weighted_average_open_price": verified_entries[0]["trade_reconciliation"]["weighted_average_open_price"],
                     "trade_count": verified_entries[0]["trade_reconciliation"]["trade_count"],
+                    "net_profit_accounting_verified": True,
+                    "net_profit_after_costs_usdt": verified_entries[0]["net_profit_after_costs"],
+                    "realized_pnl_fee_basis": verified_entries[0]["net_profit_accounting"]["realized_pnl_fee_basis"],
+                    "estimated_exit_fee_usdt": verified_entries[0]["net_profit_accounting"]["estimated_exit_fee"],
+                    "estimated_exit_slippage_cost_usdt": verified_entries[0]["net_profit_accounting"]["estimated_exit_slippage_cost"],
                     "profit_trigger_ready": False,
-                    "profit_trigger_block_reason": "exchange_pnl_fee_semantics_and_exit_costs_not_verified",
+                    "profit_trigger_block_reason": "staged_close_executor_not_integrated",
                 })
             except (StagedPositionLifecycleError, ToobitV2OrderError, HTTPException, ValueError) as exc:
                 unresolved_reason = str(getattr(exc, "detail", None) or exc)

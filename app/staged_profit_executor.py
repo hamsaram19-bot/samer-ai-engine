@@ -540,7 +540,7 @@ async def run_staged_profit_taking_cycle(
                     )
                     # Query exchange truth after ACK. Never infer a fill from ACK.
                     try:
-                        lookup = await client.get_order(symbol=symbol, orig_client_order_id=client_id)
+                        lookup = await client.get_close_order_v1(symbol=symbol, orig_client_order_id=client_id)
                         order = _order_data(lookup)
                     except Exception as lookup_exc:
                         ledger.mark_ambiguous(

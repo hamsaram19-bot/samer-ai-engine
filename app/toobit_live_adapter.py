@@ -1359,9 +1359,13 @@ async def _build_staged_profit_lifecycle_audit(response: Response) -> dict[str, 
                                 position.symbol, client_id, state, executed,
                             )
                         except (ToobitV2OrderError, HTTPException, InvalidOperation, TypeError, ValueError) as reconcile_exc:
+                            # The order client sanitizes exchange errors; retain its
+                            # safe reason code so a read-only lookup failure can be
+                            # diagnosed without exposing signed URLs or credentials.
+                            safe_reason = re.sub(r"[\r\n\t]+", " ", str(reconcile_exc))[:180]
                             logger.warning(
-                                "STAGED_PROFIT_ENTRY_ORDER_READONLY_RECONCILE_FAILED symbol=%s reason=%s",
-                                position.symbol, type(reconcile_exc).__name__,
+                                "STAGED_PROFIT_ENTRY_ORDER_READONLY_RECONCILE_FAILED symbol=%s reason_type=%s reason=%s",
+                                position.symbol, type(reconcile_exc).__name__, safe_reason,
                             )
                             raise StagedPositionLifecycleError("entry_order_state_not_reconciled") from None
                     if state in {"REJECTED", "CANCELLED", "EXPIRED"} and executed == 0:

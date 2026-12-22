@@ -245,7 +245,7 @@ def persist_staged_protection_metadata(
     ):
         raise ProtectionVerificationError("staged_protection_readback_invalid")
 
-    path = _db_path()
+    path = path or _db_path()
     _meta_db(path)
     with closing(sqlite3.connect(path, timeout=10)) as db:
         db.execute("BEGIN IMMEDIATE")
@@ -264,7 +264,7 @@ def persist_staged_protection_metadata(
             """UPDATE samer_live_order_protection
                SET stop_loss_order_id=?, stop_loss_client_order_id=?,
                    take_profit_order_id=?, take_profit_client_order_id=?,
-                   protected_quantity=?
+                   protected_quantity=?, protection_resize_target_quantity=NULL
                WHERE client_order_id=? AND stop_loss_order_id=?
                  AND stop_loss_client_order_id=? AND take_profit_order_id=?
                  AND take_profit_client_order_id=?""",

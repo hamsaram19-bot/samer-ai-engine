@@ -1210,7 +1210,7 @@ def _history_close_time(row: dict[str, Any]) -> int:
     if isinstance(raw, bool) or raw in (None, ""):
         raise HTTPException(status_code=502, detail="Toobit history row is missing closeTime")
     text_value = str(raw).strip()
-    if not re.fullmatch(r"\d+", text_value):
+    if not re.fullmatch(r"[0-9]+", text_value):
         raise HTTPException(status_code=502, detail="Toobit history row has invalid closeTime")
     try:
         stamp = int(text_value)

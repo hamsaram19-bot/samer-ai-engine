@@ -318,6 +318,19 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.ledger.get("toobit-entry:entry-123:exchange-456", "P1"))
         self.assertEqual(result["live_close_submissions"], 0)
 
+    async def test_any_pending_regular_order_on_symbol_blocks_stage_close(self):
+        class PendingOppositeOrderClient(FakeStagedProfitClient):
+            async def list_open_orders(self, *, symbol):
+                return {"code": 200, "data": [{
+                    "symbol": symbol, "side": "BUY", "positionSide": "SHORT",
+                    "orderId": "manual-opposite-order",
+                }]}
+        client = PendingOppositeOrderClient()
+        result = await self._run(client)
+        self.assertEqual(client.close_calls, 0)
+        self.assertEqual(result["skipped"], 1)
+        self.assertIsNone(self.ledger.get("toobit-entry:entry-123:exchange-456", "P1"))
+
     async def test_preexisting_fixed_quantity_protection_blocks_close_submission(self):
         class FixedQuantityClient(FakeStagedProfitClient):
             async def list_open_algo_orders(self, *, symbol):

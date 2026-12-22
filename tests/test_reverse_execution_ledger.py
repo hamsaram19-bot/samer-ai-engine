@@ -63,31 +63,37 @@ class ReverseExecutionLedgerTests(unittest.TestCase):
         with self.assertRaises(ReverseExecutionLifecycleError):
             self.create(intent_id="intent-2", account_mode="UNKNOWN")
 
+    def test_submission_claim_requires_separate_explicit_approval(self):
+        self.create()
+        with self.assertRaisesRegex(ReverseExecutionLifecycleError, "explicit_execution_approval_required"):
+            self.ledger.claim_exchange_submission("intent-1")
+        self.assertEqual(self.ledger.get("intent-1")["attempt_count"], 0)
+
     def test_only_one_submission_claim(self):
         self.create()
-        self.ledger.claim_exchange_submission("intent-1")
+        self.ledger.claim_exchange_submission("intent-1", execution_approved=True)
         with self.assertRaises(ReverseExecutionLifecycleError):
-            self.ledger.claim_exchange_submission("intent-1")
+            self.ledger.claim_exchange_submission("intent-1", execution_approved=True)
         self.assertEqual(self.ledger.get("intent-1")["attempt_count"], 1)
 
     def test_ambiguous_outcome_never_retries(self):
         self.create()
-        self.ledger.claim_exchange_submission("intent-1")
+        self.ledger.claim_exchange_submission("intent-1", execution_approved=True)
         self.ledger.mark_ambiguous("intent-1", reason="request_timeout")
         self.ledger.transition("intent-1", "RECONCILING")
         with self.assertRaises(ReverseExecutionLifecycleError):
-            self.ledger.claim_exchange_submission("intent-1")
+            self.ledger.claim_exchange_submission("intent-1", execution_approved=True)
 
     def test_restart_recovery_lists_all_nonterminal_intents(self):
         self.create()
-        self.ledger.claim_exchange_submission("intent-1")
+        self.ledger.claim_exchange_submission("intent-1", execution_approved=True)
         restarted = SQLiteReverseExecutionLedger(self.db)
         pending = restarted.list_recovery_candidates()
         self.assertEqual([x["intent_id"] for x in pending], ["intent-1"])
 
     def test_protection_cannot_be_verified_without_readback(self):
         self.create()
-        self.ledger.claim_exchange_submission("intent-1")
+        self.ledger.claim_exchange_submission("intent-1", execution_approved=True)
         self.ledger.transition("intent-1", "ACKNOWLEDGED")
         self.ledger.transition("intent-1", "RECONCILING")
         with self.assertRaisesRegex(ReverseExecutionLifecycleError, "both_position_sides_must_be_reconciled"):
@@ -111,7 +117,7 @@ class ReverseExecutionLedgerTests(unittest.TestCase):
 
     def test_protection_cannot_be_started_before_position_reconciliation(self):
         self.create()
-        self.ledger.claim_exchange_submission("intent-1")
+        self.ledger.claim_exchange_submission("intent-1", execution_approved=True)
         self.ledger.transition("intent-1", "ACKNOWLEDGED")
         self.ledger.transition("intent-1", "RECONCILING")
         with self.assertRaises(ReverseExecutionLifecycleError):

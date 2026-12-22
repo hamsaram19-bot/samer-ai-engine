@@ -1249,8 +1249,8 @@ async def read_staged_profit_lifecycle_audit(
                             f"trade_history_reconciliation:{str(trade_exc)[:100]}"
                         ) from trade_exc
 
-                    funding_rows = await _fetch_complete_futures_balance_flow(
-                        trade_client, symbol=position.symbol,
+                    funding_rows = await _fetch_complete_funding_settlements(
+                        trade_client, target_symbol=position.symbol,
                         start_time_ms=start_ms, end_time_ms=now_ms,
                     )
                     opposite_side = "SHORT" if position.side == "LONG" else "LONG"

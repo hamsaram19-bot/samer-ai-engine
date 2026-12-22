@@ -470,3 +470,15 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
   - Toobit regression tests 51024752057: SUCCESS.
   - Supplementary read-only production safety watch 51024752080: SUCCESS.
 - Safe rollout sequence is now explicit: merge/deploy with both staged-profit gates left false; perform authenticated read-only production lifecycle audit and health checks; review mapped/unresolved positions; only then consider enabling staged closes. Production main still does not contain the staged executor or lifecycle audit endpoint.
+
+
+## 19.11 Production rollout and read-only verification (2026-12-22)
+
+- PR #189 was squash-merged as main commit e1bca4d1ddafd9480d04db2a5b2524b0b73cefbd.
+- Railway production deployment b7534d7e-a928-48fe-8155-0e29d2dcde73 completed SUCCESS for the merged main commit.
+- Production service is ONLINE with one running replica, zero crashes, zero warnings, zero critical issues and zero recent failed deployments.
+- Startup log explicitly reported STAGED_NET_PROFIT_TAKING_FLAG enabled=False armed=False. Both independent gates for new staged-close submissions are off.
+- Railway verifier samer-health-200 (1f37cbe8-2c99-4f65-a512-a7514fb67685) is VERIFIED: GET /health returned HTTP 200 in 164 ms.
+- Railway verifier staged-lifecycle-readonly-audit (1d943683-59c7-4311-91a4-2c5084201b94) is VERIFIED. The authenticated read-only lifecycle endpoint returned successfully and satisfied checks for the exact audit mode, live_order_submission=false, positions_closed=false, and profit_trigger_ready_positions=0.
+- No staged close order or live test order was submitted. New staged-close execution remains disabled.
+- The verifier summary did not expose per-position mapped/unresolved counts. Do not infer that every current position is eligible or fully mapped. Review the audit's detailed per-position results before enabling either staged-profit gate; positions without complete authoritative lifecycle and cost attribution must remain unresolved/HOLD.

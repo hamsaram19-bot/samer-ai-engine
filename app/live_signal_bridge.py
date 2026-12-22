@@ -23,9 +23,8 @@ from app.position_sync import parse_futures_positions, PositionSnapshotError
 from app.toobit_contracts_readonly import ContractSpecError, parse_contract_spec
 from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
 from app.live_risk_snapshot import (
-    LiveRiskSnapshotError, calculate_daily_realized_pnl,
-    calculate_verified_open_risk, validate_existing_position_leverage,
-    require_no_open_regular_orders,
+    LiveRiskSnapshotError, calculate_verified_open_risk,
+    validate_existing_position_leverage, require_no_open_regular_orders,
 )
 from app.risk_guard import RiskPolicy, RiskSnapshot, RiskRejected, require_risk_approval
 from app.live_kill_switch import DurableLiveKillSwitch, KillSwitchUnavailable
@@ -492,21 +491,14 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     started = time.monotonic()
     timeout = httpx.Timeout(12.0, connect=5.0)
     now = datetime.now(timezone.utc)
-    utc_day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    history_params = {
-        "startTime": int(utc_day_start.timestamp() * 1000),
-        "endTime": int(now.timestamp() * 1000),
-        "limit": 1000,
-    }
     try:
         async with httpx.AsyncClient(base_url=BASE_URL, timeout=timeout, follow_redirects=False) as client:
-            balance_response, leverage_response, exchange_response, commission_response, positions_response, history_response = await __import__("asyncio").gather(
+            balance_response, leverage_response, exchange_response, commission_response, positions_response = await __import__("asyncio").gather(
                 client.get(_signed_path("/api/v1/futures/balance", secret), headers=headers),
                 client.get(_signed_path("/api/v1/futures/accountLeverage", secret, {"symbol": symbol}), headers=headers),
                 client.get("/api/v1/exchangeInfo"),
                 client.get(_signed_path("/api/v1/futures/commissionRate", secret, {"symbol": symbol}), headers=headers),
                 client.get(_signed_path("/api/v1/futures/positions", secret), headers=headers),
-                client.get(_signed_path("/api/v1/futures/historyPositions", secret, history_params), headers=headers),
             )
             named_responses = (
                 ("futures_balance", balance_response),
@@ -514,7 +506,6 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
                 ("futures_exchange_info", exchange_response),
                 ("futures_commission_rate", commission_response),
                 ("futures_positions", positions_response),
-                ("futures_history_positions", history_response),
             )
             for endpoint, response in named_responses:
                 if response.is_error:
@@ -545,7 +536,6 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             exchange_payload = exchange_response.json()
             commission_payload = commission_response.json()
             positions_payload = positions_response.json()
-            history_payload = history_response.json()
             algo_client = ToobitV2OrderClient(
                 key, secret, http_client=client, mutations_enabled=False, timeout=12.0
             )
@@ -557,7 +547,6 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
                 (balance_payload, "futures_balance"),
                 (leverage_payload, "futures_account_leverage"),
                 (positions_payload, "futures_positions"),
-                (history_payload, "futures_history_positions"),
                 (open_tpsl_payload, "open_tpsl"),
                 (open_orders_payload, "open_orders"),
             ):
@@ -567,7 +556,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     except (httpx.RequestError, httpx.HTTPStatusError, ValueError, ToobitV2OrderError) as exc:
         raise LiveSignalPreflightError(f"toobit_account_snapshot_unavailable:{type(exc).__name__}") from None
 
-    # This measures the complete fresh account, positions, history and TP/SL read.
+    # This measures the complete fresh account, positions, orders and TP/SL read.
     fetch_duration = _validated_snapshot_fetch_duration(started, time.monotonic())
     balances = _rows(balance_payload, "futures_balance")
     usdt = [row for row in balances if str(row.get("coin", "")).upper() == "USDT"]
@@ -606,7 +595,6 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         position_rows = _rows(positions_payload, "futures_positions")
         positions = parse_futures_positions(position_rows)
         require_no_open_regular_orders(open_orders_payload)
-        daily_realized_pnl = calculate_daily_realized_pnl(history_payload)
         existing_open_risk = calculate_verified_open_risk(
             positions=positions,
             open_tpsl_payload=open_tpsl_payload,
@@ -629,12 +617,8 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             max_single_position_notional_pct=None,
             max_snapshot_age_seconds=MAX_ACCOUNT_SNAPSHOT_FETCH_SECONDS,
         )
-        daily_unrealized_pnl = sum(
-            (position.unrealized_pnl for position in positions), Decimal("0")
-        )
-        # Conservative daily-loss basis: UTC-day realized PnL plus current
-        # unrealized PnL on every open position, including positions opened earlier.
-        daily_pnl = daily_realized_pnl + daily_unrealized_pnl
+        # Daily-loss entry lock is disabled; this field remains for snapshot compatibility.
+        daily_pnl = Decimal("0")
         kill_state = DurableLiveKillSwitch().status()
         kill_verified = isinstance(kill_state, dict) and isinstance(
             kill_state.get("stopped"), bool
@@ -822,8 +806,8 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         "open_taker_fee_rate": format(open_taker_fee_rate, "f"),
         "close_taker_fee_rate": format(close_taker_fee_rate, "f"),
         "existing_open_risk_usdt": format(existing_open_risk, "f"),
-        "daily_pnl_basis": "UTC_REALIZED_PLUS_ALL_CURRENT_OPEN_UNREALIZED",
-        "daily_pnl_usdt": format(daily_pnl, "f"),
+        "daily_pnl_basis": "DISABLED",
+        "daily_pnl_usdt": "DISABLED",
         "financial_advice": financial_advice,
         "risk_decision": {
             "approved": risk_decision.approved,

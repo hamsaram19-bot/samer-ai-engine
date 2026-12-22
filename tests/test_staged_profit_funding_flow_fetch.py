@@ -44,6 +44,14 @@ class CompleteFundingFlowFetchTests(unittest.IsolatedAsyncioTestCase):
                 page_limit=1, max_pages=1,
             )
 
+    async def test_non_descending_flow_ids_fail_closed(self):
+        client = FakeFlowClient({None: [flow(20, 2000), flow(30, 3000)]})
+        with self.assertRaisesRegex(ToobitV2OrderError, "not_strictly_descending"):
+            await _fetch_complete_futures_balance_flow(
+                client, symbol="BTC-SWAP-USDT",
+                start_time_ms=900, end_time_ms=3100, page_limit=2,
+            )
+
     async def test_symbol_mismatch_fails_closed(self):
         client = FakeFlowClient({None: [flow(30, 3000, symbol="ETH-SWAP-USDT")]})
         with self.assertRaisesRegex(ToobitV2OrderError, "symbol_mismatch"):

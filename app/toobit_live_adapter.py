@@ -246,12 +246,12 @@ def _set_protection_resize_target(
             baseline = Decimal(str(row[0]))
             pending = Decimal(str(row[1])) if row[1] not in (None, "") else Decimal("0")
             if baseline != expected:
-                if pending == target and baseline == expected:
-                    db.commit()
-                    return
                 raise ProtectionVerificationError("protection_resize_baseline_stale")
             if pending not in (Decimal("0"), target):
                 raise ProtectionVerificationError("protection_resize_target_conflict")
+            if pending == target:
+                db.commit()
+                return
             db.execute(
                 "UPDATE samer_live_order_protection SET protection_resize_target_quantity=? "
                 "WHERE client_order_id=?",

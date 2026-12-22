@@ -884,6 +884,11 @@ async def read_staged_profit_lifecycle_audit(
                 "position_side": item.get("position_side"),
                 "state": item.get("state"),
                 "executed_quantity": item.get("executed_quantity"),
+                # Toobit positions do not expose a lifecycle ID; local order
+                # identity and quantity equality cannot prove that a manual
+                # close/reopen did not occur. Keep this false until a dedicated
+                # exchange-history reconciliation proves the open lifecycle.
+                "lifecycle_verified": False,
                 "protection": {
                     "stop_loss_order_id": item.get("stop_loss_order_id"),
                     "stop_loss_client_order_id": item.get("stop_loss_client_order_id"),

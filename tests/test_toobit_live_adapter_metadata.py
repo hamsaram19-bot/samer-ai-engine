@@ -41,12 +41,12 @@ class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
 
     def test_zero_position_pre_entry_snapshot_is_durably_persisted(self):
         _save_meta(
-            self.db_path, "entry-123", "LONG", "90", "MARK_PRICE",
+            self.db_path, "entry-preflight", "LONG", "90", "MARK_PRICE",
             "SELL", "120", "MARK_PRICE",
             pre_entry_position_contracts="0",
             pre_entry_snapshot_at="2026-12-22T00:00:00+00:00",
         )
-        meta = _get_meta(self.db_path, "entry-123")
+        meta = _get_meta(self.db_path, "entry-preflight")
         self.assertEqual(meta["pre_entry_position_contracts"], "0")
         self.assertEqual(
             meta["pre_entry_snapshot_at"], "2026-12-22T00:00:00+00:00"

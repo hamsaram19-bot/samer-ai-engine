@@ -25,6 +25,7 @@ class StagedProfitLedgerTests(unittest.TestCase):
             "position_side": "LONG",
             "client_order_id": "samer-stage-p1-123",
             "requested_quantity": "0.25",
+            "expected_remaining_quantity": "0.75",
         }
         args.update(overrides)
         return self.ledger.register_submission(**args)
@@ -36,6 +37,7 @@ class StagedProfitLedgerTests(unittest.TestCase):
             position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
             symbol="BTC-SWAP-USDT", position_side="LONG",
             client_order_id="samer-stage-p1-123", requested_quantity="0.25",
+            expected_remaining_quantity="0.75",
         )
         self.assertEqual(second["state"], "SUBMITTING")
         with self.assertRaises(StagedProfitLifecycleError):
@@ -63,8 +65,47 @@ class StagedProfitLedgerTests(unittest.TestCase):
             exchange_status="FILLED", executed_quantity="0.25",
             exchange_order_id="order-1",
         )
-        self.assertEqual(record["state"], "VERIFIED")
+        self.assertEqual(record["state"], "FILLED_PENDING_PROTECTION")
         self.assertEqual(Decimal(record["executed_quantity"]), Decimal("0.25"))
+        record = self.ledger.verify_filled_stage(
+            position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+            position_quantity="0.75", available_quantity="0.75",
+            stop_protection_quantity="0.75", take_profit_protection_quantity="0.75",
+        )
+        self.assertEqual(record["state"], "VERIFIED")
+        self.assertEqual(record["position_verified_quantity"], "0.75")
+
+    def test_filled_stage_is_not_verified_until_both_protection_legs_match(self):
+        self._register()
+        self.ledger.reconcile(
+            position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+            exchange_status="FILLED", executed_quantity="0.25",
+            exchange_order_id="order-1",
+        )
+        with self.assertRaisesRegex(StagedProfitLifecycleError, "quantity_mismatch"):
+            self.ledger.verify_filled_stage(
+                position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+                position_quantity="0.75", available_quantity="0.75",
+                stop_protection_quantity="1", take_profit_protection_quantity="0.75",
+            )
+        self.assertEqual(
+            self.ledger.get("BTC-SWAP-USDT|LONG|entry-123", "P1")["state"],
+            "FILLED_PENDING_PROTECTION",
+        )
+
+    def test_filled_stage_verification_rejects_position_quantity_mismatch(self):
+        self._register()
+        self.ledger.reconcile(
+            position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+            exchange_status="FILLED", executed_quantity="0.25",
+            exchange_order_id="order-1",
+        )
+        with self.assertRaisesRegex(StagedProfitLifecycleError, "quantity_mismatch"):
+            self.ledger.verify_filled_stage(
+                position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+                position_quantity="0.76", available_quantity="0.76",
+                stop_protection_quantity="0.75", take_profit_protection_quantity="0.75",
+            )
 
     def test_ambiguous_and_partial_fill_are_fenced(self):
         self._register()

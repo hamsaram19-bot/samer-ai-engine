@@ -100,6 +100,36 @@ async def amend_and_verify_adaptive_stop(
         or str(stop_order.get("triggerBy") or "CONTRACT_PRICE").upper() != trigger_by
     ):
         raise AdaptiveProtectionError("stop_order_identity_or_state_mismatch")
+    # Refresh the exact live position immediately before recording the intent.
+    # A stop calculated from an older mark must not be submitted if the market
+    # has crossed it or the position quantity has changed.
+    try:
+        preflight = await client.get_positions(symbol=symbol, side=side)
+        preflight_rows = preflight.get("data") if isinstance(preflight, Mapping) else None
+        if not isinstance(preflight_rows, list):
+            raise AdaptiveProtectionError("preflight_position_read_invalid")
+        preflight_matches = [
+            row for row in preflight_rows
+            if isinstance(row, Mapping)
+            and str(row.get("symbol", "")).upper() == symbol
+            and str(row.get("side", "")).upper() == side
+        ]
+        if len(preflight_matches) != 1:
+            raise AdaptiveProtectionError("preflight_position_ambiguous")
+        live_position = preflight_matches[0]
+        if _positive(live_position.get("position"), "preflight_position") != qty:
+            raise AdaptiveProtectionError("position_quantity_changed_before_amendment")
+        if _positive(live_position.get("available"), "preflight_available") != qty:
+            raise AdaptiveProtectionError("position_not_fully_available_before_amendment")
+        fresh_mark = _positive(live_position.get("markPrice"), "preflight_mark_price")
+        _validate_tightening(side, old_stop, new_stop, fresh_mark)
+        if (side == "LONG" and target <= fresh_mark) or (side == "SHORT" and target >= fresh_mark):
+            raise AdaptiveProtectionError("take_profit_no_longer_brackets_live_mark")
+    except AdaptiveProtectionError:
+        raise
+    except Exception as exc:
+        raise AdaptiveProtectionError("preflight_position_read_failed") from exc
+
     if not begin_intent(intent_key, f"{order_id}|{old_stop}|{new_stop}"):
         raise AdaptiveProtectionError("adaptive_stop_intent_already_unresolved")
 

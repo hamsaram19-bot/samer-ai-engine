@@ -107,6 +107,37 @@ class StagedProfitLedgerTests(unittest.TestCase):
                 stop_protection_quantity="0.75", take_profit_protection_quantity="0.75",
             )
 
+    def test_pending_intents_are_discoverable_for_reconciliation(self):
+        self._register()
+        self.assertEqual(len(self.ledger.list_pending()), 1)
+        self.ledger.reconcile(
+            position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+            exchange_status="REJECTED", executed_quantity="0",
+        )
+        self.assertEqual(self.ledger.list_pending(), [])
+
+    def test_partial_fill_requires_both_protection_legs_to_be_read_back(self):
+        self._register()
+        self.ledger.reconcile(
+            position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+            exchange_status="PARTIALLY_FILLED", executed_quantity="0.10",
+            exchange_order_id="order-1",
+        )
+        record = self.ledger.verify_partial_fill_protection(
+            position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+            position_quantity="0.90", available_quantity="0.90",
+            stop_protection_quantity="0.90", take_profit_protection_quantity="0.90",
+        )
+        self.assertEqual(record["state"], "PARTIALLY_FILLED")
+        self.assertIn("manual_reconciliation_required", record["detail"])
+        self.assertEqual(record["position_verified_quantity"], "0.90")
+        with self.assertRaisesRegex(StagedProfitLifecycleError, "quantity_mismatch"):
+            self.ledger.verify_partial_fill_protection(
+                position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+                position_quantity="0.90", available_quantity="0.90",
+                stop_protection_quantity="0.90", take_profit_protection_quantity="1",
+            )
+
     def test_ambiguous_and_partial_fill_are_fenced(self):
         self._register()
         self.ledger.mark_ambiguous(

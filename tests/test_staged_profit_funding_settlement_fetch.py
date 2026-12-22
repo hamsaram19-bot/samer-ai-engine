@@ -4,11 +4,11 @@ from app.toobit_live_adapter import _fetch_complete_funding_settlements
 from app.toobit_v2_order_client import ToobitV2OrderError
 
 
-def flow(fid, timestamp, symbol):
+def flow(fid, timestamp, symbol="BTC-SWAP-USDT", coin="USDT", flow_type="FUNDING_SETTLEMENT"):
     return {
         "id": str(fid), "created": str(timestamp),
-        "symbol": symbol, "coin": "USDT",
-        "flowType": "FUNDING_SETTLEMENT", "change": "-0.01",
+        "symbol": symbol, "coin": coin,
+        "flowType": flow_type, "change": "-0.01",
     }
 
 
@@ -23,10 +23,10 @@ class FakeV1FundingClient:
 
 
 class CompleteFundingSettlementFetchTests(unittest.IsolatedAsyncioTestCase):
-    async def test_paginates_all_settlements_and_filters_target_symbol(self):
+    async def test_paginates_symbol_scoped_settlements(self):
         client = FakeV1FundingClient({
-            None: [flow(30, 3000, "ETHUSDT"), flow(20, 2000, "BTCUSDT")],
-            "20": [flow(10, 1000, "BTC-SWAP-USDT")],
+            None: [flow(30, 3000), flow(20, 2000)],
+            "20": [flow(10, 1000)],
         })
         result = await _fetch_complete_funding_settlements(
             client, target_symbol="BTC-SWAP-USDT",
@@ -34,11 +34,12 @@ class CompleteFundingSettlementFetchTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual([item["id"] for item in result], ["10", "20", "30"])
         self.assertEqual([call.get("from_id") for call in client.calls], [None, "20"])
+        self.assertTrue(all(call["symbol"] == "BTC-SWAP-USDT" for call in client.calls))
 
-    async def test_missing_symbol_fails_closed_even_for_other_contracts(self):
-        client = FakeV2FundingClient({
+    async def test_missing_symbol_fails_closed(self):
+        client = FakeV1FundingClient({
             None: [{
-                "id": "30", "created": "3000", "accountType": "FUTURES",
+                "id": "30", "created": "3000",
                 "coin": "USDT", "flowType": "FUNDING_SETTLEMENT",
                 "change": "-0.01",
             }]
@@ -50,9 +51,7 @@ class CompleteFundingSettlementFetchTests(unittest.IsolatedAsyncioTestCase):
             )
 
     async def test_non_usdt_funding_asset_fails_closed(self):
-        client = FakeV1FundingClient({
-            None: [dict(flow(30, 3000, "BTC-SWAP-USDT"), coin="BTC")]
-        })
+        client = FakeV1FundingClient({None: [flow(30, 3000, coin="BTC")]})
         with self.assertRaisesRegex(ToobitV2OrderError, "unexpected_funding_settlement_asset"):
             await _fetch_complete_funding_settlements(
                 client, target_symbol="BTC-SWAP-USDT",
@@ -60,9 +59,7 @@ class CompleteFundingSettlementFetchTests(unittest.IsolatedAsyncioTestCase):
             )
 
     async def test_non_funding_flow_types_are_excluded(self):
-        client = FakeV1FundingClient({
-            None: [dict(flow(30, 3000, "BTC-SWAP-USDT"), flowType="TRADE")]
-        })
+        client = FakeV1FundingClient({None: [flow(30, 3000, flow_type="TRADE")]})
         result = await _fetch_complete_funding_settlements(
             client, target_symbol="BTC-SWAP-USDT",
             start_time_ms=900, end_time_ms=3100, page_limit=2,
@@ -70,8 +67,8 @@ class CompleteFundingSettlementFetchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, [])
 
     async def test_non_descending_funding_ids_fail_closed(self):
-        client = FakeV2FundingClient({
-            None: [flow(20, 2000, "BTCUSDT"), flow(30, 3000, "BTCUSDT")]
+        client = FakeV1FundingClient({
+            None: [flow(20, 2000), flow(30, 3000)]
         })
         with self.assertRaisesRegex(ToobitV2OrderError, "not_strictly_descending"):
             await _fetch_complete_funding_settlements(
@@ -80,7 +77,7 @@ class CompleteFundingSettlementFetchTests(unittest.IsolatedAsyncioTestCase):
             )
 
     async def test_page_saturation_without_completion_fails_closed(self):
-        client = FakeV2FundingClient({None: [flow(30, 3000, "BTCUSDT")]})
+        client = FakeV1FundingClient({None: [flow(30, 3000)]})
         with self.assertRaisesRegex(ToobitV2OrderError, "page_limit_reached"):
             await _fetch_complete_funding_settlements(
                 client, target_symbol="BTC-SWAP-USDT",

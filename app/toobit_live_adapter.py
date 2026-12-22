@@ -1288,6 +1288,8 @@ async def read_staged_profit_lifecycle_audit(
                     "protection_verified_quantity": lifecycle["protection_verified_quantity"],
                     "available_quantity_matches": available_matches,
                     "trade_history_verified": True,
+                    "funding_attribution_verified": True,
+                    "funding_cashflow_usdt": verified_entries[0].get("funding_cashflow_usdt"),
                     "profit_trigger_ready": False,
                     "profit_trigger_block_reason": "funding_attribution_and_net_pnl_fee_semantics_not_integrated",
                 })

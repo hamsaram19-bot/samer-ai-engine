@@ -16,6 +16,7 @@ def entry(*, client="entry-client-1", exchange="entry-exchange-1", qty="1.00",
         "position_side": side,
         "state": "FILLED",
         "executed_quantity": qty,
+        "lifecycle_verified": True,
         "protection": {
             "stop_loss_order_id": "sl-1",
             "stop_loss_client_order_id": "sl-client-1",
@@ -29,6 +30,18 @@ def entry(*, client="entry-client-1", exchange="entry-exchange-1", qty="1.00",
 
 
 class StagedPositionLifecycleTests(unittest.TestCase):
+    def test_local_identity_and_quantity_do_not_replace_authoritative_lifecycle_proof(self):
+        unverified = entry()
+        unverified["lifecycle_verified"] = False
+        with self.assertRaisesRegex(
+            StagedPositionLifecycleError, "entry_lifecycle_not_authoritatively_verified"
+        ):
+            resolve_staged_position_lifecycle(
+                symbol="BTC-SWAP-USDT", position_side="LONG",
+                exchange_contracts="1.00", entry_orders=[unverified],
+                stage_intents=[],
+            )
+
     def test_resolves_exact_unique_entry_lifecycle(self):
         result = resolve_staged_position_lifecycle(
             symbol="btc-swap-usdt", position_side="long",

@@ -71,6 +71,33 @@ TIMEOUT = httpx.Timeout(12.0, connect=5.0)
 BACKTEST_POSITION_NOTIONAL_PCT = 10.0
 logger = logging.getLogger("samer.toobit")
 
+# Bound concurrent public Toobit reads and share a cooldown after HTTP 429.
+# This prevents each scanner task from independently retrying into the same
+# exchange-wide rate limit. No stale market data is served from this gate.
+_TOOBIT_PUBLIC_REQUESTS = asyncio.Semaphore(3)
+_TOOBIT_COOLDOWN_LOCK = asyncio.Lock()
+_TOOBIT_COOLDOWN_UNTIL = 0.0
+
+
+async def _wait_for_toobit_public_cooldown() -> None:
+    while True:
+        async with _TOOBIT_COOLDOWN_LOCK:
+            delay = _TOOBIT_COOLDOWN_UNTIL - asyncio.get_running_loop().time()
+        if delay <= 0:
+            return
+        await asyncio.sleep(min(delay, 5.0))
+
+
+async def _extend_toobit_public_cooldown(delay: float) -> None:
+    global _TOOBIT_COOLDOWN_UNTIL
+    bounded = min(5.0, max(0.25, float(delay)))
+    async with _TOOBIT_COOLDOWN_LOCK:
+        _TOOBIT_COOLDOWN_UNTIL = max(
+            _TOOBIT_COOLDOWN_UNTIL,
+            asyncio.get_running_loop().time() + bounded,
+        )
+
+
 app = FastAPI(title="SAMER OODA PRO", version="0.3.0", description="Mobile-first market intelligence and paper trading platform")
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 app.include_router(toobit_v2_readonly_router)
@@ -83,13 +110,16 @@ app.include_router(toobit_atr_protection_router)
 
 
 async def toobit_get(path: str) -> Any:
-    # Retry transient exchange throttling and upstream failures. Log only a short,
-    # non-secret response excerpt for diagnosis; never expose it in the API response.
+    """Fetch public market data through a shared concurrency and 429 cooldown gate."""
     last_error = None
     async with httpx.AsyncClient(base_url=TOOBIT_BASE, timeout=TIMEOUT) as client:
         for attempt in range(4):
             try:
-                response = await client.get(path)
+                # The semaphore limits concurrent exchange requests across all
+                # scan tasks; the cooldown is shared across every caller.
+                async with _TOOBIT_PUBLIC_REQUESTS:
+                    await _wait_for_toobit_public_cooldown()
+                    response = await client.get(path)
                 response.raise_for_status()
                 return response.json()
             except httpx.HTTPStatusError as exc:
@@ -115,6 +145,12 @@ async def toobit_get(path: str) -> Any:
                 )
                 if not retryable or attempt == 3:
                     break
+                if status == 429:
+                    # Honor Retry-After where present and pause all concurrent
+                    # callers, not just the task that received the 429.
+                    await _extend_toobit_public_cooldown(
+                        public_retry_delay(exc.response, attempt)
+                    )
             except httpx.RequestError as exc:
                 last_error = exc
                 logger.warning(
@@ -126,7 +162,7 @@ async def toobit_get(path: str) -> Any:
             except ValueError as exc:
                 logger.exception("Toobit returned invalid JSON path=%s", path.split("?", 1)[0])
                 raise HTTPException(status_code=502, detail="Toobit returned invalid JSON") from exc
-            await asyncio.sleep(0.5 * (2 ** attempt))
+            await asyncio.sleep(min(5.0, 0.4 * (2 ** attempt)))
 
     logger.error(
         "Toobit request exhausted retries path=%s error=%s",

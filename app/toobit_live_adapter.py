@@ -216,6 +216,31 @@ def _save_verified_protection_ids(
         db.commit()
 
 
+def persist_staged_protection_metadata(
+    record: dict[str, Any] | Any,
+    stop: dict[str, Any],
+    take_profit: dict[str, Any],
+    protected_quantity: Decimal,
+) -> None:
+    """Persist the exchange-read-back TP/SL identities and new protected size."""
+    position_key = str(record.get("position_key") or "")
+    parts = position_key.split(":")
+    if len(parts) != 3 or parts[0] != "toobit-entry":
+        raise ProtectionVerificationError("staged_position_key_entry_identity_invalid")
+    stop_payload = {
+        "order_id": str(stop.get("orderId") or ""),
+        "stop_client_order_id": str(stop.get("clientOrderId") or ""),
+    }
+    target_payload = {
+        "order_id": str(take_profit.get("orderId") or ""),
+        "take_profit_client_order_id": str(take_profit.get("clientOrderId") or ""),
+    }
+    _save_verified_protection_ids(
+        _db_path(), parts[1], stop=stop_payload,
+        take_profit=target_payload, protected_quantity=protected_quantity,
+    )
+
+
 def _set_protection_amendment_state(
     path: str, cid: str, *, state: str, order_id: str,
     client_order_id: str, symbol: str, side: str, position_side: str,

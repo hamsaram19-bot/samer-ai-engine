@@ -56,6 +56,13 @@ def _project_candidate(
         raise StagedPositionLifecycleError("terminal_entry_has_unexpected_fill")
     if state not in {"FILLED", "PARTIALLY_FILLED", "CANCELED"}:
         raise StagedPositionLifecycleError("entry_order_state_not_reconciled")
+    if state == "CANCELED":
+        canceled_fill = _decimal(
+            entry.get("executed_quantity"), "entry_executed_quantity",
+            allow_zero=True,
+        )
+        if canceled_fill == 0:
+            return None
 
     client_id = _required_text(entry, "client_order_id")
     exchange_id = _required_text(entry, "exchange_order_id")

@@ -225,7 +225,7 @@ async def _reconcile_record(
 
     client_order_id = str(record["client_order_id"])
     try:
-        lookup = await client.get_order(symbol=symbol, orig_client_order_id=client_order_id)
+        lookup = await client.get_close_order_v1(symbol=symbol, orig_client_order_id=client_order_id)
         order = _order_data(lookup)
     except Exception as exc:
         return {"status": "UNRESOLVED", "symbol": symbol, "side": side, "reason": f"order_lookup:{type(exc).__name__}"}
@@ -236,6 +236,49 @@ async def _reconcile_record(
     if executed_raw is None:
         return {"status": "UNRESOLVED", "symbol": symbol, "side": side, "reason": "executed_quantity_missing"}
     try:
+        executed_value = _decimal(executed_raw, "executed_quantity", allow_zero=True)
+        if exchange_status == "PARTIALLY_FILLED" and executed_value > 0:
+            try:
+                await client.cancel_close_order_v1(
+                    symbol=symbol, orig_client_order_id=client_order_id,
+                )
+            except Exception:
+                # The cancel response is not authoritative; only the next
+                # V1 order read can establish whether the remainder is terminal.
+                pass
+            try:
+                final_lookup = await client.get_close_order_v1(
+                    symbol=symbol, orig_client_order_id=client_order_id,
+                )
+                final_order = _order_data(final_lookup)
+            except Exception as exc:
+                return {
+                    "status": "UNRESOLVED", "symbol": symbol, "side": side,
+                    "reason": f"post_cancel_order_lookup:{type(exc).__name__}",
+                }
+            final_status = str(final_order.get("status") or "").upper()
+            final_executed = final_order.get("executedQty", final_order.get("executeQty"))
+            if final_executed is None:
+                return {
+                    "status": "UNRESOLVED", "symbol": symbol, "side": side,
+                    "reason": "post_cancel_executed_quantity_missing",
+                }
+            if final_status in {"NEW", "PENDING", "PARTIALLY_FILLED"}:
+                updated = ledger.reconcile(
+                    position_key=position_key, stage=stage,
+                    exchange_status=final_status,
+                    executed_quantity=final_executed,
+                    exchange_order_id=exchange_order_id,
+                )
+                return {
+                    "status": "PARTIALLY_FILLED", "symbol": symbol, "side": side,
+                    "executed_quantity": str(updated.get("executed_quantity", "0")),
+                    "detail": "cancel_remainder_not_yet_terminal",
+                }
+            exchange_status = final_status
+            executed_raw = final_executed
+        if exchange_status == "EXPIRED":
+            exchange_status = "CANCELLED"
         updated = ledger.reconcile(
             position_key=position_key, stage=stage,
             exchange_status=exchange_status, executed_quantity=executed_raw,

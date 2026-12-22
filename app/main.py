@@ -3780,39 +3780,40 @@ async def paper_worker():
                     "Automatic TP/SL growth worker unavailable error=%s",
                     type(exc).__name__,
                 )
-            if os.getenv("SAMER_TOOBIT_ADAPTIVE_PROFIT_PROTECTION_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}:
-                try:
-                    api_key = os.getenv("TOOBIT_LIVE_API_KEY", "")
-                    api_secret = os.getenv("TOOBIT_LIVE_API_SECRET", "")
-                    if not api_key or not api_secret:
-                        raise RuntimeError("toobit_credentials_unavailable")
-                    adaptive_result = await run_adaptive_profit_protection_cycle(
-                        audit_reader=lambda: toobit_adaptive_position_audit_readonly(
-                            authorization=f"Bearer {os.getenv('SAMER_INTERNAL_API_TOKEN', '')}"
-                        ),
-                        positions_reader=get_live_open_positions_readonly,
-                        protection_reader=lambda: audit_live_position_protection(
-                            authorization=f"Bearer {os.getenv('SAMER_INTERNAL_API_TOKEN', '')}"
-                        ),
-                        contract_filters_reader=_contract_filters,
-                        client_factory=lambda: ToobitV2OrderClient(
-                            api_key, api_secret, mutations_enabled=True
-                        ),
-                        submit_lock=_SUBMIT_LOCK,
-                        begin_intent=lambda key, detail: _begin_protection_intent(key),
-                        finish_intent=_finish_protection_intent,
-                    )
-                    logger.info(
-                        "ADAPTIVE_PROFIT_PROTECTION candidates=%s verified=%s skipped=%s",
-                        adaptive_result.get("candidates"),
-                        adaptive_result.get("verified"),
-                        adaptive_result.get("skipped"),
-                    )
-                except Exception as exc:
-                    logger.warning(
-                        "Adaptive profit-protection cycle failed error=%s",
-                        type(exc).__name__,
-                    )
+        if os.getenv("SAMER_TOOBIT_ADAPTIVE_PROFIT_PROTECTION_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}:
+            logger.info("ADAPTIVE_PROFIT_PROTECTION_CYCLE_START")
+            try:
+                api_key = os.getenv("TOOBIT_LIVE_API_KEY", "")
+                api_secret = os.getenv("TOOBIT_LIVE_API_SECRET", "")
+                if not api_key or not api_secret:
+                    raise RuntimeError("toobit_credentials_unavailable")
+                adaptive_result = await run_adaptive_profit_protection_cycle(
+                    audit_reader=lambda: toobit_adaptive_position_audit_readonly(
+                        authorization=f"Bearer {os.getenv('SAMER_INTERNAL_API_TOKEN', '')}"
+                    ),
+                    positions_reader=get_live_open_positions_readonly,
+                    protection_reader=lambda: audit_live_position_protection(
+                        authorization=f"Bearer {os.getenv('SAMER_INTERNAL_API_TOKEN', '')}"
+                    ),
+                    contract_filters_reader=_contract_filters,
+                    client_factory=lambda: ToobitV2OrderClient(
+                        api_key, api_secret, mutations_enabled=True
+                    ),
+                    submit_lock=_SUBMIT_LOCK,
+                    begin_intent=lambda key, detail: _begin_protection_intent(key),
+                    finish_intent=_finish_protection_intent,
+                )
+                logger.info(
+                    "ADAPTIVE_PROFIT_PROTECTION candidates=%s verified=%s skipped=%s",
+                    adaptive_result.get("candidates"),
+                    adaptive_result.get("verified"),
+                    adaptive_result.get("skipped"),
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Adaptive profit-protection cycle failed error=%s",
+                    type(exc).__name__,
+                )
         await asyncio.sleep(60)
 
 @app.on_event("startup")

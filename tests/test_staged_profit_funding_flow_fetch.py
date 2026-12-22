@@ -105,6 +105,16 @@ class CompleteFundingFlowFetchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([row["id"] for row in result], ["10", "20"])
         self.assertEqual([call.get("from_id") for call in client.calls], [None, "20"])
 
+    async def test_unrelated_symbol_outside_requested_window_is_ignored(self):
+        client = FakeFlowClient({
+            None: [flow(30, 800, symbol="ETH-SWAP-USDT"), flow(20, 2000)],
+        })
+        result = await _fetch_complete_futures_balance_flow(
+            client, symbol="BTC-SWAP-USDT",
+            start_time_ms=900, end_time_ms=3100, page_limit=2,
+        )
+        self.assertEqual([row["id"] for row in result], ["20"])
+
     async def test_missing_symbol_identity_fails_closed(self):
         client = FakeFlowClient({
             None: [{"id": "30", "created": "3000", "coin": "USDT"}]

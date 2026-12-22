@@ -375,6 +375,77 @@ def _risk_compliant_quantity(
     return underlying, contracts
 
 
+
+
+def _build_exchange_minimum_advice(
+    *,
+    symbol: str,
+    side: str,
+    minimum_underlying: Decimal,
+    entry: Decimal,
+    stop: Decimal,
+    target: Decimal,
+    open_fee_rate: Decimal,
+    close_fee_rate: Decimal,
+    funding_rate: Decimal,
+    funding_periods: int,
+    slippage_rate: Decimal,
+    available_margin: Decimal,
+    configured_leverage: Decimal,
+    equity: Decimal,
+    per_trade_budget: Decimal,
+    existing_open_risk: Decimal,
+    portfolio_open_risk_pct: Decimal,
+    single_position_notional_pct: Decimal,
+) -> dict[str, Any]:
+    """Advise on the exchange minimum as a hypothetical only; never alter sizing."""
+    try:
+        economics = _net_trade_cost_estimates(
+            side=side, entry=entry, stop=stop, target=target,
+            quantity=minimum_underlying,
+            open_fee_rate=open_fee_rate, close_fee_rate=close_fee_rate,
+            funding_rate=funding_rate, funding_periods=funding_periods,
+            slippage_rate=slippage_rate,
+        )
+        notional = minimum_underlying * entry
+        required_margin = notional / configured_leverage
+        advice = _build_financial_advice_safely(
+            gross_reward_usdt=economics["gross_reward_usdt"],
+            net_reward_usdt=economics["net_reward_usdt"],
+            net_loss_usdt=economics["net_loss_usdt"],
+            entry_fee_usdt=economics["entry_fee_usdt"],
+            target_exit_fee_usdt=economics["target_exit_fee_usdt"],
+            funding_cost_usdt=economics["funding_cost_usdt"],
+            slippage_rate_each_side=slippage_rate,
+            available_margin_usdt=available_margin,
+            required_margin_usdt=required_margin,
+            equity_usdt=equity,
+            per_trade_risk_budget_usdt=per_trade_budget,
+            existing_open_risk_usdt=existing_open_risk,
+            portfolio_open_risk_limit_pct=portfolio_open_risk_pct,
+            minimum_net_reward_risk_ratio=MIN_NET_REWARD_RISK_RATIO,
+            notional_usdt=notional,
+            single_position_notional_limit_usdt=equity * single_position_notional_pct,
+        )
+        if not advice:
+            return {}
+        return {
+            **advice,
+            "advisory_context": "HYPOTHETICAL_EXCHANGE_MINIMUM",
+            "executable": False,
+            "execution_authority": "NONE",
+            "sizing_block_reason": "risk_budget_below_exchange_minimum",
+            "hypothetical_minimum_quantity_underlying": format(minimum_underlying, "f"),
+            "hypothetical_minimum_notional_usdt": format(notional, "f"),
+            "hypothetical_minimum_risk_usdt": format(economics["net_loss_usdt"], "f"),
+        }
+    except Exception as exc:
+        logger.warning(
+            "LIVE_FINANCIAL_ADVICE_HYPOTHETICAL_UNAVAILABLE symbol=%s error=%s",
+            symbol, type(exc).__name__,
+        )
+        return {}
+
 async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     """Read fresh Toobit account settings and size at the exchange minimum.
 
@@ -696,6 +767,32 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
                 format(minimum_underlying, "f"),
                 format(configured_leverage, "f"),
             )
+            # Informational only: model the exchange minimum, label it non-executable,
+            # and continue to the unchanged hard risk-compliant sizing check below.
+            minimum_advice = _build_exchange_minimum_advice(
+                symbol=symbol, side=side, minimum_underlying=minimum_underlying,
+                entry=entry, stop=stop, target=target,
+                open_fee_rate=open_taker_fee_rate, close_fee_rate=close_taker_fee_rate,
+                funding_rate=funding_rate, funding_periods=funding_periods,
+                slippage_rate=slippage_rate, available_margin=available_margin,
+                configured_leverage=configured_leverage, equity=equity,
+                per_trade_budget=per_trade_budget, existing_open_risk=existing_open_risk,
+                portfolio_open_risk_pct=policy.portfolio_open_risk_pct,
+                single_position_notional_pct=policy.max_single_position_notional_pct,
+            )
+            if minimum_advice:
+                logger.info(
+                    "LIVE_FINANCIAL_ADVICE_HYPOTHETICAL_MINIMUM symbol=%s side=%s verdict=%s "
+                    "quality_score=%s net_rr=%s hypothetical_notional_usdt=%s "
+                    "hypothetical_risk_usdt=%s executable=%s execution_authority=%s",
+                    symbol, side, minimum_advice.get("verdict"),
+                    minimum_advice.get("financial_setup_quality_score"),
+                    minimum_advice.get("net_reward_risk_ratio"),
+                    minimum_advice.get("hypothetical_minimum_notional_usdt"),
+                    minimum_advice.get("hypothetical_minimum_risk_usdt"),
+                    minimum_advice.get("executable"),
+                    minimum_advice.get("execution_authority"),
+                )
     except LiveSignalPreflightError:
         # Keep the existing fail-closed quantity check authoritative.
         pass

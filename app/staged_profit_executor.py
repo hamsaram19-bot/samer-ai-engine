@@ -90,6 +90,27 @@ def _protection_legs(
     return stop, target
 
 
+def _assert_protection_identities(
+    record: Mapping[str, Any],
+    stop: Mapping[str, Any],
+    target: Mapping[str, Any],
+) -> None:
+    expected = (
+        str(record.get("pre_close_stop_order_id") or ""),
+        str(record.get("pre_close_stop_client_order_id") or ""),
+        str(record.get("pre_close_take_profit_order_id") or ""),
+        str(record.get("pre_close_take_profit_client_order_id") or ""),
+    )
+    actual = (
+        str(stop.get("orderId") or ""),
+        str(stop.get("clientOrderId") or ""),
+        str(target.get("orderId") or ""),
+        str(target.get("clientOrderId") or ""),
+    )
+    if not all(expected) or actual != expected:
+        raise StagedProfitExecutionError("staged_protection_identity_changed_or_unbound")
+
+
 async def _verify_protection_readback(
     *, client: Any, symbol: str, side: str, expected_quantity: Decimal,
     stop_price: Decimal | None = None, take_profit_price: Decimal | None = None,
@@ -139,6 +160,7 @@ async def _resize_and_verify_protection(
 
     orders_payload = await client.list_open_algo_orders(symbol=symbol)
     stop, target = _protection_legs(orders_payload, symbol=symbol, side=side)
+    _assert_protection_identities(record, stop, target)
     stop_price = _decimal(stop.get("stopPrice"), "stop_price")
     target_price = _decimal(target.get("stopPrice"), "take_profit_price")
     stop_trigger = str(stop.get("triggerBy") or "CONTRACT_PRICE").upper()
@@ -359,6 +381,7 @@ async def _resize_readback_only(
     verified_stop, verified_target = await _verify_protection_readback(
         client=client, symbol=symbol, side=side, expected_quantity=expected,
     )
+    _assert_protection_identities(record, verified_stop, verified_target)
     stop_qty = _decimal(verified_stop.get("origQty"), "stop_quantity", allow_zero=True)
     tp_qty = _decimal(verified_target.get("origQty"), "take_profit_quantity", allow_zero=True)
     if protection_metadata_writer is not None:

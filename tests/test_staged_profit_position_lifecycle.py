@@ -46,13 +46,21 @@ class StagedPositionLifecycleTests(unittest.TestCase):
 
     def test_selects_resolved_entry_not_first_historical_candidate(self):
         older = entry(client="older-client", exchange="older-exchange")
+        older["funding_cashflow_usdt"] = "9.99"
+        older["trade_reconciliation"] = {"opening_net_commission_usdt": "0.99"}
         current = entry(client="current-client", exchange="current-exchange")
+        current["funding_cashflow_usdt"] = "-0.12"
+        current["trade_reconciliation"] = {"opening_net_commission_usdt": "0.03"}
         lifecycle = {
             "client_order_id": "current-client",
             "exchange_order_id": "current-exchange",
         }
         selected = _select_verified_lifecycle_entry(lifecycle, [older, current])
         self.assertIs(selected, current)
+        self.assertEqual(selected["funding_cashflow_usdt"], "-0.12")
+        self.assertEqual(
+            selected["trade_reconciliation"]["opening_net_commission_usdt"], "0.03"
+        )
 
     def test_rejects_non_unique_resolved_entry_identity(self):
         duplicate = entry()

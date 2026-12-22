@@ -74,13 +74,12 @@ class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
             self.db_path, "entry-123", stop=self.stop,
             take_profit=self.take_profit, protected_quantity=Decimal("1"),
         )
-        with patch("app.toobit_live_adapter._db_path", return_value=self.db_path):
-            persist_staged_protection_metadata(
-                {"position_key": "toobit-entry:entry-123:exchange-456"},
-                {"orderId": "sl-102", "clientOrderId": "sl-client-102"},
-                {"orderId": "tp-203", "clientOrderId": "tp-client-203"},
-                Decimal("0.75"),
-            )
+        persist_staged_protection_metadata(
+            {"position_key": "toobit-entry:entry-123:exchange-456"},
+            {"orderId": "sl-102", "clientOrderId": "sl-client-102"},
+            {"orderId": "tp-203", "clientOrderId": "tp-client-203"},
+            Decimal("0.75"), path=self.db_path,
+        )
         meta = _get_meta(self.db_path, "entry-123")
         self.assertEqual(meta["stop_loss_order_id"], "sl-102")
         self.assertEqual(meta["stop_loss_client_order_id"], "sl-client-102")

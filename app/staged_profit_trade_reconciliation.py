@@ -87,7 +87,7 @@ def reconcile_current_position_trade_lifecycle(
 
         trade_id = str(raw.get("id") or "").strip()
         order_id = str(raw.get("orderId") or "").strip()
-        if not trade_id or not order_id:
+        if not trade_id.isdigit() or int(trade_id) <= 0 or not order_id:
             raise TradeLifecycleReconciliationError("trade_identity_missing")
         try:
             timestamp = int(str(raw.get("time")))
@@ -116,7 +116,9 @@ def reconcile_current_position_trade_lifecycle(
             raise TradeLifecycleReconciliationError("conflicting_duplicate_trade_id")
         by_id[trade_id] = item
 
-    ordered = sorted(by_id.values(), key=lambda row: (row["time"], row["id"]))
+    # Toobit IDs are numeric and trades sharing a millisecond must be
+    # replayed in exchange ID order, not lexicographic string order ("10" < "9").
+    ordered = sorted(by_id.values(), key=lambda row: (row["time"], int(row["id"])))
     if not ordered:
         raise TradeLifecycleReconciliationError("trade_history_empty")
 

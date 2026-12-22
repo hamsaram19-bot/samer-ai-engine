@@ -1253,10 +1253,17 @@ async def read_staged_profit_lifecycle_audit(
                             f"trade_history_reconciliation:{str(trade_exc)[:100]}"
                         ) from trade_exc
 
-                    funding_rows = await _fetch_complete_funding_settlements(
+                    # Widen the server-side query slightly because Toobit
+                    # documents variable boundary inclusion; only post-snapshot
+                    # settlements are passed into the attribution replay.
+                    funding_rows_page = await _fetch_complete_funding_settlements(
                         trade_client, target_symbol=position.symbol,
-                        start_time_ms=start_ms, end_time_ms=now_ms,
+                        start_time_ms=max(1, start_ms - 60_000), end_time_ms=now_ms,
                     )
+                    funding_rows = [
+                        row for row in funding_rows_page
+                        if int(str(row.get("created"))) >= start_ms
+                    ]
                     opposite_side = "SHORT" if position.side == "LONG" else "LONG"
                     opposite_position = next(
                         (

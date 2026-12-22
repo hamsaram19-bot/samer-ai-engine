@@ -727,23 +727,70 @@ class ToobitV2OrderClient:
             ) from None
         payload = self._decode(response)
         data = payload.get("data")
-        if not isinstance(data, dict):
-            raise ToobitV2OrderError("toobit_tpsl_amendment_response_missing_data")
-        returned_id = str(data.get("orderId") or "").strip()
-        returned_client_id = str(data.get("clientOrderId") or "").strip()
-        if not returned_id or not returned_client_id:
-            raise ToobitV2OrderError("toobit_tpsl_amendment_response_missing_identity")
-        if returned_id == normalized_id:
-            raise ToobitV2OrderError("toobit_tpsl_amendment_identity_not_replaced")
-        for field, value in {
-            "symbol": normalized_symbol, "side": normalized_side,
-            "positionSide": normalized_position_side,
-            "stopOrderType": normalized_leg, "status": "ORDER_NEW",
-            "stopPrice": format(price, "f"), "triggerBy": trigger_by,
-            "origQty": "0" if full_position_close else format(qty, "f"),
-        }.items():
-            if str(data.get(field, "")).upper() != value.upper():
-                raise ToobitV2OrderError(f"toobit_tpsl_amendment_response_mismatch:{field}")
+        if isinstance(data, dict):
+            returned_id = str(data.get("orderId") or "").strip()
+            returned_client_id = str(data.get("clientOrderId") or "").strip()
+            if returned_id and returned_client_id:
+                for field, value in {
+                    "symbol": normalized_symbol, "side": normalized_side,
+                    "positionSide": normalized_position_side,
+                    "stopOrderType": normalized_leg, "status": "ORDER_NEW",
+                    "stopPrice": format(price, "f"), "triggerBy": trigger_by,
+                }.items():
+                    actual = str(data.get(field, "") or "")
+                    if field == "triggerBy" and not actual:
+                        actual = "CONTRACT_PRICE"
+                    if actual.upper() != value.upper():
+                        raise ToobitV2OrderError(f"toobit_tpsl_amendment_response_mismatch:{field}")
+                try:
+                    returned_quantity = Decimal(str(data.get("origQty")))
+                    expected_quantity = Decimal("0") if full_position_close else qty
+                except (InvalidOperation, TypeError, ValueError):
+                    raise ToobitV2OrderError("toobit_tpsl_amendment_response_invalid_quantity") from None
+                if not returned_quantity.is_finite() or returned_quantity != expected_quantity:
+                    raise ToobitV2OrderError("toobit_tpsl_amendment_response_mismatch:origQty")
+                return payload
+
+        # Some successful V1 amendment responses omit the data object. Prove
+        # the effective replacement from a fresh openOrders readback instead.
+        try:
+            readback = await self._list_open_tpsl_orders_v1(normalized=normalized_symbol)
+        except Exception as exc:
+            raise ToobitV2OrderError(
+                f"toobit_tpsl_amendment_readback_failed:{type(exc).__name__}"
+            ) from None
+        readback_rows = readback.get("data") if isinstance(readback, dict) else None
+        if not isinstance(readback_rows, list):
+            raise ToobitV2OrderError("toobit_tpsl_amendment_readback_invalid")
+        expected_quantity = Decimal("0") if full_position_close else qty
+        matches = []
+        for row in readback_rows:
+            if not isinstance(row, dict):
+                continue
+            try:
+                row_price = Decimal(str(row.get("stopPrice")))
+                row_quantity = Decimal(str(row.get("origQty")))
+            except (InvalidOperation, TypeError, ValueError):
+                continue
+            row_trigger = str(row.get("triggerBy") or "CONTRACT_PRICE").upper()
+            if (
+                str(row.get("symbol", "")).upper() == normalized_symbol
+                and str(row.get("side", "")).upper() == normalized_side
+                and str(row.get("positionSide", "")).upper() == normalized_position_side
+                and str(row.get("stopOrderType", "")).upper() == normalized_leg
+                and str(row.get("status", "")).upper() == "ORDER_NEW"
+                and str(row.get("stopType", "")).upper() == "FIXED_STOP"
+                and row_trigger == trigger_by
+                and row_price.is_finite() and row_price == price
+                and row_quantity.is_finite() and row_quantity == expected_quantity
+                and str(row.get("orderId") or "").strip()
+                and str(row.get("clientOrderId") or "").strip()
+            ):
+                matches.append(row)
+        if len(matches) != 1:
+            raise ToobitV2OrderError("toobit_tpsl_amendment_readback_missing_or_ambiguous")
+        payload["data"] = matches[0]
+        payload["readback_source"] = "V1_OPEN_ORDERS"
         return payload
 
     async def set_trading_stop(

@@ -1721,10 +1721,9 @@ async def _reconcile_pending_stage_intent(
                     detail="order_lookup_returned_no_record",
                 )
             return ledger.get(position_key, stage)
-        returned_symbol = str(data.get("symbol") or symbol).strip().upper()
+        returned_symbol = str(data.get("symbol") or "").strip().upper()
         returned_client_id = str(
-            data.get("clientOrderId") or data.get("origClientOrderId")
-            or client_order_id
+            data.get("clientOrderId") or data.get("origClientOrderId") or ""
         ).strip()
         if returned_symbol != symbol or returned_client_id != client_order_id:
             raise StagedPositionLifecycleError("staged_order_lookup_identity_mismatch")
@@ -1765,9 +1764,10 @@ async def _reconcile_pending_stage_intent(
         # resizing either protective leg.
         if status == "PARTIALLY_FILLED" and Decimal(str(executed)) > 0:
             try:
-                await client.cancel_order(
-                    symbol=symbol, orig_client_order_id=client_order_id,
-                )
+                async with _SUBMIT_LOCK:
+                    await client.cancel_order(
+                        symbol=symbol, orig_client_order_id=client_order_id,
+                    )
             except ToobitV2OrderError:
                 pass
             try:
@@ -1957,7 +1957,7 @@ async def _submit_new_staged_close(
         return ledger.get(position_key, stage)
     except Exception as exc:
         message = str(exc)
-        if "toobit_rejected_request:" in message or "toobit_rejected_response:" in message:
+        if "toobit_rejected_request:" in message:
             ledger.reconcile(
                 position_key=position_key, stage=stage,
                 exchange_status="REJECTED", executed_quantity="0",
@@ -2026,10 +2026,9 @@ async def reconcile_staged_profit_once(*, limit: int = 20) -> dict[str, Any]:
                 position_key = str(record["position_key"])
                 processed_position_keys.add(position_key)
                 try:
-                    async with _SUBMIT_LOCK:
-                        updated = await _reconcile_pending_stage_intent(
-                            client, ledger, path=path, record=record,
-                        )
+                    updated = await _reconcile_pending_stage_intent(
+                        client, ledger, path=path, record=record,
+                    )
                     if updated and updated["state"] == "VERIFIED":
                         stats["verified"] += 1
                     elif updated and updated["state"] == "PARTIALLY_FILLED":
@@ -2075,10 +2074,9 @@ async def reconcile_staged_profit_once(*, limit: int = 20) -> dict[str, Any]:
                     if record["state"] == "REJECTED":
                         stats["blocked"] += 1
                     if record["state"] in {"PARTIALLY_FILLED", "FILLED_PENDING_PROTECTION"}:
-                        async with _SUBMIT_LOCK:
-                            updated = await _reconcile_pending_stage_intent(
-                                client, ledger, path=path, record=record,
-                            )
+                        updated = await _reconcile_pending_stage_intent(
+                            client, ledger, path=path, record=record,
+                        )
                         if updated and updated["state"] == "VERIFIED":
                             stats["verified"] += 1
                         elif updated and updated["state"] == "PARTIALLY_FILLED":

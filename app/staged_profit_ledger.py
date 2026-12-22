@@ -162,8 +162,15 @@ class SQLiteStagedProfitLedger:
         if current is None:
             raise StagedProfitLifecycleError("unknown_stage_intent")
         requested = Decimal(current["requested_quantity"])
+        previously_executed = Decimal(current["executed_quantity"])
         if executed > requested:
             raise StagedProfitLifecycleError("executed_quantity_exceeds_intent")
+        if executed < previously_executed:
+            raise StagedProfitLifecycleError("executed_quantity_regression")
+        existing_exchange_id = str(current.get("exchange_order_id") or "").strip()
+        supplied_exchange_id = str(exchange_order_id or "").strip()
+        if existing_exchange_id and supplied_exchange_id and existing_exchange_id != supplied_exchange_id:
+            raise StagedProfitLifecycleError("exchange_order_id_mismatch")
         if current["state"] in {"VERIFIED", "REJECTED", "CANCELLED"}:
             if current["state"] == "VERIFIED" and executed == requested and status == "FILLED":
                 return current

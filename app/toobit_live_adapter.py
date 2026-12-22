@@ -1325,7 +1325,9 @@ async def _build_staged_profit_lifecycle_audit(response: Response) -> dict[str, 
                             raise StagedPositionLifecycleError("entry_order_state_not_reconciled")
                         try:
                             exchange_payload = await trade_client.get_order(
-                                symbol=position.symbol, orig_client_order_id=client_id
+                                symbol=position.symbol,
+                                orig_client_order_id=client_id,
+                                exchange_order_id=str(candidate.get("exchange_order_id") or ""),
                             )
                             exchange_data = _order_data(exchange_payload)
                             returned_symbol = str(exchange_data.get("symbol") or "").upper()

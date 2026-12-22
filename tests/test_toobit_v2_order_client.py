@@ -896,6 +896,43 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual([request.method for request in seen], ["GET", "DELETE"])
 
+    async def test_get_order_prefers_exchange_order_id_and_falls_back_by_order_id(self):
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertEqual(query["orderId"], ["123456789"])
+            self.assertNotIn("origClientOrderId", query)
+            self.assertEqual(query["category"], ["USDT"])
+            if request.url.path == "/api/v2/futures/order":
+                return httpx.Response(400, json={"code": -1130, "msg": "invalid parameter"})
+            self.assertEqual(request.url.path, "/api/v1/futures/order")
+            self.assertEqual(query["type"], ["LIMIT"])
+            return httpx.Response(200, json={
+                "code": 200,
+                "data": {
+                    "orderId": "123456789",
+                    "clientOrderId": "samer-entry-lookup-1",
+                    "symbol": "BTC-SWAP-USDT",
+                    "status": "FILLED",
+                    "executedQty": "1",
+                },
+            })
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client.get_order(
+                symbol="BTC-SWAP-USDT",
+                orig_client_order_id="samer-entry-lookup-1",
+                exchange_order_id="123456789",
+            )
+        self.assertEqual(result["data"]["orderId"], "123456789")
+        self.assertEqual([request.url.path for request in seen], [
+            "/api/v2/futures/order", "/api/v1/futures/order",
+        ])
+
     async def test_get_order_falls_back_to_documented_v1_lookup(self):
         seen = []
 

@@ -78,6 +78,13 @@ class ApprovedProtectionRepairTargetsTests(unittest.TestCase):
             (("AIXBT-SWAP-USDT", "SHORT"),),
         )
 
+    def test_includes_owner_approved_arpa_short_uncovered_target(self):
+        positions = [self.position("ARPA-SWAP-USDT", "SHORT")]
+        self.assertEqual(
+            approved_protection_repair_targets(positions),
+            (("ARPA-SWAP-USDT", "SHORT"),),
+        )
+
     def test_empty_snapshot_means_no_open_allowlisted_targets(self):
         self.assertEqual(approved_protection_repair_targets([]), ())
         self.assertEqual(approved_protection_repair_targets(()), ())

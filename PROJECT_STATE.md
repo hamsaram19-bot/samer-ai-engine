@@ -17,10 +17,9 @@
 
 ## 2. Latest verified repository checkpoint
 
-- Last observed main commit: `89c653c6df574ea24b5a1084013b82ddfab2b208`
-- Commit message: `Link canonical project state from README`
-- Observed timestamp: 2026-12-22 01:29:27 UTC
-- The continuity file and README link were committed on `main`; the repository checkpoint was re-verified on 2026-12-22.
+- Last implementation commit observed during this task: `1cbd8d472f9c9995ca27ccf6346b0bfd92461cba` (README advisory-contract documentation; preceding implementation commits `98896bd7bd95489dc0363d8b9a74179924a7f367`, `2501b07790c1abc64e013c9b2298e0af9ec52da0`, and `7524d59f4f7e66854e2df1b267bdb8042c6754a2`).
+- Observed timestamp: 2026-12-22 (current task; exact commit timestamp and CI/deployment still need fresh verification).
+- This task changed the advisor integration to best-effort/non-blocking and added focused tests; it is not considered deployed until a Railway SUCCESS deployment is observed.
 - Recent work includes Toobit fixed TP/SL amendment behavior and exchange readback verification.
 - The repository README is the detailed feature and limitation inventory. Read it alongside this file.
 - Do not assume production is still on this commit without checking the latest Railway deployment and GitHub Actions.
@@ -44,10 +43,10 @@
 - No guaranteed profits. Never represent a score as calibrated win probability unless validated statistics support it.
 
 ### Financial advisory engine
-- Deterministic, read-only advisor attached to successfully prepared live candidates.
-- Evaluates modeled net reward/risk, costs, fees, funding, slippage, margin and portfolio-risk headroom.
-- Returns FAVORABLE / CAUTION / UNFAVORABLE, a setup-quality score, concerns and recommendations.
-- Advisory engine has no order authority and cannot override exchange preflight, risk controls or protection checks.
+- Deterministic, read-only advisor evaluates modeled net reward/risk, costs, fees, funding, slippage, margin and portfolio-risk headroom after a risk-compliant candidate size is available and before remaining independent preflight checks.
+- Returns FAVORABLE / CAUTION / UNFAVORABLE, a setup-quality score, concerns and recommendations; the score is not a win probability.
+- Integration is best-effort and non-blocking: advisor errors or malformed advice inputs return an unavailable opinion and cannot reject, approve, delay, resize, create, cancel or otherwise modify trades. It has no execution authority. Existing trading-engine and exchange/risk decisions remain unchanged.
+- Advice is logged at its evaluation stage, including candidates that later fail independent preflight checks. It is not yet a durable recommendation/outcome learning store or a validated predictive model.
 
 ### Mobile and persistence
 - Responsive Persian dashboard and PWA shell; offline mode does not present cached market/trading state as current.
@@ -110,11 +109,12 @@
 ## 9. Next session checklist
 
 - [ ] Read this file and README.
-- [ ] Verify latest `main` commit and GitHub Actions results.
+- [ ] Verify latest `main` commit and GitHub Actions results, including the new advisor isolation tests.
 - [ ] Verify latest Railway deployment and `/health`.
 - [ ] Check current adaptive-profit-protection cycle logs and exchange readback; distinguish skipped candidates from successful amendments.
+- [ ] Verify the advisory-only/non-blocking behavior in CI and production logs after deployment; do not infer trade outcomes from advice scores.
 - [ ] Identify the highest-priority unfinished task from current code/tests/issues, not from stale assumptions.
 - [ ] Update this file with the new verified checkpoint before ending the session.
 
 ---
-Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. This is a living record; update after every meaningful project change.
+Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. Financial-advisor non-blocking integration committed; CI and production deployment verification pending. This is a living record; update after every meaningful project change.

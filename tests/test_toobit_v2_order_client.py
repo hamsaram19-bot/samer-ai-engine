@@ -63,6 +63,89 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             rows = await client.get_account_leverage()
         self.assertEqual(rows[0]["positionMode"], "ONE_WAY")
 
+    async def test_reverse_position_requires_all_explicit_gates_before_io(self):
+        seen = []
+        transport = httpx.MockTransport(
+            lambda request: seen.append(request) or httpx.Response(200, json={"code": 200, "orderId": "123"})
+        )
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http, mutations_enabled=True)
+            base = {
+                "symbol": "BTC-SWAP-USDT",
+                "position_side": "LONG",
+                "quantity": "1",
+                "account_position_mode": "ONE_WAY",
+                "endpoint_supported_for_account_mode": True,
+                "planner_status": "READY_FOR_SEPARATE_EXECUTION_APPROVAL",
+                "execution_approved": True,
+            }
+            for changes in (
+                {"account_position_mode": "UNKNOWN"},
+                {"account_position_mode": "HEDGE"},
+                {"endpoint_supported_for_account_mode": False},
+                {"planner_status": "BLOCKED"},
+                {"execution_approved": False},
+            ):
+                with self.assertRaises(LiveMutationDisabled):
+                    await client.reverse_position_v1(**{**base, **changes})
+        self.assertEqual(seen, [])
+
+    async def test_reverse_position_posts_one_signed_request_after_approval(self):
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            self.assertEqual(request.method, "POST")
+            self.assertEqual(request.url.path, "/api/v1/futures/reversePosition")
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
+            self.assertEqual(query["side"], ["LONG"])
+            self.assertEqual(query["quantity"], ["1.25"])
+            self.assertEqual(query["category"], ["USDT"])
+            self.assertIn("timestamp", query)
+            self.assertIn("recvWindow", query)
+            unsigned = request.url.query.decode("ascii").split("&signature=", 1)[0]
+            expected = hmac.new(b"secret", unsigned.encode("ascii"), hashlib.sha256).hexdigest()
+            self.assertEqual(query["signature"][0], expected)
+            return httpx.Response(200, json={"code": 200, "orderId": "123"})
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http, mutations_enabled=True)
+            result = await client.reverse_position_v1(
+                symbol="BTC-SWAP-USDT",
+                position_side="LONG",
+                quantity="1.25",
+                account_position_mode="ONE_WAY",
+                endpoint_supported_for_account_mode=True,
+                planner_status="READY_FOR_SEPARATE_EXECUTION_APPROVAL",
+                execution_approved=True,
+            )
+        self.assertEqual(result["orderId"], "123")
+        self.assertEqual(len(seen), 1)
+
+    async def test_reverse_position_transport_error_is_not_retried(self):
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            raise httpx.ConnectError("simulated timeout", request=request)
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http, mutations_enabled=True)
+            with self.assertRaisesRegex(ToobitV2OrderError, "reverse_submission_state_unknown"):
+                await client.reverse_position_v1(
+                    symbol="BTC-SWAP-USDT",
+                    position_side="LONG",
+                    quantity="1",
+                    account_position_mode="ONE_WAY",
+                    endpoint_supported_for_account_mode=True,
+                    planner_status="READY_FOR_SEPARATE_EXECUTION_APPROVAL",
+                    execution_approved=True,
+                )
+        self.assertEqual(len(seen), 1)
+
     async def test_v1_close_order_lookup_uses_client_id(self):
         def handler(request):
             self.assertEqual(request.method, "GET")

@@ -63,6 +63,10 @@ class SQLiteStagedProfitLedger:
                     position_verified_quantity TEXT,
                     stop_protection_verified_quantity TEXT,
                     take_profit_protection_verified_quantity TEXT,
+                    pre_close_stop_order_id TEXT,
+                    pre_close_stop_client_order_id TEXT,
+                    pre_close_take_profit_order_id TEXT,
+                    pre_close_take_profit_client_order_id TEXT,
                     exchange_order_id TEXT,
                     state TEXT NOT NULL,
                     exchange_status TEXT,
@@ -127,6 +131,10 @@ class SQLiteStagedProfitLedger:
         self, *, position_key: str, stage: str, symbol: str,
         position_side: str, client_order_id: str, requested_quantity: Any,
         expected_remaining_quantity: Any,
+        pre_close_stop_order_id: str | None = None,
+        pre_close_stop_client_order_id: str | None = None,
+        pre_close_take_profit_order_id: str | None = None,
+        pre_close_take_profit_client_order_id: str | None = None,
     ) -> dict[str, Any]:
         values = [str(x).strip() for x in
                   (position_key, stage, symbol, position_side, client_order_id)]
@@ -138,6 +146,17 @@ class SQLiteStagedProfitLedger:
             raise ValueError("invalid_position_side")
         quantity = _quantity(requested_quantity, "requested_quantity")
         expected_remaining = _quantity(expected_remaining_quantity, "expected_remaining_quantity")
+        protection_ids = tuple(
+            str(value or "").strip()
+            for value in (
+                pre_close_stop_order_id, pre_close_stop_client_order_id,
+                pre_close_take_profit_order_id, pre_close_take_profit_client_order_id,
+            )
+        )
+        if any(protection_ids) and (
+            not all(protection_ids) or len(set(protection_ids)) != 4
+        ):
+            raise ValueError("invalid_pre_close_protection_identities")
         now = self._now()
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
@@ -150,12 +169,16 @@ class SQLiteStagedProfitLedger:
                     record = dict(existing)
                     expected = (
                         symbol, side, client_id, format(quantity, "f"),
-                        format(expected_remaining, "f"),
+                        format(expected_remaining, "f"), *protection_ids,
                     )
                     actual = (
                         record["symbol"], record["position_side"],
                         record["client_order_id"], record["requested_quantity"],
                         record["expected_remaining_quantity"],
+                        record["pre_close_stop_order_id"] or "",
+                        record["pre_close_stop_client_order_id"] or "",
+                        record["pre_close_take_profit_order_id"] or "",
+                        record["pre_close_take_profit_client_order_id"] or "",
                     )
                     if actual != expected:
                         raise StagedProfitLifecycleError("stage_intent_conflict_or_retry_blocked")
@@ -166,10 +189,13 @@ class SQLiteStagedProfitLedger:
                     INSERT INTO samer_staged_profit_intents
                     (position_key, stage, symbol, position_side, client_order_id,
                      requested_quantity, expected_remaining_quantity, executed_quantity,
+                     pre_close_stop_order_id, pre_close_stop_client_order_id,
+                     pre_close_take_profit_order_id, pre_close_take_profit_client_order_id,
                      state, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, '0', 'SUBMITTING', ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, '0', ?, ?, ?, ?, 'SUBMITTING', ?, ?)
                 """, (position_key, stage, symbol, side, client_id,
-                      format(quantity, "f"), format(expected_remaining, "f"), now, now))
+                      format(quantity, "f"), format(expected_remaining, "f"),
+                      *protection_ids, now, now))
                 db.commit()
             except Exception:
                 db.rollback()

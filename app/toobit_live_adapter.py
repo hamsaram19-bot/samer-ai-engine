@@ -1377,8 +1377,18 @@ async def _build_staged_profit_lifecycle_audit(response: Response) -> dict[str, 
                             # diagnosed without exposing signed URLs or credentials.
                             safe_reason = re.sub(r"[\r\n\t]+", " ", str(reconcile_exc))[:500]
                             logger.warning(
-                                "STAGED_PROFIT_ENTRY_ORDER_READONLY_RECONCILE_FAILED symbol=%s reason_type=%s reason=%s",
-                                position.symbol, type(reconcile_exc).__name__, safe_reason,
+                                "STAGED_PROFIT_ENTRY_ORDER_READONLY_RECONCILE_FAILED symbol=%s "
+                                "exchange_order_id_present=%s exchange_order_id_length=%s "
+                                "client_order_id_present=%s client_order_id_length=%s "
+                                "lookup_mode=%s reason_type=%s reason=%s",
+                                position.symbol,
+                                bool(str(candidate.get("exchange_order_id") or "").strip()),
+                                len(str(candidate.get("exchange_order_id") or "").strip()),
+                                bool(str(candidate.get("client_order_id") or "").strip()),
+                                len(str(candidate.get("client_order_id") or "").strip()),
+                                "exchange_order_id" if str(candidate.get("exchange_order_id") or "").strip()
+                                else "client_order_id",
+                                type(reconcile_exc).__name__, safe_reason,
                             )
                             raise StagedPositionLifecycleError("entry_order_state_not_reconciled") from None
                     if state in {"REJECTED", "CANCELLED", "EXPIRED"} and executed == 0:

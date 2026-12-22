@@ -43,6 +43,9 @@ def _build_financial_advice_safely(**inputs: Any) -> dict[str, Any]:
 
 
 logger = logging.getLogger("samer.toobit")
+# Keep advisory observations visible even when the application root logger is WARNING.
+advice_logger = logging.getLogger("samer.toobit.advisor")
+advice_logger.setLevel(logging.INFO)
 
 BASE_URL = "https://api.toobit.com"
 MAX_ACCOUNT_SNAPSHOT_FETCH_SECONDS = Decimal("15")
@@ -781,7 +784,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
                 single_position_notional_pct=policy.max_single_position_notional_pct,
             )
             if minimum_advice:
-                logger.info(
+                advice_logger.info(
                     "LIVE_FINANCIAL_ADVICE_HYPOTHETICAL_MINIMUM symbol=%s side=%s verdict=%s "
                     "quality_score=%s net_rr=%s hypothetical_notional_usdt=%s "
                     "hypothetical_risk_usdt=%s executable=%s execution_authority=%s",
@@ -840,7 +843,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         portfolio_open_risk_limit_pct=policy.portfolio_open_risk_pct,
         minimum_net_reward_risk_ratio=MIN_NET_REWARD_RISK_RATIO,
     )
-    logger.info(
+    advice_logger.info(
         "LIVE_FINANCIAL_ADVICE symbol=%s side=%s verdict=%s quality_score=%s net_rr=%s "
         "cost_drag_pct=%s margin_headroom=%s execution_authority=%s",
         symbol, side, financial_advice.get("verdict", "UNAVAILABLE"),

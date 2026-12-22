@@ -2832,7 +2832,18 @@ def market_confirmation_decision(side, orderbook_imbalance, funding_rate=None, l
                         score += 1 if price_delta * direction > 0 else -1
         except (TypeError, ValueError, OverflowError):
             oi_signal = "INVALID"
-    eligible = book_confirmed and score >= 1 and not news_blocked
+    # A directional order-book confirmation is sufficient with one supporting
+    # factor. When the book is neutral/opposed, require two net independent
+    # context confirmations; this avoids making order-book dominance a hard
+    # veto while still rejecting weak or conflicting setups. Missing/invalid
+    # order-book data and fresh high-impact news remain hard blocks.
+    required_score = 1 if book_confirmed else 2
+    eligible = score >= required_score and not news_blocked
+    confirmation_basis = (
+        "ORDERBOOK_PLUS_CONTEXT" if book_confirmed
+        else "MULTI_FACTOR_CONTEXT" if eligible
+        else "INSUFFICIENT"
+    )
     news_reason = (news_risk or {}).get("reason")
     rejection_reason = (
         "NEWS_DATA_UNAVAILABLE" if news_blocked and news_reason == "NEWS_DATA_UNAVAILABLE"
@@ -2844,7 +2855,8 @@ def market_confirmation_decision(side, orderbook_imbalance, funding_rate=None, l
             "orderbook_confirmed": book_confirmed, "oi_signal": oi_signal,
             "oi_15m_signal": oi_15m_signal,
             "trade_flow_signal": trade_flow_signal, "news_blocked": news_blocked,
-            "reason": rejection_reason}
+            "confirmation_basis": confirmation_basis,
+            "required_score": required_score, "reason": rejection_reason}
 
 
 def parse_open_interest_value(payload, futures_symbol):

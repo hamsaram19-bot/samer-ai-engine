@@ -88,6 +88,7 @@ class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
             pre_close_take_profit_client_order_id=self.take_profit["take_profit_client_order_id"],
         )
         record = ledger.get(position_key, "P1")
+        stale_record = dict(record)
         persist_staged_protection_metadata(
             record,
             {"orderId": "sl-301", "clientOrderId": "sl-client-301"},
@@ -107,7 +108,7 @@ class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(updated["pre_close_take_profit_client_order_id"], "tp-client-402")
         with self.assertRaisesRegex(ProtectionVerificationError, "compare_and_swap_failed"):
             persist_staged_protection_metadata(
-                record,
+                stale_record,
                 {"orderId": "sl-replaced", "clientOrderId": "sl-client-replaced"},
                 {"orderId": "tp-replaced", "clientOrderId": "tp-client-replaced"},
                 Decimal("0.5"), path=self.db_path,

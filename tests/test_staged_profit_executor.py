@@ -165,6 +165,9 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
                     "symbol": symbol, "side": side,
                     "position": qty, "available": qty,
                 }]}
+            async def list_open_algo_orders(self, *, symbol):
+                self.algo_calls += 1
+                return {"code": 200, "data": tpsl_rows("0.9" if self.resized else "0")}
             async def get_order(self, *, symbol, orig_client_order_id):
                 return {"code": 200, "data": {
                     "orderId": "close-1", "clientOrderId": orig_client_order_id,

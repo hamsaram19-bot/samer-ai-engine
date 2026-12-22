@@ -53,6 +53,9 @@ BASE_URL = "https://api.toobit.com"
 MAX_ACCOUNT_SNAPSHOT_FETCH_SECONDS = Decimal("15")
 MAX_FUNDING_OBSERVATION_AGE_SECONDS = Decimal("30")
 MIN_NET_REWARD_RISK_RATIO = Decimal("2.0")
+LIVE_PER_TRADE_RISK_PCT = Decimal("0.015")
+LIVE_PORTFOLIO_OPEN_RISK_PCT = Decimal("0.05")
+LIVE_MAX_SINGLE_POSITION_NOTIONAL_PCT = Decimal("1.50")
 
 
 class LiveSignalPreflightError(RuntimeError):
@@ -628,11 +631,11 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             # Owner-approved 50% single-position notional ceiling applies only
             # after the 2.0 minimum net reward/risk gate and all independent
             # per-trade, portfolio, margin, exchange and protection checks.
-            per_trade_risk_pct=Decimal("0.01"),
-            portfolio_open_risk_pct=Decimal("0.03"),
+            per_trade_risk_pct=LIVE_PER_TRADE_RISK_PCT,
+            portfolio_open_risk_pct=LIVE_PORTFOLIO_OPEN_RISK_PCT,
             daily_loss_limit_pct=None,
             max_leverage=configured_leverage,
-            max_single_position_notional_pct=Decimal("0.50"),
+            max_single_position_notional_pct=LIVE_MAX_SINGLE_POSITION_NOTIONAL_PCT,
             max_snapshot_age_seconds=MAX_ACCOUNT_SNAPSHOT_FETCH_SECONDS,
         )
         daily_unrealized_pnl = sum(

@@ -249,3 +249,224 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - The earlier Toobit `-1131 Balance insufficient` responses are now classified as definitive REJECTED outcomes for future attempts; previously persisted UNKNOWN records are not retroactively rewritten. Other transport-ambiguous submissions remain UNKNOWN and must be reconciled before any retry.
 - Margin sizing now keeps a 1.20x headroom reserve over initial margin plus estimated opening taker fee and entry slippage. This is a margin-validity reserve only; no per-trade, portfolio, daily-loss, single-position notional or hard net-RR entry cap has been reintroduced.
 - No live test order was submitted.
+
+
+## 19. Staged net-profit taking — implementation in progress (2026-12-22)
+
+- User requested staged profit-taking be implemented and applied to every currently open position.
+- Added `app/staged_profit_taking.py`, a deterministic pure planner with net-R stages P1=1.0R, P2=1.5R, P3=2.0R. Each stage plans 25% of original quantity, leaving approximately 25% as a runner. Threshold input is explicitly `net_profit_after_costs`; the caller must calculate net PnL after fees, funding and slippage.
+- Planner validates LONG/SHORT close direction, exchange quantity step and minimum, remaining quantity, and dust. It returns at most the next eligible stage and requires stage completion to be durably recorded only after exchange fill reconciliation.
+- Added `tests/test_staged_profit_taking.py` for thresholds, sequencing, short close side, net-vs-gross threshold, precision, minimums, dust and invalid inputs.
+- PR #189: https://github.com/hamsaram19-bot/samer-ai-engine/pull/189; branch `feature/staged-net-profit-taking`; head commit `b32df8f5b312ce1f73ee85237fbf02069bc96631`.
+- **Not production-ready / not live-enabled:** the PR currently contains planning logic and unit tests only. It does not submit partial-close orders, persist per-stage execution intents, reconcile partial fills, resize/reverify remaining TP/SL, or attach this planner to the live position worker. No currently open position has had a staged close applied. Do not merge/deploy or enable live stage mutations until these integration and regression tasks are complete.
+- Toobit API docs reviewed: V1 futures orders expose explicit `BUY_CLOSE`/`SELL_CLOSE` sides; V2 regular orders encode close direction using `side` + `positionSide`. V2 plan-order documentation warns specified quantities do not automatically track remaining position size. Implement the supported close path with exact live quantity preflight and post-fill position/order reconciliation; never blindly retry ambiguous writes.
+- No live test order was placed. Next: implement the dedicated partial-close transport and durable per-position/per-stage ledger; then worker orchestration, fill/fee reconciliation and protection resizing, tests, CI, merge, deploy, and read-only verification across all open positions.
+
+### 19.1. Partial-close transport foundation (2026-12-22)
+- Added a dedicated ToobitV2OrderClient.create_close_order_v1 method on the staged-profit branch. It only accepts an explicit LONG/SHORT position side and maps LONG to V1 SELL_CLOSE, SHORT to BUY_CLOSE; it sends the documented V1 market execution form (type=LIMIT, priceType=MARKET) with exact contract quantity and unique client order ID.
+- The transport is disabled unless mutation opt-in is present, validates symbol/side/positive finite quantity/client ID, signs the request, and never retries a write after a transport error. It does not by itself submit any live order; the future worker must first persist a stage intent and verify fresh position and available-to-close quantity under the shared submission lock.
+- Added mock-transport tests for mutation-off behavior, LONG/SHORT close-side mapping, signed request fields, invalid inputs, and single-attempt ambiguous transport behavior.
+- Official Toobit V1 docs reviewed for explicit close sides and market-order semantics. Official docs also expose userTrades commission/realizedPnL and symbol-level futures balance-flow funding records. Funding flows are not uniquely attributed to LONG vs SHORT when both sides of the same symbol are open; any future stage executor must fail closed for that ambiguous case or obtain a stronger attribution source.
+- Latest branch commit at this checkpoint: 61e246c16f2d9a491fab24b856e0c2675c5f7831. GitHub Actions has not yet reported a run for this latest commit; the earlier planner-only PR checks passed, but the new transport tests are still unverified. PR #189 remains open and is not deployed.
+- Staged-profit execution remains disabled. No live order was placed. Next: durable stage lifecycle/intent ledger, authoritative net-PnL and funding attribution, fill reconciliation, TP/SL resizing and readback, worker integration, then full CI and production read-only verification.
+
+### 19.2. Durable stage-intent ledger foundation (2026-12-22)
+- Added app/staged_profit_ledger.py with file-backed SQLite intent persistence keyed by position lifecycle identity plus stage, unique client-order IDs, immutable intent conflict checks, and transactionally serialized state transitions.
+- Lifecycle states: SUBMITTING, ACKNOWLEDGED, AMBIGUOUS, PARTIALLY_FILLED, VERIFIED, REJECTED, CANCELLED. Exchange acknowledgement alone never completes a stage; VERIFIED requires exchange status FILLED and cumulative executed quantity exactly equal to requested quantity. Partial fills and ambiguous outcomes remain fenced against blind resubmission; rejected/cancelled intents also remain non-retryable under the same stage key.
+- Added tests/test_staged_profit_ledger.py covering persistence across ledger instances, duplicate/retry blocking, acknowledgement not completing, exact-fill verification, partial-fill and ambiguous fencing, terminal rejection, invalid/overfill quantities, and file-backed DB requirement.
+- Latest commit at this checkpoint: 671f2b2e9f767a08093a16bc4735a44dcdfebea4. GitHub Actions run IDs 50965576466 (Toobit regression), 50965576462 (automated tests), and 50965576498 (supplementary safety watch) were queued; outcomes not yet known at checkpoint.
+- The ledger is not yet wired to exchange submission or a background worker. Staged exits remain disabled and no live order has been placed. Next: test CI, authoritative fees/funding PnL attribution, fresh position validation, exchange fill/order reconciliation, TP/SL remaining-quantity verification, and worker integration.
+
+
+### 19.3. CI verification and authoritative Toobit data audit (2026-12-22)
+- Latest PR head before this checkpoint: `7d82483f3bf0f9f7a32ec56a2d658315005a5edd`. PR #189 remains OPEN, mergeable, and NOT merged.
+- GitHub Actions for that exact head all completed successfully:
+  - SAMER automated tests run `50965615191`: SUCCESS.
+  - Toobit regression tests run `50965615189`: SUCCESS.
+  - Supplementary safety watch run `50965615222`: SUCCESS.
+  - The combined commit-status endpoint returned no status rows; the workflow-run conclusions above are the evidence for these checks.
+- Railway production remains on the independent main branch, not this PR. At the time of this audit, environment status was ONLINE (1/1 replica running, 0 crashed, 0 warnings, 0 criticals, 0 recent failures, no pending work). The active deployment was `5e6bcc62-2fd8-4b39-93bc-3661100e9ac3`, commit `ed351d00e98de6815d45b917b9abdc6896b71ce5`. Staged-profit code is not deployed or live-enabled.
+- Reviewed the official Toobit API documentation in detail:
+  - Current `GET /api/v1/futures/positions` exposes symbol, side, average price, position quantity, available-to-close quantity, leverage, mark/last price, unrealizedPnL and realizedPnL; the documented response does not expose a position ID, opening order ID, or open timestamp.
+  - `GET /api/v1/futures/historyPositions` is for historical positions that are already closed (including partial-close history rows), and exposes a history ID/openTime/fees. It cannot provide a reliable identity for a currently open position.
+  - `GET /api/v1/futures/userTrades` exposes trade ID, orderId, time, symbol, qty, commissionAsset, commission, makerRebate, side, realizedPnl and ticketId. Documentation links trades to orders but does not define ticketId as a stable position-lifecycle identifier. Trade-history indexing is limited to the most recent 90 days; pagination and coverage must be verified.
+  - The futures `balanceFlow` example is symbol-level and does not document a sufficiently precise funding-flow enum or position-side association. It is not safe to attribute a symbol's funding cash flow to one side when LONG and SHORT coexist.
+  - Official docs: https://api-docs.toobit.com/api/usdt-m-account-and-trading and https://api-docs.toobit.com/api/usdt-m-api-v2.html
+- Consequence: do not invent a lifecycle key from symbol+side or assume ticketId is a position ID. A robust executor must use a durable SAMER-owned entry lifecycle record (entry order/fills + unique lifecycle key) and reconcile the exchange position against it. Existing/manual/untracked positions, ambiguous same-symbol activity, missing trade-history coverage, and funding that cannot be attributed must be held out of automated staged closes until safely reconciled.
+- Remaining implementation before activation: add/verify durable entry-to-position lifecycle association; read/paginate and validate userTrades; define authoritative realized/unrealized PnL and commission/rebate accounting; resolve funding attribution or fail closed; include conservative estimated exit slippage and close fees; serialize per symbol/side; validate fresh position and available quantity immediately before close; reconcile order/fills and partial fills; resize/read back TP/SL protection without leaving any uncovered remainder; integrate the worker and test restart/concurrency/ambiguous states.
+- README on this PR branch was corrected because it still described obsolete live-entry risk ceilings. It now reflects the owner-approved removal of locally imposed entry caps while retaining strategy filters, positive net-after-costs, exchange validity, available-margin validation with 1.20x reserve, and mandatory TP/SL/profit protection. This documentation change is not merged or deployed.
+- No live test order was submitted. Do not merge/deploy or enable staged-profit mutations until the remaining items and full regression suite are complete.
+
+
+
+### 19.4. Stage-ledger reconciliation hardening (2026-12-22)
+- Review of the durable ledger found that reconciliation did not reject a cumulative executed-quantity decrease, and could accept a changed exchange order ID. Added explicit guards for both conditions and regression tests.
+- A second review identified a concurrency race: checking monotonic fill quantity before opening the SQLite transaction was not sufficient because two workers could read the same old value and write in reverse order. The invariants are now enforced again inside `BEGIN IMMEDIATE` in the same transaction as the update; a regression test exercises the transactional guard against a stale lower fill update.
+- ACK handling also refuses to replace an already-known exchange order ID. Tests cover this identity invariant.
+- Latest implementation/test commit: `c179b230d54adf21d1d43f3e1a3c902720fafe06` (current branch head may advance for this checkpoint update).
+- GitHub Actions for that implementation commit passed:
+  - Automated tests run `51012896327`: SUCCESS; Python safety/unit tests and JavaScript risk-guard tests completed successfully.
+  - Toobit regression run `51012896286`: SUCCESS.
+  - Supplementary read-only production safety watch run `51012896214`: SUCCESS.
+- The previous CI pass for the docs-correction commit `355629e1a6ce552f0bfd3732f03e878722228a7b` also passed all three workflows: automated tests `51012668225`, Toobit regressions `51012668251`, and read-only production safety check `51012668239`.
+- PR #189 remains unmerged and not deployed. The planner, V1 close transport and stage-intent ledger remain disconnected from the production position worker; no live staged close was sent.
+- Remaining blockers are unchanged: durable entry-to-position lifecycle association; authoritative per-position PnL/fees/funding; complete trade-history pagination/coverage; fresh position and available quantity checks; live order/fill reconciliation including partial fills; TP/SL resizing and readback after partial fills; worker integration; concurrency/restart tests; latest-head CI and read-only production verification.
+- No live test order was submitted.
+
+
+
+### 19.5. Durable entry-lifecycle resolver foundation (2026-12-22)
+- Added `app/staged_profit_position_lifecycle.py`, a pure fail-closed resolver for matching one live Toobit position to one durable SAMER entry lifecycle.
+- Stable key format is `toobit-entry:<entry_client_order_id>:<entry_exchange_order_id>`; it does not use symbol+side as a lifecycle identity.
+- Resolver requires exact symbol/side and exact exchange-contract quantity; an entry order in a fill-bearing terminal/partial state; both saved TP/SL exchange and client IDs plus prices; and protection metadata whose verified protected quantity equals the projected remaining quantity.
+- Previously staged closes are subtracted only when their ledger state is VERIFIED and executed quantity exactly equals requested quantity. Any non-terminal/ambiguous stage outcome, unresolved historical entry on the same symbol/side, multiple exact matches, missing protection metadata, or quantity drift fails closed.
+- Added `tests/test_staged_profit_position_lifecycle.py` covering exact match, verified stage projection, ambiguous stage, protection quantity drift, untracked position, multiple entry matches, opposite side, and unresolved historical entry attribution.
+- This module is a pure projection foundation only. It is not yet wired to SQLite reads or the live worker; no exchange calls, PnL calculations, funding attribution, or order mutations occur in it.
+- CI for exact implementation head `cf6f0128cd75cb230049b3426ebe044623a8c699` passed:
+  - Automated tests `51014008663`: SUCCESS.
+  - Toobit regressions `51014008569`: SUCCESS.
+  - Supplementary read-only production safety watch `51014008583`: SUCCESS.
+- PR #189 remains open, mergeable, unmerged and undeployed. No live test order was submitted.
+- Remaining blockers: connect the resolver to authoritative SQLite order/protection/stage records; prove actual current position quantity and available-to-close quantity immediately before close; obtain complete, position-attributed trade/commission/rebate history; resolve funding attribution (or continue to fail closed); compute net PnL including remaining exit fee/slippage; serialize per lifecycle; submit/reconcile close orders including partial/ambiguous outcomes; resize and read back both TP/SL legs safely after each verified partial close; integrate a worker; and run latest-head CI plus read-only production verification before activation.
+
+
+
+### 19.6. Read-only lifecycle audit endpoint (2026-12-22)
+- Added authenticated GET `/api/private/toobit/staged-profit/lifecycle-audit` in `app/toobit_live_adapter.py`.
+- Endpoint reads fresh exchange open positions and joins local `samer_order_ledger`, `samer_live_order_protection`, and `samer_staged_profit_intents` records. It prefers the explicitly persisted protection `position_side`, using entry order side only as a fallback for older metadata.
+- Each live position is reported as MAPPED only when one exact durable entry lifecycle, verified prior staged-close projection, and saved protection quantity/identity match. Otherwise it reports UNRESOLVED with a bounded reason. It also reports whether available-to-close quantity equals current position quantity.
+- Endpoint is read-only: it does not calculate profit triggers, place/close orders, change TP/SL, or enable staged-profit execution. `profit_trigger_ready_positions` is hardcoded to 0 until authoritative position-attributed net PnL/funding accounting and execution protections are implemented.
+- Resolver hardening: unresolved entry states block mapping; canceled zero-fill entries are ignored; any unresolvable historical entry on the same symbol/side blocks mapping rather than being silently ignored.
+- CI for exact head `0102f1d823e87c9953afb901c3acae3e450ca47e` passed:
+  - SAMER automated tests `51014444445`: SUCCESS.
+  - Toobit regression tests `51014444334`: SUCCESS.
+  - Supplementary read-only production safety watch `51014444328`: SUCCESS.
+- Previous head `76d78f13113ca8373120cc3381f433dc7855213e` also passed unit tests `51014354013`, Toobit regressions `51014354002`, and supplementary safety watch `51014353961`.
+- This endpoint has not been called against production in this session; no endpoint response or live position mapping is claimed. PR #189 remains unmerged and undeployed. No live test order was submitted.
+- Remaining blockers: verify the new endpoint on a safe read-only production call; implement complete position-attributed PnL/commission/rebate/funding data (or fail closed when any component is missing); add conservative exit fee/slippage; implement per-position serialization and live close reconciliation; safely resize and read back both TP/SL legs after verified partial fills; integrate the worker; run latest-head CI and read-only production checks before activation.
+
+
+
+### 19.7. Stronger lifecycle identity fence (2026-12-22)
+- A final safety review identified a remaining false-match scenario: an old bot entry could have been closed manually or by exchange TP/SL, then a manual position could later be opened on the same symbol/side with coincidentally identical quantity. Local entry identity plus quantity equality cannot prove that the historical entry is still the currently open exchange lifecycle.
+- Hardened `resolve_staged_position_lifecycle` to require an explicit `lifecycle_verified=True` proof from a separate authoritative exchange-history reconciliation step. Without that proof it returns `entry_lifecycle_not_authoritatively_verified`.
+- The read-only audit endpoint explicitly supplies `lifecycle_verified=False` until that proof mechanism exists. Therefore it will report positions as UNRESOLVED rather than claim a false lifecycle mapping; no profit trigger becomes ready.
+- Added a regression test proving that exact local identity and quantity do not substitute for authoritative lifecycle proof.
+- This is intentionally a fail-closed fence. Implementing the proof requires documented, complete entry-fill/userTrades and close-history correlation (including manual/out-of-band activity); do not simply flip the flag or infer identity from symbol+side/quantity.
+- Latest implementation commit at this checkpoint: `aff6208a250757cbee5269887a891fa0b092c3b5`. CI is pending for this head.
+- Previous head `0102f1d823e87c9953afb901c3acae3e450ca47e` passed automated tests `51014444445`, Toobit regressions `51014444334`, and read-only safety watch `51014444328`.
+- Production remains on Railway deployment `5e6bcc62-2fd8-4b39-93bc-3661100e9ac3`, commit `ed351d00e98de6815d45b917b9abdc6896b71ce5`, state ONLINE, 1 running replica, 0 crashes, 0 warnings, 0 critical issues, 0 recent failures. PR #189 is not deployed.
+- No live test order was submitted.
+
+
+
+### 19.8. Trade-history lifecycle proof and pre-entry snapshot (2026-12-22)
+- Added signed `ToobitV2OrderClient.get_user_trades()` for documented V1 `GET /api/v1/futures/userTrades`, including strict symbol/time/cursor/limit validation and array/data response validation.
+- Added bounded `_fetch_complete_user_trade_history()`: paginates descending trade IDs using exclusive `fromId`, de-duplicates only identical trade IDs, validates requested time range and symbol, and fails closed on cursor stalls, conflicting duplicates, saturation, or more than 100 pages. Query windows are capped at the documented 90-day history index.
+- Added `app/staged_profit_trade_reconciliation.py`. It replays BUY_OPEN/SELL_OPEN/BUY_CLOSE/SELL_CLOSE fills in timestamp/trade-ID order, reconstructs the active non-flat lifecycle, and requires:
+  - The active lifecycle's only opening order ID is the saved SAMER entry order.
+  - Every close fill in the active lifecycle belongs to a saved TP/SL or staged-close order ID.
+  - Reconstructed contract quantity exactly matches the current Toobit position.
+  - Weighted average opening price matches the exchange average within the contract tick size.
+  - Complete history coverage is explicitly asserted by the caller; missing or inconsistent data fails closed.
+- Persisted `pre_entry_position_contracts=0` and an offset-aware pre-entry snapshot timestamp in `samer_live_order_protection` at the final live-entry boundary, immediately after a fresh Toobit read proved that exact symbol/side was flat. Added schema migration and metadata readback.
+- The read-only `/api/private/toobit/staged-profit/lifecycle-audit` now fetches complete trade history from each saved pre-entry snapshot and sets `lifecycle_verified=True` only after trade replay proves the current lifecycle. It also checks saved protection and stage-ledger projection. Existing entries without the pre-entry proof, entries older than the supported 90-day history window, manual scale-ins, unrecognized manual closes, manual reopen, or quantity/average-price drift remain UNRESOLVED.
+- This endpoint remains strictly read-only. It never submits a close, never modifies TP/SL, and `profit_trigger_ready_positions` remains 0 because funding attribution and exchange PnL/fee semantics are not yet fully reconciled.
+- Added tests for trade-history pagination, cursor progress, saturation, symbol/time validation, pre-entry snapshot persistence, and trade lifecycle reconstruction including manual activity.
+- CI for exact implementation head `a5a62b721380774a2253111ea8b0bf8bed681957` passed:
+  - SAMER automated tests `51015851487`: SUCCESS.
+  - Toobit regression tests `51015851439`: SUCCESS.
+  - Supplementary read-only production safety watch `51015851465`: SUCCESS.
+- CI exposed and fixed a nullable SQLite metadata comparison issue: SQL NULL is now compared as None rather than the string `"None"`. No failed check was waived.
+- No live test order was submitted. The new audit endpoint has not yet been invoked against production; PR #189 remains unmerged and undeployed.
+- Remaining work before staged-close activation: verify the read-only audit endpoint on production after a reviewed deployment; implement authoritative net PnL semantics including position-level realized/unrealized PnL, all commissions/rebates, and funding attribution (or fail closed); include conservative remaining exit fee/slippage; implement per-position serialization and live close/fill reconciliation; safely resize and read back both TP/SL legs after each verified partial close; integrate a worker; and pass latest-head CI plus production read-only verification.
+
+
+
+### 19.9. Funding attribution, verified net PnL and read-only stage plan (2026-12-22)
+- Added signed Toobit V2 `GET /api/v2/account/balance-flow` reader with `accountType=FUTURES`, `coin=USDT`, and `flowType=FUNDING_SETTLEMENT`. Added complete bounded pagination, ID de-duplication, account/asset/type/symbol/time validation, and exact target-symbol filtering.
+- Funding attribution now reconstructs both LONG and SHORT contract balances from the saved pre-entry snapshot and complete V1 trade fills. A symbol-level funding change is attributed to the target position only when exactly one side was open at the settlement time. Both-side, neither-side, trade-near-settlement (60-second guard), incomplete history, invalid balance, or unrecognized flow cases fail closed. Positive flow change is treated as received cashflow; negative as paid.
+- Added persistence/readback of the opposite-side quantity at the pre-entry snapshot, so a pre-existing hedge side is not assumed to be flat.
+- Added strict net PnL accounting:
+  - Verify exchange unrealized PnL against contract quantity × contract multiplier × signed mark/entry price difference.
+  - Reconcile exchange realized PnL against the complete trade-fill realized PnL either before fees or net of recorded opening/closing net commissions; reject ambiguous or mismatched fee basis.
+  - Include attributed funding cashflow, actual historical commissions/rebates, current Toobit close-taker fee rate from `GET /api/v1/futures/commissionRate`, and remaining exit slippage estimate (floored at 0.1%).
+  - Missing/unverified accounting inputs or geometry mismatch prevent a net PnL result.
+- Read-only lifecycle audit now calculates `net_profit_after_costs`, scales the stored initial net-risk estimate by actual filled quantity, computes net R, and produces the next P1/P2/P3 staged-profit plan using exact contract step/minimum rules. The planner now returns HOLD for zero/negative net profit rather than treating a loss as an invalid input.
+- Added original opened quantity to trade-history replay and cross-checks it against the durable entry order ledger's executed quantity before using the initial risk denominator.
+- The audit response remains strictly read-only: `profit_trigger_ready=false`, `profit_trigger_ready_positions=0`; no staged close worker is connected and no order is submitted. The audit endpoint has not yet been invoked against production.
+- CI for exact implementation head `45910efa52dc294810e8df16c0096732de973474` passed:
+  - SAMER automated tests `51018220173`: SUCCESS.
+  - Toobit regression tests `51018220147`: SUCCESS.
+  - Supplementary read-only production safety watch `51018220187`: SUCCESS.
+- The earlier fixture-only failure in the funding-settlement fetch test was corrected by supplying a valid `accountType=FUTURES` row; latest-head CI is green.
+- Railway production remains ONLINE, one running replica, zero crashes/warnings/criticals/recent failures. Active deployment `5e6bcc62-2fd8-4b39-93bc-3661100e9ac3` is main commit `ed351d00e98de6815d45b917b9abdc6896b71ce5`; PR #189 is not deployed.
+- No live test order was submitted.
+- Remaining work before activation: implement and test the actual serialized staged-close worker; persist submission intent before transport; reconcile acknowledged/partial/ambiguous/final fills without blind retries; after each verified partial close, amend and read back both TP/SL legs to the exact remaining quantity without cancelling existing protection prematurely; add restart/concurrency and failure-recovery tests; then run latest-head CI and read-only production verification. Do not merge/deploy or enable stage mutations until these are complete.
+
+
+
+### 19.9. Staged-profit executor integration and protection continuity (2026-12-22)
+- Kept the canonical orchestrator in `app/staged_profit_executor.py`; removed a duplicate adapter-local worker so there is exactly one staged execution path.
+- Integrated the executor into the existing 60-second live management cycle behind `SAMER_TOOBIT_STAGED_PROFIT_TAKING_ENABLED` (default false). The worker is invoked when the feature flag is on **or** a durable stage intent remains pending.
+- Pending-intent reconciliation continues even if the staged feature flag is switched off, live-entry readiness is false, or the kill switch blocks new submissions. The separate `submission_allowed` callback gates only new staged close orders on feature flag + live readiness + kill switch.
+- Pending intents are reconciled before the fresh market/account audit. If the feature flag/readiness/kill switch prevents new submissions, the expensive new-candidate audit is skipped, but already-submitted close orders are still looked up, partial remainders cancelled, and protective legs reconciled.
+- Added a safe SQLite release operation for a `SUBMITTING` claim only when no exchange order ID or execution quantity exists and the live submission gate closes before the exchange write. Exchange-visible or ambiguous intents cannot be released.
+- Added V1-specific signed Toobit order lookup and cancellation for the V1 partial-close transport. The executor no longer tries to reconcile V1 close orders through the V2 order endpoint.
+- If a market close is partially filled, the executor cancels the unfilled remainder and requires a terminal V1 order readback before resizing protection. If cancellation remains ambiguous/open, it does not resize or submit another stage.
+- Each stage intent now durably records the exact pre-close SL/TP order IDs and client IDs. The executor rechecks those identities before resizing. After both new protection legs are read back, the metadata writer atomically compare-and-swaps the new SL/TP identities and remaining protected quantity in both the protection metadata table and stage-intent ledger. If readback or CAS fails, the stage remains pending; no blind protection mutation retry occurs.
+- The lifecycle audit exposes saved verified protection identities and a separate `stage_candidate_ready` signal. The read-only audit still reports `profit_trigger_ready=false`; actual execution requires the executor's fresh locked preflight and exchange acknowledgment.
+- Added/updated regression coverage for V1 close lookup/cancel, partial remainder cancellation, exact protection identity, atomic protection metadata CAS, failure recovery without repeating a resize, pending reconciliation when fresh audit fails, kill-switch/readiness submission gating, and safe unsubmitted-claim release.
+- Latest exact implementation head `2d8a3ac4b039445888ce5f0db3715f3cfe6d1df7` passed all required CI:
+  - SAMER automated tests `51024029551`: SUCCESS.
+  - Toobit regression tests `51024029597`: SUCCESS.
+  - Supplementary read-only production safety watch `51024029607`: SUCCESS.
+- The staged feature flag remains disabled by default and has not been enabled in Railway. No staged close order has been submitted; no live test order was placed. PR #189 remains unmerged and undeployed at this checkpoint.
+- After merge/deploy, required next step is a read-only production lifecycle audit. Existing positions without the saved zero-position pre-entry snapshot, complete trade history, attributable funding, and verified TP/SL identities must remain UNRESOLVED and must not be staged. Enable the feature flag only after the production audit and endpoint health checks succeed.
+
+
+
+### 19.10. Serialized staged-profit executor and recovery (2026-12-22)
+- Added `app/staged_profit_executor.py` and wired it into the main worker loop on this feature branch only.
+- Runtime opt-in is `SAMER_TOOBIT_STAGED_PROFIT_TAKING_ENABLED`; default is `false`. Production `main` does not import or call this worker, and the feature branch has not been merged or deployed.
+- New close submissions share the global `_SUBMIT_LOCK` with other live position/protection mutations. The worker re-runs the read-only net-PnL audit under the lock immediately before submission; verifies exact position and available quantity, saved and live TP/SL identities, active full-position dynamic TP/SL orders, valid mark-price bracket, and absence of any regular open order on the symbol.
+- A deterministic client order ID and durable stage claim are registered before transport. Duplicate claims cannot submit. The live strategy/readiness/kill-switch gate is checked before the fresh audit and again after the durable claim; if it closes before exchange I/O, the unsubmitted claim is safely deleted.
+- Close execution uses explicit V1 close-side semantics. ACK is never treated as fill: the worker reads the order back by client ID, validates symbol/client identity, and reconciles cumulative executed quantity. Unfilled NEW market orders and partially filled market orders have their remainder cancelled and re-read; if the remainder remains open, the worker keeps the intent pending and does not submit another close.
+- On exact full fill or terminal partial fill, the worker persists a one-shot TP/SL resize attempt before the exchange write, updates both protection legs through the Toobit trading-stop operation, then verifies live position, available quantity, both active fixed TP/SL legs, exact remaining size, and a valid bracket around mark price.
+- The protection metadata writer performs an atomic compare-and-swap across `samer_live_order_protection` and `samer_staged_profit_intents`, updating both exchange order/client IDs and protected quantity together. It requires the exact pre-close identities saved in the stage intent.
+- Restart recovery is readback-only after a persisted resize attempt: if Toobit replaced the TP/SL IDs but metadata persistence was interrupted, the next cycle can verify the exact live pair and atomically update metadata/ledger without repeating the resize. If readback or CAS cannot be proven, the stage remains pending; no blind retry.
+- New stage submissions are skipped unless the durable protection-metadata writer is supplied. Existing pending intents continue reconciliation even if the fresh market audit is unavailable.
+- Added tests for exact full fill, terminal partial fill and cancellation, unfilled NEW cancellation, stale-audit rejection, position/protection mismatch, open-order blocking, kill-switch gate closure before and after durable claim, ambiguous close/resize outcomes, restart recovery after TP/SL ID replacement, and atomic metadata/ledger CAS.
+- Latest tested feature head `2d8a3ac4b039445888ce5f0db3715f3cfe6d1df7` passed:
+  - SAMER automated tests `51024029551`: SUCCESS.
+  - Toobit regression tests `51024029597`: SUCCESS.
+  - Supplementary read-only production safety watch `51024029607`: SUCCESS.
+- Production remains on main commit `83279c988cf4ac7db9b99e3c4c8525337228a869`, deployment `761e62a1-3bba-477a-b47a-4e2ad5354d45` SUCCESS, service ONLINE with one running replica, zero crashes, zero warnings/criticals, and zero recent failures.
+- The executor file was briefly committed to main without any import or call, then removed; the cleanup deployment above succeeded. Current main contains no reference to the staged executor.
+- No live test order was submitted. No staged close has been applied to any production position. The production read-only lifecycle audit endpoint has not yet been invoked.
+- Remaining before merge/deploy: perform an authenticated production read-only lifecycle audit and verify all current positions' mapping/accounting/protection results; review any unresolved positions. Keep the staged-profit flag disabled and do not merge/deploy or enable stage mutations until this audit and all remaining regression checks pass.
+
+
+
+### 19.10. Final staged-executor hardening and exact-head verification (2026-12-22)
+- Added pre-close SL/TP exchange order IDs and client IDs to each durable stage intent. The executor now compares the active exchange protection identities with those saved identities before changing either leg.
+- Reworked post-close protection persistence into one SQLite `BEGIN IMMEDIATE` compare-and-swap transaction that updates both `samer_live_order_protection` and `samer_staged_profit_intents` only when both still match the exact pre-close identities. The replacement IDs and protected quantity are committed together; stale identity or partial DB update rolls back both tables.
+- Added migration coverage for all pre-close protection identity columns and tests for successful ID replacement, stale-CAS rejection, metadata persistence failure, and no repeated TP/SL mutation after an ambiguous readback.
+- The main loop now continues reconciling durable pending stage intents even when the new-stage feature flag is switched off. The feature flag, live readiness and kill switch gate only new staged close submissions. Pending partial fills are still cancelled/reconciled and TP/SL protection read back.
+- Pending stage reconciliation runs before the fresh candidate audit. When new submissions are disabled, the expensive candidate audit is skipped; pending close and protection recovery still runs.
+- The submission gate is checked before claiming and again immediately before the V1 exchange write. A claim can be released only while still `SUBMITTING`, with no exchange order ID and zero execution.
+- Added an independent second default-off arming gate: SAMER_TOOBIT_STAGED_PROFIT_TAKING_ARMED=false. New staged close submissions require both ENABLED and ARMED, plus live strategy readiness and kill-switch checks. Existing pending close intents continue reconciliation while either new-submission gate is off.
+- Final implementation head `0fdac75cc202b05493948236940b28eeefcd5874` passed all required CI:
+  - SAMER automated tests `51024224943`: SUCCESS.
+  - Toobit regression tests `51024224974`: SUCCESS.
+  - Supplementary read-only production safety watch `51024224991`: SUCCESS.
+- No production merge/deploy or staged feature-flag enablement has occurred. No live staged order has been submitted. After merge/deploy, perform the read-only production lifecycle audit before enabling new staged closes.
+- Documentation checkpoint head `0fdac75cc202b05493948236940b28eeefcd5874` also passed all three workflows: automated tests `51024224943`, Toobit regression `51024224974`, and supplementary read-only safety watch `51024224991` — all SUCCESS.
+- Latest continuity checkpoint head `bb340e39759a450fe4dc015fa822f78a817f9b28` passed all three workflows: automated tests `51024480678`, Toobit regression `51024480808`, and supplementary read-only production safety watch `51024480676` — all SUCCESS.
+
+- Added a second independent default-off arm gate: SAMER_TOOBIT_STAGED_PROFIT_TAKING_ARMED=false. New staged close submissions require both ENABLED and ARMED, plus live strategy readiness and kill-switch checks. Existing pending close intents continue reconciliation while either new-submission gate is off.
+- Latest exact implementation/documentation head 5b19872767570529d6bb3cd36b9bdf7be2810080 passed all required CI:
+  - SAMER automated tests 51024752085: SUCCESS.
+  - Toobit regression tests 51024752057: SUCCESS.
+  - Supplementary read-only production safety watch 51024752080: SUCCESS.
+- Safe rollout sequence is now explicit: merge/deploy with both staged-profit gates left false; perform authenticated read-only production lifecycle audit and health checks; review mapped/unresolved positions; only then consider enabling staged closes. Production main still does not contain the staged executor or lifecycle audit endpoint.

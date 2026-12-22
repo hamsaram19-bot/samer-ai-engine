@@ -860,6 +860,217 @@ class ToobitV2OrderClient:
             ) from None
         return self._decode(response)
 
+    async def get_user_trades(
+        self, *, symbol: str, start_time_ms: int, end_time_ms: int,
+        limit: int = 1000, from_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Read one documented V1 futures trade-history page for a symbol."""
+        normalized = str(symbol).upper()
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
+            raise ValueError("invalid_futures_symbol")
+        if (
+            isinstance(start_time_ms, bool) or isinstance(end_time_ms, bool)
+            or not isinstance(start_time_ms, int) or not isinstance(end_time_ms, int)
+            or start_time_ms <= 0 or end_time_ms < start_time_ms
+        ):
+            raise ValueError("invalid_trade_history_time_range")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise ValueError("invalid_trade_history_limit")
+        params: dict[str, Any] = {
+            "symbol": normalized,
+            "startTime": start_time_ms,
+            "endTime": end_time_ms,
+            "limit": limit,
+            "category": "USDT",
+        }
+        if from_id is not None:
+            cursor = str(from_id).strip()
+            if not cursor.isdigit() or int(cursor) <= 0:
+                raise ValueError("invalid_trade_history_cursor")
+            params["fromId"] = cursor
+        query = self._signed_query(params)
+        try:
+            response = await self._http.get(
+                f"/api/v1/futures/userTrades?{query}",
+                headers=self._headers(),
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_user_trades_transport:{type(exc).__name__}"
+            ) from None
+        if response.is_error:
+            return self._decode(response)
+        try:
+            payload = response.json()
+        except ValueError:
+            raise ToobitV2OrderError("toobit_user_trades_invalid_json") from None
+        rows = payload if isinstance(payload, list) else (
+            payload.get("data") if isinstance(payload, dict) else None
+        )
+        if isinstance(payload, dict) and payload.get("code") not in (
+            None, 0, "0", "SUCCESS", 200, "200"
+        ):
+            raise ToobitV2OrderError(
+                f"toobit_user_trades_rejected:{_safe_text(payload.get('code'))}:"
+                f"{_safe_text(payload.get('msg'))}"
+            )
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise ToobitV2OrderError("toobit_user_trades_unexpected_shape")
+        return {"code": 200, "data": rows}
+
+    async def get_futures_balance_flow(
+        self, *, symbol: str, start_time_ms: int, end_time_ms: int,
+        limit: int = 1000, from_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Read one symbol-scoped V1 USDT-M futures balance-flow page."""
+        normalized = str(symbol).upper()
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
+            raise ValueError("invalid_futures_symbol")
+        if (
+            isinstance(start_time_ms, bool) or isinstance(end_time_ms, bool)
+            or not isinstance(start_time_ms, int) or not isinstance(end_time_ms, int)
+            or start_time_ms <= 0 or end_time_ms < start_time_ms
+        ):
+            raise ValueError("invalid_balance_flow_time_range")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise ValueError("invalid_balance_flow_limit")
+        params: dict[str, Any] = {
+            "symbol": normalized,
+            "startTime": start_time_ms,
+            "endTime": end_time_ms,
+            "limit": limit,
+            "category": "USDT",
+        }
+        if from_id is not None:
+            cursor = str(from_id).strip()
+            if not cursor.isdigit() or int(cursor) <= 0:
+                raise ValueError("invalid_balance_flow_cursor")
+            params["fromId"] = cursor
+        query = self._signed_query(params)
+        try:
+            response = await self._http.get(
+                f"/api/v1/futures/balanceFlow?{query}",
+                headers=self._headers(),
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_balance_flow_transport:{type(exc).__name__}"
+            ) from None
+        if response.is_error:
+            return self._decode(response)
+        try:
+            payload = response.json()
+        except ValueError:
+            raise ToobitV2OrderError("toobit_balance_flow_invalid_json") from None
+        rows = payload if isinstance(payload, list) else (
+            payload.get("data") if isinstance(payload, dict) else None
+        )
+        if isinstance(payload, dict) and payload.get("code") not in (
+            None, 0, "0", "SUCCESS", 200, "200"
+        ):
+            raise ToobitV2OrderError(
+                f"toobit_balance_flow_rejected:{_safe_text(payload.get('code'))}:"
+                f"{_safe_text(payload.get('msg'))}"
+            )
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise ToobitV2OrderError("toobit_balance_flow_unexpected_shape")
+        return {"code": 200, "data": rows}
+
+    async def get_commission_rate(self, *, symbol: str) -> dict[str, Any]:
+        """Read the account's current Toobit USDT-M maker/taker fee rates."""
+        normalized = str(symbol).upper()
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
+            raise ValueError("invalid_futures_symbol")
+        query = self._signed_query({"symbol": normalized})
+        try:
+            response = await self._http.get(
+                f"/api/v1/futures/commissionRate?{query}",
+                headers=self._headers(),
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_commission_rate_transport:{type(exc).__name__}"
+            ) from None
+        if response.is_error:
+            return self._decode(response)
+        try:
+            payload = response.json()
+        except ValueError:
+            raise ToobitV2OrderError("toobit_commission_rate_invalid_json") from None
+        if not isinstance(payload, dict):
+            raise ToobitV2OrderError("toobit_commission_rate_unexpected_shape")
+        if payload.get("code") not in (None, 0, "0", "SUCCESS", 200, "200"):
+            raise ToobitV2OrderError(
+                f"toobit_commission_rate_rejected:{_safe_text(payload.get('code'))}:"
+                f"{_safe_text(payload.get('msg'))}"
+            )
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+        required = ("openMakerFee", "openTakerFee", "closeMakerFee", "closeTakerFee")
+        normalized_rates: dict[str, str] = {}
+        for field in required:
+            try:
+                rate = Decimal(str(data[field]))
+            except (KeyError, InvalidOperation, TypeError, ValueError):
+                raise ToobitV2OrderError("toobit_commission_rate_missing_or_invalid") from None
+            if not rate.is_finite() or rate < 0 or rate >= 1:
+                raise ToobitV2OrderError("toobit_commission_rate_out_of_range")
+            normalized_rates[field] = str(rate)
+        return {"code": 200, "data": normalized_rates}
+
+    async def get_funding_flows(
+        self, *, start_time_ms: int, end_time_ms: int,
+        limit: int = 1000, from_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Read Toobit V2 USDT futures FUNDING_SETTLEMENT account flows."""
+        if (
+            isinstance(start_time_ms, bool) or isinstance(end_time_ms, bool)
+            or not isinstance(start_time_ms, int) or not isinstance(end_time_ms, int)
+            or start_time_ms <= 0 or end_time_ms < start_time_ms
+        ):
+            raise ValueError("invalid_funding_flow_time_range")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise ValueError("invalid_funding_flow_limit")
+        params: dict[str, Any] = {
+            "accountType": "FUTURES",
+            "coin": "USDT",
+            "flowType": "FUNDING_SETTLEMENT",
+            "startTime": start_time_ms,
+            "endTime": end_time_ms,
+            "limit": limit,
+        }
+        if from_id is not None:
+            cursor = str(from_id).strip()
+            if not cursor.isdigit() or int(cursor) <= 0:
+                raise ValueError("invalid_funding_flow_cursor")
+            params["fromId"] = cursor
+        query = self._signed_query(params)
+        try:
+            response = await self._http.get(
+                f"/api/v2/account/balance-flow?{query}",
+                headers=self._headers(),
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_funding_flow_transport:{type(exc).__name__}"
+            ) from None
+        if response.is_error:
+            return self._decode(response)
+        try:
+            payload = response.json()
+        except ValueError:
+            raise ToobitV2OrderError("toobit_funding_flow_invalid_json") from None
+        if not isinstance(payload, dict) or payload.get("code") not in (
+            None, 0, "0", "SUCCESS", 200, "200"
+        ):
+            code = payload.get("code") if isinstance(payload, dict) else "unknown"
+            raise ToobitV2OrderError(
+                f"toobit_funding_flow_rejected:{_safe_text(code)}"
+            )
+        rows = payload.get("data")
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise ToobitV2OrderError("toobit_funding_flow_unexpected_shape")
+        return {"code": 200, "data": rows}
+
     async def get_positions(
         self, *, symbol: str, side: str
     ) -> dict[str, Any]:
@@ -977,6 +1188,116 @@ class ToobitV2OrderClient:
         except httpx.RequestError as exc:
             raise ToobitV2OrderError(
                 f"toobit_leverage_change_state_unknown:{type(exc).__name__}"
+            ) from None
+        return self._decode(response)
+
+    async def get_close_order_v1(
+        self, *, symbol: str, orig_client_order_id: str,
+    ) -> dict[str, Any]:
+        """Read a V1 close order by its unique client ID."""
+        normalized_symbol = str(symbol).upper()
+        client_id = str(orig_client_order_id)
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized_symbol):
+            raise ValueError("invalid_futures_symbol")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", client_id):
+            raise ValueError("invalid_client_order_id")
+        query = self._signed_query({
+            "symbol": normalized_symbol,
+            "origClientOrderId": client_id,
+            "category": "USDT",
+        })
+        try:
+            response = await self._http.get(
+                f"/api/v1/futures/order?{query}", headers=self._headers(),
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_v1_close_order_lookup_unknown:{type(exc).__name__}"
+            ) from None
+        return self._decode(response)
+
+    async def cancel_close_order_v1(
+        self, *, symbol: str, orig_client_order_id: str,
+    ) -> dict[str, Any]:
+        """Cancel the unfilled remainder of one V1 close order; never retry."""
+        if not self._mutations_enabled:
+            raise LiveMutationDisabled("live_partial_close_cancellation_disabled")
+        normalized_symbol = str(symbol).upper()
+        client_id = str(orig_client_order_id)
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized_symbol):
+            raise ValueError("invalid_futures_symbol")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", client_id):
+            raise ValueError("invalid_client_order_id")
+        query = self._signed_query({
+            "symbol": normalized_symbol,
+            "origClientOrderId": client_id,
+            "category": "USDT",
+        })
+        try:
+            response = await self._http.delete(
+                f"/api/v1/futures/order?{query}", headers=self._headers(),
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_v1_close_cancel_state_unknown:{type(exc).__name__}"
+            ) from None
+        return self._decode(response)
+
+    async def create_close_order_v1(
+        self,
+        *,
+        symbol: str,
+        position_side: str,
+        quantity: Any,
+        new_client_order_id: str,
+    ) -> dict[str, Any]:
+        """Submit one explicit V1 partial-close market order; never retry.
+
+        The caller must serialize this operation, persist its stage intent, and
+        verify a fresh position/available-quantity snapshot immediately before
+        calling. LONG maps only to SELL_CLOSE; SHORT maps only to BUY_CLOSE.
+        Toobit documents market execution on this V1 endpoint as type=LIMIT
+        with priceType=MARKET. This method deliberately does not accept a
+        generic side or opening order semantics.
+        """
+        if not self._mutations_enabled:
+            raise LiveMutationDisabled("live_partial_close_disabled")
+        normalized_symbol = str(symbol).upper()
+        normalized_position_side = str(position_side).upper()
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized_symbol):
+            raise ValueError("invalid_futures_symbol")
+        if normalized_position_side not in {"LONG", "SHORT"}:
+            raise ValueError("invalid_position_side")
+        if isinstance(quantity, bool) or quantity is None:
+            raise ValueError("invalid_close_quantity")
+        try:
+            qty = Decimal(str(quantity))
+        except (InvalidOperation, TypeError, ValueError):
+            raise ValueError("invalid_close_quantity") from None
+        if not qty.is_finite() or qty <= 0:
+            raise ValueError("invalid_close_quantity")
+        client_id = str(new_client_order_id)
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", client_id):
+            raise ValueError("invalid_client_order_id")
+
+        params = {
+            "symbol": normalized_symbol,
+            "side": "SELL_CLOSE" if normalized_position_side == "LONG" else "BUY_CLOSE",
+            "type": "LIMIT",
+            "quantity": format(qty, "f"),
+            "priceType": "MARKET",
+            "newClientOrderId": client_id,
+            "category": "USDT",
+        }
+        query = self._signed_query(params)
+        try:
+            # No automatic retry: a timeout can mean the partial close filled.
+            response = await self._http.post(
+                f"/api/v1/futures/order?{query}", headers=self._headers()
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_close_submission_state_unknown:{type(exc).__name__}"
             ) from None
         return self._decode(response)
 

@@ -35,6 +35,150 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                 await client.cancel_order(
                     symbol="BTC-SWAP-USDT", orig_client_order_id="samer-test-1"
                 )
+            with self.assertRaises(LiveMutationDisabled):
+                await client.create_close_order_v1(
+                    symbol="BTC-SWAP-USDT", position_side="LONG",
+                    quantity="1", new_client_order_id="samer-close-1",
+                )
+
+    async def test_v1_close_order_lookup_uses_client_id(self):
+        def handler(request):
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(request.url.path, "/api/v1/futures/order")
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
+            self.assertEqual(query["origClientOrderId"], ["samer-close-1"])
+            self.assertEqual(query["category"], ["USDT"])
+            self.assertIn("timestamp", query)
+            self.assertRegex(query["signature"][0], r"^[0-9a-f]{64}$")
+            return httpx.Response(200, json={
+                "code": 200,
+                "data": {"symbol": "BTC-SWAP-USDT", "orderId": "123",
+                         "clientOrderId": "samer-close-1", "status": "FILLED",
+                         "executedQty": "0.25"},
+            })
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client.get_close_order_v1(
+                symbol="BTC-SWAP-USDT", orig_client_order_id="samer-close-1",
+            )
+        self.assertEqual(result["data"]["orderId"], "123")
+
+    async def test_v1_close_order_cancel_is_disabled_by_default(self):
+        seen = []
+        transport = httpx.MockTransport(lambda request: seen.append(request))
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            with self.assertRaisesRegex(LiveMutationDisabled, "partial_close_cancellation_disabled"):
+                await client.cancel_close_order_v1(
+                    symbol="BTC-SWAP-USDT", orig_client_order_id="samer-close-1",
+                )
+        self.assertEqual(seen, [])
+
+    async def test_v1_close_order_cancel_uses_signed_delete(self):
+        def handler(request):
+            self.assertEqual(request.method, "DELETE")
+            self.assertEqual(request.url.path, "/api/v1/futures/order")
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
+            self.assertEqual(query["origClientOrderId"], ["samer-close-1"])
+            self.assertEqual(query["category"], ["USDT"])
+            unsigned = request.url.query.decode("ascii").split("&signature=", 1)[0]
+            expected = hmac.new(b"secret", unsigned.encode("ascii"), hashlib.sha256).hexdigest()
+            self.assertEqual(query["signature"][0], expected)
+            return httpx.Response(200, json={"code": 200, "data": {"status": "CANCELLED"}})
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http, mutations_enabled=True)
+            result = await client.cancel_close_order_v1(
+                symbol="BTC-SWAP-USDT", orig_client_order_id="samer-close-1",
+            )
+        self.assertEqual(result["data"]["status"], "CANCELLED")
+
+    async def test_v1_partial_close_uses_explicit_close_side_and_signed_market_contract(self):
+        requests = []
+
+        def handler(request):
+            requests.append(request)
+            self.assertEqual(request.method, "POST")
+            self.assertEqual(request.url.path, "/api/v1/futures/order")
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
+            self.assertEqual(query["side"], ["SELL_CLOSE"])
+            self.assertEqual(query["type"], ["LIMIT"])
+            self.assertEqual(query["quantity"], ["1.25"])
+            self.assertEqual(query["priceType"], ["MARKET"])
+            self.assertEqual(query["newClientOrderId"], ["samer-close-1"])
+            self.assertEqual(query["category"], ["USDT"])
+            self.assertIn("timestamp", query)
+            self.assertIn("recvWindow", query)
+            unsigned = request.url.query.decode("ascii").split("&signature=", 1)[0]
+            expected = hmac.new(b"secret", unsigned.encode("ascii"), hashlib.sha256).hexdigest()
+            self.assertEqual(query["signature"][0], expected)
+            return httpx.Response(200, json={
+                "code": 200, "data": {"orderId": "123", "clientOrderId": "samer-close-1"}
+            })
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http, mutations_enabled=True)
+            result = await client.create_close_order_v1(
+                symbol="BTC-SWAP-USDT", position_side="LONG",
+                quantity="1.25", new_client_order_id="samer-close-1",
+            )
+        self.assertEqual(result["data"]["orderId"], "123")
+        self.assertEqual(len(requests), 1)
+
+    async def test_v1_partial_close_maps_short_to_buy_close(self):
+        def handler(request):
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertEqual(query["side"], ["BUY_CLOSE"])
+            self.assertEqual(query["priceType"], ["MARKET"])
+            return httpx.Response(200, json={"code": 200, "data": {"orderId": "456"}})
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http, mutations_enabled=True)
+            result = await client.create_close_order_v1(
+                symbol="ETH-SWAP-USDT", position_side="SHORT",
+                quantity="2", new_client_order_id="samer-close-2",
+            )
+        self.assertEqual(result["data"]["orderId"], "456")
+
+    async def test_v1_partial_close_rejects_invalid_quantity_and_side_before_io(self):
+        calls = []
+        def handler(request):
+            calls.append(request)
+            return httpx.Response(200, json={"code": 200, "data": {"orderId": "1"}})
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http, mutations_enabled=True)
+            for kwargs in (
+                {"symbol": "BTC-SWAP-USDT", "position_side": "BOTH", "quantity": "1", "new_client_order_id": "x"},
+                {"symbol": "BTC-SWAP-USDT", "position_side": "LONG", "quantity": "0", "new_client_order_id": "x"},
+                {"symbol": "BTC-SWAP-USDT", "position_side": "LONG", "quantity": "-1", "new_client_order_id": "x"},
+                {"symbol": "BTC-SWAP-USDT", "position_side": "LONG", "quantity": "NaN", "new_client_order_id": "x"},
+                {"symbol": "BTC-SWAP-USDT", "position_side": "LONG", "quantity": "1", "new_client_order_id": "bad id"},
+            ):
+                with self.assertRaises(ValueError):
+                    await client.create_close_order_v1(**kwargs)
+        self.assertEqual(calls, [])
+
+    async def test_v1_partial_close_transport_error_is_not_retried(self):
+        calls = []
+        def handler(request):
+            calls.append(request)
+            raise httpx.ConnectError("simulated timeout", request=request)
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http, mutations_enabled=True)
+            with self.assertRaisesRegex(ToobitV2OrderError, "submission_state_unknown"):
+                await client.create_close_order_v1(
+                    symbol="BTC-SWAP-USDT", position_side="LONG",
+                    quantity="1", new_client_order_id="samer-close-3",
+                )
+        self.assertEqual(len(calls), 1)
 
     async def test_list_open_orders_uses_v1_and_normalizes_opening_sides(self):
         seen = []
@@ -334,6 +478,186 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                 await client.set_trading_stop(
                     symbol="BTC-SWAP-USDT", side="LONG", stop_loss="90000"
                 )
+
+    async def test_get_user_trades_reads_signed_v1_page_with_cursor(self):
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(request.url.path, "/api/v1/futures/userTrades")
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
+            self.assertEqual(query["startTime"], ["1000"])
+            self.assertEqual(query["endTime"], ["2000"])
+            self.assertEqual(query["limit"], ["1000"])
+            self.assertEqual(query["fromId"], ["12345"])
+            self.assertEqual(query["category"], ["USDT"])
+            self.assertIn("timestamp", query)
+            self.assertIn("recvWindow", query)
+            self.assertRegex(query["signature"][0], r"^[0-9a-f]{64}$")
+            return httpx.Response(200, json=[{
+                "id": "12344", "orderId": "entry-1",
+                "symbol": "BTC-SWAP-USDT", "side": "BUY_OPEN",
+                "qty": "1", "price": "100", "time": "1500",
+                "commissionAsset": "USDT", "commission": "0.01",
+                "makerRebate": "0", "realizedPnl": "0",
+            }])
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client.get_user_trades(
+                symbol="BTC-SWAP-USDT", start_time_ms=1000,
+                end_time_ms=2000, limit=1000, from_id="12345",
+            )
+        self.assertEqual(result["data"][0]["id"], "12344")
+        self.assertEqual(len(seen), 1)
+
+    async def test_get_user_trades_rejects_invalid_pagination_before_io(self):
+        seen = []
+        transport = httpx.MockTransport(lambda request: seen.append(request))
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            with self.assertRaisesRegex(ValueError, "invalid_trade_history_time_range"):
+                await client.get_user_trades(
+                    symbol="BTC-SWAP-USDT", start_time_ms=2000,
+                    end_time_ms=1000,
+                )
+            with self.assertRaisesRegex(ValueError, "invalid_trade_history_cursor"):
+                await client.get_user_trades(
+                    symbol="BTC-SWAP-USDT", start_time_ms=1000,
+                    end_time_ms=2000, from_id="not-a-cursor",
+                )
+        self.assertEqual(seen, [])
+
+    async def test_get_futures_balance_flow_reads_signed_symbol_scoped_page(self):
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(request.url.path, "/api/v1/futures/balanceFlow")
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
+            self.assertEqual(query["startTime"], ["1000"])
+            self.assertEqual(query["endTime"], ["2000"])
+            self.assertEqual(query["limit"], ["1000"])
+            self.assertEqual(query["fromId"], ["900"])
+            self.assertEqual(query["category"], ["USDT"])
+            self.assertNotIn("flowType", query)
+            self.assertIn("timestamp", query)
+            self.assertRegex(query["signature"][0], r"^[0-9a-f]{64}$")
+            return httpx.Response(200, json=[{
+                "id": "899", "symbol": "BTC-SWAP-USDT", "coin": "USDT",
+                "flowType": "FUNDING_SETTLEMENT", "change": "-0.1",
+                "created": "1500",
+            }])
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client.get_futures_balance_flow(
+                symbol="BTC-SWAP-USDT", start_time_ms=1000,
+                end_time_ms=2000, limit=1000, from_id="900",
+            )
+        self.assertEqual(result["data"][0]["flowType"], "FUNDING_SETTLEMENT")
+        self.assertEqual(len(seen), 1)
+
+    async def test_get_futures_balance_flow_rejects_invalid_cursor_before_io(self):
+        seen = []
+        transport = httpx.MockTransport(lambda request: seen.append(request))
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            with self.assertRaisesRegex(ValueError, "invalid_balance_flow_cursor"):
+                await client.get_futures_balance_flow(
+                    symbol="BTC-SWAP-USDT", start_time_ms=1000,
+                    end_time_ms=2000, from_id="bad",
+                )
+        self.assertEqual(seen, [])
+
+    async def test_get_funding_flows_reads_signed_v2_futures_settlements(self):
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(request.url.path, "/api/v2/account/balance-flow")
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertEqual(query["accountType"], ["FUTURES"])
+            self.assertEqual(query["coin"], ["USDT"])
+            self.assertEqual(query["flowType"], ["FUNDING_SETTLEMENT"])
+            self.assertEqual(query["startTime"], ["1000"])
+            self.assertEqual(query["endTime"], ["2000"])
+            self.assertEqual(query["limit"], ["1000"])
+            self.assertEqual(query["fromId"], ["900"])
+            self.assertIn("timestamp", query)
+            self.assertIn("recvWindow", query)
+            unsigned = request.url.query.decode("ascii").split("&signature=", 1)[0]
+            expected = hmac.new(b"secret", unsigned.encode("ascii"), hashlib.sha256).hexdigest()
+            self.assertEqual(query["signature"][0], expected)
+            return httpx.Response(200, json={"code": 200, "data": [{
+                "id": "899", "accountType": "FUTURES", "coin": "USDT",
+                "symbol": "BTC-SWAP-USDT", "flowType": "FUNDING_SETTLEMENT",
+                "change": "-0.1", "created": "1500",
+            }]})
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client.get_funding_flows(
+                start_time_ms=1000, end_time_ms=2000,
+                limit=1000, from_id="900",
+            )
+        self.assertEqual(result["data"][0]["flowType"], "FUNDING_SETTLEMENT")
+        self.assertEqual(len(seen), 1)
+
+    async def test_get_funding_flows_rejects_invalid_cursor_before_io(self):
+        seen = []
+        transport = httpx.MockTransport(lambda request: seen.append(request))
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            with self.assertRaisesRegex(ValueError, "invalid_funding_flow_cursor"):
+                await client.get_funding_flows(
+                    start_time_ms=1000, end_time_ms=2000, from_id="bad",
+                )
+        self.assertEqual(seen, [])
+
+    async def test_get_commission_rate_reads_signed_v1_fee_schedule(self):
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(request.url.path, "/api/v1/futures/commissionRate")
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
+            self.assertNotIn("category", query)
+            self.assertIn("timestamp", query)
+            self.assertRegex(query["signature"][0], r"^[0-9a-f]{64}$")
+            return httpx.Response(200, json={
+                "openMakerFee": "0.000006", "openTakerFee": "0.0001",
+                "closeMakerFee": "0.0002", "closeTakerFee": "0.0004",
+            })
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client.get_commission_rate(symbol="BTC-SWAP-USDT")
+        self.assertEqual(result["data"]["closeTakerFee"], "0.0004")
+        self.assertEqual(len(seen), 1)
+
+    async def test_get_commission_rate_rejects_invalid_fee_rate(self):
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, json={
+                "openMakerFee": "0", "openTakerFee": "1.5",
+                "closeMakerFee": "0", "closeTakerFee": "0.1",
+            })
+        )
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            with self.assertRaisesRegex(ToobitV2OrderError, "out_of_range"):
+                await client.get_commission_rate(symbol="BTC-SWAP-USDT")
 
     async def test_get_positions_reads_signed_v1_position_and_available_quantity(self):
         seen = []

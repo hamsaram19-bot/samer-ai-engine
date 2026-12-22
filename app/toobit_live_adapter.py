@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_CEILING
 import hashlib
 import logging
+from math import gcd
 import hmac
 import os
 import re
@@ -25,6 +26,20 @@ from app.live_execution import (
 )
 from app.live_signal_bridge import prepare_live_signal, LiveSignalPreflightError
 from app.order_ledger import SQLiteOrderLedger
+from app.staged_profit_ledger import SQLiteStagedProfitLedger
+from app.staged_profit_position_lifecycle import (
+    StagedPositionLifecycleError, resolve_staged_position_lifecycle,
+)
+from app.staged_profit_trade_reconciliation import (
+    TradeLifecycleReconciliationError, reconcile_current_position_trade_lifecycle,
+)
+from app.staged_profit_funding_attribution import (
+    FundingAttributionError, attribute_symbol_funding_to_position,
+)
+from app.staged_profit_net_pnl import (
+    NetProfitAccountingError, calculate_verified_net_profit_after_costs,
+)
+from app.staged_profit_taking import plan_staged_profit_take
 from app.position_sync import PositionSnapshotError, parse_futures_positions
 from app.live_portfolio_analytics import build_live_portfolio_analytics, PortfolioAnalyticsError
 from app.toobit_contracts_readonly import parse_contract_spec
@@ -86,15 +101,17 @@ def _meta_db(path: str) -> None:
                 close_side TEXT NOT NULL,
                 take_profit_price TEXT,
                 tp_trigger_by TEXT,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                pre_entry_position_contracts TEXT,
+                pre_entry_opposite_position_contracts TEXT,
+                pre_entry_snapshot_at TEXT,
+                initial_net_risk_estimate_usdt TEXT,
+                initial_order_quantity TEXT
             )
         """)
         columns = {row[1] for row in db.execute("PRAGMA table_info(samer_live_order_protection)")}
-        if "take_profit_price" not in columns:
-            db.execute("ALTER TABLE samer_live_order_protection ADD COLUMN take_profit_price TEXT")
-        if "tp_trigger_by" not in columns:
-            db.execute("ALTER TABLE samer_live_order_protection ADD COLUMN tp_trigger_by TEXT")
         for column in (
+            "take_profit_price", "tp_trigger_by",
             "stop_loss_order_id", "stop_loss_client_order_id",
             "take_profit_order_id", "take_profit_client_order_id",
             "protected_quantity", "amendment_state", "amendment_status",
@@ -103,6 +120,9 @@ def _meta_db(path: str) -> None:
             "amendment_leg", "amendment_quantity", "amendment_stop_price",
             "amendment_trigger_by", "amendment_replacement_order_id",
             "amendment_replacement_client_order_id",
+            "pre_entry_position_contracts", "pre_entry_opposite_position_contracts",
+            "pre_entry_snapshot_at", "initial_net_risk_estimate_usdt",
+            "initial_order_quantity",
         ):
             if column not in columns:
                 db.execute(
@@ -112,25 +132,45 @@ def _meta_db(path: str) -> None:
 
 
 def _save_meta(path: str, cid: str, position_side: str, stop_price: str, trigger_by: str,
-               close_side: str, take_profit_price: str, tp_trigger_by: str) -> None:
+               close_side: str, take_profit_price: str, tp_trigger_by: str, *,
+               pre_entry_position_contracts: str | None = None,
+               pre_entry_opposite_position_contracts: str | None = None,
+               pre_entry_snapshot_at: str | None = None,
+               initial_net_risk_estimate_usdt: str | None = None,
+               initial_order_quantity: str | None = None) -> None:
     _meta_db(path)
     with closing(sqlite3.connect(path, timeout=10)) as db:
         db.execute(
             """INSERT OR IGNORE INTO samer_live_order_protection
                (client_order_id, position_side, stop_price, trigger_by, close_side,
-                take_profit_price, tp_trigger_by, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                take_profit_price, tp_trigger_by, created_at,
+                pre_entry_position_contracts, pre_entry_opposite_position_contracts,
+                pre_entry_snapshot_at, initial_net_risk_estimate_usdt,
+                initial_order_quantity)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (cid, position_side, stop_price, trigger_by, close_side,
-             take_profit_price, tp_trigger_by, datetime.now(timezone.utc).isoformat()),
+             take_profit_price, tp_trigger_by, datetime.now(timezone.utc).isoformat(),
+             pre_entry_position_contracts, pre_entry_opposite_position_contracts,
+             pre_entry_snapshot_at, initial_net_risk_estimate_usdt,
+             initial_order_quantity),
         )
         existing = db.execute(
             """SELECT position_side, stop_price, trigger_by, close_side,
-                      take_profit_price, tp_trigger_by
+                      take_profit_price, tp_trigger_by,
+                      pre_entry_position_contracts, pre_entry_opposite_position_contracts,
+                      pre_entry_snapshot_at, initial_net_risk_estimate_usdt,
+                      initial_order_quantity
                FROM samer_live_order_protection WHERE client_order_id=?""",
             (cid,),
         ).fetchone()
-        expected = (position_side, stop_price, trigger_by, close_side, take_profit_price, tp_trigger_by)
-        if existing is None or tuple(map(str, existing)) != expected:
+        expected = (
+            position_side, stop_price, trigger_by, close_side,
+            take_profit_price, tp_trigger_by,
+            pre_entry_position_contracts, pre_entry_opposite_position_contracts,
+            pre_entry_snapshot_at, initial_net_risk_estimate_usdt,
+            initial_order_quantity,
+        )
+        if existing is None or tuple(existing) != expected:
             raise HTTPException(status_code=409, detail="client_order_id_protection_conflict")
         db.commit()
 
@@ -174,6 +214,99 @@ def _save_verified_protection_ids(
             (*values, cid),
         )
         db.commit()
+
+
+def persist_staged_protection_metadata(
+    record: dict[str, Any] | Any,
+    stop: dict[str, Any],
+    take_profit: dict[str, Any],
+    protected_quantity: Decimal,
+    *,
+    path: str | None = None,
+) -> None:
+    """Atomically CAS-update both saved TP/SL identities and stage-intent identity."""
+    position_key = str(record.get("position_key") or "")
+    parts = position_key.split(":")
+    stage = str(record.get("stage") or "").upper()
+    if len(parts) != 3 or parts[0] != "toobit-entry" or stage not in {"P1", "P2", "P3"}:
+        raise ProtectionVerificationError("staged_position_key_entry_identity_invalid")
+    cid = parts[1]
+    expected = tuple(
+        str(record.get(field) or "").strip()
+        for field in (
+            "pre_close_stop_order_id", "pre_close_stop_client_order_id",
+            "pre_close_take_profit_order_id", "pre_close_take_profit_client_order_id",
+        )
+    )
+    replacement = (
+        str(stop.get("orderId") or "").strip(),
+        str(stop.get("clientOrderId") or "").strip(),
+        str(take_profit.get("orderId") or "").strip(),
+        str(take_profit.get("clientOrderId") or "").strip(),
+    )
+    try:
+        quantity = Decimal(str(protected_quantity))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ProtectionVerificationError("staged_protection_quantity_invalid") from None
+    if (
+        not all(expected) or len(set(expected)) != 4
+        or not all(replacement) or len(set(replacement)) != 4
+        or not quantity.is_finite() or quantity <= 0
+    ):
+        raise ProtectionVerificationError("staged_protection_readback_invalid")
+
+    database_path = path or _db_path()
+    _meta_db(database_path)
+    SQLiteStagedProfitLedger(database_path)
+    with closing(sqlite3.connect(database_path, timeout=10)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            meta = db.execute(
+                """SELECT stop_loss_order_id, stop_loss_client_order_id,
+                          take_profit_order_id, take_profit_client_order_id
+                   FROM samer_live_order_protection WHERE client_order_id=?""",
+                (cid,),
+            ).fetchone()
+            intent = db.execute(
+                """SELECT pre_close_stop_order_id, pre_close_stop_client_order_id,
+                          pre_close_take_profit_order_id, pre_close_take_profit_client_order_id
+                   FROM samer_staged_profit_intents
+                   WHERE position_key=? AND stage=?""",
+                (position_key, stage),
+            ).fetchone()
+            if meta is None or intent is None:
+                raise ProtectionVerificationError("staged_protection_metadata_or_intent_missing")
+            current_meta = tuple(str(value or "") for value in meta)
+            current_intent = tuple(str(value or "") for value in intent)
+            if current_meta != expected or current_intent != expected:
+                raise ProtectionVerificationError("staged_protection_metadata_compare_and_swap_failed")
+            meta_update = db.execute(
+                """UPDATE samer_live_order_protection
+                   SET stop_loss_order_id=?, stop_loss_client_order_id=?,
+                       take_profit_order_id=?, take_profit_client_order_id=?,
+                       protected_quantity=?
+                   WHERE client_order_id=? AND stop_loss_order_id=?
+                     AND stop_loss_client_order_id=? AND take_profit_order_id=?
+                     AND take_profit_client_order_id=?""",
+                (*replacement, format(quantity, "f"), cid, *expected),
+            )
+            intent_update = db.execute(
+                """UPDATE samer_staged_profit_intents
+                   SET pre_close_stop_order_id=?, pre_close_stop_client_order_id=?,
+                       pre_close_take_profit_order_id=?, pre_close_take_profit_client_order_id=?,
+                       updated_at=?
+                   WHERE position_key=? AND stage=?
+                     AND pre_close_stop_order_id=? AND pre_close_stop_client_order_id=?
+                     AND pre_close_take_profit_order_id=? AND pre_close_take_profit_client_order_id=?""",
+                (*replacement, datetime.now(timezone.utc).isoformat(), position_key, stage, *expected),
+            )
+            if meta_update.rowcount != 1 or intent_update.rowcount != 1:
+                raise ProtectionVerificationError("staged_protection_metadata_compare_and_swap_failed")
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
 
 
 def _set_protection_amendment_state(
@@ -753,7 +886,10 @@ def _get_meta(path: str, cid: str) -> dict[str, str]:
                       amendment_order_id, amendment_client_order_id, amendment_symbol,
                       amendment_side, amendment_position_side, amendment_leg,
                       amendment_quantity, amendment_stop_price, amendment_trigger_by,
-                      amendment_replacement_order_id, amendment_replacement_client_order_id
+                      amendment_replacement_order_id, amendment_replacement_client_order_id,
+                      pre_entry_position_contracts, pre_entry_opposite_position_contracts,
+                      pre_entry_snapshot_at, initial_net_risk_estimate_usdt,
+                      initial_order_quantity
                FROM samer_live_order_protection WHERE client_order_id=?""",
             (cid,),
         ).fetchone()
@@ -769,8 +905,40 @@ def _get_meta(path: str, cid: str) -> dict[str, str]:
         "amendment_side", "amendment_position_side", "amendment_leg",
         "amendment_quantity", "amendment_stop_price", "amendment_trigger_by",
         "amendment_replacement_order_id", "amendment_replacement_client_order_id",
+        "pre_entry_position_contracts", "pre_entry_opposite_position_contracts",
+        "pre_entry_snapshot_at", "initial_net_risk_estimate_usdt",
+        "initial_order_quantity",
     )
     return {key: (str(value) if value is not None else "") for key, value in zip(keys, row)}
+
+
+def _staged_close_quantity_rules(filters: ContractFilters) -> tuple[Decimal, Decimal]:
+    """Return a contract-unit step and minimum satisfying both Toobit quantity rules."""
+    try:
+        multiplier = Decimal(str(filters.contract_multiplier))
+        precision_step = Decimal(str(filters.quantity_precision))
+        underlying_step = Decimal(str(filters.step_size_underlying))
+        minimum_underlying = Decimal(str(filters.min_qty_underlying))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError("staged_close_exchange_quantity_rules_missing") from None
+    if min(multiplier, precision_step, underlying_step, minimum_underlying) <= 0:
+        raise ValueError("staged_close_exchange_quantity_rules_invalid")
+    underlying_contract_step = underlying_step / multiplier
+    exponent = max(
+        0,
+        -precision_step.as_tuple().exponent,
+        -underlying_contract_step.as_tuple().exponent,
+    )
+    scale = Decimal(10) ** exponent
+    left = int(precision_step * scale)
+    right = int(underlying_contract_step * scale)
+    common_step = Decimal(abs(left * right) // gcd(left, right)) / scale
+    minimum_contracts = minimum_underlying / multiplier
+    minimum_order = (
+        (minimum_contracts / common_step).to_integral_value(rounding=ROUND_CEILING)
+        * common_step
+    )
+    return common_step, minimum_order
 
 
 def _signed_v1_query(secret: str, params: dict[str, Any]) -> str:
@@ -826,6 +994,635 @@ async def read_live_toobit_positions(authorization: str | None = Header(default=
         ],
     }
 
+
+
+async def _fetch_complete_user_trade_history(
+    client: ToobitV2OrderClient, *, symbol: str,
+    start_time_ms: int, end_time_ms: int,
+    page_limit: int = 1000, max_pages: int = 100,
+) -> list[dict[str, Any]]:
+    """Read every V1 userTrades page in a bounded interval or fail closed."""
+    if start_time_ms <= 0 or end_time_ms < start_time_ms:
+        raise ValueError("invalid_trade_history_range")
+    if end_time_ms - start_time_ms > 90 * 24 * 60 * 60 * 1000:
+        raise ValueError("trade_history_window_exceeds_documented_90_days")
+    by_id: dict[str, dict[str, Any]] = {}
+    cursor: str | None = None
+    complete = False
+    for _ in range(max_pages):
+        payload = await client.get_user_trades(
+            symbol=symbol, start_time_ms=start_time_ms,
+            end_time_ms=end_time_ms, limit=page_limit, from_id=cursor,
+        )
+        rows = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(rows, list) or len(rows) > page_limit or any(not isinstance(row, dict) for row in rows):
+            raise ToobitV2OrderError("user_trade_page_shape_invalid")
+        if any(str(row.get("symbol") or "").strip().upper() != symbol.upper() for row in rows):
+            raise ToobitV2OrderError("user_trade_page_symbol_mismatch")
+        if not rows:
+            complete = True
+            break
+        new_ids = 0
+        numeric_ids: list[int] = []
+        for row in rows:
+            trade_id = str(row.get("id") or "").strip()
+            if not trade_id.isdigit() or int(trade_id) <= 0:
+                raise ToobitV2OrderError("user_trade_page_missing_trade_id")
+            numeric_ids.append(int(trade_id))
+            try:
+                trade_time = int(str(row.get("time")))
+            except (TypeError, ValueError):
+                raise ToobitV2OrderError("user_trade_page_invalid_trade_time") from None
+            if trade_time < start_time_ms or trade_time > end_time_ms:
+                raise ToobitV2OrderError("user_trade_page_outside_requested_time_range")
+            previous = by_id.get(trade_id)
+            if previous is not None and previous != row:
+                raise ToobitV2OrderError("conflicting_duplicate_user_trade")
+            if previous is None:
+                by_id[trade_id] = dict(row)
+                new_ids += 1
+        if any(
+            numeric_ids[index] <= numeric_ids[index + 1]
+            for index in range(len(numeric_ids) - 1)
+        ):
+            raise ToobitV2OrderError("user_trade_page_not_strictly_descending")
+        if len(rows) < page_limit:
+            complete = True
+            break
+        if new_ids == 0:
+            raise ToobitV2OrderError("user_trade_pagination_made_no_progress")
+        next_cursor = str(min(numeric_ids))
+        if cursor is not None and int(next_cursor) >= int(cursor):
+            raise ToobitV2OrderError("user_trade_pagination_cursor_did_not_decrease")
+        cursor = next_cursor
+    if not complete:
+        raise ToobitV2OrderError("user_trade_history_page_limit_reached")
+    return sorted(
+        by_id.values(),
+        key=lambda row: (int(str(row["time"])), int(str(row["id"]))),
+    )
+
+
+async def _fetch_complete_futures_balance_flow(
+    client: ToobitV2OrderClient, *, symbol: str,
+    start_time_ms: int, end_time_ms: int,
+    page_limit: int = 1000, max_pages: int = 100,
+) -> list[dict[str, Any]]:
+    """Read every symbol-scoped V1 futures balance-flow page or fail closed."""
+    if start_time_ms <= 0 or end_time_ms < start_time_ms:
+        raise ValueError("invalid_balance_flow_range")
+    if end_time_ms - start_time_ms > 90 * 24 * 60 * 60 * 1000:
+        raise ValueError("balance_flow_window_exceeds_documented_90_days")
+    by_id: dict[str, dict[str, Any]] = {}
+    cursor: str | None = None
+    complete = False
+    for _ in range(max_pages):
+        payload = await client.get_futures_balance_flow(
+            symbol=symbol, start_time_ms=start_time_ms,
+            end_time_ms=end_time_ms, limit=page_limit, from_id=cursor,
+        )
+        rows = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(rows, list) or len(rows) > page_limit or any(not isinstance(row, dict) for row in rows):
+            raise ToobitV2OrderError("balance_flow_page_shape_invalid")
+        if not rows:
+            complete = True
+            break
+        new_ids = 0
+        numeric_ids: list[int] = []
+        for row in rows:
+            flow_id = str(row.get("id") or "").strip()
+            if not flow_id.isdigit() or int(flow_id) <= 0:
+                raise ToobitV2OrderError("balance_flow_page_missing_id")
+            numeric_ids.append(int(flow_id))
+            flow_symbol = str(row.get("symbol") or row.get("symbolId") or "").strip().upper()
+            if flow_symbol != symbol.upper():
+                raise ToobitV2OrderError("balance_flow_page_symbol_mismatch")
+            try:
+                created = int(str(row.get("created")))
+            except (TypeError, ValueError):
+                raise ToobitV2OrderError("balance_flow_page_invalid_timestamp") from None
+            if created < start_time_ms or created > end_time_ms:
+                raise ToobitV2OrderError("balance_flow_page_outside_requested_time_range")
+            previous = by_id.get(flow_id)
+            if previous is not None and previous != row:
+                raise ToobitV2OrderError("conflicting_duplicate_balance_flow")
+            if previous is None:
+                by_id[flow_id] = dict(row)
+                new_ids += 1
+        if any(
+            numeric_ids[index] <= numeric_ids[index + 1]
+            for index in range(len(numeric_ids) - 1)
+        ):
+            raise ToobitV2OrderError("balance_flow_page_not_strictly_descending")
+        if len(rows) < page_limit:
+            complete = True
+            break
+        if new_ids == 0:
+            raise ToobitV2OrderError("balance_flow_pagination_made_no_progress")
+        next_cursor = str(min(numeric_ids))
+        if cursor is not None and int(next_cursor) >= int(cursor):
+            raise ToobitV2OrderError("balance_flow_pagination_cursor_did_not_decrease")
+        cursor = next_cursor
+    if not complete:
+        raise ToobitV2OrderError("balance_flow_history_page_limit_reached")
+    return sorted(
+        by_id.values(),
+        key=lambda row: (int(str(row["created"])), int(str(row["id"]))),
+    )
+
+
+async def _fetch_complete_funding_settlements(
+    client: ToobitV2OrderClient, *, target_symbol: str,
+    start_time_ms: int, end_time_ms: int,
+    page_limit: int = 1000, max_pages: int = 100,
+) -> list[dict[str, Any]]:
+    """Read all V2 USDT futures funding settlements, then select one symbol."""
+    if start_time_ms <= 0 or end_time_ms < start_time_ms:
+        raise ValueError("invalid_funding_settlement_range")
+    if end_time_ms - start_time_ms > 90 * 24 * 60 * 60 * 1000:
+        raise ValueError("funding_settlement_window_exceeds_90_days")
+    target = target_symbol.upper()
+    compact_target = target.replace("-SWAP-", "")
+    by_id: dict[str, dict[str, Any]] = {}
+    cursor: str | None = None
+    complete = False
+    for _ in range(max_pages):
+        payload = await client.get_funding_flows(
+            start_time_ms=start_time_ms, end_time_ms=end_time_ms,
+            limit=page_limit, from_id=cursor,
+        )
+        rows = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(rows, list) or len(rows) > page_limit or any(not isinstance(row, dict) for row in rows):
+            raise ToobitV2OrderError("funding_settlement_page_shape_invalid")
+        if not rows:
+            complete = True
+            break
+        new_ids = 0
+        numeric_ids: list[int] = []
+        for row in rows:
+            flow_id = str(row.get("id") or "").strip()
+            if not flow_id.isdigit() or int(flow_id) <= 0:
+                raise ToobitV2OrderError("funding_settlement_missing_id")
+            numeric_ids.append(int(flow_id))
+            if str(row.get("flowType") or "").strip().upper() != "FUNDING_SETTLEMENT":
+                raise ToobitV2OrderError("unexpected_flow_type_in_funding_query")
+            if str(row.get("coin") or "").strip().upper() != "USDT":
+                raise ToobitV2OrderError("unexpected_funding_settlement_asset")
+            flow_symbol = str(row.get("symbol") or row.get("symbolId") or "").strip().upper()
+            if not flow_symbol:
+                raise ToobitV2OrderError("funding_settlement_symbol_missing")
+            if str(row.get("accountType") or "").strip().upper() != "FUTURES":
+                raise ToobitV2OrderError("unexpected_account_type")
+            try:
+                created = int(str(row.get("created")))
+            except (TypeError, ValueError):
+                raise ToobitV2OrderError("funding_settlement_timestamp_invalid") from None
+            if created < start_time_ms or created > end_time_ms:
+                raise ToobitV2OrderError("funding_settlement_outside_requested_window")
+            previous = by_id.get(flow_id)
+            if previous is not None and previous != row:
+                raise ToobitV2OrderError("conflicting_duplicate_funding_settlement")
+            if previous is None:
+                by_id[flow_id] = dict(row)
+                new_ids += 1
+        if any(
+            numeric_ids[index] <= numeric_ids[index + 1]
+            for index in range(len(numeric_ids) - 1)
+        ):
+            raise ToobitV2OrderError("funding_settlement_page_not_strictly_descending")
+        if len(rows) < page_limit:
+            complete = True
+            break
+        if new_ids == 0:
+            raise ToobitV2OrderError("funding_settlement_pagination_made_no_progress")
+        next_cursor = str(min(numeric_ids))
+        if cursor is not None and int(next_cursor) >= int(cursor):
+            raise ToobitV2OrderError("funding_settlement_cursor_did_not_decrease")
+        cursor = next_cursor
+    if not complete:
+        raise ToobitV2OrderError("funding_settlement_page_limit_reached")
+    return sorted(
+        [
+            row for row in by_id.values()
+            if str(row.get("symbol") or row.get("symbolId") or "").strip().upper()
+            in {target, compact_target}
+        ],
+        key=lambda row: (int(str(row["created"])), int(str(row["id"]))),
+    )
+
+
+async def _build_staged_profit_lifecycle_audit(response: Response) -> dict[str, Any]:
+    """Build read-only lifecycle and net-R plans; never submits or mutates an order."""
+    path = _db_path()
+    positions = await get_live_open_positions_readonly()
+    try:
+        _meta_db(path)
+        SQLiteOrderLedger(path)
+        SQLiteStagedProfitLedger(path)
+        with closing(sqlite3.connect(path, timeout=10)) as db:
+            db.row_factory = sqlite3.Row
+            entry_rows = db.execute(
+                """
+                SELECT l.client_order_id, l.exchange_order_id, l.symbol,
+                       l.side, l.state, l.executed_quantity,
+                       COALESCE(
+                           NULLIF(UPPER(m.position_side), ''),
+                           CASE UPPER(l.side)
+                               WHEN 'BUY' THEN 'LONG'
+                               WHEN 'SELL' THEN 'SHORT'
+                               ELSE ''
+                           END
+                       ) AS position_side,
+                       m.stop_loss_order_id, m.stop_loss_client_order_id,
+                       m.take_profit_order_id, m.take_profit_client_order_id,
+                       m.stop_price, m.take_profit_price, m.protected_quantity,
+                       m.pre_entry_position_contracts,
+                       m.pre_entry_opposite_position_contracts, m.pre_entry_snapshot_at,
+                       m.initial_net_risk_estimate_usdt, m.initial_order_quantity
+                FROM samer_order_ledger AS l
+                LEFT JOIN samer_live_order_protection AS m
+                  ON m.client_order_id = l.client_order_id
+                ORDER BY l.created_at DESC
+                """
+            ).fetchall()
+            stage_rows = db.execute(
+                "SELECT position_key, stage, state, requested_quantity, executed_quantity, exchange_order_id "
+                "FROM samer_staged_profit_intents ORDER BY created_at"
+            ).fetchall()
+        stages = [dict(row) for row in stage_rows]
+        entries_by_key: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for row in entry_rows:
+            item = dict(row)
+            key = (str(item.get("symbol") or "").upper(), str(item.get("position_side") or "").upper())
+            entries_by_key.setdefault(key, []).append({
+                "client_order_id": item.get("client_order_id"),
+                "exchange_order_id": item.get("exchange_order_id"),
+                "symbol": item.get("symbol"),
+                "position_side": item.get("position_side"),
+                "state": item.get("state"),
+                "executed_quantity": item.get("executed_quantity"),
+                # Set true only after complete trade-history replay proves
+                # this order opened the currently non-flat lifecycle.
+                "lifecycle_verified": False,
+                "pre_entry_position_contracts": item.get("pre_entry_position_contracts"),
+                "pre_entry_opposite_position_contracts": item.get("pre_entry_opposite_position_contracts"),
+                "pre_entry_snapshot_at": item.get("pre_entry_snapshot_at"),
+                "initial_net_risk_estimate_usdt": item.get("initial_net_risk_estimate_usdt"),
+                "initial_order_quantity": item.get("initial_order_quantity"),
+                "protection": {
+                    "stop_loss_order_id": item.get("stop_loss_order_id"),
+                    "stop_loss_client_order_id": item.get("stop_loss_client_order_id"),
+                    "take_profit_order_id": item.get("take_profit_order_id"),
+                    "take_profit_client_order_id": item.get("take_profit_client_order_id"),
+                    "stop_price": item.get("stop_price"),
+                    "take_profit_price": item.get("take_profit_price"),
+                    "protected_quantity": item.get("protected_quantity"),
+                },
+            })
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        logger.warning("Staged-profit lifecycle audit unavailable error=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Staged-profit lifecycle records unavailable") from exc
+
+    results: list[dict[str, Any]] = []
+    key_secret = _credentials()
+    trade_client = ToobitV2OrderClient(*key_secret)
+    contract_filters_by_symbol: dict[str, Any] = {}
+    try:
+        for position in positions:
+            key = (position.symbol.upper(), position.side.upper())
+            verified_entries: list[dict[str, Any]] = []
+            unresolved_reason: str | None = None
+            try:
+                raw_candidates = entries_by_key.get(key, [])
+                now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+                for candidate in raw_candidates:
+                    state = str(candidate.get("state") or "").upper()
+                    try:
+                        executed = Decimal(str(candidate.get("executed_quantity")))
+                    except (InvalidOperation, TypeError, ValueError):
+                        raise StagedPositionLifecycleError("entry_executed_quantity_invalid") from None
+                    if state in {"REJECTED", "CANCELLED", "EXPIRED"} and executed == 0:
+                        continue
+                    if state == "CANCELED" and executed == 0:
+                        continue
+                    if state not in {"FILLED", "PARTIALLY_FILLED", "CANCELED"} or executed <= 0:
+                        raise StagedPositionLifecycleError("entry_order_state_not_reconciled")
+
+                    try:
+                        pre_qty = Decimal(str(candidate.get("pre_entry_position_contracts")))
+                    except (InvalidOperation, TypeError, ValueError):
+                        raise StagedPositionLifecycleError("entry_preflight_position_snapshot_missing") from None
+                    if not pre_qty.is_finite() or pre_qty != 0:
+                        raise StagedPositionLifecycleError("entry_preflight_position_not_proven_flat")
+                    snapshot_text = str(candidate.get("pre_entry_snapshot_at") or "").strip()
+                    if not snapshot_text:
+                        raise StagedPositionLifecycleError("entry_preflight_snapshot_timestamp_missing")
+                    try:
+                        snapshot_dt = datetime.fromisoformat(snapshot_text.replace("Z", "+00:00"))
+                    except ValueError:
+                        raise StagedPositionLifecycleError("entry_preflight_snapshot_timestamp_invalid") from None
+                    if snapshot_dt.tzinfo is None:
+                        raise StagedPositionLifecycleError("entry_preflight_snapshot_timezone_missing")
+                    start_ms = int(snapshot_dt.timestamp() * 1000)
+                    earliest_supported_ms = now_ms - 90 * 24 * 60 * 60 * 1000 + 60_000
+                    if start_ms < earliest_supported_ms or start_ms > now_ms:
+                        raise StagedPositionLifecycleError("entry_trade_history_outside_complete_90_day_window")
+
+                    trade_rows = await _fetch_complete_user_trade_history(
+                        trade_client, symbol=position.symbol,
+                        start_time_ms=start_ms, end_time_ms=now_ms,
+                    )
+                    position_key = (
+                        f"toobit-entry:{candidate['client_order_id']}:"
+                        f"{candidate['exchange_order_id']}"
+                    )
+                    authorized_close_ids = {
+                        str(candidate["protection"].get("stop_loss_order_id") or "").strip(),
+                        str(candidate["protection"].get("take_profit_order_id") or "").strip(),
+                    }
+                    authorized_close_ids.update(
+                        str(item.get("exchange_order_id") or "").strip()
+                        for item in stages
+                        if str(item.get("position_key") or "") == position_key
+                    )
+                    authorized_close_ids.discard("")
+                    if position.symbol not in contract_filters_by_symbol:
+                        contract_filters_by_symbol[position.symbol] = await _contract_filters(position.symbol)
+                    filters = contract_filters_by_symbol[position.symbol]
+                    try:
+                        trade_reconciliation = reconcile_current_position_trade_lifecycle(
+                            symbol=position.symbol,
+                            position_side=position.side,
+                            exchange_contracts=position.contracts,
+                            exchange_average_price=position.average_price,
+                            price_tick=filters.tick_size,
+                            entry_exchange_order_id=str(candidate.get("exchange_order_id") or ""),
+                            trades=trade_rows,
+                            history_complete=True,
+                            authorized_close_order_ids=authorized_close_ids,
+                        )
+                    except TradeLifecycleReconciliationError as trade_exc:
+                        # A complete replay that proves another order started
+                        # the current non-flat run makes this a historical entry.
+                        if str(trade_exc) == "current_lifecycle_not_owned_by_entry_order":
+                            continue
+                        raise StagedPositionLifecycleError(
+                            f"trade_history_reconciliation:{str(trade_exc)[:100]}"
+                        ) from trade_exc
+
+                    # Widen the server-side query slightly because Toobit
+                    # documents variable boundary inclusion; only post-snapshot
+                    # settlements are passed into the attribution replay.
+                    funding_rows_page = await _fetch_complete_funding_settlements(
+                        trade_client, target_symbol=position.symbol,
+                        start_time_ms=max(1, start_ms - 60_000), end_time_ms=now_ms,
+                    )
+                    funding_rows = [
+                        row for row in funding_rows_page
+                        if int(str(row.get("created"))) >= start_ms
+                    ]
+                    opposite_side = "SHORT" if position.side == "LONG" else "LONG"
+                    opposite_position = next(
+                        (
+                            item for item in positions
+                            if item.symbol == position.symbol and item.side == opposite_side
+                        ),
+                        None,
+                    )
+                    current_opposite_quantity = (
+                        opposite_position.contracts if opposite_position is not None
+                        else Decimal("0")
+                    )
+                    try:
+                        funding_attribution = attribute_symbol_funding_to_position(
+                            symbol=position.symbol,
+                            position_side=position.side,
+                            start_time_ms=start_ms,
+                            end_time_ms=now_ms,
+                            pre_entry_target_contracts=candidate.get("pre_entry_position_contracts"),
+                            pre_entry_opposite_contracts=candidate.get("pre_entry_opposite_position_contracts"),
+                            current_target_contracts=position.contracts,
+                            current_opposite_contracts=current_opposite_quantity,
+                            trades=trade_rows,
+                            funding_flows=funding_rows,
+                            trade_history_complete=True,
+                            funding_history_complete=True,
+                            trade_flow_ambiguity_window_ms=60_000,
+                        )
+                    except FundingAttributionError as funding_exc:
+                        raise StagedPositionLifecycleError(
+                            f"funding_attribution:{str(funding_exc)[:100]}"
+                        ) from funding_exc
+
+                    if not position.unrealized_pnl_reported or not position.realized_pnl_reported:
+                        raise StagedPositionLifecycleError("exchange_pnl_fields_not_reported")
+                    commission_payload = await trade_client.get_commission_rate(
+                        symbol=position.symbol
+                    )
+                    commission_data = commission_payload.get("data") if isinstance(commission_payload, dict) else None
+                    if not isinstance(commission_data, dict):
+                        raise StagedPositionLifecycleError("commission_rate_snapshot_invalid")
+                    try:
+                        close_taker_rate = Decimal(str(commission_data["closeTakerFee"]))
+                        slippage_rate = Decimal(
+                            os.getenv("SAMER_PREFLIGHT_SLIPPAGE_RATE", "0.001")
+                        )
+                    except (KeyError, InvalidOperation, TypeError, ValueError):
+                        raise StagedPositionLifecycleError("exit_cost_configuration_invalid") from None
+                    if (
+                        not close_taker_rate.is_finite() or close_taker_rate < 0 or close_taker_rate >= 1
+                        or not slippage_rate.is_finite() or slippage_rate < 0 or slippage_rate >= 1
+                    ):
+                        raise StagedPositionLifecycleError("exit_cost_rate_out_of_range")
+                    # Never treat a zero slippage assumption as a verified exit cost.
+                    slippage_rate = max(slippage_rate, Decimal("0.001"))
+                    current_notional = (
+                        position.contracts * filters.contract_multiplier * position.mark_price
+                    )
+                    estimated_exit_fee = current_notional * close_taker_rate
+                    estimated_exit_slippage = current_notional * slippage_rate
+                    try:
+                        net_profit = calculate_verified_net_profit_after_costs(
+                            position_side=position.side,
+                            position_contracts=position.contracts,
+                            average_entry_price=position.average_price,
+                            mark_price=position.mark_price,
+                            contract_multiplier=filters.contract_multiplier,
+                            exchange_unrealized_pnl=position.unrealized_pnl,
+                            exchange_realized_pnl=position.realized_pnl,
+                            trade_realized_pnl=trade_reconciliation["realized_pnl_from_close_trades"],
+                            opening_net_commission=trade_reconciliation["opening_net_commission_usdt"],
+                            closing_net_commission=trade_reconciliation["closing_net_commission_usdt"],
+                            funding_cashflow=funding_attribution["funding_cashflow_usdt"],
+                            estimated_exit_fee=estimated_exit_fee,
+                            estimated_exit_slippage_cost=estimated_exit_slippage,
+                            trade_history_complete=True,
+                            funding_attribution_verified=True,
+                        )
+                    except NetProfitAccountingError as pnl_exc:
+                        raise StagedPositionLifecycleError(
+                            f"net_profit_accounting:{str(pnl_exc)[:100]}"
+                        ) from pnl_exc
+
+                    candidate["lifecycle_verified"] = True
+                    candidate["funding_cashflow_usdt"] = funding_attribution["funding_cashflow_usdt"]
+                    candidate["trade_reconciliation"] = trade_reconciliation
+                    candidate["net_profit_after_costs"] = net_profit["net_profit_after_costs"]
+                    candidate["net_profit_accounting"] = net_profit
+                    verified_entries.append(candidate)
+
+                lifecycle = resolve_staged_position_lifecycle(
+                    symbol=position.symbol,
+                    position_side=position.side,
+                    exchange_contracts=position.contracts,
+                    entry_orders=verified_entries,
+                    stage_intents=stages,
+                )
+                verified_entry = verified_entries[0]
+                try:
+                    history_opened_quantity = Decimal(
+                        str(verified_entry["trade_reconciliation"]["initial_open_quantity"])
+                    )
+                    ledger_opened_quantity = Decimal(str(lifecycle["entry_executed_quantity"]))
+                    if (
+                        not history_opened_quantity.is_finite()
+                        or history_opened_quantity != ledger_opened_quantity
+                    ):
+                        raise ValueError("entry_trade_quantity_ledger_mismatch")
+                    initial_order_quantity = Decimal(str(verified_entry.get("initial_order_quantity")))
+                    initial_risk_estimate = Decimal(str(verified_entry.get("initial_net_risk_estimate_usdt")))
+                    filled_initial_quantity = Decimal(str(lifecycle["entry_executed_quantity"]))
+                    if (
+                        not initial_order_quantity.is_finite() or initial_order_quantity <= 0
+                        or not initial_risk_estimate.is_finite() or initial_risk_estimate <= 0
+                        or not filled_initial_quantity.is_finite() or filled_initial_quantity <= 0
+                        or filled_initial_quantity > initial_order_quantity
+                    ):
+                        raise ValueError("initial_net_risk_metadata_invalid")
+                    initial_net_risk = (
+                        initial_risk_estimate * filled_initial_quantity / initial_order_quantity
+                    )
+                    quantity_step, minimum_close_quantity = _staged_close_quantity_rules(filters)
+                    completed_stages = {
+                        str(item.get("stage") or "").upper()
+                        for item in stages
+                        if str(item.get("position_key") or "") == lifecycle["position_key"]
+                        and str(item.get("state") or "").upper() == "VERIFIED"
+                    }
+                    net_profit_value = Decimal(str(verified_entry["net_profit_after_costs"]))
+                    stage_plan = plan_staged_profit_take(
+                        side=position.side,
+                        initial_quantity=filled_initial_quantity,
+                        remaining_quantity=position.contracts,
+                        net_profit_after_costs=net_profit_value,
+                        initial_risk_amount=initial_net_risk,
+                        quantity_step=quantity_step,
+                        minimum_quantity=minimum_close_quantity,
+                        completed_stages=completed_stages,
+                    )
+                    if position.available_contracts != position.contracts:
+                        stage_plan = {
+                            "action": "HOLD",
+                            "reason": "position_not_fully_available_to_close",
+                            "net_r": stage_plan.get("net_r"),
+                        }
+                    elif stage_plan.get("action") == "PARTIAL_CLOSE":
+                        maximum_close_quantity = (
+                            Decimal(str(filters.max_qty_underlying))
+                            / Decimal(str(filters.contract_multiplier))
+                        )
+                        if Decimal(str(stage_plan["close_quantity"])) > maximum_close_quantity:
+                            stage_plan = {
+                                "action": "HOLD",
+                                "reason": "stage_exceeds_current_exchange_maximum",
+                                "stage": stage_plan.get("stage"),
+                                "net_r": stage_plan.get("net_r"),
+                            }
+                except (InvalidOperation, TypeError, ValueError, KeyError) as plan_exc:
+                    initial_net_risk = None
+                    stage_plan = {
+                        "action": "HOLD",
+                        "reason": f"stage_plan_unavailable:{str(plan_exc)[:100]}",
+                    }
+                available_matches = position.available_contracts == position.contracts
+                results.append({
+                    "symbol": position.symbol,
+                    "position_side": position.side,
+                    "status": "MAPPED",
+                    "position_key": lifecycle["position_key"],
+                    "entry_client_order_id": lifecycle["client_order_id"],
+                    "entry_exchange_order_id": lifecycle["exchange_order_id"],
+                    "exchange_contracts": str(position.contracts),
+                    "available_contracts": str(position.available_contracts),
+                    "verified_staged_close_quantity": lifecycle["verified_staged_close_quantity"],
+                    "protection_verified_quantity": lifecycle["protection_verified_quantity"],
+                    "protection": {
+                        "stop_loss_order_id": verified_entry["protection"].get("stop_loss_order_id"),
+                        "stop_loss_client_order_id": verified_entry["protection"].get("stop_loss_client_order_id"),
+                        "take_profit_order_id": verified_entry["protection"].get("take_profit_order_id"),
+                        "take_profit_client_order_id": verified_entry["protection"].get("take_profit_client_order_id"),
+                    },
+                    "available_quantity_matches": available_matches,
+                    "trade_history_verified": True,
+                    "funding_attribution_verified": True,
+                    "funding_cashflow_usdt": verified_entries[0].get("funding_cashflow_usdt"),
+                    "exchange_mark_price": str(position.mark_price),
+                    "exchange_unrealized_pnl_usdt": str(position.unrealized_pnl),
+                    "exchange_realized_pnl_usdt": str(position.realized_pnl),
+                    "trade_opening_net_commission_usdt": verified_entries[0]["trade_reconciliation"]["opening_net_commission_usdt"],
+                    "trade_closing_net_commission_usdt": verified_entries[0]["trade_reconciliation"]["closing_net_commission_usdt"],
+                    "trade_realized_pnl_from_close_trades_usdt": verified_entries[0]["trade_reconciliation"]["realized_pnl_from_close_trades"],
+                    "trade_weighted_average_open_price": verified_entries[0]["trade_reconciliation"]["weighted_average_open_price"],
+                    "trade_count": verified_entries[0]["trade_reconciliation"]["trade_count"],
+                    "net_profit_accounting_verified": True,
+                    "net_profit_after_costs_usdt": verified_entry["net_profit_after_costs"],
+                    "realized_pnl_fee_basis": verified_entry["net_profit_accounting"]["realized_pnl_fee_basis"],
+                    "estimated_exit_fee_usdt": verified_entry["net_profit_accounting"]["estimated_exit_fee"],
+                    "estimated_exit_slippage_cost_usdt": verified_entry["net_profit_accounting"]["estimated_exit_slippage_cost"],
+                    "initial_net_risk_estimate_usdt": str(initial_net_risk) if initial_net_risk is not None else None,
+                    "net_r": stage_plan.get("net_r"),
+                    "profit_stage_plan": stage_plan,
+                    "stage_candidate_ready": stage_plan.get("action") == "PARTIAL_CLOSE",
+                    "profit_trigger_ready": False,
+                    "profit_trigger_block_reason": "execution_requires_fresh_locked_preflight_and_exchange_acknowledgment",
+                })
+            except (StagedPositionLifecycleError, ToobitV2OrderError, HTTPException, ValueError) as exc:
+                unresolved_reason = str(getattr(exc, "detail", None) or exc)
+                results.append({
+                    "symbol": position.symbol,
+                    "position_side": position.side,
+                    "status": "UNRESOLVED",
+                    "exchange_contracts": str(position.contracts),
+                    "available_contracts": str(position.available_contracts),
+                    "reason": unresolved_reason[:140],
+                    "profit_trigger_ready": False,
+                })
+    finally:
+        await trade_client.aclose()
+
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    return {
+        "status": "completed",
+        "mode": "READ_ONLY_STAGED_PROFIT_LIFECYCLE_AUDIT",
+        "positions_seen": len(positions),
+        "mapped_positions": sum(item["status"] == "MAPPED" for item in results),
+        "unresolved_positions": sum(item["status"] == "UNRESOLVED" for item in results),
+        "profit_trigger_ready_positions": 0,
+        "live_order_submission": False,
+        "positions_closed": False,
+        "results": results,
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@router.get("/api/private/toobit/staged-profit/lifecycle-audit")
+async def read_staged_profit_lifecycle_audit(
+    response: Response,
+    authorization: str | None = Header(default=None),
+):
+    _authorize(authorization)
+    return await _build_staged_profit_lifecycle_audit(response)
 
 
 @router.get("/api/private/toobit/protection-intents")
@@ -1739,6 +2536,18 @@ async def submit_toobit_live_order(
         positions = await _positions(key, secret)
         if any(p.symbol == symbol and p.side == position_side and p.contracts > 0 for p in positions):
             raise HTTPException(status_code=409, detail="existing_position_on_symbol_side; ambiguous_stop_link")
+        # Persist evidence that the exact symbol/side was flat at this fresh
+        # pre-entry snapshot. Trade-history reconciliation must still prove
+        # no intervening manual open/close/reopen occurred after this time.
+        opposite_position_side = "SHORT" if position_side == "LONG" else "LONG"
+        pre_entry_opposite_quantity = next(
+            (
+                p.contracts for p in positions
+                if p.symbol == symbol and p.side == opposite_position_side
+            ),
+            Decimal("0"),
+        )
+        pre_entry_snapshot_at = datetime.now(timezone.utc).isoformat()
         client = ToobitV2OrderClient(key, secret, mutations_enabled=True)
         try:
             open_orders = await client.list_open_orders(symbol=symbol)
@@ -1758,6 +2567,11 @@ async def submit_toobit_live_order(
             _save_meta(
                 path, cid, position_side, stop_loss, trigger_by,
                 close_side, take_profit, trigger_by,
+                pre_entry_position_contracts="0",
+                pre_entry_opposite_position_contracts=str(pre_entry_opposite_quantity),
+                pre_entry_snapshot_at=pre_entry_snapshot_at,
+                initial_net_risk_estimate_usdt=str(sized["estimated_net_loss_usdt"]),
+                initial_order_quantity=prepared.quantity,
             )
             body = {
                 "category": "USDT", "symbol": prepared.symbol, "side": prepared.side,

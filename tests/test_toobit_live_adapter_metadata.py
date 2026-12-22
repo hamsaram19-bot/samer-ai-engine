@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from app.live_execution import PreparedOrder
 from app.order_ledger import SQLiteOrderLedger
+from app.staged_profit_ledger import SQLiteStagedProfitLedger
 
 from app.toobit_live_adapter import (
     _get_meta,
@@ -17,6 +18,7 @@ from app.toobit_live_adapter import (
     _replace_one_verified_protection_id,
     _recover_ambiguous_protection_amendment,
     _sync_one_fixed_protection_leg,
+    persist_staged_protection_metadata,
     reconcile_live_protection_growth_once,
 )
 from app.toobit_tpsl_lifecycle import ProtectionVerificationError
@@ -38,6 +40,80 @@ class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
             "order_id": "tp-202",
             "take_profit_client_order_id": "tp-client-202",
         }
+
+    def test_zero_position_pre_entry_snapshot_is_durably_persisted(self):
+        _save_meta(
+            self.db_path, "entry-preflight", "LONG", "90", "MARK_PRICE",
+            "SELL", "120", "MARK_PRICE",
+            pre_entry_position_contracts="0",
+            pre_entry_opposite_position_contracts="0.25",
+            pre_entry_snapshot_at="2026-12-22T00:00:00+00:00",
+        )
+        meta = _get_meta(self.db_path, "entry-preflight")
+        self.assertEqual(meta["pre_entry_position_contracts"], "0")
+        self.assertEqual(meta["pre_entry_opposite_position_contracts"], "0.25")
+        self.assertEqual(
+            meta["pre_entry_snapshot_at"], "2026-12-22T00:00:00+00:00"
+        )
+
+    def test_initial_net_risk_and_order_quantity_are_durably_persisted(self):
+        _save_meta(
+            self.db_path, "entry-risk", "LONG", "90", "MARK_PRICE",
+            "SELL", "120", "MARK_PRICE",
+            pre_entry_position_contracts="0",
+            pre_entry_opposite_position_contracts="0",
+            pre_entry_snapshot_at="2026-12-22T00:00:00+00:00",
+            initial_net_risk_estimate_usdt="12.5",
+            initial_order_quantity="25",
+        )
+        meta = _get_meta(self.db_path, "entry-risk")
+        self.assertEqual(meta["initial_net_risk_estimate_usdt"], "12.5")
+        self.assertEqual(meta["initial_order_quantity"], "25")
+
+    def test_staged_protection_metadata_updates_replaced_identities_after_readback(self):
+        _save_verified_protection_ids(
+            self.db_path, "entry-123", stop=self.stop,
+            take_profit=self.take_profit, protected_quantity=Decimal("1"),
+        )
+        position_key = "toobit-entry:entry-123:exchange-1"
+        ledger = SQLiteStagedProfitLedger(self.db_path)
+        ledger.register_submission(
+            position_key=position_key, stage="P1",
+            symbol="BTC-SWAP-USDT", position_side="LONG",
+            client_order_id="samer-stage-p1-123",
+            requested_quantity="0.25", expected_remaining_quantity="0.75",
+            pre_close_stop_order_id=self.stop["order_id"],
+            pre_close_stop_client_order_id=self.stop["stop_client_order_id"],
+            pre_close_take_profit_order_id=self.take_profit["order_id"],
+            pre_close_take_profit_client_order_id=self.take_profit["take_profit_client_order_id"],
+        )
+        record = ledger.get(position_key, "P1")
+        stale_record = dict(record)
+        persist_staged_protection_metadata(
+            record,
+            {"orderId": "sl-301", "clientOrderId": "sl-client-301"},
+            {"orderId": "tp-402", "clientOrderId": "tp-client-402"},
+            Decimal("0.75"), path=self.db_path,
+        )
+        meta = _get_meta(self.db_path, "entry-123")
+        updated = ledger.get(position_key, "P1")
+        self.assertEqual(meta["stop_loss_order_id"], "sl-301")
+        self.assertEqual(meta["stop_loss_client_order_id"], "sl-client-301")
+        self.assertEqual(meta["take_profit_order_id"], "tp-402")
+        self.assertEqual(meta["take_profit_client_order_id"], "tp-client-402")
+        self.assertEqual(meta["protected_quantity"], "0.75")
+        self.assertEqual(updated["pre_close_stop_order_id"], "sl-301")
+        self.assertEqual(updated["pre_close_stop_client_order_id"], "sl-client-301")
+        self.assertEqual(updated["pre_close_take_profit_order_id"], "tp-402")
+        self.assertEqual(updated["pre_close_take_profit_client_order_id"], "tp-client-402")
+        with self.assertRaisesRegex(ProtectionVerificationError, "compare_and_swap_failed"):
+            persist_staged_protection_metadata(
+                stale_record,
+                {"orderId": "sl-replaced", "clientOrderId": "sl-client-replaced"},
+                {"orderId": "tp-replaced", "clientOrderId": "tp-client-replaced"},
+                Decimal("0.5"), path=self.db_path,
+            )
+        self.assertEqual(_get_meta(self.db_path, "entry-123")["protected_quantity"], "0.75")
 
     def test_amendment_intent_is_durably_recorded_before_exchange_write(self):
         _save_verified_protection_ids(

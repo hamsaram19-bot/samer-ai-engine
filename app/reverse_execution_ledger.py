@@ -86,6 +86,7 @@ class SQLiteReverseExecutionLedger:
                     new_position_quantity TEXT,
                     protection_stop_id TEXT,
                     protection_take_profit_id TEXT,
+                    protected_quantity TEXT,
                     detail_json TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
@@ -190,6 +191,7 @@ class SQLiteReverseExecutionLedger:
         new_position_quantity: Any | None = None,
         protection_stop_id: str | None = None,
         protection_take_profit_id: str | None = None,
+        protected_quantity: Any | None = None,
         detail: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         target = str(new_state).upper()
@@ -206,8 +208,12 @@ class SQLiteReverseExecutionLedger:
         new_qty = str(_decimal(new_position_quantity, "new_position_quantity")) if new_position_quantity is not None else None
         stop_id = str(protection_stop_id or "").strip() or None
         tp_id = str(protection_take_profit_id or "").strip() or None
-        if target == "PROTECTION_VERIFIED" and (not stop_id or not tp_id or not new_qty):
-            raise ReverseExecutionLifecycleError("both_protections_and_position_readback_required")
+        protected_qty = str(_decimal(protected_quantity, "protected_quantity")) if protected_quantity is not None else None
+        if target == "PROTECTION_VERIFIED":
+            if not stop_id or not tp_id or not new_qty or not protected_qty:
+                raise ReverseExecutionLifecycleError("both_protections_and_position_readback_required")
+            if Decimal(new_qty) != Decimal(protected_qty):
+                raise ReverseExecutionLifecycleError("protection_quantity_does_not_match_live_position")
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
@@ -238,10 +244,11 @@ class SQLiteReverseExecutionLedger:
                         new_position_quantity=COALESCE(?,new_position_quantity),
                         protection_stop_id=COALESCE(?,protection_stop_id),
                         protection_take_profit_id=COALESCE(?,protection_take_profit_id),
+                        protected_quantity=COALESCE(?,protected_quantity),
                         detail_json=?, updated_at=?
                     WHERE intent_id=?
                 """, (target, attempt_count, exchange_order_id, old_qty, new_qty,
-                      stop_id, tp_id, json.dumps(existing_detail, sort_keys=True, allow_nan=False),
+                      stop_id, tp_id, protected_qty, json.dumps(existing_detail, sort_keys=True, allow_nan=False),
                       self._now(), intent_id))
                 db.commit()
             except Exception:

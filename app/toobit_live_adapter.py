@@ -1600,6 +1600,17 @@ async def _build_staged_profit_lifecycle_audit(response: Response) -> dict[str, 
     finally:
         await trade_client.aclose()
 
+    mapped_count = sum(item["status"] == "MAPPED" for item in results)
+    unresolved_items = [item for item in results if item["status"] == "UNRESOLVED"]
+    logger.info(
+        "STAGED_PROFIT_LIFECYCLE_AUDIT positions_seen=%d mapped=%d unresolved=%d",
+        len(positions), mapped_count, len(unresolved_items),
+    )
+    for item in unresolved_items:
+        logger.warning(
+            "STAGED_PROFIT_LIFECYCLE_UNRESOLVED symbol=%s side=%s reason=%s",
+            item.get("symbol"), item.get("position_side"), item.get("reason"),
+        )
     response.headers["Cache-Control"] = "no-store"
     response.headers["Pragma"] = "no-cache"
     return {

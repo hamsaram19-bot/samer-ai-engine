@@ -80,3 +80,11 @@ An Xcode SwiftUI project is provided under `ios/SAMERApp`. It wraps the hosted d
 - A live stop change is submitted only against the exact currently active Toobit fixed stop order ID. The worker refreshes position quantity, availability and mark price before submission, persists a protection intent, and verifies the replacement stop plus the unchanged take-profit and full position coverage from fresh exchange reads.
 - Unknown amendment outcomes remain ambiguous and are not retried automatically. They require exchange reconciliation. Duplicate, stale, partial-availability, unsupported or inconsistent protection snapshots fail closed.
 - The worker is disabled by default. Enable only after reviewing the deployment and completing paper/shadow and exchange-readback validation by setting `SAMER_TOOBIT_ADAPTIVE_PROFIT_PROTECTION_ENABLED=true`. This flag does not enable new-position entry or take-profit amendments. No strategy can guarantee profits.
+
+
+## Live-entry policy: owner-approved removal of locally imposed caps
+- The live preflight no longer enforces locally selected per-trade risk %, aggregate open-risk %, daily-loss lock, single-position notional %, or a hard 2.0 net reward/risk threshold.
+- Strategy-owned signal filters remain in control of candidate selection. Net reward must still be positive after modeled taker fees, funding and slippage; the net reward/risk ratio is reported to the advisory engine, not used as a hard entry floor.
+- Quantity is constrained by Toobit's actual contract limits and quantity precision, configured account leverage, and verified available margin. The size calculation reserves estimated opening taker fees and entry slippage.
+- Invalid symbols, contract status/permissions, malformed quantities, stale/unverified account data, insufficient margin, kill switch, duplicate/conflicting orders, and mandatory exchange-confirmed stop-loss/take-profit protection remain fail-closed.
+- Every live entry still requires attached stop-loss and take-profit verification; adaptive profit protection remains mandatory. This does not guarantee a profitable outcome.

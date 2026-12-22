@@ -106,6 +106,18 @@ class VerifiedNetProfitAccountingTests(unittest.TestCase):
         self.assertEqual(result["realized_net_pnl"], "0.10")
         self.assertEqual(result["net_profit_after_costs"], "0.284")
 
+    def test_zero_reported_realized_pnl_uses_conservative_complete_ledger(self):
+        result = self.base(
+            exchange_realized_pnl="0", trade_realized_pnl="0",
+            opening_net_commission="0.000097", closing_net_commission="0",
+        )
+        self.assertEqual(
+            result["realized_pnl_fee_basis"],
+            "BOTH_BASES_MATCH_AT_EXCHANGE_PRECISION",
+        )
+        self.assertEqual(result["realized_net_pnl"], "-0.000097")
+        self.assertEqual(result["net_profit_after_costs"], "0.183903")
+
     def test_truncated_exchange_realized_pnl_reconciles_to_complete_fills(self):
         result = self.base(
             exchange_realized_pnl="-0.0005", trade_realized_pnl="0",

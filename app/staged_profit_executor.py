@@ -448,7 +448,15 @@ async def run_staged_profit_taking_cycle(
         # audit. A failed audit must never prevent an already-submitted close
         # from being found, cancelled, or protected.
         try:
-            audit = await audit_reader()
+            if submission_allowed is not None and not submission_allowed():
+                audit = {
+                    "mode": "READ_ONLY_STAGED_PROFIT_LIFECYCLE_AUDIT",
+                    "live_order_submission": False,
+                    "positions_closed": False,
+                    "results": [],
+                }
+            else:
+                audit = await audit_reader()
         except Exception as audit_exc:
             return {
                 "mode": "STAGED_NET_PROFIT_TAKING",

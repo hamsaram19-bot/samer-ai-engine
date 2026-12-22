@@ -128,6 +128,20 @@ class StagedProfitLedgerTests(unittest.TestCase):
                 exchange_order_id="different-order",
             )
 
+    def test_transaction_guard_rejects_stale_fill_update(self):
+        self._register()
+        self.ledger.reconcile(
+            position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+            exchange_status="PARTIALLY_FILLED", executed_quantity="0.10",
+            exchange_order_id="order-1",
+        )
+        with self.assertRaisesRegex(StagedProfitLifecycleError, "executed_quantity_regression"):
+            self.ledger._transition(
+                "BTC-SWAP-USDT|LONG|entry-123", "P1",
+                {"PARTIALLY_FILLED"}, state="PARTIALLY_FILLED",
+                executed_quantity="0.05",
+            )
+
     def test_acknowledgement_cannot_replace_known_exchange_order_id(self):
         self._register()
         self.ledger.mark_acknowledged(

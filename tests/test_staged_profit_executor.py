@@ -415,7 +415,6 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(verified["state"], "VERIFIED")
         self.assertEqual(verified["pre_close_stop_order_id"], "sl-2")
         self.assertEqual(verified["pre_close_take_profit_order_id"], "tp-2")
-        self.assertEqual(_save_verified_protection_ids.__name__, "_save_verified_protection_ids")
 
     async def test_unfilled_new_market_order_is_cancelled_and_never_resubmitted(self):
         class NewOrderClient(FakeStagedProfitClient):

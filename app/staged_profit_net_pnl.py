@@ -49,11 +49,14 @@ def calculate_verified_net_profit_after_costs(
 
     Toobit position realizedPnL is accepted only if it matches either the
     trade-fill realized PnL before fees or that same PnL net of all recorded
-    opening/closing commissions and rebates. Unrealized PnL is checked against
-    signed contract geometry at the decimal scale reported by Toobit. Live
-    evidence shows the exchange truncates this field toward zero; a strict
-    truncation equality avoids false mismatches without introducing a broad
-    numeric tolerance. Estimated remaining exit fee and slippage are mandatory.
+    opening/closing commissions and rebates, truncated at the exchange's
+    reported decimal precision. When both fee bases round to the same value,
+    the complete trade ledger determines net realized PnL. Unrealized PnL is
+    checked against signed contract geometry at the reported exchange precision.
+    Exchange PnL is truncated toward zero; strict truncation equality avoids
+    broad numeric tolerances. Net PnL uses the conservative lower of the exact
+    ledger/geometry value and exchange-reported value. Estimated remaining
+    exit fee and slippage are mandatory.
     """
     side = str(position_side or "").strip().upper()
     if side not in {"LONG", "SHORT"}:
@@ -100,12 +103,30 @@ def calculate_verified_net_profit_after_costs(
 
     historical_net_commission = opening_fee + closing_fee
     realized_if_net = trade_realized - historical_net_commission
-    matches_gross = abs(exchange_realized - trade_realized) <= tolerance
-    matches_net = abs(exchange_realized - realized_if_net) <= tolerance
+    realized_exponent = exchange_realized.as_tuple().exponent
+    realized_quantum = Decimal(1).scaleb(realized_exponent)
+    realized_gross_at_precision = trade_realized.quantize(
+        realized_quantum, rounding=ROUND_DOWN
+    )
+    realized_net_at_precision = realized_if_net.quantize(
+        realized_quantum, rounding=ROUND_DOWN
+    )
+    realized_precision_unavailable = (
+        exchange_realized == 0 and realized_exponent >= 0
+        and (trade_realized != 0 or realized_if_net != 0)
+    )
+    matches_gross = (
+        not realized_precision_unavailable
+        and exchange_realized == realized_gross_at_precision
+    )
+    matches_net = (
+        not realized_precision_unavailable
+        and exchange_realized == realized_net_at_precision
+    )
     if matches_gross and matches_net:
-        if historical_net_commission > tolerance:
-            raise NetProfitAccountingError("realized_pnl_fee_basis_ambiguous")
-        realized_basis = "GROSS_EQ_NET_ZERO_FEES"
+        # Both exchange fee bases can collapse to the same reported precision.
+        # Complete fills plus exact commissions still determine the net value.
+        realized_basis = "BOTH_BASES_MATCH_AT_EXCHANGE_PRECISION"
         historical_fee_deduction = Decimal("0")
     elif matches_net:
         realized_basis = "NET_OF_RECORDED_TRADING_FEES"
@@ -117,12 +138,20 @@ def calculate_verified_net_profit_after_costs(
         raise NetProfitAccountingError(
             "exchange_realized_pnl_trade_history_mismatch:"
             f"exchange={exchange_realized};trade={trade_realized};"
+            f"gross_at_precision={realized_gross_at_precision};"
+            f"net_at_precision={realized_net_at_precision};"
             f"fees={historical_net_commission};funding={funding}"
         )
 
+    # Use the more conservative of the exact trade-ledger net and the
+    # exchange-reported net after fee-basis reconciliation. The exchange
+    # truncates PnL toward zero, so this avoids overstating small profits.
+    exchange_realized_net = exchange_realized - historical_fee_deduction
+    conservative_realized_net = min(realized_if_net, exchange_realized_net)
+    conservative_unrealized = min(expected_unrealized, exchange_unrealized)
     net = (
-        exchange_realized + exchange_unrealized + funding
-        - historical_fee_deduction - exit_fee - exit_slippage
+        conservative_realized_net + conservative_unrealized + funding
+        - exit_fee - exit_slippage
     )
     return {
         "verified": True,
@@ -132,6 +161,8 @@ def calculate_verified_net_profit_after_costs(
         "expected_unrealized_pnl": str(expected_unrealized),
         "realized_pnl_fee_basis": realized_basis,
         "historical_fee_deduction": str(historical_fee_deduction),
+        "realized_net_pnl": str(conservative_realized_net),
+        "conservative_unrealized_pnl": str(conservative_unrealized),
         "funding_cashflow": str(funding),
         "estimated_exit_fee": str(exit_fee),
         "estimated_exit_slippage_cost": str(exit_slippage),

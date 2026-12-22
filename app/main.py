@@ -576,6 +576,40 @@ async def optional_toobit_get(path: str):
         return None
 
 
+async def refresh_live_candidate_funding(signal: dict[str, Any]) -> None:
+    """Refresh funding immediately before live preflight; never reuse scan-age funding."""
+    if not isinstance(signal, dict):
+        return
+    futures_symbol = toobit_futures_symbol(signal.get("symbol"))
+    signal["funding_rate"] = None
+    signal["funding_observed_at_ms"] = None
+    if not futures_symbol:
+        return
+    data = await optional_toobit_get(
+        f"/api/v1/futures/fundingRate?symbol={futures_symbol}"
+    )
+    rows = data if isinstance(data, list) else [data] if isinstance(data, dict) else []
+    match = next(
+        (
+            row for row in rows
+            if isinstance(row, dict) and row.get("symbol") == futures_symbol
+        ),
+        None,
+    )
+    if match is None or match.get("rate") is None:
+        return
+    try:
+        rate = float(match["rate"])
+    except (TypeError, ValueError, OverflowError):
+        return
+    if not math.isfinite(rate):
+        return
+    signal["funding_rate"] = match["rate"]
+    signal["funding_observed_at_ms"] = int(
+        datetime.now(timezone.utc).timestamp() * 1000
+    )
+
+
 @app.get("/api/market/funding-rate/{symbol}")
 async def funding_rate(symbol: str):
     if not re.fullmatch(r"[A-Za-z0-9_-]{3,40}", symbol):
@@ -3592,6 +3626,7 @@ async def paper_scan_once():
         for candidate in ranked_selector_candidates:
             candidate_signal = candidate["signal"]
             try:
+                await refresh_live_candidate_funding(candidate_signal)
                 sizing = await prepare_live_signal(candidate_signal)
             except LiveSignalPreflightError as exc:
                 reason = str(exc)[:120]

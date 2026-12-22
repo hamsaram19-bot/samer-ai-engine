@@ -2575,10 +2575,12 @@ PAPER_RISK_PCT=0.5
 PAPER_DAILY_LOSS_PCT=2.0
 PAPER_MAX_LEVERAGE=3.0
 PAPER_MAX_PORTFOLIO_RISK_PCT=1.5
-PAPER_SCAN_LIMIT=24
+PAPER_SCAN_LIMIT=32
 # Sample OI independently for the next 24 symbols each cycle. Together with
-# the 24 full market-context symbols this refreshes the 899-symbol universe
-# in about 19 minutes without tripling depth/trade/ratio API traffic.
+# the 32 full market-context symbols this refreshes the ~899-symbol universe
+# faster while keeping OI sampling independent and avoiding duplicate symbols.
+# The additional full-context requests increase market-data traffic by ~33%;
+# monitor Toobit response errors and scan quality after deployment.
 OI_SCAN_LIMIT=24
 PAPER_SLIPPAGE_BPS=2.0
 

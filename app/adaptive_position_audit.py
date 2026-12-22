@@ -123,6 +123,7 @@ def audit_adaptive_positions(
                 "proposed_take_profit": decision.get("take_profit"),
                 "allow_reverse_entry": False,
                 "exchange_mutation_performed": False,
+                "reversal_signal_quality": reversal_quality,
                 "decision": decision,
             })
         except (ValueError, TypeError, ArithmeticError):

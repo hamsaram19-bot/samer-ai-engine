@@ -1136,77 +1136,44 @@ async def _fetch_complete_funding_settlements(
     start_time_ms: int, end_time_ms: int,
     page_limit: int = 1000, max_pages: int = 100,
 ) -> list[dict[str, Any]]:
-    """Read all V2 USDT futures funding settlements, then select one symbol."""
-    if start_time_ms <= 0 or end_time_ms < start_time_ms:
-        raise ValueError("invalid_funding_settlement_range")
-    if end_time_ms - start_time_ms > 90 * 24 * 60 * 60 * 1000:
-        raise ValueError("funding_settlement_window_exceeds_90_days")
+    """Read complete symbol-scoped V1 futures flows and retain USDT funding rows.
+
+    The V2 account-wide balance-flow route is documented, but production has
+    repeatedly rejected its request with -1130. The V1 futures route is also
+    officially documented, accepts a symbol filter, and avoids attributing
+    account-wide rows to the wrong contract. This function remains read-only.
+    """
     target = target_symbol.upper()
-    compact_target = target.replace("-SWAP-", "")
-    by_id: dict[str, dict[str, Any]] = {}
-    cursor: str | None = None
-    complete = False
-    for _ in range(max_pages):
-        payload = await client.get_funding_flows(
-            start_time_ms=start_time_ms, end_time_ms=end_time_ms,
-            limit=page_limit, from_id=cursor,
-        )
-        rows = payload.get("data") if isinstance(payload, dict) else None
-        if not isinstance(rows, list) or len(rows) > page_limit or any(not isinstance(row, dict) for row in rows):
-            raise ToobitV2OrderError("funding_settlement_page_shape_invalid")
-        if not rows:
-            complete = True
-            break
-        new_ids = 0
-        numeric_ids: list[int] = []
-        for row in rows:
+    rows = await _fetch_complete_futures_balance_flow(
+        client, symbol=target, start_time_ms=start_time_ms,
+        end_time_ms=end_time_ms, page_limit=page_limit, max_pages=max_pages,
+    )
+    funding_rows: list[dict[str, Any]] = []
+    for row in rows:
+        flow_type = str(row.get("flowType") or "").strip().upper()
+        if flow_type != "FUNDING_SETTLEMENT":
+            continue
+        coin = str(row.get("coin") or row.get("coinId") or "").strip().upper()
+        if coin != "USDT":
+            raise ToobitV2OrderError("unexpected_funding_settlement_asset")
+        flow_symbol = str(row.get("symbol") or row.get("symbolId") or "").strip().upper()
+        if flow_symbol != target:
+            raise ToobitV2OrderError("funding_settlement_symbol_mismatch")
+        try:
+            created = int(str(row.get("created")))
             flow_id = str(row.get("id") or "").strip()
-            if not flow_id.isdigit() or int(flow_id) <= 0:
-                raise ToobitV2OrderError("funding_settlement_missing_id")
-            numeric_ids.append(int(flow_id))
-            if str(row.get("flowType") or "").strip().upper() != "FUNDING_SETTLEMENT":
-                raise ToobitV2OrderError("unexpected_flow_type_in_funding_query")
-            if str(row.get("coin") or "").strip().upper() != "USDT":
-                raise ToobitV2OrderError("unexpected_funding_settlement_asset")
-            flow_symbol = str(row.get("symbol") or row.get("symbolId") or "").strip().upper()
-            if not flow_symbol:
-                raise ToobitV2OrderError("funding_settlement_symbol_missing")
-            if str(row.get("accountType") or "").strip().upper() != "FUTURES":
-                raise ToobitV2OrderError("unexpected_account_type")
-            try:
-                created = int(str(row.get("created")))
-            except (TypeError, ValueError):
-                raise ToobitV2OrderError("funding_settlement_timestamp_invalid") from None
-            if created < start_time_ms or created > end_time_ms:
-                raise ToobitV2OrderError("funding_settlement_outside_requested_window")
-            previous = by_id.get(flow_id)
-            if previous is not None and previous != row:
-                raise ToobitV2OrderError("conflicting_duplicate_funding_settlement")
-            if previous is None:
-                by_id[flow_id] = dict(row)
-                new_ids += 1
-        if any(
-            numeric_ids[index] <= numeric_ids[index + 1]
-            for index in range(len(numeric_ids) - 1)
-        ):
-            raise ToobitV2OrderError("funding_settlement_page_not_strictly_descending")
-        if len(rows) < page_limit:
-            complete = True
-            break
-        if new_ids == 0:
-            raise ToobitV2OrderError("funding_settlement_pagination_made_no_progress")
-        next_cursor = str(min(numeric_ids))
-        if cursor is not None and int(next_cursor) >= int(cursor):
-            raise ToobitV2OrderError("funding_settlement_cursor_did_not_decrease")
-        cursor = next_cursor
-    if not complete:
-        raise ToobitV2OrderError("funding_settlement_page_limit_reached")
+            change = Decimal(str(row.get("change")))
+        except (InvalidOperation, TypeError, ValueError):
+            raise ToobitV2OrderError("funding_settlement_fields_invalid") from None
+        if not flow_id.isdigit() or int(flow_id) <= 0:
+            raise ToobitV2OrderError("funding_settlement_missing_id")
+        if created < start_time_ms or created > end_time_ms:
+            raise ToobitV2OrderError("funding_settlement_outside_requested_window")
+        if not change.is_finite():
+            raise ToobitV2OrderError("funding_settlement_change_invalid")
+        funding_rows.append(dict(row))
     return sorted(
-        [
-            row for row in by_id.values()
-            if str(row.get("symbol") or row.get("symbolId") or "").strip().upper()
-            in {target, compact_target}
-        ],
+        funding_rows,
         key=lambda row: (int(str(row["created"])), int(str(row["id"]))),
     )
 

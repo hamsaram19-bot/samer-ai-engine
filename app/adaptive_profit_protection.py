@@ -56,6 +56,7 @@ async def amend_and_verify_adaptive_stop(
     proposed_stop_price: Any,
     take_profit_price: Any,
     trigger_by: str,
+    take_profit_trigger_by: str,
     stop_order: Mapping[str, Any],
     intent_key: str,
     begin_intent: IntentBegin,
@@ -79,7 +80,7 @@ async def amend_and_verify_adaptive_stop(
     old_stop = _positive(current_stop_price, "current_stop_price")
     new_stop = _positive(proposed_stop_price, "proposed_stop_price")
     target = _positive(take_profit_price, "take_profit_price")
-    if trigger_by not in {"MARK_PRICE", "CONTRACT_PRICE"}:
+    if trigger_by not in {"MARK_PRICE", "CONTRACT_PRICE"} or take_profit_trigger_by not in {"MARK_PRICE", "CONTRACT_PRICE"}:
         raise AdaptiveProtectionError("invalid_trigger_by")
     _validate_tightening(side, old_stop, new_stop, mark)
     if (side == "LONG" and target <= mark) or (side == "SHORT" and target >= mark):
@@ -146,7 +147,7 @@ async def amend_and_verify_adaptive_stop(
         )
         verified_tp = verify_effective_take_profit(
             orders_payload, symbol=symbol, position_side=side, close_side=close_side,
-            quantity=qty, take_profit_price=target, trigger_by=trigger_by,
+            quantity=qty, take_profit_price=target, trigger_by=take_profit_trigger_by,
             available_quantity=qty,
         )
         if verified_stop["order_id"] != new_order_id:

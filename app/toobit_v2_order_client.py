@@ -712,10 +712,7 @@ class ToobitV2OrderClient:
         params = {
             "orderId": normalized_id,
             "type": "STOP_PROFIT_LOSS",
-            "quantity": "0" if full_position_close else format(qty, "f"),
             "stopPrice": format(price, "f"),
-            "triggerBy": trigger_by,
-            "executionType": "MARKET",
             "category": "USDT",
         }
         query = self._signed_query(params)

@@ -707,25 +707,22 @@ class ToobitV2OrderClient:
         }:
             raise ToobitV2OrderError("toobit_tpsl_preflight_wrong_order_family")
 
-        # The Toobit V2 amendment endpoint requires the exchange orderId
-        # in its mutation body. Client ID is used only for the fresh V1
-        # preflight identity check.
-        identity_parameter = {"orderId": normalized_id}
-        body = {
-            **identity_parameter,
+        # Toobit documents this conditional-order amendment as signed
+        # endpoint parameters (query string), not a JSON business body.
+        params = {
+            "orderId": normalized_id,
             "type": "STOP_PROFIT_LOSS",
             "quantity": "0" if full_position_close else format(qty, "f"),
             "stopPrice": format(price, "f"),
             "triggerBy": trigger_by,
             "executionType": "MARKET",
+            "category": "USDT",
         }
-        raw_body = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-        query = self._signed_json_body_query({"category": "USDT"}, raw_body)
+        query = self._signed_query(params)
         try:
             response = await self._http.post(
                 f"/api/v2/futures/algo-order/update?{query}",
                 headers=self._headers(),
-                content=raw_body,
             )
         except httpx.RequestError as exc:
             raise ToobitV2OrderError(

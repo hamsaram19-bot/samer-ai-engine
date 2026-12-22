@@ -38,8 +38,9 @@ class CompleteFundingSettlementFetchTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_symbol_fails_closed_even_for_other_contracts(self):
         client = FakeV2FundingClient({
             None: [{
-                "id": "30", "created": "3000", "coin": "USDT",
-                "flowType": "FUNDING_SETTLEMENT", "change": "-0.01",
+                "id": "30", "created": "3000", "accountType": "FUTURES",
+                "coin": "USDT", "flowType": "FUNDING_SETTLEMENT",
+                "change": "-0.01",
             }]
         })
         with self.assertRaisesRegex(ToobitV2OrderError, "symbol_missing"):

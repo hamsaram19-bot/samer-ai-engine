@@ -238,10 +238,6 @@ async def _reconcile_record(
     returned_client_id = str(order.get("clientOrderId") or order.get("origClientOrderId") or "").strip()
     if returned_symbol != symbol or returned_client_id != client_order_id:
         return {"status": "UNRESOLVED", "symbol": symbol, "side": side, "reason": "order_lookup_identity_mismatch"}
-    returned_symbol = str(order.get("symbol") or "").strip().upper()
-    returned_client_id = str(order.get("clientOrderId") or order.get("origClientOrderId") or "").strip()
-    if returned_symbol != symbol or returned_client_id != client_order_id:
-        return {"status": "UNRESOLVED", "symbol": symbol, "side": side, "reason": "order_lookup_identity_mismatch"}
     exchange_order_id = str(order.get("orderId") or record.get("exchange_order_id") or "").strip() or None
     exchange_status = str(order.get("status") or "").upper()
     executed_raw = order.get("executedQty", order.get("executeQty"))

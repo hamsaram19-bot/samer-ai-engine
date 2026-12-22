@@ -593,6 +593,7 @@ class ToobitV2OrderClient:
         *,
         order_id: str,
         symbol: str,
+        client_order_id: str | None = None,
         side: str,
         position_side: str,
         stop_order_type: str,
@@ -613,6 +614,13 @@ class ToobitV2OrderClient:
         normalized_side = str(side).upper()
         normalized_position_side = str(position_side).upper()
         normalized_leg = str(stop_order_type).upper()
+        normalized_client_id = str(client_order_id or "").strip()
+        if normalized_client_id and (
+            len(normalized_client_id) > 36
+            or not normalized_client_id.isascii()
+            or any(ord(ch) < 33 or ord(ch) > 126 for ch in normalized_client_id)
+        ):
+            raise ValueError("invalid_tpsl_client_order_id")
         if not re.fullmatch(r"[0-9]{1,32}", normalized_id):
             raise ValueError("invalid_tpsl_order_id")
         if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized_symbol):
@@ -636,9 +644,12 @@ class ToobitV2OrderClient:
             raise ValueError("invalid_tpsl_amendment_trigger_by")
 
         # Preflight the exact ID. Never amend based on symbol/side alone.
-        lookup_query = self._signed_query({
-            "orderId": normalized_id, "category": "USDT",
-        })
+        lookup_params = {"category": "USDT"}
+        if normalized_client_id:
+            lookup_params["origClientOrderId"] = normalized_client_id
+        else:
+            lookup_params["orderId"] = normalized_id
+        lookup_query = self._signed_query(lookup_params)
         try:
             lookup_response = await self._http.get(
                 f"/api/v2/futures/algo-order?{lookup_query}",
@@ -663,19 +674,23 @@ class ToobitV2OrderClient:
         for field, value in expected.items():
             if str(lookup.get(field, "")).upper() != value.upper():
                 raise ToobitV2OrderError(f"toobit_tpsl_preflight_mismatch:{field}")
+        if normalized_client_id and str(lookup.get("clientOrderId", "")).strip() != normalized_client_id:
+            raise ToobitV2OrderError("toobit_tpsl_preflight_mismatch:clientOrderId")
         if str(lookup.get("type", "")).upper() not in {
             "STOP_PROFIT_LOSS", "STOP_PROFIT_LOSS_MARKET",
         }:
             raise ToobitV2OrderError("toobit_tpsl_preflight_wrong_order_family")
 
         body = {
-            "orderId": normalized_id,
             "type": "STOP_PROFIT_LOSS",
             "quantity": format(qty, "f"),
             "stopPrice": format(price, "f"),
             "triggerBy": trigger_by,
             "executionType": "MARKET",
         }
+        body["origClientOrderId" if normalized_client_id else "orderId"] = (
+            normalized_client_id if normalized_client_id else normalized_id
+        )
         raw_body = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         query = self._signed_json_body_query({"category": "USDT"}, raw_body)
         try:

@@ -6,6 +6,10 @@ from decimal import Decimal
 
 from app.staged_profit_executor import run_staged_profit_taking_cycle
 from app.staged_profit_ledger import SQLiteStagedProfitLedger
+from app.toobit_live_adapter import (
+    _save_meta, _save_verified_protection_ids,
+    persist_staged_protection_metadata,
+)
 
 
 def tpsl_rows(quantity="0"):
@@ -355,6 +359,63 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.close_calls, 0)
         self.assertEqual(result["live_close_submissions"], 0)
         self.assertIsNone(self.ledger.get("toobit-entry:entry-123:exchange-456", "P1"))
+
+    async def test_restart_recovers_replaced_protection_ids_without_second_resize(self):
+        class ReplacementIdsClient(FakeStagedProfitClient):
+            async def list_open_algo_orders(self, *, symbol):
+                self.algo_calls += 1
+                rows = tpsl_rows("0.75" if self.resized else "0")
+                if self.resized:
+                    rows[0]["orderId"] = "sl-2"
+                    rows[0]["clientOrderId"] = "sl-client-2"
+                    rows[1]["orderId"] = "tp-2"
+                    rows[1]["clientOrderId"] = "tp-client-2"
+                return {"code": 200, "data": rows}
+        _save_meta(
+            self.path, "entry-123", "LONG", "90", "MARK_PRICE",
+            "SELL", "120", "CONTRACT_PRICE",
+        )
+        _save_verified_protection_ids(
+            self.path, "entry-123",
+            stop={"order_id": "sl-1", "stop_client_order_id": "sl-client-1"},
+            take_profit={"order_id": "tp-1", "take_profit_client_order_id": "tp-client-1"},
+            protected_quantity=Decimal("1"),
+        )
+        client = ReplacementIdsClient()
+        async def audit_reader():
+            return {
+                "mode": "READ_ONLY_STAGED_PROFIT_LIFECYCLE_AUDIT",
+                "live_order_submission": False,
+                "positions_closed": False,
+                "results": [audit_candidate()],
+            }
+        def fail_first_metadata(*args):
+            raise RuntimeError("simulated metadata persistence crash")
+        first = await run_staged_profit_taking_cycle(
+            audit_reader=audit_reader, client_factory=lambda: client,
+            ledger=self.ledger, submit_lock=asyncio.Lock(),
+            protection_metadata_writer=fail_first_metadata,
+        )
+        self.assertEqual(first["pending_protection"], 1)
+        self.assertEqual(client.resize_calls, 1)
+        pending = self.ledger.get("toobit-entry:entry-123:exchange-456", "P1")
+        self.assertEqual(pending["state"], "PROTECTION_RESIZE_PENDING_READBACK")
+        self.assertEqual(pending["pre_close_stop_order_id"], "sl-1")
+
+        second = await run_staged_profit_taking_cycle(
+            audit_reader=audit_reader, client_factory=lambda: client,
+            ledger=self.ledger, submit_lock=asyncio.Lock(),
+            protection_metadata_writer=lambda record, stop, target, qty:
+                persist_staged_protection_metadata(record, stop, target, qty, path=self.path),
+        )
+        verified = self.ledger.get("toobit-entry:entry-123:exchange-456", "P1")
+        self.assertEqual(second["verified"], 1)
+        self.assertEqual(client.close_calls, 1)
+        self.assertEqual(client.resize_calls, 1)
+        self.assertEqual(verified["state"], "VERIFIED")
+        self.assertEqual(verified["pre_close_stop_order_id"], "sl-2")
+        self.assertEqual(verified["pre_close_take_profit_order_id"], "tp-2")
+        self.assertEqual(_save_verified_protection_ids.__name__, "_save_verified_protection_ids")
 
     async def test_unfilled_new_market_order_is_cancelled_and_never_resubmitted(self):
         class NewOrderClient(FakeStagedProfitClient):

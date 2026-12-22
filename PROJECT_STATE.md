@@ -455,6 +455,7 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - The main loop now continues reconciling durable pending stage intents even when the new-stage feature flag is switched off. The feature flag, live readiness and kill switch gate only new staged close submissions. Pending partial fills are still cancelled/reconciled and TP/SL protection read back.
 - Pending stage reconciliation runs before the fresh candidate audit. When new submissions are disabled, the expensive candidate audit is skipped; pending close and protection recovery still runs.
 - The submission gate is checked before claiming and again immediately before the V1 exchange write. A claim can be released only while still `SUBMITTING`, with no exchange order ID and zero execution.
+- Added an independent second default-off arming gate: SAMER_TOOBIT_STAGED_PROFIT_TAKING_ARMED=false. New staged close submissions require both ENABLED and ARMED, plus live strategy readiness and kill-switch checks. Existing pending close intents continue reconciliation while either new-submission gate is off.
 - Final implementation head `0fdac75cc202b05493948236940b28eeefcd5874` passed all required CI:
   - SAMER automated tests `51024224943`: SUCCESS.
   - Toobit regression tests `51024224974`: SUCCESS.

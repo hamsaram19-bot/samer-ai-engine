@@ -196,6 +196,45 @@ class ToobitV2OrderClient:
             )
         return payload
 
+    async def get_account_leverage(self) -> list[dict[str, Any]]:
+        """Read Toobit leverage settings; preserve any explicit mode fields verbatim."""
+        query = self._signed_query({"category": "USDT"})
+        try:
+            response = await self._http.get(
+                f"/api/v1/futures/accountLeverage?{query}", headers=self._headers()
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_account_leverage_transport:{type(exc).__name__}"
+            ) from None
+        if response.is_error:
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = {}
+            code = payload.get("code") if isinstance(payload, dict) else None
+            message = payload.get("msg") if isinstance(payload, dict) else None
+            raise ToobitV2OrderError(
+                f"toobit_account_leverage_http_{response.status_code}:"
+                f"{_safe_text(code)}:{_safe_text(message)}"
+            )
+        try:
+            payload = response.json()
+        except ValueError:
+            raise ToobitV2OrderError("toobit_account_leverage_invalid_json") from None
+        if isinstance(payload, dict):
+            if payload.get("code") not in (None, 0, "0", "SUCCESS", 200, "200"):
+                raise ToobitV2OrderError(
+                    "toobit_account_leverage_rejected:"
+                    f"{_safe_text(payload.get('code'))}:{_safe_text(payload.get('msg'))}"
+                )
+            rows = payload.get("data", payload.get("result"))
+        else:
+            rows = payload
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise ToobitV2OrderError("toobit_account_leverage_unexpected_shape")
+        return rows
+
     async def get_order(
         self, *, symbol: str, orig_client_order_id: str,
         exchange_order_id: str | None = None,

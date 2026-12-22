@@ -3560,6 +3560,16 @@ async def paper_scan_once():
                 sizing["quantity_contracts"], sizing["risk_amount_usdt"],
                 sizing.get("estimated_net_reward_usdt"), sizing.get("estimated_net_reward_risk_ratio"),
             )
+            advice = sizing.get("financial_advice", {})
+            logger.info(
+                "LIVE_FINANCIAL_ADVICE symbol=%s verdict=%s quality_score=%s net_rr=%s cost_drag_pct=%s margin_headroom=%s execution_authority=%s",
+                selected_symbol, advice.get("verdict", "UNAVAILABLE"),
+                advice.get("financial_setup_quality_score", "UNAVAILABLE"),
+                advice.get("net_reward_risk_ratio", "UNAVAILABLE"),
+                advice.get("modeled_cost_drag_pct_of_gross_reward", "UNAVAILABLE"),
+                advice.get("margin_headroom_multiple", "UNAVAILABLE"),
+                advice.get("execution_authority", "NONE"),
+            )
         logger.warning(
             "LIVE_SCAN_GATE_SUMMARY pending=%s market_contexts=%s gate_eligible=%s gate_rejections=%s",
             len(pending_entries), len(contexts), live_gate_eligible_count, live_gate_rejections,

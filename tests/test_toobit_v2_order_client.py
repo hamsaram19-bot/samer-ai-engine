@@ -106,7 +106,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             query = parse_qs(request.url.query.decode("ascii"))
             self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
             self.assertEqual(query["side"], ["SELL_CLOSE"])
-            self.assertEqual(query["type"], ["LIMIT"])
+            self.assertNotIn("type", query)
             self.assertEqual(query["quantity"], ["1.25"])
             self.assertEqual(query["priceType"], ["MARKET"])
             self.assertEqual(query["newClientOrderId"], ["samer-close-1"])
@@ -908,7 +908,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             if request.url.path == "/api/v2/futures/order":
                 return httpx.Response(400, json={"code": -1130, "msg": "invalid parameter"})
             self.assertEqual(request.url.path, "/api/v1/futures/order")
-            self.assertEqual(query["type"], ["LIMIT"])
+            self.assertNotIn("type", query)
             return httpx.Response(200, json={
                 "code": 200,
                 "data": {
@@ -950,7 +950,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                     return httpx.Response(400, json={
                         "code": -1130, "msg": "invalid parameter",
                     })
-                self.assertEqual(query["type"], ["LIMIT"])
+                self.assertNotIn("type", query)
                 return httpx.Response(400, json={
                     "code": -2013, "msg": "order does not exist",
                 })
@@ -962,7 +962,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                     "code": -1130, "msg": "invalid parameter",
                 })
             self.assertEqual(request.url.path, "/api/v1/futures/order")
-            self.assertEqual(query["type"], ["LIMIT"])
+            self.assertNotIn("type", query)
             return httpx.Response(200, json={
                 "code": 200,
                 "data": {

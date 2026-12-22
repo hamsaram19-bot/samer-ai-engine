@@ -241,9 +241,11 @@ class ToobitV2OrderClient:
         # endpoint accepts the same origClientOrderId and returns the regular
         # order fields needed for reconciliation. This is read-only and is
         # attempted only when the V2 lookup fails or returns no order.
+        # Do not constrain single-order lookup to LIMIT: entry orders may be
+        # MARKET or another supported type, and the optional V1 type filter
+        # would incorrectly hide those orders during reconciliation.
         v1_query = self._signed_query({
             **lookup_identity,
-            "type": "LIMIT",
             "category": "USDT",
         })
         try:
@@ -297,8 +299,9 @@ class ToobitV2OrderClient:
                 client_v2_error = retry_exc
 
             # V1 remains a read-only compatibility path for client-ID lookup.
+            # Keep the client-ID fallback type-agnostic for MARKET entries.
             client_v1_query = self._signed_query({
-                **client_identity, "type": "LIMIT", "category": "USDT",
+                **client_identity, "category": "USDT",
             })
             try:
                 response = await self._http.get(

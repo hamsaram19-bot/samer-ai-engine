@@ -54,6 +54,7 @@ def _decision_record(result: dict[str, Any]) -> dict[str, Any]:
         "unrealized_pnl": result.get("unrealized_pnl"),
         "proposed_stop_loss": result.get("proposed_stop_loss"),
         "proposed_take_profit": result.get("proposed_take_profit"),
+        "reversal_signal_quality": result.get("reversal_signal_quality"),
         "allow_reverse_entry": False,
         "exchange_mutation_performed": False,
     }

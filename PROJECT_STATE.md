@@ -423,3 +423,25 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
   - Supplementary read-only production safety watch `51024029607`: SUCCESS.
 - The staged feature flag remains disabled by default and has not been enabled in Railway. No staged close order has been submitted; no live test order was placed. PR #189 remains unmerged and undeployed at this checkpoint.
 - After merge/deploy, required next step is a read-only production lifecycle audit. Existing positions without the saved zero-position pre-entry snapshot, complete trade history, attributable funding, and verified TP/SL identities must remain UNRESOLVED and must not be staged. Enable the feature flag only after the production audit and endpoint health checks succeed.
+
+
+
+### 19.10. Serialized staged-profit executor and recovery (2026-12-22)
+- Added `app/staged_profit_executor.py` and wired it into the main worker loop on this feature branch only.
+- Runtime opt-in is `SAMER_TOOBIT_STAGED_PROFIT_TAKING_ENABLED`; default is `false`. Production `main` does not import or call this worker, and the feature branch has not been merged or deployed.
+- New close submissions share the global `_SUBMIT_LOCK` with other live position/protection mutations. The worker re-runs the read-only net-PnL audit under the lock immediately before submission; verifies exact position and available quantity, saved and live TP/SL identities, active full-position dynamic TP/SL orders, valid mark-price bracket, and absence of any regular open order on the symbol.
+- A deterministic client order ID and durable stage claim are registered before transport. Duplicate claims cannot submit. The live strategy/readiness/kill-switch gate is checked before the fresh audit and again after the durable claim; if it closes before exchange I/O, the unsubmitted claim is safely deleted.
+- Close execution uses explicit V1 close-side semantics. ACK is never treated as fill: the worker reads the order back by client ID, validates symbol/client identity, and reconciles cumulative executed quantity. Unfilled NEW market orders and partially filled market orders have their remainder cancelled and re-read; if the remainder remains open, the worker keeps the intent pending and does not submit another close.
+- On exact full fill or terminal partial fill, the worker persists a one-shot TP/SL resize attempt before the exchange write, updates both protection legs through the Toobit trading-stop operation, then verifies live position, available quantity, both active fixed TP/SL legs, exact remaining size, and a valid bracket around mark price.
+- The protection metadata writer performs an atomic compare-and-swap across `samer_live_order_protection` and `samer_staged_profit_intents`, updating both exchange order/client IDs and protected quantity together. It requires the exact pre-close identities saved in the stage intent.
+- Restart recovery is readback-only after a persisted resize attempt: if Toobit replaced the TP/SL IDs but metadata persistence was interrupted, the next cycle can verify the exact live pair and atomically update metadata/ledger without repeating the resize. If readback or CAS cannot be proven, the stage remains pending; no blind retry.
+- New stage submissions are skipped unless the durable protection-metadata writer is supplied. Existing pending intents continue reconciliation even if the fresh market audit is unavailable.
+- Added tests for exact full fill, terminal partial fill and cancellation, unfilled NEW cancellation, stale-audit rejection, position/protection mismatch, open-order blocking, kill-switch gate closure before and after durable claim, ambiguous close/resize outcomes, restart recovery after TP/SL ID replacement, and atomic metadata/ledger CAS.
+- Latest tested feature head `2d8a3ac4b039445888ce5f0db3715f3cfe6d1df7` passed:
+  - SAMER automated tests `51024029551`: SUCCESS.
+  - Toobit regression tests `51024029597`: SUCCESS.
+  - Supplementary read-only production safety watch `51024029607`: SUCCESS.
+- Production remains on main commit `83279c988cf4ac7db9b99e3c4c8525337228a869`, deployment `761e62a1-3bba-477a-b47a-4e2ad5354d45` SUCCESS, service ONLINE with one running replica, zero crashes, zero warnings/criticals, and zero recent failures.
+- The executor file was briefly committed to main without any import or call, then removed; the cleanup deployment above succeeded. Current main contains no reference to the staged executor.
+- No live test order was submitted. No staged close has been applied to any production position. The production read-only lifecycle audit endpoint has not yet been invoked.
+- Remaining before merge/deploy: perform an authenticated production read-only lifecycle audit and verify all current positions' mapping/accounting/protection results; review any unresolved positions. Keep the staged-profit flag disabled and do not merge/deploy or enable stage mutations until this audit and all remaining regression checks pass.

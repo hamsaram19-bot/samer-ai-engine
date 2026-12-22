@@ -568,6 +568,42 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                 )
         self.assertEqual(seen, [])
 
+    async def test_get_commission_rate_reads_signed_v1_fee_schedule(self):
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(request.url.path, "/api/v1/futures/commissionRate")
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
+            self.assertEqual(query["category"], ["USDT"])
+            self.assertIn("timestamp", query)
+            self.assertRegex(query["signature"][0], r"^[0-9a-f]{64}$")
+            return httpx.Response(200, json={
+                "openMakerFee": "0.000006", "openTakerFee": "0.0001",
+                "closeMakerFee": "0.0002", "closeTakerFee": "0.0004",
+            })
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client.get_commission_rate(symbol="BTC-SWAP-USDT")
+        self.assertEqual(result["data"]["closeTakerFee"], "0.0004")
+        self.assertEqual(len(seen), 1)
+
+    async def test_get_commission_rate_rejects_invalid_fee_rate(self):
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, json={
+                "openMakerFee": "0", "openTakerFee": "1.5",
+                "closeMakerFee": "0", "closeTakerFee": "0.1",
+            })
+        )
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            with self.assertRaisesRegex(ToobitV2OrderError, "out_of_range"):
+                await client.get_commission_rate(symbol="BTC-SWAP-USDT")
+
     async def test_get_positions_reads_signed_v1_position_and_available_quantity(self):
         seen = []
 

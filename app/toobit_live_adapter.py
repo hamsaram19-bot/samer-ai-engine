@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_CEILING
 import hashlib
 import logging
+from math import gcd
 import hmac
 import os
 import re
@@ -816,6 +817,35 @@ def _get_meta(path: str, cid: str) -> dict[str, str]:
         "initial_order_quantity",
     )
     return {key: (str(value) if value is not None else "") for key, value in zip(keys, row)}
+
+
+def _staged_close_quantity_rules(filters: ContractFilters) -> tuple[Decimal, Decimal]:
+    """Return a contract-unit step and minimum satisfying both Toobit quantity rules."""
+    try:
+        multiplier = Decimal(str(filters.contract_multiplier))
+        precision_step = Decimal(str(filters.quantity_precision))
+        underlying_step = Decimal(str(filters.step_size_underlying))
+        minimum_underlying = Decimal(str(filters.min_qty_underlying))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError("staged_close_exchange_quantity_rules_missing") from None
+    if min(multiplier, precision_step, underlying_step, minimum_underlying) <= 0:
+        raise ValueError("staged_close_exchange_quantity_rules_invalid")
+    underlying_contract_step = underlying_step / multiplier
+    exponent = max(
+        0,
+        -precision_step.as_tuple().exponent,
+        -underlying_contract_step.as_tuple().exponent,
+    )
+    scale = Decimal(10) ** exponent
+    left = int(precision_step * scale)
+    right = int(underlying_contract_step * scale)
+    common_step = Decimal(abs(left * right) // gcd(left, right)) / scale
+    minimum_contracts = minimum_underlying / multiplier
+    minimum_order = (
+        (minimum_contracts / common_step).to_integral_value(rounding=ROUND_CEILING)
+        * common_step
+    )
+    return common_step, minimum_order
 
 
 def _signed_v1_query(secret: str, params: dict[str, Any]) -> str:

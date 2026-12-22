@@ -128,6 +128,15 @@ def protection_repair_worker_enabled() -> bool:
     return os.getenv("SAMER_TOOBIT_PROTECTION_REPAIR_ENABLED", "").strip().lower() in {"1", "true", "yes"}
 
 
+def _is_duplicate_protection_repair_cycle(exc: BaseException) -> bool:
+    """A competing replica holding the durable lease is an expected no-op."""
+    return (
+        isinstance(exc, HTTPException)
+        and exc.status_code == 409
+        and exc.detail == "protection_repair_already_running"
+    )
+
+
 async def protection_repair_background_worker() -> None:
     """Opt-in, fail-closed periodic TP/SL repair; disabled unless its dedicated flag is true."""
     startup_state = (
@@ -200,7 +209,7 @@ async def protection_repair_background_worker() -> None:
             # durable lease intentionally lets only one replica repair it;
             # another replica receiving this exact conflict is an expected
             # no-op, not a failed repair cycle.
-            if exc.status_code == 409 and exc.detail == "protection_repair_already_running":
+            if _is_duplicate_protection_repair_cycle(exc):
                 logger.info(
                     "TOOBIT_PROTECTION_REPAIR_RESULT skipped=1 reason=protection_repair_already_running"
                 )

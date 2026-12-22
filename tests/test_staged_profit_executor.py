@@ -186,6 +186,34 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
         await self._run(client)
         self.assertEqual(client.resize_calls, 1)
 
+    async def test_fresh_net_profit_audit_must_still_authorize_stage_under_lock(self):
+        calls = 0
+        async def audit_reader():
+            nonlocal calls
+            calls += 1
+            candidate = audit_candidate()
+            if calls > 1:
+                candidate["profit_stage_plan"] = {
+                    "action": "HOLD", "reason": "no_new_net_profit_stage_reached",
+                }
+            return {
+                "mode": "READ_ONLY_STAGED_PROFIT_LIFECYCLE_AUDIT",
+                "live_order_submission": False,
+                "positions_closed": False,
+                "results": [candidate],
+            }
+        client = FakeStagedProfitClient()
+        result = await run_staged_profit_taking_cycle(
+            audit_reader=audit_reader,
+            client_factory=lambda: client,
+            ledger=self.ledger,
+            submit_lock=asyncio.Lock(),
+        )
+        self.assertEqual(calls, 2)
+        self.assertEqual(client.close_calls, 0)
+        self.assertIsNone(self.ledger.get("BTC-SWAP-USDT|LONG|entry-123", "P1"))
+        self.assertEqual(result["verified"], 0)
+
     async def test_preexisting_fixed_quantity_protection_blocks_close_submission(self):
         class FixedQuantityClient(FakeStagedProfitClient):
             async def list_open_algo_orders(self, *, symbol):

@@ -2,6 +2,7 @@ import asyncio
 import os
 import tempfile
 import unittest
+from decimal import Decimal
 
 from app.staged_profit_executor import run_staged_profit_taking_cycle
 from app.staged_profit_ledger import SQLiteStagedProfitLedger

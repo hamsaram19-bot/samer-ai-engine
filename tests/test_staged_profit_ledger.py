@@ -100,6 +100,34 @@ class StagedProfitLedgerTests(unittest.TestCase):
                 exchange_status="FILLED", executed_quantity="0.26",
             )
 
+    def test_cumulative_fill_quantity_cannot_regress(self):
+        self._register()
+        self.ledger.reconcile(
+            position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+            exchange_status="PARTIALLY_FILLED", executed_quantity="0.10",
+            exchange_order_id="order-1",
+        )
+        with self.assertRaisesRegex(StagedProfitLifecycleError, "executed_quantity_regression"):
+            self.ledger.reconcile(
+                position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+                exchange_status="PARTIALLY_FILLED", executed_quantity="0.05",
+                exchange_order_id="order-1",
+            )
+
+    def test_exchange_order_identity_cannot_change_during_reconciliation(self):
+        self._register()
+        self.ledger.reconcile(
+            position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+            exchange_status="NEW", executed_quantity="0",
+            exchange_order_id="order-1",
+        )
+        with self.assertRaisesRegex(StagedProfitLifecycleError, "exchange_order_id_mismatch"):
+            self.ledger.reconcile(
+                position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+                exchange_status="FILLED", executed_quantity="0.25",
+                exchange_order_id="different-order",
+            )
+
     def test_memory_database_not_allowed(self):
         with self.assertRaises(ValueError):
             SQLiteStagedProfitLedger(":memory:")

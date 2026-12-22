@@ -354,7 +354,7 @@ class SQLiteStagedProfitLedger:
             position_verified_quantity=format(observed["position"], "f"),
             stop_protection_verified_quantity=format(observed["stop"], "f"),
             take_profit_protection_verified_quantity=format(observed["take_profit"], "f"),
-            detail="partial_fill_protected; stage_incomplete_manual_reconciliation_required",
+            detail="partial_protection_resize_attempted;verified;partial_fill_protected;stage_incomplete_manual_reconciliation_required",
         )
 
     def _transition(self, position_key: str, stage: str, allowed: set[str], **fields: Any) -> dict[str, Any]:

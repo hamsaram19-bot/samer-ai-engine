@@ -26,6 +26,7 @@ class FuturesPosition:
     unrealized_pnl: Decimal
     leverage: Decimal
     margin_type: str
+    realized_pnl: Decimal = Decimal("0")
 
 
 def _number(row: dict[str, Any], key: str, *, allow_zero: bool = True) -> Decimal:
@@ -93,5 +94,6 @@ def parse_futures_positions(payload: Any) -> tuple[FuturesPosition, ...]:
             unrealized_pnl=_signed_number(row, "unrealizedPnL"),
             leverage=_number(row, "leverage", allow_zero=False),
             margin_type=margin_type,
+            realized_pnl=_signed_number(row, "realizedPnL"),
         ))
     return tuple(parsed)

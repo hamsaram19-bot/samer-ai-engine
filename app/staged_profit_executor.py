@@ -104,6 +104,12 @@ async def _verify_protection_readback(
 
     orders_payload = await client.list_open_algo_orders(symbol=symbol)
     stop, target = _protection_legs(orders_payload, symbol=symbol, side=side)
+    stop_price_readback = _decimal(stop.get("stopPrice"), "stop_price")
+    target_price_readback = _decimal(target.get("stopPrice"), "take_profit_price")
+    if side == "LONG" and not stop_price_readback < mark < target_price_readback:
+        raise StagedProfitExecutionError("post_close_protection_does_not_bracket_mark")
+    if side == "SHORT" and not target_price_readback < mark < stop_price_readback:
+        raise StagedProfitExecutionError("post_close_protection_does_not_bracket_mark")
     stop_qty = _decimal(stop.get("origQty"), "stop_quantity", allow_zero=True)
     target_qty = _decimal(target.get("origQty"), "take_profit_quantity", allow_zero=True)
     if stop_qty != expected_quantity or target_qty != expected_quantity:
@@ -126,6 +132,7 @@ async def _resize_and_verify_protection(
     position = _position_row(position_payload, symbol=symbol, side=side)
     actual = _decimal(position.get("position"), "position_quantity")
     available = _decimal(position.get("available"), "available_quantity", allow_zero=True)
+    mark = _decimal(position.get("markPrice"), "mark_price")
     if actual != expected_quantity or available != expected_quantity:
         raise StagedProfitExecutionError("post_close_position_quantity_mismatch")
 

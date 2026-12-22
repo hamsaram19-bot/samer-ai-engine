@@ -1679,6 +1679,425 @@ async def _resize_and_verify_stage_protection(
     )
 
 
+def _normalize_stage_order_status(value: Any) -> str:
+    status = str(value or "").strip().upper()
+    if status == "ORDER_NEW":
+        return "NEW"
+    if status == "CANCELED":
+        return "CANCELLED"
+    return status
+
+
+async def _reconcile_pending_stage_intent(
+    client: ToobitV2OrderClient, ledger: SQLiteStagedProfitLedger,
+    *, path: str, record: dict[str, Any],
+) -> dict[str, Any] | None:
+    position_key = str(record["position_key"])
+    stage = str(record["stage"])
+    symbol = str(record["symbol"]).upper()
+    position_side = str(record["position_side"]).upper()
+    client_order_id = str(record["client_order_id"])
+    current = ledger.get(position_key, stage)
+    if current is None or current["state"] in {"VERIFIED", "REJECTED", "CANCELLED"}:
+        return current
+
+    if current["state"] != "FILLED_PENDING_PROTECTION":
+        try:
+            payload = await client.get_order(
+                symbol=symbol, orig_client_order_id=client_order_id,
+            )
+            data = _order_data(payload)
+        except Exception as exc:
+            if current["state"] == "SUBMITTING":
+                ledger.mark_ambiguous(
+                    position_key=position_key, stage=stage,
+                    detail=f"order_lookup_unavailable:{type(exc).__name__}",
+                )
+            return ledger.get(position_key, stage)
+        if not data:
+            if current["state"] == "SUBMITTING":
+                ledger.mark_ambiguous(
+                    position_key=position_key, stage=stage,
+                    detail="order_lookup_returned_no_record",
+                )
+            return ledger.get(position_key, stage)
+        returned_symbol = str(data.get("symbol") or symbol).strip().upper()
+        returned_client_id = str(
+            data.get("clientOrderId") or data.get("origClientOrderId")
+            or client_order_id
+        ).strip()
+        if returned_symbol != symbol or returned_client_id != client_order_id:
+            raise StagedPositionLifecycleError("staged_order_lookup_identity_mismatch")
+        exchange_order_id = str(data.get("orderId") or data.get("order_id") or "").strip()
+        status = _normalize_stage_order_status(data.get("status"))
+        executed = str(
+            data.get("executedQty") or data.get("executed_quantity")
+            or data.get("cumExecQty") or "0"
+        )
+        if not status:
+            if current["state"] == "SUBMITTING":
+                ledger.mark_ambiguous(
+                    position_key=position_key, stage=stage,
+                    detail="order_lookup_missing_exchange_status",
+                )
+            return ledger.get(position_key, stage)
+        if current["state"] in {"SUBMITTING", "AMBIGUOUS"}:
+            if exchange_order_id:
+                ledger.mark_acknowledged(
+                    position_key=position_key, stage=stage,
+                    exchange_order_id=exchange_order_id,
+                )
+            elif status not in {"REJECTED", "CANCELLED", "EXPIRED"}:
+                if current["state"] == "SUBMITTING":
+                    ledger.mark_ambiguous(
+                        position_key=position_key, stage=stage,
+                        detail="order_lookup_missing_exchange_order_id",
+                    )
+                return ledger.get(position_key, stage)
+        current = ledger.reconcile(
+            position_key=position_key, stage=stage,
+            exchange_status=status, executed_quantity=executed,
+            exchange_order_id=exchange_order_id or None,
+        )
+
+        # A partial market fill may still have an open remainder. Cancel that
+        # remainder once, then require a terminal exchange readback before
+        # resizing either protective leg.
+        if status == "PARTIALLY_FILLED" and Decimal(str(executed)) > 0:
+            try:
+                await client.cancel_order(
+                    symbol=symbol, orig_client_order_id=client_order_id,
+                )
+            except ToobitV2OrderError:
+                pass
+            try:
+                final_payload = await client.get_order(
+                    symbol=symbol, orig_client_order_id=client_order_id,
+                )
+                final_data = _order_data(final_payload)
+            except Exception:
+                return ledger.get(position_key, stage)
+            final_status = _normalize_stage_order_status(final_data.get("status"))
+            final_executed = str(
+                final_data.get("executedQty") or final_data.get("executed_quantity")
+                or final_data.get("cumExecQty") or executed
+            )
+            if final_status in {"NEW", "PARTIALLY_FILLED", "PENDING"}:
+                ledger.reconcile(
+                    position_key=position_key, stage=stage,
+                    exchange_status=final_status,
+                    executed_quantity=final_executed,
+                    exchange_order_id=exchange_order_id or None,
+                )
+                return ledger.get(position_key, stage)
+            current = ledger.reconcile(
+                position_key=position_key, stage=stage,
+                exchange_status=final_status,
+                executed_quantity=final_executed,
+                exchange_order_id=exchange_order_id or None,
+            )
+
+    if current is None or current["state"] not in {
+        "FILLED_PENDING_PROTECTION", "PARTIALLY_FILLED"
+    }:
+        return current
+    executed_quantity = Decimal(str(current["executed_quantity"]))
+    requested_quantity = Decimal(str(current["requested_quantity"]))
+    if executed_quantity <= 0:
+        return current
+    if current["state"] == "PARTIALLY_FILLED" and executed_quantity >= requested_quantity:
+        raise StagedPositionLifecycleError("partial_stage_state_has_full_execution")
+    pre_close_quantity = (
+        requested_quantity + Decimal(str(current["expected_remaining_quantity"]))
+    )
+    expected_remaining = pre_close_quantity - executed_quantity
+    if expected_remaining <= 0:
+        raise StagedPositionLifecycleError("staged_close_would_flatten_position")
+    async with _SUBMIT_LOCK:
+        position_quantity, available_quantity, stop_quantity, take_profit_quantity = (
+            await _resize_and_verify_stage_protection(
+                client, path=path,
+                entry_client_order_id=position_key.split(":")[1],
+                symbol=symbol, position_side=position_side,
+                target_quantity=expected_remaining,
+                pre_close_quantity=pre_close_quantity,
+            )
+        )
+        if current["state"] == "FILLED_PENDING_PROTECTION":
+            return ledger.verify_filled_stage(
+                position_key=position_key, stage=stage,
+                position_quantity=position_quantity,
+                available_quantity=available_quantity,
+                stop_protection_quantity=stop_quantity,
+                take_profit_protection_quantity=take_profit_quantity,
+            )
+        return ledger.verify_partial_fill_protection(
+            position_key=position_key, stage=stage,
+            position_quantity=position_quantity,
+            available_quantity=available_quantity,
+            stop_protection_quantity=stop_quantity,
+            take_profit_protection_quantity=take_profit_quantity,
+        )
+
+
+async def _submit_new_staged_close(
+    client: ToobitV2OrderClient, ledger: SQLiteStagedProfitLedger,
+    *, path: str, audit_position: dict[str, Any],
+) -> dict[str, Any] | None:
+    plan = audit_position.get("profit_stage_plan") or {}
+    if plan.get("action") != "PARTIAL_CLOSE":
+        return None
+    symbol = str(audit_position["symbol"]).upper()
+    position_side = str(audit_position["position_side"]).upper()
+    position_key = str(audit_position["position_key"])
+    entry_client_order_id = str(audit_position["entry_client_order_id"])
+    stage = str(plan["stage"]).upper()
+    quantity = Decimal(str(plan["close_quantity"]))
+    expected_remaining = Decimal(str(plan["expected_remaining_quantity"]))
+    if quantity <= 0 or expected_remaining <= 0:
+        raise StagedPositionLifecycleError("invalid_staged_close_plan_quantities")
+    if ledger.get(position_key, stage) is not None:
+        return None
+
+    current_quantity, available_quantity = await _read_staged_position_quantities(
+        client, symbol=symbol, position_side=position_side,
+    )
+    if current_quantity != quantity + expected_remaining:
+        raise StagedPositionLifecycleError("staged_close_plan_position_snapshot_stale")
+    meta = _get_meta(path, entry_client_order_id)
+    try:
+        protected_quantity = Decimal(str(meta.get("protected_quantity")))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ProtectionVerificationError("saved_protection_quantity_invalid") from None
+    if protected_quantity != current_quantity:
+        raise ProtectionVerificationError("pre_stage_protection_quantity_not_current")
+    if str(meta.get("protection_resize_target_quantity") or "").strip():
+        raise ProtectionVerificationError("another_protection_resize_is_pending")
+
+    open_orders_payload = await client.list_open_orders_all()
+    open_orders = open_orders_payload.get("data") if isinstance(open_orders_payload, dict) else None
+    if not isinstance(open_orders, list):
+        raise StagedPositionLifecycleError("open_order_snapshot_invalid")
+    if any(
+        isinstance(row, dict)
+        and str(row.get("symbol") or "").strip().upper() == symbol
+        for row in open_orders
+    ):
+        raise StagedPositionLifecycleError("other_open_order_on_symbol")
+
+    algo_payload = await client.list_open_algo_orders_all(symbol=symbol)
+    algo_rows = algo_payload.get("data") if isinstance(algo_payload, dict) else None
+    if not isinstance(algo_rows, list):
+        raise ProtectionVerificationError("algo_order_snapshot_invalid")
+    known_ids = {
+        str(meta.get("stop_loss_order_id") or "").strip(),
+        str(meta.get("take_profit_order_id") or "").strip(),
+    }
+    known_ids.discard("")
+    for row in algo_rows:
+        if (
+            isinstance(row, dict)
+            and str(row.get("symbol") or "").strip().upper() == symbol
+            and str(row.get("status") or "").strip().upper() in {"ORDER_NEW", "NEW"}
+            and str(row.get("orderId") or "").strip() not in known_ids
+        ):
+            raise ProtectionVerificationError("unrecognized_active_algo_order_on_symbol")
+
+    stop, _ = await _sync_one_fixed_protection_leg(
+        client, path=path, client_order_id=entry_client_order_id,
+        symbol=symbol, meta=meta, quantity=current_quantity,
+        available_quantity=available_quantity,
+        algo_payload=algo_payload, leg="STOP_LOSS",
+    )
+    algo_payload = await client.list_open_algo_orders_all(symbol=symbol)
+    take_profit, _ = await _sync_one_fixed_protection_leg(
+        client, path=path, client_order_id=entry_client_order_id,
+        symbol=symbol, meta=_get_meta(path, entry_client_order_id),
+        quantity=current_quantity, available_quantity=available_quantity,
+        algo_payload=algo_payload, leg="TAKE_PROFIT",
+    )
+    final_quantity, final_available = await _read_staged_position_quantities(
+        client, symbol=symbol, position_side=position_side,
+    )
+    if final_quantity != current_quantity or final_available != current_quantity:
+        raise StagedPositionLifecycleError("position_changed_during_stage_preflight")
+    final_meta = _get_meta(path, entry_client_order_id)
+    final_algo = await client.list_open_algo_orders_all(symbol=symbol)
+    verify_effective_stop_loss(
+        final_algo, symbol=symbol, position_side=position_side,
+        quantity=current_quantity, available_quantity=final_available,
+        stop_price=Decimal(final_meta["stop_price"]),
+        trigger_by=final_meta["trigger_by"],
+    )
+    verify_effective_take_profit(
+        final_algo, symbol=symbol, position_side=position_side,
+        quantity=current_quantity, available_quantity=final_available,
+        take_profit_price=Decimal(final_meta["take_profit_price"]),
+        trigger_by=final_meta["tp_trigger_by"],
+    )
+
+    client_order_id = f"samer-stage-{stage.lower()}-{uuid.uuid4().hex[:16]}"
+    ledger.register_submission(
+        position_key=position_key, stage=stage, symbol=symbol,
+        position_side=position_side, client_order_id=client_order_id,
+        requested_quantity=quantity,
+        expected_remaining_quantity=expected_remaining,
+    )
+    try:
+        payload = await client.create_close_order_v1(
+            symbol=symbol, position_side=position_side,
+            quantity=quantity, new_client_order_id=client_order_id,
+        )
+        data = _order_data(payload)
+    except ValueError as exc:
+        ledger.reconcile(
+            position_key=position_key, stage=stage,
+            exchange_status="REJECTED", executed_quantity="0",
+        )
+        return ledger.get(position_key, stage)
+    except Exception as exc:
+        message = str(exc)
+        if "toobit_rejected_request:" in message or "toobit_rejected_response:" in message:
+            ledger.reconcile(
+                position_key=position_key, stage=stage,
+                exchange_status="REJECTED", executed_quantity="0",
+            )
+        else:
+            ledger.mark_ambiguous(
+                position_key=position_key, stage=stage,
+                detail=f"close_submission_ambiguous:{type(exc).__name__}",
+            )
+        return ledger.get(position_key, stage)
+
+    exchange_order_id = str(data.get("orderId") or data.get("order_id") or "").strip()
+    if not exchange_order_id:
+        ledger.mark_ambiguous(
+            position_key=position_key, stage=stage,
+            detail="close_response_missing_exchange_order_id",
+        )
+        return ledger.get(position_key, stage)
+    ledger.mark_acknowledged(
+        position_key=position_key, stage=stage,
+        exchange_order_id=exchange_order_id,
+    )
+    status = _normalize_stage_order_status(data.get("status"))
+    if status:
+        ledger.reconcile(
+            position_key=position_key, stage=stage,
+            exchange_status=status,
+            executed_quantity=str(
+                data.get("executedQty") or data.get("executed_quantity") or "0"
+            ),
+            exchange_order_id=exchange_order_id,
+        )
+    return ledger.get(position_key, stage)
+
+
+async def reconcile_staged_profit_once(*, limit: int = 20) -> dict[str, Any]:
+    """Reconcile existing stage intents first, then submit at most one new stage per position."""
+    stats = {
+        "status": "disabled", "pending_seen": 0, "submitted": 0,
+        "acknowledged": 0, "verified": 0, "partial_protected": 0,
+        "ambiguous": 0, "blocked": 0, "errors": 0,
+    }
+    if not staged_profit_taking_enabled():
+        return stats
+    if (
+        not live_trading_environment_enabled()
+        or not adaptive_profit_protection_enabled()
+        or not live_release_gates_satisfied()
+        or live_execution_must_be_blocked()
+    ):
+        stats["status"] = "release_gate_blocked"
+        return stats
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
+        raise ValueError("invalid_staged_profit_worker_limit")
+
+    async with _STAGED_PROFIT_LOCK:
+        key, secret = _credentials()
+        client = ToobitV2OrderClient(key, secret, mutations_enabled=True)
+        path = _db_path()
+        ledger = SQLiteStagedProfitLedger(path)
+        processed_position_keys: set[str] = set()
+        try:
+            pending = ledger.list_pending(limit=limit)
+            stats["pending_seen"] = len(pending)
+            for record in pending:
+                position_key = str(record["position_key"])
+                processed_position_keys.add(position_key)
+                try:
+                    async with _SUBMIT_LOCK:
+                        updated = await _reconcile_pending_stage_intent(
+                            client, ledger, path=path, record=record,
+                        )
+                    if updated and updated["state"] == "VERIFIED":
+                        stats["verified"] += 1
+                    elif updated and updated["state"] == "PARTIALLY_FILLED":
+                        stats["partial_protected"] += 1
+                    elif updated and updated["state"] == "AMBIGUOUS":
+                        stats["ambiguous"] += 1
+                except Exception as exc:
+                    stats["errors"] += 1
+                    logger.warning(
+                        "Staged profit pending intent reconciliation failed position=%s stage=%s error=%s",
+                        position_key[:80], str(record.get("stage") or "")[:8],
+                        type(exc).__name__,
+                    )
+
+            audit = await _build_staged_profit_lifecycle_audit(Response())
+            for audit_position in audit.get("results", []):
+                position_key = str(audit_position.get("position_key") or "")
+                if (
+                    audit_position.get("status") != "MAPPED"
+                    or not position_key
+                    or position_key in processed_position_keys
+                    or not audit_position.get("trade_history_verified")
+                    or not audit_position.get("funding_attribution_verified")
+                    or not audit_position.get("net_profit_accounting_verified")
+                    or not audit_position.get("available_quantity_matches")
+                    or (audit_position.get("profit_stage_plan") or {}).get("action") != "PARTIAL_CLOSE"
+                ):
+                    continue
+                try:
+                    async with _SUBMIT_LOCK:
+                        record = await _submit_new_staged_close(
+                            client, ledger, path=path,
+                            audit_position=audit_position,
+                        )
+                    if record is None:
+                        stats["blocked"] += 1
+                        continue
+                    processed_position_keys.add(position_key)
+                    if record["state"] in {"ACKNOWLEDGED", "PARTIALLY_FILLED", "FILLED_PENDING_PROTECTION"}:
+                        stats["submitted"] += 1
+                    if record["state"] == "AMBIGUOUS":
+                        stats["ambiguous"] += 1
+                    if record["state"] == "REJECTED":
+                        stats["blocked"] += 1
+                    if record["state"] in {"PARTIALLY_FILLED", "FILLED_PENDING_PROTECTION"}:
+                        async with _SUBMIT_LOCK:
+                            updated = await _reconcile_pending_stage_intent(
+                                client, ledger, path=path, record=record,
+                            )
+                        if updated and updated["state"] == "VERIFIED":
+                            stats["verified"] += 1
+                        elif updated and updated["state"] == "PARTIALLY_FILLED":
+                            stats["partial_protected"] += 1
+                except Exception as exc:
+                    stats["errors"] += 1
+                    logger.warning(
+                        "Staged profit close blocked symbol=%s side=%s error=%s",
+                        str(audit_position.get("symbol") or "")[:32],
+                        str(audit_position.get("position_side") or "")[:8],
+                        type(exc).__name__,
+                    )
+                    continue
+            stats["status"] = "completed"
+            return stats
+        finally:
+            await client.aclose()
+
+
 @router.get("/api/private/toobit/staged-profit/lifecycle-audit")
 async def read_staged_profit_lifecycle_audit(
     response: Response,

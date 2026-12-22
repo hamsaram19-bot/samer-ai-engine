@@ -1191,6 +1191,58 @@ class ToobitV2OrderClient:
             ) from None
         return self._decode(response)
 
+    async def get_close_order_v1(
+        self, *, symbol: str, orig_client_order_id: str,
+    ) -> dict[str, Any]:
+        """Read a V1 close order by its unique client ID."""
+        normalized_symbol = str(symbol).upper()
+        client_id = str(orig_client_order_id)
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized_symbol):
+            raise ValueError("invalid_futures_symbol")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", client_id):
+            raise ValueError("invalid_client_order_id")
+        query = self._signed_query({
+            "symbol": normalized_symbol,
+            "origClientOrderId": client_id,
+            "category": "USDT",
+        })
+        try:
+            response = await self._http.get(
+                f"/api/v1/futures/order?{query}", headers=self._headers(),
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_v1_close_order_lookup_unknown:{type(exc).__name__}"
+            ) from None
+        return self._decode(response)
+
+    async def cancel_close_order_v1(
+        self, *, symbol: str, orig_client_order_id: str,
+    ) -> dict[str, Any]:
+        """Cancel the unfilled remainder of one V1 close order; never retry."""
+        if not self._mutations_enabled:
+            raise LiveMutationDisabled("live_partial_close_cancellation_disabled")
+        normalized_symbol = str(symbol).upper()
+        client_id = str(orig_client_order_id)
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized_symbol):
+            raise ValueError("invalid_futures_symbol")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", client_id):
+            raise ValueError("invalid_client_order_id")
+        query = self._signed_query({
+            "symbol": normalized_symbol,
+            "origClientOrderId": client_id,
+            "category": "USDT",
+        })
+        try:
+            response = await self._http.delete(
+                f"/api/v1/futures/order?{query}", headers=self._headers(),
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_v1_close_cancel_state_unknown:{type(exc).__name__}"
+            ) from None
+        return self._decode(response)
+
     async def create_close_order_v1(
         self,
         *,

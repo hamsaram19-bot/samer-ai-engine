@@ -43,6 +43,19 @@ class StagedProfitLedgerTests(unittest.TestCase):
         with self.assertRaises(StagedProfitLifecycleError):
             self._register(client_order_id="new-client-id")
 
+    def test_duplicate_registration_does_not_grant_second_submission_claim(self):
+        first = self._register()
+        second = SQLiteStagedProfitLedger(self.path).register_submission(
+            position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+            symbol="BTC-SWAP-USDT", position_side="LONG",
+            client_order_id="samer-stage-p1-123", requested_quantity="0.25",
+            expected_remaining_quantity="0.75",
+        )
+        self.assertIs(first["submission_claimed"], True)
+        self.assertIs(second["submission_claimed"], False)
+        self.assertEqual(first["state"], "SUBMITTING")
+        self.assertEqual(second["state"], "SUBMITTING")
+
     def test_acknowledgement_does_not_complete_stage(self):
         self._register()
         record = self.ledger.mark_acknowledged(

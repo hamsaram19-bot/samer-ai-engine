@@ -13,6 +13,7 @@ from app.toobit_live_adapter import (
     _save_meta,
     _set_protection_amendment_state,
     _save_verified_protection_ids,
+    _set_protection_resize_target,
     _replace_verified_protection_ids,
     _replace_one_verified_protection_id,
     _recover_ambiguous_protection_amendment,
@@ -67,6 +68,66 @@ class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
         meta = _get_meta(self.db_path, "entry-risk")
         self.assertEqual(meta["initial_net_risk_estimate_usdt"], "12.5")
         self.assertEqual(meta["initial_order_quantity"], "25")
+
+    def test_two_leg_resize_target_is_durable_and_idempotent(self):
+        _save_verified_protection_ids(
+            self.db_path, "entry-123", stop=self.stop,
+            take_profit=self.take_profit, protected_quantity=Decimal("1"),
+        )
+        _set_protection_resize_target(
+            self.db_path, "entry-123",
+            expected_protected_quantity="1", target_quantity="0.75",
+        )
+        _set_protection_resize_target(
+            self.db_path, "entry-123",
+            expected_protected_quantity="1", target_quantity="0.75",
+        )
+        self.assertEqual(
+            _get_meta(self.db_path, "entry-123")["protection_resize_target_quantity"],
+            "0.75",
+        )
+        with self.assertRaisesRegex(ProtectionVerificationError, "target_conflict"):
+            _set_protection_resize_target(
+                self.db_path, "entry-123",
+                expected_protected_quantity="1", target_quantity="0.5",
+            )
+
+    async def test_previously_resized_leg_is_readback_verified_after_restart(self):
+        _save_verified_protection_ids(
+            self.db_path, "entry-123", stop=self.stop,
+            take_profit=self.take_profit, protected_quantity=Decimal("1"),
+        )
+        _set_protection_resize_target(
+            self.db_path, "entry-123",
+            expected_protected_quantity="1", target_quantity="0.75",
+        )
+        meta = _get_meta(self.db_path, "entry-123")
+        row = {
+            "orderId": "sl-101", "clientOrderId": "sl-client-101",
+            "symbol": "BTC-SWAP-USDT", "side": "SELL", "positionSide": "LONG",
+            "stopOrderType": "STOP_LOSS", "stopType": "FIXED_STOP",
+            "status": "ORDER_NEW", "type": "STOP_PROFIT_LOSS_MARKET",
+            "origQty": "0.75", "stopPrice": "90", "triggerBy": "MARK_PRICE",
+        }
+        class ReadOnlyClient:
+            async def get_positions(self, *, symbol, side):
+                return {"code": 200, "data": [{
+                    "symbol": symbol, "side": side,
+                    "position": "0.75", "available": "0.75",
+                }]}
+            async def amend_fixed_tpsl_order(self, **kwargs):
+                raise AssertionError("already-resized protection must only be verified")
+        verified, _ = await _sync_one_fixed_protection_leg(
+            ReadOnlyClient(), path=self.db_path, client_order_id="entry-123",
+            symbol="BTC-SWAP-USDT", meta=meta, quantity=Decimal("0.75"),
+            available_quantity=Decimal("0.75"),
+            algo_payload={"code": 200, "data": [row]}, leg="STOP_LOSS",
+        )
+        self.assertEqual(verified["quantity"], "0.75")
+        self.assertEqual(
+            _get_meta(self.db_path, "entry-123")["protection_resize_target_quantity"],
+            "0.75",
+        )
 
     def test_amendment_intent_is_durably_recorded_before_exchange_write(self):
         _save_verified_protection_ids(

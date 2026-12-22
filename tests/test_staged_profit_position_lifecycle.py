@@ -88,6 +88,18 @@ class StagedPositionLifecycleTests(unittest.TestCase):
                 stage_intents=[],
             )
 
+    def test_unresolved_historical_entry_makes_attribution_ambiguous(self):
+        broken = entry(client="old-client", exchange="old-exchange")
+        broken.pop("protection")
+        with self.assertRaisesRegex(
+            StagedPositionLifecycleError, "entry_protection_metadata_missing"
+        ):
+            resolve_staged_position_lifecycle(
+                symbol="BTC-SWAP-USDT", position_side="LONG",
+                exchange_contracts="1.00", entry_orders=[entry(), broken],
+                stage_intents=[],
+            )
+
     def test_rejects_multiple_exact_entry_matches(self):
         with self.assertRaisesRegex(
             StagedPositionLifecycleError, "entry_lifecycle_match_ambiguous"

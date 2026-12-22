@@ -32,6 +32,16 @@ from app.live_kill_switch import DurableLiveKillSwitch, KillSwitchUnavailable
 from app.financial_advisor import build_financial_advice
 
 
+def _build_financial_advice_safely(**inputs: Any) -> dict[str, Any]:
+    """Best-effort advisory only: advisor errors must never affect trading flow."""
+    try:
+        result = build_financial_advice(**inputs)
+        return result if isinstance(result, dict) else {}
+    except Exception as exc:
+        logger.warning("LIVE_FINANCIAL_ADVICE_UNAVAILABLE error=%s", type(exc).__name__)
+        return {}
+
+
 logger = logging.getLogger("samer.toobit")
 
 BASE_URL = "https://api.toobit.com"
@@ -713,6 +723,26 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     risk_amount = final_economics["gross_loss_usdt"]
     net_loss_estimate = final_economics["net_loss_usdt"]
     net_reward_estimate = final_economics["net_reward_usdt"]
+    required_margin = notional / configured_leverage
+    # Advisory runs before the remaining independent preflight checks, so it can
+    # comment on marginal economics. It is best-effort and has no authority:
+    # malformed inputs or advisor failures are logged and cannot alter execution.
+    financial_advice = _build_financial_advice_safely(
+        gross_reward_usdt=gross_reward,
+        net_reward_usdt=net_reward_estimate,
+        net_loss_usdt=net_loss_estimate,
+        entry_fee_usdt=entry_fee_estimate,
+        target_exit_fee_usdt=target_exit_fee_estimate,
+        funding_cost_usdt=funding_cost_estimate,
+        slippage_rate_each_side=slippage_rate,
+        available_margin_usdt=available_margin,
+        required_margin_usdt=required_margin,
+        equity_usdt=equity,
+        per_trade_risk_budget_usdt=per_trade_budget,
+        existing_open_risk_usdt=existing_open_risk,
+        portfolio_open_risk_limit_pct=policy.portfolio_open_risk_pct,
+        minimum_net_reward_risk_ratio=MIN_NET_REWARD_RISK_RATIO,
+    )
     if net_reward_estimate <= 0 or net_loss_estimate <= 0:
         raise LiveSignalPreflightError("expected_net_profit_not_positive_after_taker_fees")
     net_reward_risk_ratio = net_reward_estimate / net_loss_estimate
@@ -729,7 +759,6 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             float(abs(entry - stop)), float(abs(target - entry)),
         )
         raise LiveSignalPreflightError("net_reward_risk_ratio_below_minimum")
-    required_margin = notional / configured_leverage
     if required_margin > available_margin:
         raise LiveSignalPreflightError("minimum_exchange_quantity_exceeds_available_margin")
 
@@ -764,25 +793,6 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         raise LiveSignalPreflightError("fee_adjusted_per_trade_risk_limit_exceeded")
     if existing_open_risk + net_loss_estimate > equity * policy.portfolio_open_risk_pct:
         raise LiveSignalPreflightError("fee_adjusted_portfolio_risk_limit_exceeded")
-
-    # Independent advisory layer: explain verified economics without changing
-    # preflight approval or taking execution authority from the trading engine.
-    financial_advice = build_financial_advice(
-        gross_reward_usdt=gross_reward,
-        net_reward_usdt=net_reward_estimate,
-        net_loss_usdt=net_loss_estimate,
-        entry_fee_usdt=entry_fee_estimate,
-        target_exit_fee_usdt=target_exit_fee_estimate,
-        funding_cost_usdt=funding_cost_estimate,
-        slippage_rate_each_side=slippage_rate,
-        available_margin_usdt=available_margin,
-        required_margin_usdt=required_margin,
-        equity_usdt=equity,
-        per_trade_risk_budget_usdt=per_trade_budget,
-        existing_open_risk_usdt=existing_open_risk,
-        portfolio_open_risk_limit_pct=policy.portfolio_open_risk_pct,
-        minimum_net_reward_risk_ratio=MIN_NET_REWARD_RISK_RATIO,
-    )
 
     return {
         "status": "PREPARED",

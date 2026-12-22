@@ -70,25 +70,6 @@ class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(meta["initial_net_risk_estimate_usdt"], "12.5")
         self.assertEqual(meta["initial_order_quantity"], "25")
 
-    def test_staged_profit_persists_replaced_tp_sl_ids_with_atomic_cas(self):
-        _save_verified_protection_ids(
-            self.db_path, "entry-123", stop=self.stop,
-            take_profit=self.take_profit, protected_quantity=Decimal("1"),
-        )
-        persist_staged_protection_metadata(
-            {"position_key": "toobit-entry:entry-123:exchange-456"},
-            {"orderId": "sl-102", "clientOrderId": "sl-client-102"},
-            {"orderId": "tp-203", "clientOrderId": "tp-client-203"},
-            Decimal("0.75"), path=self.db_path,
-        )
-        meta = _get_meta(self.db_path, "entry-123")
-        self.assertEqual(meta["stop_loss_order_id"], "sl-102")
-        self.assertEqual(meta["stop_loss_client_order_id"], "sl-client-102")
-        self.assertEqual(meta["take_profit_order_id"], "tp-203")
-        self.assertEqual(meta["take_profit_client_order_id"], "tp-client-203")
-        self.assertEqual(meta["protected_quantity"], "0.75")
-        self.assertEqual(meta["protection_resize_target_quantity"], "")
-
     def test_staged_protection_metadata_updates_replaced_identities_after_readback(self):
         _save_verified_protection_ids(
             self.db_path, "entry-123", stop=self.stop,
@@ -116,10 +97,15 @@ class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
         meta = _get_meta(self.db_path, "entry-123")
         updated = ledger.get(position_key, "P1")
         self.assertEqual(meta["stop_loss_order_id"], "sl-101")
+        self.assertEqual(meta["stop_loss_client_order_id"], "sl-client-101")
         self.assertEqual(meta["take_profit_order_id"], "tp-202")
+        self.assertEqual(meta["take_profit_client_order_id"], "tp-client-202")
         self.assertEqual(meta["protected_quantity"], "0.75")
+        self.assertEqual(meta["protection_resize_target_quantity"], "")
         self.assertEqual(updated["pre_close_stop_order_id"], "sl-101")
+        self.assertEqual(updated["pre_close_stop_client_order_id"], "sl-client-101")
         self.assertEqual(updated["pre_close_take_profit_order_id"], "tp-202")
+        self.assertEqual(updated["pre_close_take_profit_client_order_id"], "tp-client-202")
         with self.assertRaisesRegex(ProtectionVerificationError, "compare_and_swap_failed"):
             persist_staged_protection_metadata(
                 record,

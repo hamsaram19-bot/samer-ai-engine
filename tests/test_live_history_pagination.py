@@ -126,7 +126,7 @@ class LiveHistoryPnlTests(unittest.TestCase):
 
     def test_close_time_must_be_an_integer_timestamp(self):
         self.assertEqual(_history_close_time({"closeTime": "1800000000000"}), 1800000000000)
-        for value in (None, "bad", "1.5", 1.5, True, -1):
+        for value in (None, "bad", "1.5", 1.5, True, -1, 0):
             with self.subTest(value=value):
                 with self.assertRaises(HTTPException) as raised:
                     _history_close_time({"closeTime": value})

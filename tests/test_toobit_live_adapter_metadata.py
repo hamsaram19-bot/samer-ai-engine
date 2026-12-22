@@ -17,6 +17,7 @@ from app.toobit_live_adapter import (
     _replace_one_verified_protection_id,
     _recover_ambiguous_protection_amendment,
     _sync_one_fixed_protection_leg,
+    persist_staged_protection_metadata,
     reconcile_live_protection_growth_once,
 )
 from app.toobit_tpsl_lifecycle import ProtectionVerificationError
@@ -67,6 +68,26 @@ class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
         meta = _get_meta(self.db_path, "entry-risk")
         self.assertEqual(meta["initial_net_risk_estimate_usdt"], "12.5")
         self.assertEqual(meta["initial_order_quantity"], "25")
+
+    def test_staged_profit_persists_replaced_tp_sl_ids_with_atomic_cas(self):
+        _save_verified_protection_ids(
+            self.db_path, "entry-123", stop=self.stop,
+            take_profit=self.take_profit, protected_quantity=Decimal("1"),
+        )
+        with patch("app.toobit_live_adapter._db_path", return_value=self.db_path):
+            persist_staged_protection_metadata(
+                {"position_key": "toobit-entry:entry-123:exchange-456"},
+                {"orderId": "sl-102", "clientOrderId": "sl-client-102"},
+                {"orderId": "tp-203", "clientOrderId": "tp-client-203"},
+                Decimal("0.75"),
+            )
+        meta = _get_meta(self.db_path, "entry-123")
+        self.assertEqual(meta["stop_loss_order_id"], "sl-102")
+        self.assertEqual(meta["stop_loss_client_order_id"], "sl-client-102")
+        self.assertEqual(meta["take_profit_order_id"], "tp-203")
+        self.assertEqual(meta["take_profit_client_order_id"], "tp-client-203")
+        self.assertEqual(meta["protected_quantity"], "0.75")
+        self.assertEqual(meta["protection_resize_target_quantity"], "")
 
     def test_amendment_intent_is_durably_recorded_before_exchange_write(self):
         _save_verified_protection_ids(

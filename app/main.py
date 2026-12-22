@@ -49,6 +49,7 @@ from app.adaptive_market_data import (
     normalize_toobit_mark_price_klines,
 )
 from app.adaptive_position_data import run_read_only_adaptive_position_audit
+from app.reversal_market_evidence import build_reversal_timeframe_evidence
 from app.adaptive_profit_protection_worker import run_adaptive_profit_protection_cycle
 from app.staged_profit_ledger import SQLiteStagedProfitLedger
 from app.staged_profit_flags import should_run_staged_profit_executor
@@ -941,13 +942,76 @@ async def toobit_adaptive_position_audit_readonly(
     _require_internal_admin(authorization)
 
     async def read_market(symbol: str) -> dict[str, Any]:
-        # Use the futures mark-price candle endpoint with the contract symbol.
-        # Spot quote klines do not exist for every listed futures contract.
-        candles = await fetch_closed_futures_mark_price_candles(symbol, "15m", limit=100)
-        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-        return build_adaptive_market_snapshot(
-            candles, interval_ms=900_000, now_ms=now_ms, atr_period=14
+        # The 15m mark-price stream remains the ATR/position-management reference.
+        # Reversal evidence uses actual contract OHLCV candles on all three timeframes.
+        contract_symbol = toobit_futures_symbol(symbol)
+        if not contract_symbol:
+            raise ValueError("unsupported_futures_symbol_for_reversal_audit")
+        mark_candles = await fetch_closed_futures_mark_price_candles(
+            contract_symbol, "15m", limit=100
         )
+        timeframe_candles = {}
+        for interval in ("5m", "15m", "1h"):
+            timeframe_candles[interval] = await fetch_closed_candles(
+                contract_symbol, interval, limit=60
+            )
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        reversal_timeframes = build_reversal_timeframe_evidence(
+            timeframe_candles, now_ms=now_ms
+        )
+
+        # A reversal cannot be confirmed without a fresh, valid futures spread
+        # and a current funding observation. Missing data fails closed upstream.
+        book_data = await toobit_get(
+            f"/quote/v1/contract/ticker/bookTicker?symbol={contract_symbol}"
+        )
+        book_rows = book_data if isinstance(book_data, list) else [book_data] if isinstance(book_data, dict) else []
+        book = next(
+            (row for row in book_rows
+             if isinstance(row, dict) and str(row.get("s", "")).upper() == contract_symbol),
+            None,
+        )
+        if book is None:
+            raise ValueError("reversal_book_ticker_unavailable")
+        bid, ask = float(book.get("b")), float(book.get("a"))
+        book_time = int(book.get("t") or 0)
+        book_age_ms = now_ms - book_time
+        if (
+            not all(math.isfinite(value) for value in (bid, ask))
+            or bid <= 0 or ask < bid
+            or book_time <= 0 or not -5_000 <= book_age_ms <= 30_000
+        ):
+            raise ValueError("reversal_book_ticker_invalid_or_stale")
+        midpoint = (bid + ask) / 2.0
+        spread_pct = ((ask - bid) / midpoint) * 100.0
+
+        funding_data = await toobit_get(
+            f"/api/v1/futures/fundingRate?symbol={contract_symbol}"
+        )
+        funding_rows = funding_data if isinstance(funding_data, list) else [funding_data] if isinstance(funding_data, dict) else []
+        funding_row = next(
+            (row for row in funding_rows
+             if isinstance(row, dict) and str(row.get("symbol", "")).upper() == contract_symbol),
+            None,
+        )
+        if funding_row is None or funding_row.get("rate") is None:
+            raise ValueError("reversal_funding_rate_unavailable")
+        funding_rate_pct = float(funding_row["rate"]) * 100.0
+        if not math.isfinite(funding_rate_pct):
+            raise ValueError("reversal_funding_rate_invalid")
+
+        market_snapshot = build_adaptive_market_snapshot(
+            mark_candles, interval_ms=900_000, now_ms=now_ms, atr_period=14
+        )
+        return {
+            **market_snapshot,
+            "reversal_timeframes": reversal_timeframes,
+            "spread_pct": spread_pct,
+            "funding_rate_pct": funding_rate_pct,
+            "reversal_market_source": "TOOBIT_USDT_M_CONTRACT_OHLCV",
+            "reversal_book_observed_at_ms": book_time,
+            "reversal_funding_observed_at_ms": now_ms,
+        }
 
     result = await run_read_only_adaptive_position_audit(
         positions_reader=get_live_open_positions_readonly,

@@ -39,6 +39,26 @@ class FundingAttributionTests(unittest.TestCase):
         args.update(overrides)
         return attribute_symbol_funding_to_position(**args)
 
+    def test_same_millisecond_trades_use_numeric_exchange_id_order(self):
+        result = self.resolve(
+            trades=[
+                trade(10, "SELL_CLOSE", "0.25", 2990),
+                trade(9, "BUY_OPEN", "1.25", 2990),
+            ],
+            current_target_contracts="1",
+            funding_flows=[flow(10, "-0.25", 4000)],
+        )
+        self.assertEqual(result["funding_cashflow_usdt"], "-0.25")
+
+    def test_non_numeric_trade_id_is_rejected(self):
+        with self.assertRaisesRegex(FundingAttributionError, "trade_id_missing_or_invalid"):
+            self.resolve(trades=[trade("not-numeric", "BUY_OPEN", "1", 1500)])
+
+    def test_non_numeric_funding_flow_id_is_rejected(self):
+        bad = flow("not-numeric", "-0.25", 3000)
+        with self.assertRaisesRegex(FundingAttributionError, "funding_flow_id_missing_or_invalid"):
+            self.resolve(funding_flows=[bad])
+
     def test_attributes_funding_when_only_target_side_is_open(self):
         result = self.resolve()
         self.assertEqual(result["funding_cashflow_usdt"], "-0.25")

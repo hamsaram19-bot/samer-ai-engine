@@ -720,11 +720,11 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.content, b"")
             self.assertEqual(query["orderId"], ["123456789"])
             self.assertEqual(query["type"], ["STOP_PROFIT_LOSS"])
-            self.assertEqual(query["quantity"], ["0.7"])
             self.assertEqual(query["stopPrice"], ["64000"])
-            self.assertEqual(query["triggerBy"], ["MARK_PRICE"])
-            self.assertEqual(query["executionType"], ["MARKET"])
             self.assertEqual(query["category"], ["USDT"])
+            self.assertNotIn("quantity", query)
+            self.assertNotIn("triggerBy", query)
+            self.assertNotIn("executionType", query)
             signed = query.copy()
             signature = signed.pop("signature")[0]
             raw_query = request.url.query.decode("ascii").split("&signature=")[0]
@@ -789,7 +789,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                 row["origQty"] = "0"
                 return httpx.Response(200, json=[row])
             self.assertEqual(request.content, b"")
-            self.assertEqual(query["quantity"], ["0"])
+            self.assertNotIn("quantity", query)
             self.assertEqual(query["orderId"], ["123456789"])
             response = self._amended_algo()
             response["origQty"] = "0"

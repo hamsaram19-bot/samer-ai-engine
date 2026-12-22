@@ -278,7 +278,7 @@ async def _reconcile_record(
         if exchange_status == "EXPIRED":
             exchange_status = "CANCELLED"
         executed_value = _decimal(executed_raw, "executed_quantity", allow_zero=True)
-        if exchange_status == "PARTIALLY_FILLED" and executed_value > 0:
+        if exchange_status in {"NEW", "PARTIALLY_FILLED"}:
             try:
                 await client.cancel_close_order_v1(
                     symbol=symbol, orig_client_order_id=client_order_id,
@@ -697,7 +697,7 @@ async def run_staged_profit_taking_cycle(
                                 "reason": type(protection_exc).__name__,
                             }
                         results.append(result)
-                    elif updated["state"] == "PARTIALLY_FILLED":
+                    elif updated["state"] in {"PARTIALLY_FILLED", "ACKNOWLEDGED"}:
                         results.append(await _reconcile_record(
                             client=client, ledger=ledger, record=updated,
                             protection_metadata_writer=protection_metadata_writer,

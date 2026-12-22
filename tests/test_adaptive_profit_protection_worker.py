@@ -61,7 +61,7 @@ class AdaptiveProfitWorkerTests(unittest.IsolatedAsyncioTestCase):
             "results": [{
                 "symbol": "BTC-SWAP-USDT", "side": "LONG",
                 "action": "UPDATE_PROTECTION", "mark_price": "102",
-                "proposed_stop_loss": "100.5", "proposed_take_profit": "110",
+                "proposed_stop_loss": "100.5", "proposed_take_profit": "111",
             }],
         }
         positions = [SimpleNamespace(

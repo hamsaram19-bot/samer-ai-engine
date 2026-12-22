@@ -390,18 +390,9 @@ async def run_staged_profit_taking_cycle(
     ledger: SQLiteStagedProfitLedger,
     submit_lock: Any,
     protection_metadata_writer: Callable[[Mapping[str, Any], Mapping[str, Any], Mapping[str, Any], Decimal], None] | None = None,
+    submission_allowed: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Reconcile existing stage intents, then submit at most one stage per position."""
-    audit = await audit_reader()
-    if (
-        not isinstance(audit, Mapping)
-        or audit.get("mode") != "READ_ONLY_STAGED_PROFIT_LIFECYCLE_AUDIT"
-        or audit.get("live_order_submission") is not False
-        or audit.get("positions_closed") is not False
-        or not isinstance(audit.get("results"), list)
-    ):
-        raise StagedProfitExecutionError("staged_profit_audit_contract_invalid")
-
     client = client_factory()
     results: list[dict[str, Any]] = []
     try:
@@ -417,6 +408,18 @@ async def run_staged_profit_taking_cycle(
         pending_position_keys = {
             str(row["position_key"]) for row in ledger.list_pending(limit=500)
         }
+        # Reconcile existing intents before depending on a fresh market/account
+        # audit. A failed audit must never prevent an already-submitted close
+        # from being found, cancelled, or protected.
+        audit = await audit_reader()
+        if (
+            not isinstance(audit, Mapping)
+            or audit.get("mode") != "READ_ONLY_STAGED_PROFIT_LIFECYCLE_AUDIT"
+            or audit.get("live_order_submission") is not False
+            or audit.get("positions_closed") is not False
+            or not isinstance(audit.get("results"), list)
+        ):
+            raise StagedProfitExecutionError("staged_profit_audit_contract_invalid")
         for candidate in audit["results"]:
             if not isinstance(candidate, Mapping) or candidate.get("status") != "MAPPED":
                 continue
@@ -451,6 +454,9 @@ async def run_staged_profit_taking_cycle(
 
             async with submit_lock:
                 try:
+                    if submission_allowed is not None and not submission_allowed():
+                        results.append({"status": "SKIPPED", "symbol": symbol, "side": side, "reason": "live_submission_gate_closed"})
+                        continue
                     # Re-run the read-only net-PnL audit under the global lock so
                     # a stale threshold cannot authorize a close after costs or
                     # mark price have changed.
@@ -560,6 +566,13 @@ async def run_staged_profit_taking_cycle(
                             "status": "SKIPPED", "symbol": symbol, "side": side,
                             "reason": "stage_submission_already_claimed_or_requires_reconciliation",
                         })
+                        continue
+                    if submission_allowed is not None and not submission_allowed():
+                        ledger.release_unsubmitted_submission(
+                            position_key=position_key, stage=stage,
+                            client_order_id=client_id,
+                        )
+                        results.append({"status": "SKIPPED", "symbol": symbol, "side": side, "reason": "live_submission_gate_closed_before_exchange_write"})
                         continue
                     try:
                         submitted = await client.create_close_order_v1(

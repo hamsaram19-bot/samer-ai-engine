@@ -52,6 +52,13 @@ def _credentials() -> tuple[str, str]:
     return key, secret
 
 
+def adaptive_profit_protection_enabled() -> bool:
+    """Live entries require the independent adaptive profit-lock worker."""
+    return os.getenv(
+        "SAMER_TOOBIT_ADAPTIVE_PROFIT_PROTECTION_ENABLED", "false"
+    ).strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _authorize(authorization: str | None) -> None:
     token = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
     if not internal_token_is_configured(token):
@@ -1656,6 +1663,8 @@ async def submit_toobit_live_order(
     _authorize(authorization)
     if not live_trading_environment_enabled():
         raise HTTPException(status_code=503, detail="Live execution is disabled by SAMER_LIVE_TRADING_ENABLED")
+    if not adaptive_profit_protection_enabled():
+        raise HTTPException(status_code=503, detail="adaptive_profit_protection_required_for_live_entries")
     if live_execution_must_be_blocked() or not live_release_gates_satisfied():
         raise HTTPException(status_code=503, detail="Live execution release gates are not fully certified")
     symbol = str(intent.get("symbol", "")).strip().upper()

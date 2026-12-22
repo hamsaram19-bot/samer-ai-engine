@@ -6,7 +6,7 @@ semantics against complete trade fills before returning net profit.
 """
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_DOWN
 from typing import Any
 
 
@@ -49,9 +49,11 @@ def calculate_verified_net_profit_after_costs(
 
     Toobit position realizedPnL is accepted only if it matches either the
     trade-fill realized PnL before fees or that same PnL net of all recorded
-    opening/closing commissions and rebates. Unrealized PnL must match the
-    signed contract geometry. Estimated remaining exit fee and slippage are
-    mandatory inputs; no default-zero cost is assumed.
+    opening/closing commissions and rebates. Unrealized PnL is checked against
+    signed contract geometry at the decimal scale reported by Toobit. Live
+    evidence shows the exchange truncates this field toward zero; a strict
+    truncation equality avoids false mismatches without introducing a broad
+    numeric tolerance. Estimated remaining exit fee and slippage are mandatory.
     """
     side = str(position_side or "").strip().upper()
     if side not in {"LONG", "SHORT"}:
@@ -77,10 +79,15 @@ def calculate_verified_net_profit_after_costs(
 
     price_delta = mark - avg if side == "LONG" else avg - mark
     expected_unrealized = qty * multiplier * price_delta
-    if abs(expected_unrealized - exchange_unrealized) > tolerance:
+    exchange_quantum = Decimal(1).scaleb(exchange_unrealized.as_tuple().exponent)
+    expected_at_exchange_precision = expected_unrealized.quantize(
+        exchange_quantum, rounding=ROUND_DOWN
+    )
+    if expected_at_exchange_precision != exchange_unrealized:
         raise NetProfitAccountingError(
             "exchange_unrealized_pnl_geometry_mismatch:"
             f"reported={exchange_unrealized};expected={expected_unrealized};"
+            f"expected_truncated={expected_at_exchange_precision};"
             f"qty={qty};multiplier={multiplier};avg={avg};mark={mark}"
         )
 

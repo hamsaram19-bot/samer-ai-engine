@@ -22,6 +22,10 @@ class FuturesPositionParserTests(unittest.TestCase):
         self.assertEqual(positions[0].available_contracts, Decimal("8"))
         self.assertEqual(positions[0].unrealized_pnl, Decimal("10.5"))
 
+    def test_parses_exchange_realized_pnl(self):
+        positions = parse_futures_positions([row(realizedPnL="-0.35")])
+        self.assertEqual(positions[0].realized_pnl, Decimal("-0.35"))
+
     def test_empty_snapshot_is_valid(self):
         self.assertEqual(parse_futures_positions([]), ())
 

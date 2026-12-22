@@ -122,7 +122,7 @@ def _meta_db(path: str) -> None:
             "amendment_replacement_client_order_id",
             "pre_entry_position_contracts", "pre_entry_opposite_position_contracts",
             "pre_entry_snapshot_at", "initial_net_risk_estimate_usdt",
-            "initial_order_quantity",
+            "initial_order_quantity", "protection_resize_target_quantity",
         ):
             if column not in columns:
                 db.execute(

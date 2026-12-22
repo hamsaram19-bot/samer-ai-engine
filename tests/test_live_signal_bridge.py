@@ -155,7 +155,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                 "atr": "2",
             })
 
-    async def test_live_preflight_reads_account_positions_history_and_stops_then_sizes_by_risk(self):
+    async def test_live_preflight_reads_account_positions_and_protection_then_sizes_by_margin(self):
         exchange_info = {
             "contracts": [{
                 "symbol": "BTC-SWAP-USDT", "status": "TRADING",
@@ -251,6 +251,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["risk_decision"]["approved"])
         self.assertEqual(result["quantity_contracts"], "399.0")
         self.assertEqual(result["minimum_net_reward_risk_ratio"], "ADVISORY_ONLY")
+        self.assertEqual(result["daily_pnl_usdt"], "DISABLED")
         self.assertEqual(result["financial_advice"]["engine"], "SAMER_DETERMINISTIC_FINANCIAL_ADVISOR")
         self.assertTrue(result["financial_advice"]["advisory_only"])
         self.assertEqual(result["financial_advice"]["execution_authority"], "NONE")

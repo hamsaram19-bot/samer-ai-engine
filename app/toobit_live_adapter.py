@@ -980,42 +980,128 @@ async def read_staged_profit_lifecycle_audit(
         raise HTTPException(status_code=503, detail="Staged-profit lifecycle records unavailable") from exc
 
     results: list[dict[str, Any]] = []
-    for position in positions:
-        key = (position.symbol.upper(), position.side.upper())
-        try:
-            lifecycle = resolve_staged_position_lifecycle(
-                symbol=position.symbol,
-                position_side=position.side,
-                exchange_contracts=position.contracts,
-                entry_orders=entries_by_key.get(key, []),
-                stage_intents=stages,
-            )
-            available_matches = position.available_contracts == position.contracts
-            results.append({
-                "symbol": position.symbol,
-                "position_side": position.side,
-                "status": "MAPPED",
-                "position_key": lifecycle["position_key"],
-                "entry_client_order_id": lifecycle["client_order_id"],
-                "entry_exchange_order_id": lifecycle["exchange_order_id"],
-                "exchange_contracts": str(position.contracts),
-                "available_contracts": str(position.available_contracts),
-                "verified_staged_close_quantity": lifecycle["verified_staged_close_quantity"],
-                "protection_verified_quantity": lifecycle["protection_verified_quantity"],
-                "available_quantity_matches": available_matches,
-                "profit_trigger_ready": False,
-                "profit_trigger_block_reason": "authoritative_position_attributed_net_pnl_not_integrated",
-            })
-        except StagedPositionLifecycleError as exc:
-            results.append({
-                "symbol": position.symbol,
-                "position_side": position.side,
-                "status": "UNRESOLVED",
-                "exchange_contracts": str(position.contracts),
-                "available_contracts": str(position.available_contracts),
-                "reason": str(exc)[:140],
-                "profit_trigger_ready": False,
-            })
+    key_secret = _credentials()
+    trade_client = ToobitV2OrderClient(*key_secret)
+    try:
+        for position in positions:
+            key = (position.symbol.upper(), position.side.upper())
+            verified_entries: list[dict[str, Any]] = []
+            unresolved_reason: str | None = None
+            try:
+                raw_candidates = entries_by_key.get(key, [])
+                now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+                for candidate in raw_candidates:
+                    state = str(candidate.get("state") or "").upper()
+                    try:
+                        executed = Decimal(str(candidate.get("executed_quantity")))
+                    except (InvalidOperation, TypeError, ValueError):
+                        raise StagedPositionLifecycleError("entry_executed_quantity_invalid") from None
+                    if state in {"REJECTED", "CANCELLED", "EXPIRED"} and executed == 0:
+                        continue
+                    if state == "CANCELED" and executed == 0:
+                        continue
+                    if state not in {"FILLED", "PARTIALLY_FILLED", "CANCELED"} or executed <= 0:
+                        raise StagedPositionLifecycleError("entry_order_state_not_reconciled")
+
+                    try:
+                        pre_qty = Decimal(str(candidate.get("pre_entry_position_contracts")))
+                    except (InvalidOperation, TypeError, ValueError):
+                        raise StagedPositionLifecycleError("entry_preflight_position_snapshot_missing") from None
+                    if not pre_qty.is_finite() or pre_qty != 0:
+                        raise StagedPositionLifecycleError("entry_preflight_position_not_proven_flat")
+                    snapshot_text = str(candidate.get("pre_entry_snapshot_at") or "").strip()
+                    if not snapshot_text:
+                        raise StagedPositionLifecycleError("entry_preflight_snapshot_timestamp_missing")
+                    try:
+                        snapshot_dt = datetime.fromisoformat(snapshot_text.replace("Z", "+00:00"))
+                    except ValueError:
+                        raise StagedPositionLifecycleError("entry_preflight_snapshot_timestamp_invalid") from None
+                    if snapshot_dt.tzinfo is None:
+                        raise StagedPositionLifecycleError("entry_preflight_snapshot_timezone_missing")
+                    start_ms = int(snapshot_dt.timestamp() * 1000)
+                    earliest_supported_ms = now_ms - 90 * 24 * 60 * 60 * 1000 + 60_000
+                    if start_ms < earliest_supported_ms or start_ms > now_ms:
+                        raise StagedPositionLifecycleError("entry_trade_history_outside_complete_90_day_window")
+
+                    trade_rows = await _fetch_complete_user_trade_history(
+                        trade_client, symbol=position.symbol,
+                        start_time_ms=start_ms, end_time_ms=now_ms,
+                    )
+                    position_key = (
+                        f"toobit-entry:{candidate['client_order_id']}:"
+                        f"{candidate['exchange_order_id']}"
+                    )
+                    authorized_close_ids = {
+                        str(candidate["protection"].get("stop_loss_order_id") or "").strip(),
+                        str(candidate["protection"].get("take_profit_order_id") or "").strip(),
+                    }
+                    authorized_close_ids.update(
+                        str(item.get("exchange_order_id") or "").strip()
+                        for item in stages
+                        if str(item.get("position_key") or "") == position_key
+                    )
+                    authorized_close_ids.discard("")
+                    filters = await _contract_filters(position.symbol)
+                    try:
+                        reconcile_current_position_trade_lifecycle(
+                            symbol=position.symbol,
+                            position_side=position.side,
+                            exchange_contracts=position.contracts,
+                            exchange_average_price=position.average_price,
+                            price_tick=filters.tick_size,
+                            entry_exchange_order_id=str(candidate.get("exchange_order_id") or ""),
+                            trades=trade_rows,
+                            history_complete=True,
+                            authorized_close_order_ids=authorized_close_ids,
+                        )
+                    except TradeLifecycleReconciliationError as trade_exc:
+                        # A complete replay that proves another order started
+                        # the current non-flat run makes this a historical entry.
+                        if str(trade_exc) == "current_lifecycle_not_owned_by_entry_order":
+                            continue
+                        raise StagedPositionLifecycleError(
+                            f"trade_history_reconciliation:{str(trade_exc)[:100]}"
+                        ) from trade_exc
+                    candidate["lifecycle_verified"] = True
+                    verified_entries.append(candidate)
+
+                lifecycle = resolve_staged_position_lifecycle(
+                    symbol=position.symbol,
+                    position_side=position.side,
+                    exchange_contracts=position.contracts,
+                    entry_orders=verified_entries,
+                    stage_intents=stages,
+                )
+                available_matches = position.available_contracts == position.contracts
+                results.append({
+                    "symbol": position.symbol,
+                    "position_side": position.side,
+                    "status": "MAPPED",
+                    "position_key": lifecycle["position_key"],
+                    "entry_client_order_id": lifecycle["client_order_id"],
+                    "entry_exchange_order_id": lifecycle["exchange_order_id"],
+                    "exchange_contracts": str(position.contracts),
+                    "available_contracts": str(position.available_contracts),
+                    "verified_staged_close_quantity": lifecycle["verified_staged_close_quantity"],
+                    "protection_verified_quantity": lifecycle["protection_verified_quantity"],
+                    "available_quantity_matches": available_matches,
+                    "trade_history_verified": True,
+                    "profit_trigger_ready": False,
+                    "profit_trigger_block_reason": "funding_attribution_and_net_pnl_fee_semantics_not_integrated",
+                })
+            except (StagedPositionLifecycleError, ToobitV2OrderError, HTTPException, ValueError) as exc:
+                unresolved_reason = str(getattr(exc, "detail", None) or exc)
+                results.append({
+                    "symbol": position.symbol,
+                    "position_side": position.side,
+                    "status": "UNRESOLVED",
+                    "exchange_contracts": str(position.contracts),
+                    "available_contracts": str(position.available_contracts),
+                    "reason": unresolved_reason[:140],
+                    "profit_trigger_ready": False,
+                })
+    finally:
+        await trade_client.aclose()
 
     response.headers["Cache-Control"] = "no-store"
     response.headers["Pragma"] = "no-cache"

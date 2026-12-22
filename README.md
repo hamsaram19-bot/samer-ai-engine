@@ -32,7 +32,7 @@ Mobile-first Persian market-intelligence and live-trading platform.
 - Paper results are not evidence of future profitability. The 70/30 holdout and five rolling out-of-sample folds use fixed EMA/RSI/ATR parameters; they are not walk-forward parameter optimization. Rolling fold samples may be small, boundary-crossing trades are excluded, and incomplete funding/order-book data can materially distort results. A long observation period is still required.
 - The live Toobit history report is account-wide and includes fully closed and partially closed positions. Realized PnL includes both; unrealized PnL for partial positions is shown separately. Win rate is calculated only from fully closed positions. The report cannot attribute trades to SAMER, is not total account balance change, and excludes transfers and separately reported funding/account flows.
 - A native SwiftUI iOS wrapper source is included. The CI job builds an unsigned simulator target only; physical-device installation and App Store distribution still require Apple signing credentials. Native APNs push is not configured.
-- Free GitHub snapshot persistence is not a transactional database; backup scheduling can be delayed. The snapshot branch contains public virtual trading state, never secrets.
+- Paper-mode GitHub snapshot persistence is not a transactional database; backup scheduling can be delayed. The snapshot branch contains public virtual trading state, never secrets. Live-only OI history uses the separate transactional SQLite table on the persistent Railway volume.
 
 ## Local development
 
@@ -53,7 +53,7 @@ GitHub Actions runs automated unit tests, production smoke checks, a production 
 - The order adapter includes exchange-filter validation, durable order-state tracking, duplicate-position/open-order checks and native attached TP/SL verification. These code paths are not equivalent to a certified live release.
 - Live submission is implemented and controlled by the explicit `SAMER_LIVE_TRADING_ENABLED` flag plus runtime readiness gates: dedicated Toobit trading credentials, internal authorization, persistent order storage, order/reconciliation routes, live risk controls and durable emergency-stop storage. The readiness endpoint reports each gate; dummy credentials cannot satisfy them.
 - Toobit does not offer a dedicated external API testnet. The application therefore does not claim exchange-side testnet certification. Its local durable kill switch remains an operational stop control; live submission is permitted only when the explicit flag and all runtime gates pass. A green readiness result is not a profitability guarantee or exchange certification.
-- No transfer or withdrawal routes are implemented. Do not enable live trading until a separately reviewed release has passed end-to-end execution, partial-fill, timeout/reconciliation, protection and emergency-stop verification.
+- No transfer or withdrawal routes are implemented. Live trading remains gated by the explicit environment flag and runtime readiness; changes to the execution path require end-to-end partial-fill, timeout/reconciliation, protection and emergency-stop verification. The system is not an exchange-certified product and makes no profitability guarantee.
 
 
 ## Installable mobile web app and offline behavior
@@ -63,7 +63,7 @@ GitHub Actions runs automated unit tests, production smoke checks, a production 
 
 
 ## Durable SQLite state and iPhone push notifications
-The application supports a transactional SQLite store for the paper-state snapshot and web-push subscriptions. Configure `SAMER_SQLITE_PATH=/data/samer.sqlite3` only after attaching a persistent Railway volume mounted at `/data`. Without that volume the SQLite file is not durable across deploys; the existing free GitHub Actions paper snapshot remains the recovery fallback. The app deliberately does not provision paid storage automatically.
+The application supports a transactional SQLite store for paper-state snapshots (paper mode), web-push subscriptions, and live-only public OI history. Configure `SAMER_SQLITE_PATH=/data/samer.sqlite3` only after attaching a persistent Railway volume mounted at `/data`. Without that volume the SQLite file is not durable across deploys; live-only OI persistence readiness fails closed, while the free GitHub Actions snapshot remains a paper-mode recovery fallback. The app deliberately does not provision paid storage automatically.
 
 For web push, configure `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY_PEM` and `VAPID_SUBJECT` as Railway secrets after generating a fresh key pair with `python scripts/generate_vapid_keys.py`. Never commit the private key. iOS web push requires iOS 16.4 or newer and the web app added to the Home Screen. Push events are limited to simulated position open/close and risk-lock events.
 

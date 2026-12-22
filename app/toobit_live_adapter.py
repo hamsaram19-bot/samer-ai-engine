@@ -1470,6 +1470,24 @@ async def _build_staged_profit_lifecycle_audit(response: Response) -> dict[str, 
                             funding_attribution_verified=True,
                         )
                     except NetProfitAccountingError as pnl_exc:
+                        if str(pnl_exc) == "exchange_unrealized_pnl_geometry_mismatch":
+                            expected_geometry_pnl = (
+                                position.contracts * filters.contract_multiplier
+                                * (
+                                    position.mark_price - position.average_price
+                                    if position.side == "LONG"
+                                    else position.average_price - position.mark_price
+                                )
+                            )
+                            logger.warning(
+                                "STAGED_PROFIT_PNL_GEOMETRY_EVIDENCE symbol=%s side=%s "
+                                "contracts=%s multiplier=%s average_price=%s mark_price=%s "
+                                "exchange_unrealized_pnl=%s expected_geometry_pnl=%s",
+                                position.symbol, position.side, position.contracts,
+                                filters.contract_multiplier, position.average_price,
+                                position.mark_price, position.unrealized_pnl,
+                                expected_geometry_pnl,
+                            )
                         raise StagedPositionLifecycleError(
                             f"net_profit_accounting:{str(pnl_exc)[:100]}"
                         ) from pnl_exc

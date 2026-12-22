@@ -3819,6 +3819,13 @@ async def paper_worker():
 @app.on_event("startup")
 async def start_paper_worker():
     global PAPER_TASK
+    adaptive_profit_protection_enabled = os.getenv(
+        "SAMER_TOOBIT_ADAPTIVE_PROFIT_PROTECTION_ENABLED", "false"
+    ).strip().lower() in {"1", "true", "yes", "on"}
+    logger.info(
+        "ADAPTIVE_PROFIT_PROTECTION_FLAG enabled=%s",
+        adaptive_profit_protection_enabled,
+    )
     if _live_strategy_execution_enabled():
         # Production live-only mode: never restore or resume virtual positions.
         # Restore only public OI observations from their isolated SQLite table.

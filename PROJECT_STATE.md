@@ -344,3 +344,16 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - Previous head `76d78f13113ca8373120cc3381f433dc7855213e` also passed unit tests `51014354013`, Toobit regressions `51014354002`, and supplementary safety watch `51014353961`.
 - This endpoint has not been called against production in this session; no endpoint response or live position mapping is claimed. PR #189 remains unmerged and undeployed. No live test order was submitted.
 - Remaining blockers: verify the new endpoint on a safe read-only production call; implement complete position-attributed PnL/commission/rebate/funding data (or fail closed when any component is missing); add conservative exit fee/slippage; implement per-position serialization and live close reconciliation; safely resize and read back both TP/SL legs after verified partial fills; integrate the worker; run latest-head CI and read-only production checks before activation.
+
+
+
+### 19.7. Stronger lifecycle identity fence (2026-12-22)
+- A final safety review identified a remaining false-match scenario: an old bot entry could have been closed manually or by exchange TP/SL, then a manual position could later be opened on the same symbol/side with coincidentally identical quantity. Local entry identity plus quantity equality cannot prove that the historical entry is still the currently open exchange lifecycle.
+- Hardened `resolve_staged_position_lifecycle` to require an explicit `lifecycle_verified=True` proof from a separate authoritative exchange-history reconciliation step. Without that proof it returns `entry_lifecycle_not_authoritatively_verified`.
+- The read-only audit endpoint explicitly supplies `lifecycle_verified=False` until that proof mechanism exists. Therefore it will report positions as UNRESOLVED rather than claim a false lifecycle mapping; no profit trigger becomes ready.
+- Added a regression test proving that exact local identity and quantity do not substitute for authoritative lifecycle proof.
+- This is intentionally a fail-closed fence. Implementing the proof requires documented, complete entry-fill/userTrades and close-history correlation (including manual/out-of-band activity); do not simply flip the flag or infer identity from symbol+side/quantity.
+- Latest implementation commit at this checkpoint: `aff6208a250757cbee5269887a891fa0b092c3b5`. CI is pending for this head.
+- Previous head `0102f1d823e87c9953afb901c3acae3e450ca47e` passed automated tests `51014444445`, Toobit regressions `51014444334`, and read-only safety watch `51014444328`.
+- Production remains on Railway deployment `5e6bcc62-2fd8-4b39-93bc-3661100e9ac3`, commit `ed351d00e98de6815d45b917b9abdc6896b71ce5`, state ONLINE, 1 running replica, 0 crashes, 0 warnings, 0 critical issues, 0 recent failures. PR #189 is not deployed.
+- No live test order was submitted.

@@ -4,14 +4,22 @@ import json
 import re
 # Read-only API contract tests for the paginated open-algo snapshot.
 import unittest
+from unittest.mock import patch
 from urllib.parse import parse_qs
 
 import httpx
 
 from app.toobit_v2_order_client import LiveMutationDisabled, ToobitV2OrderClient, ToobitV2OrderError
+from app.toobit_live_adapter import adaptive_profit_protection_enabled
 
 
 class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
+    def test_adaptive_profit_protection_must_be_enabled_for_live_entries(self):
+        with patch.dict("os.environ", {"SAMER_TOOBIT_ADAPTIVE_PROFIT_PROTECTION_ENABLED": "false"}):
+            self.assertFalse(adaptive_profit_protection_enabled())
+        with patch.dict("os.environ", {"SAMER_TOOBIT_ADAPTIVE_PROFIT_PROTECTION_ENABLED": "true"}):
+            self.assertTrue(adaptive_profit_protection_enabled())
+
     async def test_mutations_are_disabled_by_default(self):
         transport = httpx.MockTransport(
             lambda request: httpx.Response(200, json={"code": 0, "data": {}})

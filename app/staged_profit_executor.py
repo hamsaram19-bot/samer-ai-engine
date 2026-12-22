@@ -560,6 +560,10 @@ async def run_staged_profit_taking_cycle(
                         position_side=side, client_order_id=client_id,
                         requested_quantity=requested,
                         expected_remaining_quantity=expected_remaining,
+                        pre_close_stop_order_id=str(saved_protection.get("stop_loss_order_id") or ""),
+                        pre_close_stop_client_order_id=str(saved_protection.get("stop_loss_client_order_id") or ""),
+                        pre_close_take_profit_order_id=str(saved_protection.get("take_profit_order_id") or ""),
+                        pre_close_take_profit_client_order_id=str(saved_protection.get("take_profit_client_order_id") or ""),
                     )
                     if intent.get("submission_claimed") is not True:
                         results.append({

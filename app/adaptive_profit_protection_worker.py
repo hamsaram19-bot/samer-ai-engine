@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
-from decimal import Decimal
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from typing import Any
 
 from app.adaptive_profit_protection import (
@@ -24,6 +24,7 @@ async def run_adaptive_profit_protection_cycle(
     audit_reader: Callable[[], Awaitable[dict[str, Any]]],
     positions_reader: Callable[[], Awaitable[Any]],
     protection_reader: Callable[[], Awaitable[dict[str, Any]]],
+    contract_filters_reader: Callable[[str], Awaitable[Any]],
     client_factory: Callable[[], Any],
     submit_lock: asyncio.Lock,
     begin_intent: Callable[[str, str], bool],
@@ -94,6 +95,17 @@ async def run_adaptive_profit_protection_cycle(
             proposed_stop = candidate.get("proposed_stop_loss")
             proposed_tp = candidate.get("proposed_take_profit")
             current_tp = verified.get("take_profit_price")
+            filters = await contract_filters_reader(symbol)
+            tick = _decimal(getattr(filters, "tick_size", None))
+            rounding = ROUND_FLOOR if side == "LONG" else ROUND_CEILING
+            rounded_stop = (
+                (_decimal(proposed_stop) / tick).to_integral_value(rounding=rounding) * tick
+                if tick > 0 else Decimal("0")
+            )
+            if rounded_stop <= 0:
+                results.append({"symbol": symbol, "side": side, "status": "SKIPPED", "reason": "invalid_exchange_tick"})
+                continue
+            proposed_stop = format(rounded_stop, "f")
             if proposed_stop is None or current_tp is None or proposed_tp not in (None, current_tp):
                 # TP extension is deliberately not applied in this worker.
                 results.append({"symbol": symbol, "side": side, "status": "SKIPPED", "reason": "unsupported_or_missing_tp_state"})

@@ -457,12 +457,18 @@ async def run_staged_profit_taking_cycle(
                         continue
 
                     # Persist the unique intent before the only close submission.
-                    ledger.register_submission(
+                    intent = ledger.register_submission(
                         position_key=position_key, stage=stage, symbol=symbol,
                         position_side=side, client_order_id=client_id,
                         requested_quantity=requested,
                         expected_remaining_quantity=expected_remaining,
                     )
+                    if intent.get("submission_claimed") is not True:
+                        results.append({
+                            "status": "SKIPPED", "symbol": symbol, "side": side,
+                            "reason": "stage_submission_already_claimed_or_requires_reconciliation",
+                        })
+                        continue
                     try:
                         submitted = await client.create_close_order_v1(
                             symbol=symbol, position_side=side,

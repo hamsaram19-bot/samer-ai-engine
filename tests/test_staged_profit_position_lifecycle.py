@@ -88,6 +88,18 @@ class StagedPositionLifecycleTests(unittest.TestCase):
                 stage_intents=[],
             )
 
+    def test_unreconciled_entry_order_state_blocks_position_mapping(self):
+        pending = entry(client="pending-client", exchange="pending-exchange")
+        pending["state"] = "UNKNOWN"
+        with self.assertRaisesRegex(
+            StagedPositionLifecycleError, "entry_order_state_not_reconciled"
+        ):
+            resolve_staged_position_lifecycle(
+                symbol="BTC-SWAP-USDT", position_side="LONG",
+                exchange_contracts="1.00", entry_orders=[entry(), pending],
+                stage_intents=[],
+            )
+
     def test_unresolved_historical_entry_makes_attribution_ambiguous(self):
         broken = entry(client="old-client", exchange="old-exchange")
         broken.pop("protection")

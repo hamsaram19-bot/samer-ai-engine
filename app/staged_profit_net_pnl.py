@@ -79,11 +79,18 @@ def calculate_verified_net_profit_after_costs(
 
     price_delta = mark - avg if side == "LONG" else avg - mark
     expected_unrealized = qty * multiplier * price_delta
-    exchange_quantum = Decimal(1).scaleb(exchange_unrealized.as_tuple().exponent)
+    exchange_exponent = exchange_unrealized.as_tuple().exponent
+    exchange_quantum = Decimal(1).scaleb(exchange_exponent)
     expected_at_exchange_precision = expected_unrealized.quantize(
         exchange_quantum, rounding=ROUND_DOWN
     )
-    if expected_at_exchange_precision != exchange_unrealized:
+    # A zero reported without decimal places carries no usable precision.
+    # Do not let it silently truncate any sub-unit nonzero geometry to zero.
+    precision_unavailable = (
+        exchange_unrealized == 0 and exchange_exponent >= 0
+        and expected_unrealized != 0
+    )
+    if precision_unavailable or expected_at_exchange_precision != exchange_unrealized:
         raise NetProfitAccountingError(
             "exchange_unrealized_pnl_geometry_mismatch:"
             f"reported={exchange_unrealized};expected={expected_unrealized};"

@@ -3942,6 +3942,31 @@ async def paper_worker():
                     f"STAGED_NET_PROFIT_TAKING_FAILED error={type(exc).__name__}",
                     flush=True,
                 )
+        else:
+            # Keep lifecycle discovery running even while live staged execution
+            # is disabled. This path is strictly read-only and never creates,
+            # cancels, or amends exchange orders.
+            print("STAGED_PROFIT_READ_ONLY_AUDIT_START", flush=True)
+            try:
+                token = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
+                if not token:
+                    raise RuntimeError("internal_api_token_unavailable")
+                audit = await read_staged_profit_lifecycle_audit(
+                    Response(), authorization=f"Bearer {token}"
+                )
+                print(
+                    "STAGED_PROFIT_READ_ONLY_AUDIT "
+                    f"positions_seen={audit.get('positions_seen')} "
+                    f"mapped_positions={audit.get('mapped_positions')} "
+                    f"unresolved_positions={audit.get('unresolved_positions')} "
+                    "live_order_submission=False positions_closed=False",
+                    flush=True,
+                )
+            except Exception as exc:
+                print(
+                    f"STAGED_PROFIT_READ_ONLY_AUDIT_FAILED error={type(exc).__name__}",
+                    flush=True,
+                )
         if _live_strategy_execution_enabled():
             try:
                 protection_stats = await reconcile_live_protection_growth_once(limit=50)

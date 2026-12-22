@@ -107,11 +107,11 @@ def evaluate_order_risk(
     notional = underlying_qty * entry
     risk_amount = underlying_qty * abs(entry - stop)
     required_margin = notional / lev
-    if notional > equity * policy.max_single_position_notional_pct:
+    if policy.max_single_position_notional_pct is not None and notional > equity * policy.max_single_position_notional_pct:
         reasons.append("single_position_notional_limit_exceeded")
-    if risk_amount > equity * policy.per_trade_risk_pct:
+    if policy.per_trade_risk_pct is not None and risk_amount > equity * policy.per_trade_risk_pct:
         reasons.append("per_trade_risk_limit_exceeded")
-    if open_risk + risk_amount > equity * policy.portfolio_open_risk_pct:
+    if policy.portfolio_open_risk_pct is not None and open_risk + risk_amount > equity * policy.portfolio_open_risk_pct:
         reasons.append("portfolio_open_risk_limit_exceeded")
     if policy.daily_loss_limit_pct is not None and daily_pnl <= -(equity * policy.daily_loss_limit_pct):
         reasons.append("daily_loss_lock_active")

@@ -892,7 +892,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             client = ToobitV2OrderClient(
                 "key", "secret", http_client=http, mutations_enabled=True
             )
-            with self.assertRaisesRegex(ToobitV2OrderError, "missing_identity"):
+            with self.assertRaisesRegex(ToobitV2OrderError, "readback_missing_or_ambiguous"):
                 await client.amend_fixed_tpsl_order(**self._valid_amend_args())
 
     async def test_amend_fixed_tpsl_rejects_invalid_quantity_before_network(self):

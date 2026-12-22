@@ -282,8 +282,12 @@ class SQLiteStagedProfitLedger:
     def _transition(self, position_key: str, stage: str, allowed: set[str], **fields: Any) -> dict[str, Any]:
         if fields.get("state") not in self._STATES:
             raise ValueError("invalid_staged_profit_state")
-        allowed_fields = {"state", "exchange_order_id", "executed_quantity",
-                          "exchange_status", "detail"}
+        allowed_fields = {
+            "state", "exchange_order_id", "executed_quantity",
+            "exchange_status", "detail", "position_verified_quantity",
+            "stop_protection_verified_quantity",
+            "take_profit_protection_verified_quantity",
+        }
         if not set(fields).issubset(allowed_fields):
             raise ValueError("invalid_staged_profit_transition_fields")
         with closing(self._connect()) as db:

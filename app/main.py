@@ -3788,6 +3788,7 @@ async def paper_worker():
                         protection_reader=lambda: audit_live_position_protection(
                             authorization=f"Bearer {os.getenv('SAMER_INTERNAL_API_TOKEN', '')}"
                         ),
+                        contract_filters_reader=_contract_filters,
                         client_factory=lambda: ToobitV2OrderClient(
                             api_key, api_secret, mutations_enabled=True
                         ),

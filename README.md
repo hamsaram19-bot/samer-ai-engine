@@ -30,7 +30,7 @@ Mobile-first Persian market-intelligence and live-trading platform.
 - Whale observations cover BTC mempool only and do not identify wallet owners or exchange deposits/withdrawals.
 - Funding history can be incomplete. Backtests do not model full historical order-book liquidity, market impact or liquidation mechanics.
 - Paper results are not evidence of future profitability. The 70/30 holdout and five rolling out-of-sample folds use fixed EMA/RSI/ATR parameters; they are not walk-forward parameter optimization. Rolling fold samples may be small, boundary-crossing trades are excluded, and incomplete funding/order-book data can materially distort results. A long observation period is still required.
-- The live closed-position report uses Toobit's account-wide history. It cannot prove which trades were opened by SAMER versus manually or by another client; report totals must not be presented as bot-only performance.
+- The live closed-position report uses Toobit's account-wide `historyPositions` records. It cannot prove which trades were opened by SAMER versus manually or by another client; report totals must not be presented as bot-only performance. It sums the exchange's realized PnL for fully closed positions and is not an account-balance-change report; transfers and separately reported funding/account flows are outside its scope.
 - A native SwiftUI iOS wrapper source is included. The CI job builds an unsigned simulator target only; physical-device installation and App Store distribution still require Apple signing credentials. Native APNs push is not configured.
 - Free GitHub snapshot persistence is not a transactional database; backup scheduling can be delayed. The snapshot branch contains public virtual trading state, never secrets.
 

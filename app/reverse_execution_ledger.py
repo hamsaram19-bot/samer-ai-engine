@@ -1,0 +1,267 @@
+"""Durable, fail-closed lifecycle ledger for Toobit reverse-position intents.
+
+This module deliberately does not call an exchange or authorize a live order.
+A reverse endpoint may close the old position before failing to open the new one;
+therefore every exchange write is single-shot and ambiguous outcomes require
+read-only reconciliation. No timeout or restart path may resubmit an intent.
+"""
+from __future__ import annotations
+
+from contextlib import closing
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+import json
+import sqlite3
+from typing import Any, Mapping
+
+
+class ReverseExecutionLifecycleError(RuntimeError):
+    """Unsafe or invalid reverse-execution lifecycle operation."""
+
+
+STATES = frozenset({
+    "INTENT_RECORDED",
+    "SUBMITTING",
+    "AMBIGUOUS",
+    "ACKNOWLEDGED",
+    "RECONCILING",
+    "OLD_POSITION_CLOSED",
+    "REVERSED_POSITION_FOUND",
+    "PROTECTION_PENDING",
+    "PROTECTION_VERIFIED",
+    "FAILED_CLOSED",
+    "CANCELLED",
+})
+
+_TRANSITIONS = {
+    "INTENT_RECORDED": {"SUBMITTING", "CANCELLED", "FAILED_CLOSED"},
+    "SUBMITTING": {"ACKNOWLEDGED", "AMBIGUOUS", "RECONCILING", "FAILED_CLOSED"},
+    "AMBIGUOUS": {"RECONCILING", "FAILED_CLOSED"},
+    "ACKNOWLEDGED": {"RECONCILING", "FAILED_CLOSED"},
+    "RECONCILING": {
+        "OLD_POSITION_CLOSED", "REVERSED_POSITION_FOUND", "PROTECTION_PENDING",
+        "PROTECTION_VERIFIED", "AMBIGUOUS", "FAILED_CLOSED",
+    },
+    "OLD_POSITION_CLOSED": {"RECONCILING", "FAILED_CLOSED"},
+    "REVERSED_POSITION_FOUND": {"PROTECTION_PENDING", "RECONCILING", "FAILED_CLOSED"},
+    "PROTECTION_PENDING": {"RECONCILING", "PROTECTION_VERIFIED", "FAILED_CLOSED"},
+    "PROTECTION_VERIFIED": set(),
+    "FAILED_CLOSED": set(),
+    "CANCELLED": set(),
+}
+_TERMINAL = {"PROTECTION_VERIFIED", "FAILED_CLOSED", "CANCELLED"}
+
+
+def _decimal(value: Any, field: str) -> Decimal:
+    try:
+        result = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError(f"invalid_{field}") from None
+    if not result.is_finite() or result <= 0:
+        raise ValueError(f"invalid_{field}")
+    return result
+
+
+class SQLiteReverseExecutionLedger:
+    """File-backed idempotency ledger; no exchange/network dependencies."""
+
+    def __init__(self, database_path: str) -> None:
+        if not isinstance(database_path, str) or not database_path.strip() or database_path == ":memory:":
+            raise ValueError("file_backed_database_path_required")
+        self.database_path = database_path
+        with closing(self._connect()) as db:
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS samer_reverse_execution_intents (
+                    intent_id TEXT PRIMARY KEY,
+                    symbol TEXT NOT NULL,
+                    old_side TEXT NOT NULL,
+                    new_side TEXT NOT NULL,
+                    quantity TEXT NOT NULL,
+                    account_mode TEXT NOT NULL,
+                    evidence_fingerprint TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    attempt_count INTEGER NOT NULL DEFAULT 0 CHECK(attempt_count BETWEEN 0 AND 1),
+                    exchange_order_id TEXT,
+                    old_position_quantity TEXT,
+                    new_position_quantity TEXT,
+                    protection_stop_id TEXT,
+                    protection_take_profit_id TEXT,
+                    detail_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+            """)
+            db.execute("""
+                CREATE INDEX IF NOT EXISTS samer_reverse_state_updated_idx
+                ON samer_reverse_execution_intents(state, updated_at)
+            """)
+
+    def _connect(self) -> sqlite3.Connection:
+        db = sqlite3.connect(self.database_path, timeout=15, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA busy_timeout=15000")
+        return db
+
+    @staticmethod
+    def _now() -> str:
+        return datetime.now(timezone.utc).isoformat()
+
+    @staticmethod
+    def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
+        if row is None:
+            return None
+        result = dict(row)
+        result["detail"] = json.loads(result.pop("detail_json"))
+        result["execution_authorized"] = False
+        return result
+
+    def create_intent(
+        self, *, intent_id: str, symbol: str, old_side: str, new_side: str,
+        quantity: Any, account_mode: str, evidence_fingerprint: str,
+    ) -> dict[str, Any]:
+        identity = [str(x).strip() for x in
+                    (intent_id, symbol, old_side, new_side, account_mode, evidence_fingerprint)]
+        if any(not x for x in identity):
+            raise ValueError("reverse_intent_identity_required")
+        intent_id, symbol, old_side, new_side, mode, fingerprint = identity
+        symbol, old_side, new_side, mode = symbol.upper(), old_side.upper(), new_side.upper(), mode.upper()
+        if old_side not in {"LONG", "SHORT"} or new_side != ({"LONG": "SHORT", "SHORT": "LONG"}[old_side]):
+            raise ValueError("invalid_reverse_side_pair")
+        if mode != "ONE_WAY":
+            raise ReverseExecutionLifecycleError("verified_one_way_mode_required")
+        qty = _decimal(quantity, "quantity")
+        now = self._now()
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                existing = db.execute(
+                    "SELECT * FROM samer_reverse_execution_intents WHERE intent_id=?",
+                    (intent_id,),
+                ).fetchone()
+                if existing:
+                    record = self._row(existing)
+                    expected = (symbol, old_side, new_side, str(qty), mode, fingerprint)
+                    actual = tuple(record[k] for k in (
+                        "symbol", "old_side", "new_side", "quantity",
+                        "account_mode", "evidence_fingerprint",
+                    ))
+                    if actual != expected:
+                        raise ReverseExecutionLifecycleError("reverse_intent_id_conflict")
+                    db.commit()
+                    record["created"] = False
+                    return record
+                db.execute("""
+                    INSERT INTO samer_reverse_execution_intents
+                    (intent_id,symbol,old_side,new_side,quantity,account_mode,
+                     evidence_fingerprint,state,created_at,updated_at)
+                    VALUES(?,?,?,?,?,?,?,'INTENT_RECORDED',?,?)
+                """, (intent_id, symbol, old_side, new_side, str(qty), mode, fingerprint, now, now))
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+        record = self.get(intent_id)
+        record["created"] = True
+        return record
+
+    def get(self, intent_id: str) -> dict[str, Any] | None:
+        with closing(self._connect()) as db:
+            row = db.execute(
+                "SELECT * FROM samer_reverse_execution_intents WHERE intent_id=?",
+                (intent_id,),
+            ).fetchone()
+        return self._row(row)
+
+    def list_recovery_candidates(self, *, limit: int = 100) -> list[dict[str, Any]]:
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise ValueError("invalid_recovery_limit")
+        with closing(self._connect()) as db:
+            rows = db.execute("""
+                SELECT * FROM samer_reverse_execution_intents
+                WHERE state NOT IN ('PROTECTION_VERIFIED','FAILED_CLOSED','CANCELLED')
+                ORDER BY updated_at ASC LIMIT ?
+            """, (limit,)).fetchall()
+        return [self._row(row) for row in rows]
+
+    def transition(
+        self, intent_id: str, new_state: str, *,
+        exchange_order_id: str | None = None,
+        old_position_quantity: Any | None = None,
+        new_position_quantity: Any | None = None,
+        protection_stop_id: str | None = None,
+        protection_take_profit_id: str | None = None,
+        detail: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        target = str(new_state).upper()
+        if target not in STATES:
+            raise ValueError("invalid_reverse_execution_state")
+        if detail is not None:
+            try:
+                encoded_detail = json.dumps(dict(detail), sort_keys=True, separators=(",", ":"), allow_nan=False)
+            except (TypeError, ValueError):
+                raise ValueError("invalid_reverse_execution_detail") from None
+        else:
+            encoded_detail = None
+        old_qty = str(_decimal(old_position_quantity, "old_position_quantity")) if old_position_quantity is not None else None
+        new_qty = str(_decimal(new_position_quantity, "new_position_quantity")) if new_position_quantity is not None else None
+        stop_id = str(protection_stop_id or "").strip() or None
+        tp_id = str(protection_take_profit_id or "").strip() or None
+        if target == "PROTECTION_VERIFIED" and (not stop_id or not tp_id or not new_qty):
+            raise ReverseExecutionLifecycleError("both_protections_and_position_readback_required")
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                row = db.execute(
+                    "SELECT * FROM samer_reverse_execution_intents WHERE intent_id=?",
+                    (intent_id,),
+                ).fetchone()
+                if row is None:
+                    raise ReverseExecutionLifecycleError("unknown_reverse_intent")
+                current = row["state"]
+                if target not in _TRANSITIONS[current]:
+                    raise ReverseExecutionLifecycleError(f"invalid_transition:{current}->{target}")
+                attempt_count = int(row["attempt_count"])
+                if target == "SUBMITTING":
+                    if current != "INTENT_RECORDED" or attempt_count != 0:
+                        raise ReverseExecutionLifecycleError("reverse_submission_already_claimed")
+                    attempt_count = 1
+                if current in {"AMBIGUOUS", "ACKNOWLEDGED", "RECONCILING", "OLD_POSITION_CLOSED",
+                               "REVERSED_POSITION_FOUND", "PROTECTION_PENDING"} and target == "SUBMITTING":
+                    raise ReverseExecutionLifecycleError("ambiguous_reverse_must_never_be_retried")
+                existing_detail = json.loads(row["detail_json"])
+                if encoded_detail is not None:
+                    existing_detail.update(json.loads(encoded_detail))
+                db.execute("""
+                    UPDATE samer_reverse_execution_intents
+                    SET state=?, attempt_count=?, exchange_order_id=COALESCE(?,exchange_order_id),
+                        old_position_quantity=COALESCE(?,old_position_quantity),
+                        new_position_quantity=COALESCE(?,new_position_quantity),
+                        protection_stop_id=COALESCE(?,protection_stop_id),
+                        protection_take_profit_id=COALESCE(?,protection_take_profit_id),
+                        detail_json=?, updated_at=?
+                    WHERE intent_id=?
+                """, (target, attempt_count, exchange_order_id, old_qty, new_qty,
+                      stop_id, tp_id, json.dumps(existing_detail, sort_keys=True, allow_nan=False),
+                      self._now(), intent_id))
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+        return self.get(intent_id) or {}
+
+    def claim_exchange_submission(self, intent_id: str) -> dict[str, Any]:
+        """Atomically consume the sole submission claim. Does not submit anything."""
+        return self.transition(intent_id, "SUBMITTING")
+
+    def mark_ambiguous(self, intent_id: str, *, reason: str) -> dict[str, Any]:
+        if not str(reason).strip():
+            raise ValueError("ambiguity_reason_required")
+        return self.transition(intent_id, "AMBIGUOUS", detail={"ambiguity_reason": str(reason)})
+
+    def mark_failed_closed(self, intent_id: str, *, reason: str) -> dict[str, Any]:
+        if not str(reason).strip():
+            raise ValueError("failure_reason_required")
+        record = self.get(intent_id)
+        if record is None:
+            raise ReverseExecutionLifecycleError("unknown_reverse_intent")
+        return self.transition(intent_id, "FAILED_CLOSED", detail={"failure_reason": str(reason)})

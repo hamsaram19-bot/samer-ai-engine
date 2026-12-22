@@ -979,6 +979,11 @@ async def _fetch_complete_futures_balance_flow(
             for index in range(len(numeric_ids) - 1)
         ):
             raise ToobitV2OrderError("balance_flow_page_not_strictly_descending")
+        if any(
+            numeric_ids[index] <= numeric_ids[index + 1]
+            for index in range(len(numeric_ids) - 1)
+        ):
+            raise ToobitV2OrderError("balance_flow_page_not_strictly_descending")
         if len(rows) < page_limit:
             complete = True
             break
@@ -1222,7 +1227,7 @@ async def read_staged_profit_lifecycle_audit(
                     "funding_attribution_verified": True,
                     "funding_cashflow_usdt": verified_entries[0].get("funding_cashflow_usdt"),
                     "profit_trigger_ready": False,
-                    "profit_trigger_block_reason": "funding_attribution_and_net_pnl_fee_semantics_not_integrated",
+                    "profit_trigger_block_reason": "exchange_pnl_fee_semantics_and_exit_costs_not_verified",
                 })
             except (StagedPositionLifecycleError, ToobitV2OrderError, HTTPException, ValueError) as exc:
                 unresolved_reason = str(getattr(exc, "detail", None) or exc)

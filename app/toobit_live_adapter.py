@@ -221,6 +221,8 @@ def persist_staged_protection_metadata(
     stop: dict[str, Any],
     take_profit: dict[str, Any],
     protected_quantity: Decimal,
+    *,
+    path: str | None = None,
 ) -> None:
     """CAS-persist both exchange-read-back protection identities and size."""
     position_key = str(record.get("position_key") or "")

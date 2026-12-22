@@ -2,6 +2,8 @@
 
 Mobile-first Persian market-intelligence and live-trading platform.
 
+> **Project continuity:** Read [PROJECT_STATE.md](PROJECT_STATE.md) before resuming development. It records the latest verified checkpoint, project rules, completed capabilities, deployment evidence and known history gaps. Update it after every meaningful milestone.
+
 ## Safety state
 - Production runs in live-only mode only when the explicit operator flag, authenticated Toobit trading credentials, persistent order storage, risk checks and durable emergency-stop controls all pass. If any gate fails, live order submission remains blocked; paper results are never substituted for live account performance.
 - Withdrawals are not implemented.
@@ -52,7 +54,6 @@ Open `/` for the responsive Persian dashboard and `/health` for liveness. Useful
 
 GitHub Actions runs automated unit tests, production smoke checks, a production watchdog and a free paper-state backup. Production checks verify live-only mode, durable OI-history restore/persistence, worker freshness, live-position protection, and paper-ledger isolation. The free snapshot backup remains for paper mode.
 
-
 ## Execution-surface security audit
 - Private Toobit V2 order submission, reconciliation, cancellation, kill-switch stop and emergency position-close routes are registered. They require internal bearer authorization and exchange credentials.
 - The order adapter includes exchange-filter validation, durable order-state tracking, duplicate-position/open-order checks and native attached TP/SL verification. These code paths are not equivalent to a certified live release.
@@ -60,12 +61,10 @@ GitHub Actions runs automated unit tests, production smoke checks, a production 
 - Toobit does not offer a dedicated external API testnet. The application therefore does not claim exchange-side testnet certification. Its local durable kill switch remains an operational stop control; live submission is permitted only when the explicit flag and all runtime gates pass. A green readiness result is not a profitability guarantee or exchange certification.
 - No transfer or withdrawal routes are implemented. Live trading remains gated by the explicit environment flag and runtime readiness; changes to the execution path require end-to-end partial-fill, timeout/reconciliation, protection and emergency-stop verification. The system is not an exchange-certified product and makes no profitability guarantee.
 
-
 ## Installable mobile web app and offline behavior
 - The dashboard registers a root-scoped service worker and can be added to a compatible mobile home screen using the web app manifest.
 - The service worker caches only the application shell and same-origin static assets. API, market data, paper account state, health and live-readiness responses are never cached; offline mode therefore does not display stale prices or trading state as current.
 - Offline use is limited to opening the cached dashboard shell. Market intelligence, charts, paper trading and alerts still require connectivity. This is a PWA, not a native iOS application, and it does not provide native push notifications.
-
 
 ## Durable SQLite state and iPhone push notifications
 The application supports a transactional SQLite store for paper-state snapshots (paper mode), web-push subscriptions, and live-only public OI history. Configure `SAMER_SQLITE_PATH=/data/samer.sqlite3` only after attaching a persistent Railway volume mounted at `/data`. Without that volume the SQLite file is not durable across deploys; live-only OI persistence readiness fails closed, while the free GitHub Actions snapshot remains a paper-mode recovery fallback. The app deliberately does not provision paid storage automatically.
@@ -74,7 +73,6 @@ For web push, configure `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY_PEM` and `VAPID_S
 
 ## Native iOS wrapper source
 An Xcode SwiftUI project is provided under `ios/SAMERApp`. It wraps the hosted dashboard in WKWebView. The GitHub workflow builds an unsigned iOS Simulator app to validate the source. Installing on a physical iPhone or publishing to the App Store requires macOS/Xcode signing with an Apple Developer team. Native APNs push is not configured; use the documented Home Screen web-push path instead.
-
 
 ## Adaptive live profit protection
 - The adaptive manager evaluates closed 15-minute mark-price candles and ATR. It moves an existing fixed stop toward break-even and then trails it; it never loosens a stop or opens a reverse position.

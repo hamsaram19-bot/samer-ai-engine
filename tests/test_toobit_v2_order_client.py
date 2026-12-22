@@ -577,7 +577,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.url.path, "/api/v1/futures/commissionRate")
             query = parse_qs(request.url.query.decode("ascii"))
             self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
-            self.assertEqual(query["category"], ["USDT"])
+            self.assertNotIn("category", query)
             self.assertIn("timestamp", query)
             self.assertRegex(query["signature"][0], r"^[0-9a-f]{64}$")
             return httpx.Response(200, json={

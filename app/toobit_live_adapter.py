@@ -1209,6 +1209,8 @@ def _closed_history_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Accept only documented history states; unknown rows cannot be silently omitted."""
     closed = []
     for row in rows:
+        if not isinstance(row, dict):
+            raise HTTPException(status_code=502, detail="Toobit history response contains a non-object row")
         status = str(row.get("status", "")).strip().upper()
         if status not in {"CLOSED", "PARTIAL_CLOSE"}:
             raise HTTPException(status_code=502, detail="Toobit history row has unknown status")

@@ -1142,7 +1142,7 @@ async def read_staged_profit_lifecycle_audit(
                         contract_filters_by_symbol[position.symbol] = await _contract_filters(position.symbol)
                     filters = contract_filters_by_symbol[position.symbol]
                     try:
-                        reconcile_current_position_trade_lifecycle(
+                        trade_reconciliation = reconcile_current_position_trade_lifecycle(
                             symbol=position.symbol,
                             position_side=position.side,
                             exchange_contracts=position.contracts,
@@ -1201,6 +1201,7 @@ async def read_staged_profit_lifecycle_audit(
 
                     candidate["lifecycle_verified"] = True
                     candidate["funding_cashflow_usdt"] = funding_attribution["funding_cashflow_usdt"]
+                    candidate["trade_reconciliation"] = trade_reconciliation
                     verified_entries.append(candidate)
 
                 lifecycle = resolve_staged_position_lifecycle(
@@ -1226,6 +1227,14 @@ async def read_staged_profit_lifecycle_audit(
                     "trade_history_verified": True,
                     "funding_attribution_verified": True,
                     "funding_cashflow_usdt": verified_entries[0].get("funding_cashflow_usdt"),
+                    "exchange_mark_price": str(position.mark_price),
+                    "exchange_unrealized_pnl_usdt": str(position.unrealized_pnl),
+                    "exchange_realized_pnl_usdt": str(position.realized_pnl),
+                    "trade_opening_net_commission_usdt": verified_entries[0]["trade_reconciliation"]["opening_net_commission_usdt"],
+                    "trade_closing_net_commission_usdt": verified_entries[0]["trade_reconciliation"]["closing_net_commission_usdt"],
+                    "trade_realized_pnl_from_close_trades_usdt": verified_entries[0]["trade_reconciliation"]["realized_pnl_from_close_trades"],
+                    "trade_weighted_average_open_price": verified_entries[0]["trade_reconciliation"]["weighted_average_open_price"],
+                    "trade_count": verified_entries[0]["trade_reconciliation"]["trade_count"],
                     "profit_trigger_ready": False,
                     "profit_trigger_block_reason": "exchange_pnl_fee_semantics_and_exit_costs_not_verified",
                 })

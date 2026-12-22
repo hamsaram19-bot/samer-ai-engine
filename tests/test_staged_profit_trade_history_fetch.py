@@ -55,9 +55,9 @@ class CompleteTradeHistoryFetchTests(unittest.IsolatedAsyncioTestCase):
     async def test_conflicting_duplicate_trade_id_fails_closed(self):
         client = FakeTradeClient({
             None: [row(12, 1200), row(11, 1100)],
-            "11": [row(12, 1200, symbol="ETH-SWAP-USDT")],
+            "11": [row(12, 1250)],
         })
-        with self.assertRaisesRegex(ToobitV2OrderError, "symbol_mismatch"):
+        with self.assertRaisesRegex(ToobitV2OrderError, "conflicting_duplicate_user_trade"):
             await _fetch_complete_user_trade_history(
                 client, symbol="BTC-SWAP-USDT",
                 start_time_ms=900, end_time_ms=1300, page_limit=2,

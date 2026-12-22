@@ -84,6 +84,8 @@ def attribute_symbol_funding_to_position(
         target_side: _amount(current_target_contracts, "current_target_contracts"),
         opposite_side: _amount(current_opposite_contracts, "current_opposite_contracts"),
     }
+    if balances[target_side] != 0:
+        raise FundingAttributionError("target_position_not_flat_at_entry_snapshot")
 
     normalized_trades: list[dict[str, Any]] = []
     seen_trade_ids: dict[str, dict[str, Any]] = {}

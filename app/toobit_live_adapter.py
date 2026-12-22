@@ -1229,7 +1229,7 @@ async def read_live_toobit_reports(
         if previous is not None and previous != row:
             raise HTTPException(status_code=502, detail="Conflicting duplicate Toobit history position")
         by_id[row_id] = row
-    closed = [row for row in by_id.values() if str(row.get("status", "")).upper() == "CLOSED"]
+    closed = [row for row in by_id.values() if str(row.get("status", "")).upper() in {"CLOSED", "PARTIAL_CLOSE"}]
 
     def dec(value: Any) -> Decimal:
         try:
@@ -1257,7 +1257,7 @@ async def read_live_toobit_reports(
             "id": str(row["id"]),
             "symbol": str(row.get("symbol", "")),
             "side": str(row.get("side", "")),
-            "status": "CLOSED",
+            "status": str(row.get("status", "")).upper(),
             "open_time": row.get("openTime"),
             "close_time": row.get("closeTime"),
             "open_avg_price": row.get("openAvgPrice"),
@@ -1280,7 +1280,9 @@ async def read_live_toobit_reports(
         "period_days": days,
         "page_limit": limit,
         "records_complete": True,
-        "returned_closed_positions": len(safe_rows),
+        "returned_history_positions": len(safe_rows),
+        "returned_closed_positions": sum(1 for row in safe_rows if row["status"] == "CLOSED"),
+        "returned_partial_close_positions": sum(1 for row in safe_rows if row["status"] == "PARTIAL_CLOSE"),
         "win_count": wins,
         "loss_count": losses,
         "breakeven_count": len(closed) - wins - losses,
@@ -1292,7 +1294,7 @@ async def read_live_toobit_reports(
         "reported_open_and_close_fees_usdt": str(fees),
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "positions": safe_rows,
-        "note": "تاریخچهٔ بسته‌شدهٔ حساب توبیت با تقسیم بازه‌های اشباع‌شده و حذف شناسه‌های تکراری دریافت می‌شود. سود و زیان ناخالص از realizedPnlWithoutFee و خالص تحقق‌یافته از realizedPnL رسمی صرافی است. این گزارش حساب‌گسترده است و معاملات دستی را از معاملات ربات تفکیک نمی‌کند.",
+        "note": "تاریخچهٔ پوزیشن‌های بسته‌شده و بسته‌شدهٔ جزئی حساب توبیت با تقسیم بازه‌های اشباع‌شده و حذف شناسه‌های تکراری دریافت می‌شود. سود و زیان ناخالص از realizedPnlWithoutFee و خالص تحقق‌یافته از realizedPnL رسمی صرافی است. این گزارش حساب‌گسترده است و معاملات دستی را از معاملات ربات تفکیک نمی‌کند.",
     }
 
 

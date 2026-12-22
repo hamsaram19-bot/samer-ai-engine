@@ -844,6 +844,66 @@ async def read_live_toobit_positions(authorization: str | None = Header(default=
 
 
 
+async def _fetch_complete_user_trade_history(
+    client: ToobitV2OrderClient, *, symbol: str,
+    start_time_ms: int, end_time_ms: int,
+    page_limit: int = 1000, max_pages: int = 100,
+) -> list[dict[str, Any]]:
+    """Read every V1 userTrades page in a bounded interval or fail closed."""
+    if start_time_ms <= 0 or end_time_ms < start_time_ms:
+        raise ValueError("invalid_trade_history_range")
+    if end_time_ms - start_time_ms > 90 * 24 * 60 * 60 * 1000:
+        raise ValueError("trade_history_window_exceeds_documented_90_days")
+    by_id: dict[str, dict[str, Any]] = {}
+    cursor: str | None = None
+    complete = False
+    for _ in range(max_pages):
+        payload = await client.get_user_trades(
+            symbol=symbol, start_time_ms=start_time_ms,
+            end_time_ms=end_time_ms, limit=page_limit, from_id=cursor,
+        )
+        rows = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise ToobitV2OrderError("user_trade_page_shape_invalid")
+        if not rows:
+            complete = True
+            break
+        new_ids = 0
+        numeric_ids: list[int] = []
+        for row in rows:
+            trade_id = str(row.get("id") or "").strip()
+            if not trade_id.isdigit() or int(trade_id) <= 0:
+                raise ToobitV2OrderError("user_trade_page_missing_trade_id")
+            numeric_ids.append(int(trade_id))
+            try:
+                trade_time = int(str(row.get("time")))
+            except (TypeError, ValueError):
+                raise ToobitV2OrderError("user_trade_page_invalid_trade_time") from None
+            if trade_time < start_time_ms or trade_time > end_time_ms:
+                raise ToobitV2OrderError("user_trade_page_outside_requested_time_range")
+            previous = by_id.get(trade_id)
+            if previous is not None and previous != row:
+                raise ToobitV2OrderError("conflicting_duplicate_user_trade")
+            if previous is None:
+                by_id[trade_id] = dict(row)
+                new_ids += 1
+        if len(rows) < page_limit:
+            complete = True
+            break
+        if new_ids == 0:
+            raise ToobitV2OrderError("user_trade_pagination_made_no_progress")
+        next_cursor = str(min(numeric_ids))
+        if cursor is not None and int(next_cursor) >= int(cursor):
+            raise ToobitV2OrderError("user_trade_pagination_cursor_did_not_decrease")
+        cursor = next_cursor
+    if not complete:
+        raise ToobitV2OrderError("user_trade_history_page_limit_reached")
+    return sorted(
+        by_id.values(),
+        key=lambda row: (int(str(row["time"])), int(str(row["id"]))),
+    )
+
+
 @router.get("/api/private/toobit/staged-profit/lifecycle-audit")
 async def read_staged_profit_lifecycle_audit(
     response: Response,

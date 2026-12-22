@@ -41,7 +41,8 @@ class SQLiteStagedProfitLedger:
 
     _STATES = {
         "SUBMITTING", "ACKNOWLEDGED", "AMBIGUOUS", "PARTIALLY_FILLED",
-        "FILLED_PENDING_PROTECTION", "VERIFIED", "REJECTED", "CANCELLED",
+        "FILLED_PENDING_PROTECTION", "PROTECTION_RESIZE_PENDING_READBACK",
+        "VERIFIED", "REJECTED", "CANCELLED",
     }
 
     def __init__(self, database_path: str) -> None:
@@ -106,7 +107,8 @@ class SQLiteStagedProfitLedger:
                 """SELECT * FROM samer_staged_profit_intents
                    WHERE state IN (
                        'SUBMITTING', 'ACKNOWLEDGED', 'AMBIGUOUS',
-                       'PARTIALLY_FILLED', 'FILLED_PENDING_PROTECTION'
+                       'PARTIALLY_FILLED', 'FILLED_PENDING_PROTECTION',
+                       'PROTECTION_RESIZE_PENDING_READBACK'
                    )
                    ORDER BY updated_at ASC LIMIT ?""",
                 (limit,),
@@ -228,7 +230,7 @@ class SQLiteStagedProfitLedger:
             if current["state"] == "VERIFIED" and executed == requested and status == "FILLED":
                 return current
             raise StagedProfitLifecycleError("terminal_stage_intent_cannot_be_rewritten")
-        if current["state"] == "FILLED_PENDING_PROTECTION":
+        if current["state"] in {"FILLED_PENDING_PROTECTION", "PROTECTION_RESIZE_PENDING_READBACK"}:
             if executed == requested and status == "FILLED":
                 return current
             raise StagedProfitLifecycleError("filled_stage_exchange_state_conflict")
@@ -259,6 +261,33 @@ class SQLiteStagedProfitLedger:
             **fields,
         )
 
+    def mark_protection_resize_attempted(
+        self, *, position_key: str, stage: str,
+    ) -> dict[str, Any]:
+        """Persist the one-shot TP/SL resize boundary before exchange mutation."""
+        return self._transition(
+            position_key, stage, {"FILLED_PENDING_PROTECTION"},
+            state="PROTECTION_RESIZE_PENDING_READBACK",
+            detail="protection_resize_attempted;exchange_readback_required_no_retry",
+        )
+
+    def mark_partial_protection_resize_attempted(
+        self, *, position_key: str, stage: str,
+    ) -> dict[str, Any]:
+        """Persist the one-shot TP/SL resize boundary for a terminal partial fill."""
+        current = self.get(position_key, stage)
+        if current is None:
+            raise StagedProfitLifecycleError("unknown_stage_intent")
+        if current["state"] != "PARTIALLY_FILLED":
+            raise StagedProfitLifecycleError("stage_is_not_partially_filled")
+        if str(current.get("detail") or "").startswith("partial_protection_resize_attempted"):
+            raise StagedProfitLifecycleError("partial_protection_resize_already_attempted")
+        return self._transition(
+            position_key, stage, {"PARTIALLY_FILLED"},
+            state="PARTIALLY_FILLED",
+            detail="partial_protection_resize_attempted;exchange_readback_required_no_retry",
+        )
+
     def verify_filled_stage(
         self, *, position_key: str, stage: str,
         position_quantity: Any, available_quantity: Any,
@@ -268,7 +297,7 @@ class SQLiteStagedProfitLedger:
         current = self.get(position_key, stage)
         if current is None:
             raise StagedProfitLifecycleError("unknown_stage_intent")
-        if current["state"] != "FILLED_PENDING_PROTECTION":
+        if current["state"] not in {"FILLED_PENDING_PROTECTION", "PROTECTION_RESIZE_PENDING_READBACK"}:
             raise StagedProfitLifecycleError("stage_fill_not_pending_protection_verification")
         if current.get("exchange_status") != "FILLED":
             raise StagedProfitLifecycleError("exchange_fill_not_final")
@@ -286,7 +315,7 @@ class SQLiteStagedProfitLedger:
         if any(value != expected_remaining for value in observed.values()):
             raise StagedProfitLifecycleError("post_close_position_or_protection_quantity_mismatch")
         return self._transition(
-            position_key, stage, {"FILLED_PENDING_PROTECTION"},
+            position_key, stage, {"FILLED_PENDING_PROTECTION", "PROTECTION_RESIZE_PENDING_READBACK"},
             state="VERIFIED",
             position_verified_quantity=format(observed["position"], "f"),
             stop_protection_verified_quantity=format(observed["stop"], "f"),

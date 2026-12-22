@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from app.live_signal_bridge import _build_financial_advice_safely
+from app.live_signal_bridge import _build_financial_advice_safely, advice_logger
 
 from app.financial_advisor import (
     FinancialAdvisorInputError,
@@ -74,6 +74,11 @@ class FinancialAdvisorTests(unittest.TestCase):
         result = self._advice()
         self.assertTrue(any("No win probability" in item for item in result["limitations"]))
         self.assertEqual(result["execution_authority"], "NONE")
+
+    def test_advisory_info_logger_is_explicitly_enabled(self):
+        with self.assertLogs("samer.toobit.advisor", level="INFO") as captured:
+            advice_logger.info("LIVE_FINANCIAL_ADVICE_TEST")
+        self.assertTrue(any("LIVE_FINANCIAL_ADVICE_TEST" in item for item in captured.output))
 
     def test_advisor_failure_is_non_blocking_and_returns_no_opinion(self):
         with patch("app.live_signal_bridge.build_financial_advice", side_effect=RuntimeError("advisor unavailable")):

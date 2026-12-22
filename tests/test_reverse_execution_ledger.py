@@ -89,8 +89,11 @@ class ReverseExecutionLedgerTests(unittest.TestCase):
         self.ledger.claim_exchange_submission("intent-1")
         self.ledger.transition("intent-1", "ACKNOWLEDGED")
         self.ledger.transition("intent-1", "RECONCILING")
+        with self.assertRaisesRegex(ReverseExecutionLifecycleError, "both_position_sides_must_be_reconciled"):
+            self.ledger.transition("intent-1", "REVERSED_POSITION_FOUND",
+                                    new_position_quantity="2")
         self.ledger.transition("intent-1", "REVERSED_POSITION_FOUND",
-                                new_position_quantity="2")
+                               old_position_quantity="0", new_position_quantity="2")
         self.ledger.transition("intent-1", "PROTECTION_PENDING")
         with self.assertRaises(ReverseExecutionLifecycleError):
             self.ledger.transition("intent-1", "PROTECTION_VERIFIED")
@@ -104,6 +107,14 @@ class ReverseExecutionLedgerTests(unittest.TestCase):
             protected_quantity="2", protection_stop_id="sl-1",
             protection_take_profit_id="tp-1")
         self.assertEqual(result["state"], "PROTECTION_VERIFIED")
+
+    def test_protection_cannot_be_started_before_position_reconciliation(self):
+        self.create()
+        self.ledger.claim_exchange_submission("intent-1")
+        self.ledger.transition("intent-1", "ACKNOWLEDGED")
+        self.ledger.transition("intent-1", "RECONCILING")
+        with self.assertRaises(ReverseExecutionLifecycleError):
+            self.ledger.transition("intent-1", "PROTECTION_PENDING")
 
     def test_terminal_state_cannot_transition(self):
         self.create()

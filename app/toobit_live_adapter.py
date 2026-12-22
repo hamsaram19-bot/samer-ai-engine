@@ -149,7 +149,7 @@ def _save_meta(path: str, cid: str, position_side: str, stop_price: str, trigger
             take_profit_price, tp_trigger_by,
             pre_entry_position_contracts, pre_entry_snapshot_at,
         )
-        if existing is None or tuple(map(str, existing)) != expected:
+        if existing is None or tuple(existing) != expected:
             raise HTTPException(status_code=409, detail="client_order_id_protection_conflict")
         db.commit()
 

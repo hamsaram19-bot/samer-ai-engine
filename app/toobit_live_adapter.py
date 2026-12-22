@@ -1151,7 +1151,46 @@ async def read_staged_profit_lifecycle_audit(
                         raise StagedPositionLifecycleError(
                             f"trade_history_reconciliation:{str(trade_exc)[:100]}"
                         ) from trade_exc
+
+                    funding_rows = await _fetch_complete_futures_balance_flow(
+                        trade_client, symbol=position.symbol,
+                        start_time_ms=start_ms, end_time_ms=now_ms,
+                    )
+                    opposite_side = "SHORT" if position.side == "LONG" else "LONG"
+                    opposite_position = next(
+                        (
+                            item for item in positions
+                            if item.symbol == position.symbol and item.side == opposite_side
+                        ),
+                        None,
+                    )
+                    current_opposite_quantity = (
+                        opposite_position.contracts if opposite_position is not None
+                        else Decimal("0")
+                    )
+                    try:
+                        funding_attribution = attribute_symbol_funding_to_position(
+                            symbol=position.symbol,
+                            position_side=position.side,
+                            start_time_ms=start_ms,
+                            end_time_ms=now_ms,
+                            pre_entry_target_contracts=candidate.get("pre_entry_position_contracts"),
+                            pre_entry_opposite_contracts=candidate.get("pre_entry_opposite_position_contracts"),
+                            current_target_contracts=position.contracts,
+                            current_opposite_contracts=current_opposite_quantity,
+                            trades=trade_rows,
+                            funding_flows=funding_rows,
+                            trade_history_complete=True,
+                            funding_history_complete=True,
+                            trade_flow_ambiguity_window_ms=60_000,
+                        )
+                    except FundingAttributionError as funding_exc:
+                        raise StagedPositionLifecycleError(
+                            f"funding_attribution:{str(funding_exc)[:100]}"
+                        ) from funding_exc
+
                     candidate["lifecycle_verified"] = True
+                    candidate["funding_cashflow_usdt"] = funding_attribution["funding_cashflow_usdt"]
                     verified_entries.append(candidate)
 
                 lifecycle = resolve_staged_position_lifecycle(

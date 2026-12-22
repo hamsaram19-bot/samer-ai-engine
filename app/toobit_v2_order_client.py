@@ -976,6 +976,47 @@ class ToobitV2OrderClient:
             raise ToobitV2OrderError("toobit_balance_flow_unexpected_shape")
         return {"code": 200, "data": rows}
 
+    async def get_commission_rate(self, *, symbol: str) -> dict[str, Any]:
+        """Read the account's current Toobit USDT-M maker/taker fee rates."""
+        normalized = str(symbol).upper()
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
+            raise ValueError("invalid_futures_symbol")
+        query = self._signed_query({"symbol": normalized, "category": "USDT"})
+        try:
+            response = await self._http.get(
+                f"/api/v1/futures/commissionRate?{query}",
+                headers=self._headers(),
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_commission_rate_transport:{type(exc).__name__}"
+            ) from None
+        if response.is_error:
+            return self._decode(response)
+        try:
+            payload = response.json()
+        except ValueError:
+            raise ToobitV2OrderError("toobit_commission_rate_invalid_json") from None
+        if not isinstance(payload, dict):
+            raise ToobitV2OrderError("toobit_commission_rate_unexpected_shape")
+        if payload.get("code") not in (None, 0, "0", "SUCCESS", 200, "200"):
+            raise ToobitV2OrderError(
+                f"toobit_commission_rate_rejected:{_safe_text(payload.get('code'))}:"
+                f"{_safe_text(payload.get('msg'))}"
+            )
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+        required = ("openMakerFee", "openTakerFee", "closeMakerFee", "closeTakerFee")
+        normalized_rates: dict[str, str] = {}
+        for field in required:
+            try:
+                rate = Decimal(str(data[field]))
+            except (KeyError, InvalidOperation, TypeError, ValueError):
+                raise ToobitV2OrderError("toobit_commission_rate_missing_or_invalid") from None
+            if not rate.is_finite() or rate < 0 or rate >= 1:
+                raise ToobitV2OrderError("toobit_commission_rate_out_of_range")
+            normalized_rates[field] = str(rate)
+        return {"code": 200, "data": normalized_rates}
+
     async def get_positions(
         self, *, symbol: str, side: str
     ) -> dict[str, Any]:

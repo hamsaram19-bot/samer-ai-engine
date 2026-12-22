@@ -133,6 +133,7 @@ def reconcile_current_position_trade_lifecycle(
                     "first_open_time_ms": trade["time"],
                     "opening_order_ids": set(),
                     "close_order_ids": set(),
+                    "initial_open_quantity": Decimal("0"),
                     "trade_count": 0,
                     "opening_fee": Decimal("0"),
                     "closing_fee": Decimal("0"),
@@ -144,6 +145,7 @@ def reconcile_current_position_trade_lifecycle(
                 raise TradeLifecycleReconciliationError("position_lifecycle_state_corrupt")
             average = ((quantity * average) + (trade["qty"] * trade["price"])) / (quantity + trade["qty"])
             quantity += trade["qty"]
+            active["initial_open_quantity"] += trade["qty"]
             active["opening_order_ids"].add(trade["order_id"])
             active["opening_fee"] += trade["net_commission"]
         else:
@@ -178,6 +180,7 @@ def reconcile_current_position_trade_lifecycle(
         "entry_exchange_order_id": entry_order_id,
         "first_open_time_ms": active["first_open_time_ms"],
         "current_contracts": str(quantity),
+        "initial_open_quantity": str(active["initial_open_quantity"]),
         "weighted_average_open_price": str(average),
         "exchange_average_price": str(target_avg),
         "opening_order_ids": sorted(active["opening_order_ids"]),

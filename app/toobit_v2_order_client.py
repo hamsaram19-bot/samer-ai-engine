@@ -718,7 +718,7 @@ class ToobitV2OrderClient:
         query = self._signed_query(params)
         try:
             response = await self._http.post(
-                f"/api/v2/futures/algo-order/update?{query}",
+                f"/api/v1/futures/order/update?{query}",
                 headers=self._headers(),
             )
         except httpx.RequestError as exc:

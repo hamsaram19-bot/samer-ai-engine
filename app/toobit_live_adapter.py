@@ -936,7 +936,8 @@ async def read_staged_profit_lifecycle_audit(
                        ) AS position_side,
                        m.stop_loss_order_id, m.stop_loss_client_order_id,
                        m.take_profit_order_id, m.take_profit_client_order_id,
-                       m.stop_price, m.take_profit_price, m.protected_quantity
+                       m.stop_price, m.take_profit_price, m.protected_quantity,
+                       m.pre_entry_position_contracts, m.pre_entry_snapshot_at
                 FROM samer_order_ledger AS l
                 LEFT JOIN samer_live_order_protection AS m
                   ON m.client_order_id = l.client_order_id
@@ -944,7 +945,7 @@ async def read_staged_profit_lifecycle_audit(
                 """
             ).fetchall()
             stage_rows = db.execute(
-                "SELECT position_key, stage, state, requested_quantity, executed_quantity "
+                "SELECT position_key, stage, state, requested_quantity, executed_quantity, exchange_order_id "
                 "FROM samer_staged_profit_intents ORDER BY created_at"
             ).fetchall()
         stages = [dict(row) for row in stage_rows]
@@ -959,11 +960,11 @@ async def read_staged_profit_lifecycle_audit(
                 "position_side": item.get("position_side"),
                 "state": item.get("state"),
                 "executed_quantity": item.get("executed_quantity"),
-                # Toobit positions do not expose a lifecycle ID; local order
-                # identity and quantity equality cannot prove that a manual
-                # close/reopen did not occur. Keep this false until a dedicated
-                # exchange-history reconciliation proves the open lifecycle.
+                # Set true only after complete trade-history replay proves
+                # this order opened the currently non-flat lifecycle.
                 "lifecycle_verified": False,
+                "pre_entry_position_contracts": item.get("pre_entry_position_contracts"),
+                "pre_entry_snapshot_at": item.get("pre_entry_snapshot_at"),
                 "protection": {
                     "stop_loss_order_id": item.get("stop_loss_order_id"),
                     "stop_loss_client_order_id": item.get("stop_loss_client_order_id"),

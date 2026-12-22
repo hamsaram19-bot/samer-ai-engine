@@ -286,11 +286,13 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
         client.position_calls = 1
         async def broken_audit():
             raise RuntimeError("fresh audit unavailable")
-        with self.assertRaisesRegex(RuntimeError, "fresh audit unavailable"):
-            await run_staged_profit_taking_cycle(
-                audit_reader=broken_audit, client_factory=lambda: client,
-                ledger=self.ledger, submit_lock=asyncio.Lock(),
-            )
+        result = await run_staged_profit_taking_cycle(
+            audit_reader=broken_audit, client_factory=lambda: client,
+            ledger=self.ledger, submit_lock=asyncio.Lock(),
+        )
+        self.assertTrue(result["audit_unavailable"])
+        self.assertEqual(result["audit_error"], "RuntimeError")
+        self.assertEqual(result["verified"], 1, msg=str(result))
         self.assertEqual(
             self.ledger.get("toobit-entry:entry-123:exchange-456", "P1")["state"],
             "VERIFIED",

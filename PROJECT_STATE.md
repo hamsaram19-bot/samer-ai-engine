@@ -237,3 +237,15 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - Follow-up branch `fix-toobit-margin-preflight-rejection` adds a 1.20x margin-headroom reserve over initial margin plus estimated opening taker fee and entry slippage. This is a margin-validity sizing reserve, not a trade-quality filter or per-trade/portfolio risk cap.
 - Explicit Toobit `-1131` business rejection is recorded as REJECTED with zero execution instead of being marked UNKNOWN and subjected to a failing lookup. Other uncertain write outcomes remain UNKNOWN and are never blindly retried.
 - Strategy-order error logs now include the generated client order ID for reconciliation. The follow-up has not yet been merged or deployed at this checkpoint.
+
+
+### 18.1. Merge, deployment and production verification
+- Follow-up PR #188 merged successfully; production commit: `4e7181efc55317ead807c5b53b512e981ae82860`.
+- Railway production deployment `15734c55-ff60-4e1e-b759-83fe9abc4eeb` completed SUCCESS at `2026-12-22T03:21:54Z`.
+- CI on the PR head passed: full unit/safety suite, Toobit regressions, and read-only production safety check.
+- Production service is ONLINE with one running replica, zero reported warnings/critical issues and zero recent deployment failures. Health and live-readiness endpoints returned HTTP 200.
+- Post-deploy protection audit at `03:21:51Z`: 3 open positions, all 3 FULLY_PROTECTED, 0 needing attention; protection audit reported 0 SUBMITTING and 0 AMBIGUOUS intents, with 94 verified historical intents and 1 other state.
+- Latest live scan at `03:22:00Z`: 20 pending candidates, 27 market contexts, 6 market-gate eligible, 14 rejected by the bot's own insufficient-confirmation filter; 5 candidates failed account preflight with `invalid_available_balance`. No new order was submitted in that scan. The bot correctly fails closed because available margin cannot be validated; do not bypass this as it is required to prevent invalid/underfunded orders.
+- The earlier Toobit `-1131 Balance insufficient` responses are now classified as definitive REJECTED outcomes for future attempts; previously persisted UNKNOWN records are not retroactively rewritten. Other transport-ambiguous submissions remain UNKNOWN and must be reconciled before any retry.
+- Margin sizing now keeps a 1.20x headroom reserve over initial margin plus estimated opening taker fee and entry slippage. This is a margin-validity reserve only; no per-trade, portfolio, daily-loss, single-position notional or hard net-RR entry cap has been reintroduced.
+- No live test order was submitted.

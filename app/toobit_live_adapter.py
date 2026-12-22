@@ -160,7 +160,7 @@ def _save_meta(path: str, cid: str, position_side: str, stop_price: str, trigger
                       take_profit_price, tp_trigger_by,
                       pre_entry_position_contracts, pre_entry_opposite_position_contracts,
                       pre_entry_snapshot_at, initial_net_risk_estimate_usdt,
-                      initial_order_quantity
+                      initial_order_quantity, protection_resize_target_quantity
                FROM samer_live_order_protection WHERE client_order_id=?""",
             (cid,),
         ).fetchone()
@@ -873,7 +873,7 @@ def _get_meta(path: str, cid: str) -> dict[str, str]:
         "amendment_replacement_order_id", "amendment_replacement_client_order_id",
         "pre_entry_position_contracts", "pre_entry_opposite_position_contracts",
         "pre_entry_snapshot_at", "initial_net_risk_estimate_usdt",
-        "initial_order_quantity",
+        "initial_order_quantity", "protection_resize_target_quantity",
     )
     return {key: (str(value) if value is not None else "") for key, value in zip(keys, row)}
 

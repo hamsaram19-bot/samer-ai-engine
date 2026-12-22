@@ -980,6 +980,64 @@ class ToobitV2OrderClient:
             ) from None
         return self._decode(response)
 
+    async def create_close_order_v1(
+        self,
+        *,
+        symbol: str,
+        position_side: str,
+        quantity: Any,
+        new_client_order_id: str,
+    ) -> dict[str, Any]:
+        """Submit one explicit V1 partial-close market order; never retry.
+
+        The caller must serialize this operation, persist its stage intent, and
+        verify a fresh position/available-quantity snapshot immediately before
+        calling. LONG maps only to SELL_CLOSE; SHORT maps only to BUY_CLOSE.
+        Toobit documents market execution on this V1 endpoint as type=LIMIT
+        with priceType=MARKET. This method deliberately does not accept a
+        generic side or opening order semantics.
+        """
+        if not self._mutations_enabled:
+            raise LiveMutationDisabled("live_partial_close_disabled")
+        normalized_symbol = str(symbol).upper()
+        normalized_position_side = str(position_side).upper()
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized_symbol):
+            raise ValueError("invalid_futures_symbol")
+        if normalized_position_side not in {"LONG", "SHORT"}:
+            raise ValueError("invalid_position_side")
+        if isinstance(quantity, bool) or quantity is None:
+            raise ValueError("invalid_close_quantity")
+        try:
+            qty = Decimal(str(quantity))
+        except (InvalidOperation, TypeError, ValueError):
+            raise ValueError("invalid_close_quantity") from None
+        if not qty.is_finite() or qty <= 0:
+            raise ValueError("invalid_close_quantity")
+        client_id = str(new_client_order_id)
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", client_id):
+            raise ValueError("invalid_client_order_id")
+
+        params = {
+            "symbol": normalized_symbol,
+            "side": "SELL_CLOSE" if normalized_position_side == "LONG" else "BUY_CLOSE",
+            "type": "LIMIT",
+            "quantity": format(qty, "f"),
+            "priceType": "MARKET",
+            "newClientOrderId": client_id,
+            "category": "USDT",
+        }
+        query = self._signed_query(params)
+        try:
+            # No automatic retry: a timeout can mean the partial close filled.
+            response = await self._http.post(
+                f"/api/v1/futures/order?{query}", headers=self._headers()
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_close_submission_state_unknown:{type(exc).__name__}"
+            ) from None
+        return self._decode(response)
+
     async def create_order(self, body: Mapping[str, Any]) -> dict[str, Any]:
         if not self._mutations_enabled:
             raise LiveMutationDisabled("live_order_submission_disabled")

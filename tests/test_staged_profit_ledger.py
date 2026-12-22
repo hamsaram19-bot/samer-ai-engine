@@ -128,6 +128,18 @@ class StagedProfitLedgerTests(unittest.TestCase):
                 exchange_order_id="different-order",
             )
 
+    def test_acknowledgement_cannot_replace_known_exchange_order_id(self):
+        self._register()
+        self.ledger.mark_acknowledged(
+            position_key="BTC-SWAP-USDT|LONG|entry-123",
+            stage="P1", exchange_order_id="order-1",
+        )
+        with self.assertRaisesRegex(StagedProfitLifecycleError, "exchange_order_id_mismatch"):
+            self.ledger.mark_acknowledged(
+                position_key="BTC-SWAP-USDT|LONG|entry-123",
+                stage="P1", exchange_order_id="different-order",
+            )
+
     def test_memory_database_not_allowed(self):
         with self.assertRaises(ValueError):
             SQLiteStagedProfitLedger(":memory:")

@@ -133,3 +133,10 @@
 
 ---
 Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. Financial-advisor best-effort/non-blocking integration, tests, CI and Railway deployment verified. A production candidate has not yet reached the advisor in the sampled window. This is a living record; update after every meaningful project change.
+
+## 11. Multi-factor market confirmation adjustment (2026-12-22)
+
+- Production log inspection after the 32-symbol scanner expansion showed that the remaining confirmation gate required directional order-book confirmation in every case (`book_confirmed AND score >= 1`). This rejected setups even when two independent non-book context signals agreed.
+- Updated the rule: a directional order-book confirmation requires one net supporting score; a neutral or opposed book requires two net context confirmations. The order-book sample must still be present and valid; missing/invalid book data remains blocked, and fresh high-impact news remains an unconditional veto. Opposing book pressure subtracts from the score, so it requires stronger context to overcome.
+- Added regression coverage for neutral-book multi-factor confirmation, stronger evidence against an opposed book, and the unchanged news veto. Exchange minimums, net reward/risk, fees/funding/slippage, margin, position duplication, portfolio/per-trade risk and protective-order verification are unchanged.
+- This is a gate-policy expansion, not a profitability claim. Validate through full CI and production scanner logs before treating it as deployed; do not submit a live order as a test.

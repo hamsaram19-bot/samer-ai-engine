@@ -2,6 +2,8 @@ from decimal import Decimal
 import unittest
 
 from app.staged_profit_taking import plan_staged_profit_take
+from app.live_execution import ContractFilters
+from app.toobit_live_adapter import _staged_close_quantity_rules
 
 
 class StagedProfitTakingTests(unittest.TestCase):
@@ -81,6 +83,37 @@ class StagedProfitTakingTests(unittest.TestCase):
         self.assertEqual(result["action"], "HOLD")
         self.assertEqual(result["reason"], "net_profit_not_positive_after_costs")
         self.assertLess(Decimal(result["net_r"]), 0)
+
+    def test_contract_quantity_step_satisfies_precision_and_underlying_lot_step(self):
+        filters = ContractFilters(
+            tick_size=Decimal("0.1"),
+            step_size=Decimal("0.002"),
+            min_qty=Decimal("0.003"),
+            max_qty=Decimal("1000"),
+            min_notional=Decimal("0"),
+            contract_multiplier=Decimal("0.001"),
+            min_qty_underlying=Decimal("0.003"),
+            max_qty_underlying=Decimal("1000"),
+            step_size_underlying=Decimal("0.002"),
+            quantity_precision=Decimal("0.1"),
+        )
+        step, minimum = _staged_close_quantity_rules(filters)
+        self.assertEqual(step, Decimal("2.0"))
+        self.assertEqual(minimum, Decimal("4.0"))
+
+    def test_contract_quantity_rules_reject_missing_precision(self):
+        filters = ContractFilters(
+            tick_size=Decimal("0.1"),
+            step_size=Decimal("0.001"),
+            min_qty=Decimal("0.001"),
+            max_qty=Decimal("1000"),
+            contract_multiplier=Decimal("0.001"),
+            min_qty_underlying=Decimal("0.001"),
+            step_size_underlying=Decimal("0.001"),
+            quantity_precision=None,
+        )
+        with self.assertRaisesRegex(ValueError, "quantity_rules_missing"):
+            _staged_close_quantity_rules(filters)
 
     def test_unknown_stage_and_invalid_values_fail_closed(self):
         with self.assertRaises(ValueError):

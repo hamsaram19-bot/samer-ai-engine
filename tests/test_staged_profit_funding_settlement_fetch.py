@@ -7,7 +7,7 @@ from app.toobit_v2_order_client import ToobitV2OrderError
 def flow(fid, timestamp, symbol):
     return {
         "id": str(fid), "created": str(timestamp),
-        "symbol": symbol, "coin": "USDT",
+        "accountType": "FUTURES", "symbol": symbol, "coin": "USDT",
         "flowType": "FUNDING_SETTLEMENT", "change": "-0.01",
     }
 
@@ -43,6 +43,16 @@ class CompleteFundingSettlementFetchTests(unittest.IsolatedAsyncioTestCase):
             }]
         })
         with self.assertRaisesRegex(ToobitV2OrderError, "symbol_missing"):
+            await _fetch_complete_funding_settlements(
+                client, target_symbol="BTC-SWAP-USDT",
+                start_time_ms=900, end_time_ms=3100, page_limit=2,
+            )
+
+    async def test_wrong_account_type_in_funding_only_query_fails_closed(self):
+        client = FakeV2FundingClient({
+            None: [dict(flow(30, 3000, "BTCUSDT"), accountType="MAIN")]
+        })
+        with self.assertRaisesRegex(ToobitV2OrderError, "unexpected_account_type"):
             await _fetch_complete_funding_settlements(
                 client, target_symbol="BTC-SWAP-USDT",
                 start_time_ms=900, end_time_ms=3100, page_limit=2,

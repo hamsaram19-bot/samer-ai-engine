@@ -401,7 +401,7 @@ async function refreshLiveReportsWithToken(token){
   document.getElementById('reportCombinedPnl').textContent=fmt(data.realized_plus_partial_unrealized_pnl_usdt);
   document.getElementById('reportFees').textContent=fmt(data.reported_open_and_close_fees_usdt);
   document.getElementById('liveReportRows').innerHTML=data.positions.map(p=>'<tr><td>'+esc(p.symbol)+'</td><td>'+esc(p.side)+'</td><td>'+(p.status==='PARTIAL_CLOSE'?'بسته‌شدن جزئی':'بسته‌شده')+'</td><td>'+fmt(p.open_avg_price)+'</td><td>'+fmt(p.close_avg_price)+'</td><td>'+esc(p.leverage??'—')+'×</td><td>'+fmt(p.realized_pnl_usdt)+'</td><td>'+fmt(p.unrealized_pnl_usdt)+'</td><td>'+(p.close_time?new Date(Number(p.close_time)).toLocaleString('fa-IR'):'—')+'</td></tr>').join('')||'<tr><td colspan="9">در بازه انتخاب‌شده سابقه‌ای از توبیت دریافت نشد.</td></tr>';
-  state.textContent='منبع: تاریخچه واقعی Toobit · '+(Number(data.period_days)===0?'کل تاریخچهٔ قابل‌دسترسی':'بازه '+fmt(data.period_days)+' روز')+' · '+(data.checked_at?new Date(data.checked_at).toLocaleString('fa-IR'):'زمان نامشخص')+' · '+data.scope;
+  state.textContent='منبع: تاریخچه واقعی Toobit · '+(Number(data.period_days)===0?'کل تاریخچهٔ قابل‌دسترسی':'بازه '+fmt(data.period_days)+' روز')+' · '+(data.checked_at?new Date(data.checked_at).toLocaleString('fa-IR'):'زمان نامشخص')+' · '+data.scope+' · '+(data.pnl_scope||'');
  }catch(error){if(String(error.message).includes('توکن نامعتبر'))sessionStorage.removeItem('samer_positions_token');clear();state.textContent='دریافت گزارش واقعی ناموفق: '+error.message;}
 }
 document.getElementById('refreshLiveReports').addEventListener('click',()=>refreshLiveReportsWithToken(sessionStorage.getItem('samer_positions_token')||''));

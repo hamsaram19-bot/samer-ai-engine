@@ -380,3 +380,26 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - CI exposed and fixed a nullable SQLite metadata comparison issue: SQL NULL is now compared as None rather than the string `"None"`. No failed check was waived.
 - No live test order was submitted. The new audit endpoint has not yet been invoked against production; PR #189 remains unmerged and undeployed.
 - Remaining work before staged-close activation: verify the read-only audit endpoint on production after a reviewed deployment; implement authoritative net PnL semantics including position-level realized/unrealized PnL, all commissions/rebates, and funding attribution (or fail closed); include conservative remaining exit fee/slippage; implement per-position serialization and live close/fill reconciliation; safely resize and read back both TP/SL legs after each verified partial close; integrate a worker; and pass latest-head CI plus production read-only verification.
+
+
+
+### 19.9. Funding attribution, verified net PnL and read-only stage plan (2026-12-22)
+- Added signed Toobit V2 `GET /api/v2/account/balance-flow` reader with `accountType=FUTURES`, `coin=USDT`, and `flowType=FUNDING_SETTLEMENT`. Added complete bounded pagination, ID de-duplication, account/asset/type/symbol/time validation, and exact target-symbol filtering.
+- Funding attribution now reconstructs both LONG and SHORT contract balances from the saved pre-entry snapshot and complete V1 trade fills. A symbol-level funding change is attributed to the target position only when exactly one side was open at the settlement time. Both-side, neither-side, trade-near-settlement (60-second guard), incomplete history, invalid balance, or unrecognized flow cases fail closed. Positive flow change is treated as received cashflow; negative as paid.
+- Added persistence/readback of the opposite-side quantity at the pre-entry snapshot, so a pre-existing hedge side is not assumed to be flat.
+- Added strict net PnL accounting:
+  - Verify exchange unrealized PnL against contract quantity × contract multiplier × signed mark/entry price difference.
+  - Reconcile exchange realized PnL against the complete trade-fill realized PnL either before fees or net of recorded opening/closing net commissions; reject ambiguous or mismatched fee basis.
+  - Include attributed funding cashflow, actual historical commissions/rebates, current Toobit close-taker fee rate from `GET /api/v1/futures/commissionRate`, and remaining exit slippage estimate (floored at 0.1%).
+  - Missing/unverified accounting inputs or geometry mismatch prevent a net PnL result.
+- Read-only lifecycle audit now calculates `net_profit_after_costs`, scales the stored initial net-risk estimate by actual filled quantity, computes net R, and produces the next P1/P2/P3 staged-profit plan using exact contract step/minimum rules. The planner now returns HOLD for zero/negative net profit rather than treating a loss as an invalid input.
+- Added original opened quantity to trade-history replay and cross-checks it against the durable entry order ledger's executed quantity before using the initial risk denominator.
+- The audit response remains strictly read-only: `profit_trigger_ready=false`, `profit_trigger_ready_positions=0`; no staged close worker is connected and no order is submitted. The audit endpoint has not yet been invoked against production.
+- CI for exact implementation head `45910efa52dc294810e8df16c0096732de973474` passed:
+  - SAMER automated tests `51018220173`: SUCCESS.
+  - Toobit regression tests `51018220147`: SUCCESS.
+  - Supplementary read-only production safety watch `51018220187`: SUCCESS.
+- The earlier fixture-only failure in the funding-settlement fetch test was corrected by supplying a valid `accountType=FUTURES` row; latest-head CI is green.
+- Railway production remains ONLINE, one running replica, zero crashes/warnings/criticals/recent failures. Active deployment `5e6bcc62-2fd8-4b39-93bc-3661100e9ac3` is main commit `ed351d00e98de6815d45b917b9abdc6896b71ce5`; PR #189 is not deployed.
+- No live test order was submitted.
+- Remaining work before activation: implement and test the actual serialized staged-close worker; persist submission intent before transport; reconcile acknowledged/partial/ambiguous/final fills without blind retries; after each verified partial close, amend and read back both TP/SL legs to the exact remaining quantity without cancelling existing protection prematurely; add restart/concurrency and failure-recovery tests; then run latest-head CI and read-only production verification. Do not merge/deploy or enable stage mutations until these are complete.

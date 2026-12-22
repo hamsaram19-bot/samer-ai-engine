@@ -757,8 +757,8 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(query["category"], ["USDT"])
                 return httpx.Response(200, json=[self._valid_existing_v1_tpsl()])
             body = request.content
-            self.assertIn(b'"origClientOrderId":"old-stop-client"', body)
-            self.assertNotIn(b'"orderId":', body)
+            self.assertIn(b'"orderId":"123456789"', body)
+            self.assertNotIn(b'"origClientOrderId":', body)
             signed = query.copy()
             signature = signed.pop("signature")[0]
             raw_query = request.url.query.decode("ascii").split("&signature=")[0]
@@ -789,7 +789,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                 return httpx.Response(200, json=[row])
             body = json.loads(request.content)
             self.assertEqual(body["quantity"], "0")
-            self.assertEqual(body["origClientOrderId"], "old-stop-client")
+            self.assertEqual(body["orderId"], "123456789")
             response = self._amended_algo()
             response["origQty"] = "0"
             return httpx.Response(200, json={"code": 200, "data": response})

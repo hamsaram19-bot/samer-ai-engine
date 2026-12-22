@@ -88,7 +88,7 @@ class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(meta["protected_quantity"], "0.75")
         self.assertEqual(meta["protection_resize_target_quantity"], "")
 
-    def test_staged_protection_metadata_updates_only_after_verified_same_identity_readback(self):
+    def test_staged_protection_metadata_updates_replaced_identities_after_readback(self):
         _save_verified_protection_ids(
             self.db_path, "entry-123", stop=self.stop,
             take_profit=self.take_profit, protected_quantity=Decimal("1"),
@@ -99,16 +99,16 @@ class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
             {"orderId": "tp-202", "clientOrderId": "tp-client-202"},
             Decimal("0.75"), path=self.db_path,
         )
+        persist_staged_protection_metadata(
+            {"position_key": "toobit-entry:entry-123:exchange-1"},
+            {"orderId": "sl-replaced", "clientOrderId": "sl-client-replaced"},
+            {"orderId": "tp-replaced", "clientOrderId": "tp-client-replaced"},
+            Decimal("0.5"), path=self.db_path,
+        )
         meta = _get_meta(self.db_path, "entry-123")
-        self.assertEqual(meta["protected_quantity"], "0.75")
-        with self.assertRaisesRegex(ProtectionVerificationError, "identity_conflict"):
-            persist_staged_protection_metadata(
-                {"position_key": "toobit-entry:entry-123:exchange-1"},
-                {"orderId": "sl-replaced", "clientOrderId": "sl-client-replaced"},
-                {"orderId": "tp-202", "clientOrderId": "tp-client-202"},
-                Decimal("0.5"), path=self.db_path,
-            )
-        self.assertEqual(_get_meta(self.db_path, "entry-123")["protected_quantity"], "0.75")
+        self.assertEqual(meta["stop_loss_order_id"], "sl-replaced")
+        self.assertEqual(meta["take_profit_order_id"], "tp-replaced")
+        self.assertEqual(meta["protected_quantity"], "0.5")
 
     def test_amendment_intent_is_durably_recorded_before_exchange_write(self):
         _save_verified_protection_ids(

@@ -16,6 +16,16 @@ class StagedProfitLifecycleError(RuntimeError):
     """Invalid or unsafe staged-profit lifecycle transition."""
 
 
+def _quantity_allow_zero(value: Any, field: str) -> Decimal:
+    try:
+        result = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError(f"invalid_{field}") from None
+    if not result.is_finite() or result < 0:
+        raise ValueError(f"invalid_{field}")
+    return result
+
+
 def _quantity(value: Any, field: str) -> Decimal:
     try:
         result = Decimal(str(value))
@@ -31,7 +41,7 @@ class SQLiteStagedProfitLedger:
 
     _STATES = {
         "SUBMITTING", "ACKNOWLEDGED", "AMBIGUOUS", "PARTIALLY_FILLED",
-        "VERIFIED", "REJECTED", "CANCELLED",
+        "FILLED_PENDING_PROTECTION", "VERIFIED", "REJECTED", "CANCELLED",
     }
 
     def __init__(self, database_path: str) -> None:
@@ -47,7 +57,11 @@ class SQLiteStagedProfitLedger:
                     position_side TEXT NOT NULL,
                     client_order_id TEXT NOT NULL UNIQUE,
                     requested_quantity TEXT NOT NULL,
+                    expected_remaining_quantity TEXT NOT NULL,
                     executed_quantity TEXT NOT NULL DEFAULT '0',
+                    position_verified_quantity TEXT,
+                    stop_protection_verified_quantity TEXT,
+                    take_profit_protection_verified_quantity TEXT,
                     exchange_order_id TEXT,
                     state TEXT NOT NULL,
                     exchange_status TEXT,
@@ -57,6 +71,15 @@ class SQLiteStagedProfitLedger:
                     PRIMARY KEY(position_key, stage)
                 )
             """)
+            columns = {row[1] for row in db.execute("PRAGMA table_info(samer_staged_profit_intents)")}
+            for column in (
+                "expected_remaining_quantity", "position_verified_quantity",
+                "stop_protection_verified_quantity", "take_profit_protection_verified_quantity",
+            ):
+                if column not in columns:
+                    db.execute(
+                        f"ALTER TABLE samer_staged_profit_intents ADD COLUMN {column} TEXT"
+                    )
             db.execute("""
                 CREATE INDEX IF NOT EXISTS samer_staged_profit_state_idx
                 ON samer_staged_profit_intents(state, updated_at)
@@ -86,6 +109,7 @@ class SQLiteStagedProfitLedger:
     def register_submission(
         self, *, position_key: str, stage: str, symbol: str,
         position_side: str, client_order_id: str, requested_quantity: Any,
+        expected_remaining_quantity: Any,
     ) -> dict[str, Any]:
         values = [str(x).strip() for x in
                   (position_key, stage, symbol, position_side, client_order_id)]
@@ -96,6 +120,7 @@ class SQLiteStagedProfitLedger:
         if side not in {"LONG", "SHORT"}:
             raise ValueError("invalid_position_side")
         quantity = _quantity(requested_quantity, "requested_quantity")
+        expected_remaining = _quantity(expected_remaining_quantity, "expected_remaining_quantity")
         now = self._now()
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
@@ -106,9 +131,15 @@ class SQLiteStagedProfitLedger:
                 ).fetchone()
                 if existing is not None:
                     record = dict(existing)
-                    expected = (symbol, side, client_id, format(quantity, "f"))
-                    actual = (record["symbol"], record["position_side"],
-                              record["client_order_id"], record["requested_quantity"])
+                    expected = (
+                        symbol, side, client_id, format(quantity, "f"),
+                        format(expected_remaining, "f"),
+                    )
+                    actual = (
+                        record["symbol"], record["position_side"],
+                        record["client_order_id"], record["requested_quantity"],
+                        record["expected_remaining_quantity"],
+                    )
                     if actual != expected:
                         raise StagedProfitLifecycleError("stage_intent_conflict_or_retry_blocked")
                     db.commit()
@@ -116,10 +147,11 @@ class SQLiteStagedProfitLedger:
                 db.execute("""
                     INSERT INTO samer_staged_profit_intents
                     (position_key, stage, symbol, position_side, client_order_id,
-                     requested_quantity, executed_quantity, state, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, '0', 'SUBMITTING', ?, ?)
+                     requested_quantity, expected_remaining_quantity, executed_quantity,
+                     state, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, '0', 'SUBMITTING', ?, ?)
                 """, (position_key, stage, symbol, side, client_id,
-                      format(quantity, "f"), now, now))
+                      format(quantity, "f"), format(expected_remaining, "f"), now, now))
                 db.commit()
             except Exception:
                 db.rollback()
@@ -181,9 +213,13 @@ class SQLiteStagedProfitLedger:
             if current["state"] == "VERIFIED" and executed == requested and status == "FILLED":
                 return current
             raise StagedProfitLifecycleError("terminal_stage_intent_cannot_be_rewritten")
+        if current["state"] == "FILLED_PENDING_PROTECTION":
+            if executed == requested and status == "FILLED":
+                return current
+            raise StagedProfitLifecycleError("filled_stage_exchange_state_conflict")
         if status == "FILLED" and executed == requested:
-            state = "VERIFIED"
-            detail = None
+            state = "FILLED_PENDING_PROTECTION"
+            detail = "exchange_fill_confirmed_position_and_both_protection_legs_require_readback"
         elif status in {"REJECTED", "EXPIRED", "CANCELED", "CANCELLED"} and executed == 0:
             state = "REJECTED" if status == "REJECTED" else "CANCELLED"
             detail = "exchange_terminal_without_fill"
@@ -204,8 +240,43 @@ class SQLiteStagedProfitLedger:
             fields["exchange_order_id"] = str(exchange_order_id).strip()
         return self._transition(
             position_key, stage,
-            {"SUBMITTING", "ACKNOWLEDGED", "AMBIGUOUS", "PARTIALLY_FILLED"},
+            {"SUBMITTING", "ACKNOWLEDGED", "AMBIGUOUS", "PARTIALLY_FILLED", "FILLED_PENDING_PROTECTION"},
             **fields,
+        )
+
+    def verify_filled_stage(
+        self, *, position_key: str, stage: str,
+        position_quantity: Any, available_quantity: Any,
+        stop_protection_quantity: Any, take_profit_protection_quantity: Any,
+    ) -> dict[str, Any]:
+        """Mark VERIFIED only after position and both protection legs read back exactly."""
+        current = self.get(position_key, stage)
+        if current is None:
+            raise StagedProfitLifecycleError("unknown_stage_intent")
+        if current["state"] != "FILLED_PENDING_PROTECTION":
+            raise StagedProfitLifecycleError("stage_fill_not_pending_protection_verification")
+        if current.get("exchange_status") != "FILLED":
+            raise StagedProfitLifecycleError("exchange_fill_not_final")
+        requested = Decimal(current["requested_quantity"])
+        executed = Decimal(current["executed_quantity"])
+        expected_remaining = Decimal(current["expected_remaining_quantity"])
+        if executed != requested:
+            raise StagedProfitLifecycleError("stage_fill_quantity_not_exact")
+        observed = {
+            "position": _quantity_allow_zero(position_quantity, "position_quantity"),
+            "available": _quantity_allow_zero(available_quantity, "available_quantity"),
+            "stop": _quantity_allow_zero(stop_protection_quantity, "stop_protection_quantity"),
+            "take_profit": _quantity_allow_zero(take_profit_protection_quantity, "take_profit_protection_quantity"),
+        }
+        if any(value != expected_remaining for value in observed.values()):
+            raise StagedProfitLifecycleError("post_close_position_or_protection_quantity_mismatch")
+        return self._transition(
+            position_key, stage, {"FILLED_PENDING_PROTECTION"},
+            state="VERIFIED",
+            position_verified_quantity=format(observed["position"], "f"),
+            stop_protection_verified_quantity=format(observed["stop"], "f"),
+            take_profit_protection_verified_quantity=format(observed["take_profit"], "f"),
+            detail=None,
         )
 
     def _transition(self, position_key: str, stage: str, allowed: set[str], **fields: Any) -> dict[str, Any]:

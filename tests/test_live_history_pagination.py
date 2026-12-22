@@ -4,8 +4,6 @@ from decimal import Decimal
 from fastapi import HTTPException
 from urllib.parse import parse_qs, urlparse
 
-from fastapi import HTTPException
-
 from app.toobit_live_adapter import (
     _fetch_history_positions_range,
     _history_close_time,
@@ -85,6 +83,9 @@ class LiveHistoryPnlIntegrityTests(unittest.TestCase):
             "closeFee": str(close_fee),
             "unrealizedPnL": None if unrealized is None else str(unrealized),
         }
+
+    def test_valid_close_timestamp_is_positive_integer(self):
+        self.assertEqual(_history_close_time({"closeTime": "1800000000000"}), 1800000000000)
 
     def test_partial_close_realized_and_unrealized_are_separate(self):
         rows = [

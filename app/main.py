@@ -31,6 +31,7 @@ from app.toobit_live_adapter import (
     get_live_open_positions_readonly,
     reconcile_live_protection_growth_once,
     read_staged_profit_lifecycle_audit,
+    persist_staged_protection_metadata,
     _SUBMIT_LOCK,
     _contract_filters,
 )
@@ -3846,6 +3847,7 @@ async def paper_worker():
                         os.getenv("SAMER_SQLITE_PATH", "/data/samer.db")
                     ),
                     submit_lock=_SUBMIT_LOCK,
+                    protection_metadata_writer=persist_staged_protection_metadata,
                 )
                 print(
                     "STAGED_NET_PROFIT_TAKING "

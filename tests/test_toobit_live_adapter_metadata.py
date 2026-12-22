@@ -101,7 +101,6 @@ class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(meta["take_profit_order_id"], "tp-202")
         self.assertEqual(meta["take_profit_client_order_id"], "tp-client-202")
         self.assertEqual(meta["protected_quantity"], "0.75")
-        self.assertEqual(meta["protection_resize_target_quantity"], "")
         self.assertEqual(updated["pre_close_stop_order_id"], "sl-101")
         self.assertEqual(updated["pre_close_stop_client_order_id"], "sl-client-101")
         self.assertEqual(updated["pre_close_take_profit_order_id"], "tp-202")

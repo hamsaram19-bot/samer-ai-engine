@@ -123,6 +123,17 @@ class StagedPositionLifecycleTests(unittest.TestCase):
                 stage_intents=[],
             )
 
+    def test_canceled_unfilled_entry_is_not_a_position_candidate(self):
+        canceled = entry(client="canceled-client", exchange="canceled-exchange")
+        canceled["state"] = "CANCELED"
+        canceled["executed_quantity"] = "0"
+        result = resolve_staged_position_lifecycle(
+            symbol="BTC-SWAP-USDT", position_side="LONG",
+            exchange_contracts="1.00", entry_orders=[canceled, entry()],
+            stage_intents=[],
+        )
+        self.assertEqual(result["client_order_id"], "entry-client-1")
+
     def test_does_not_match_opposite_side_or_symbol(self):
         with self.assertRaises(StagedPositionLifecycleError):
             resolve_staged_position_lifecycle(

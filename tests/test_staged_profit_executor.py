@@ -265,6 +265,24 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.ledger.get("toobit-entry:entry-123:exchange-456", "P1"))
         self.assertEqual(result["verified"], 0)
 
+    async def test_closed_submission_gate_prevents_new_order_without_claiming_stage(self):
+        client = FakeStagedProfitClient()
+        async def audit_reader():
+            return {
+                "mode": "READ_ONLY_STAGED_PROFIT_LIFECYCLE_AUDIT",
+                "live_order_submission": False,
+                "positions_closed": False,
+                "results": [audit_candidate()],
+            }
+        result = await run_staged_profit_taking_cycle(
+            audit_reader=audit_reader, client_factory=lambda: client,
+            ledger=self.ledger, submit_lock=asyncio.Lock(),
+            submission_allowed=lambda: False,
+        )
+        self.assertEqual(client.close_calls, 0)
+        self.assertIsNone(self.ledger.get("BTC-SWAP-USDT|LONG|entry-123", "P1"))
+        self.assertEqual(result["live_close_submissions"], 0)
+
     async def test_preexisting_fixed_quantity_protection_blocks_close_submission(self):
         class FixedQuantityClient(FakeStagedProfitClient):
             async def list_open_algo_orders(self, *, symbol):

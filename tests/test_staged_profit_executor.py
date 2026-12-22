@@ -141,7 +141,7 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
     async def test_exact_filled_close_resizes_both_protection_legs_and_verifies(self):
         client = FakeStagedProfitClient()
         result = await self._run(client)
-        self.assertEqual(result["verified"], 1)
+        self.assertEqual(result["verified"], 1, msg=str(result))
         self.assertEqual(client.close_calls, 1)
         self.assertEqual(client.resize_calls, 1)
         self.assertEqual(client.assert_sizes, ("0.75", "0.75"))
@@ -159,7 +159,7 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
     async def test_ambiguous_close_submission_is_fenced_without_retry(self):
         client = FakeStagedProfitClient(submit_error=True)
         result = await self._run(client)
-        self.assertEqual(result["ambiguous"], 1)
+        self.assertEqual(result["ambiguous"], 1, msg=str(result))
         self.assertEqual(client.close_calls, 1)
         self.assertEqual(self.ledger.get("toobit-entry:entry-123:exchange-456", "P1")["state"], "AMBIGUOUS")
         await self._run(client)
@@ -168,7 +168,7 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
     async def test_ambiguous_protection_resize_is_never_blindly_retried(self):
         client = FakeStagedProfitClient(protection_error=True)
         result = await self._run(client)
-        self.assertEqual(result["pending_protection"], 1)
+        self.assertEqual(result["pending_protection"], 1, msg=str(result))
         self.assertEqual(client.resize_calls, 1)
         record = self.ledger.get("toobit-entry:entry-123:exchange-456", "P1")
         self.assertEqual(record["state"], "PROTECTION_RESIZE_PENDING_READBACK")
@@ -197,7 +197,7 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
                 }}
         client = PartialFillClient()
         first = await self._run(client)
-        self.assertEqual(first["partial_fills"], 1)
+        self.assertEqual(first["partial_fills"], 1, msg=str(first))
         self.assertEqual(client.cancel_calls, 1)
         self.assertEqual(client.resize_calls, 1)
         record = self.ledger.get("toobit-entry:entry-123:exchange-456", "P1")

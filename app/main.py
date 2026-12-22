@@ -3766,20 +3766,6 @@ async def paper_worker():
         except Exception as exc:
             PAPER["last_error"] = type(exc).__name__
             logger.exception("Paper scan failed: %s", type(exc).__name__)
-        if _live_strategy_execution_enabled():
-            try:
-                protection_stats = await reconcile_live_protection_growth_once(limit=50)
-                if protection_stats["growth_detected"]:
-                    logger.info(
-                        "Automatic TP/SL growth reconciliation scanned=%s growth=%s verified=%s attention=%s",
-                        protection_stats["scanned"], protection_stats["growth_detected"],
-                        protection_stats["verified"], protection_stats["attention"],
-                    )
-            except Exception as exc:
-                logger.warning(
-                    "Automatic TP/SL growth worker unavailable error=%s",
-                    type(exc).__name__,
-                )
         if os.getenv("SAMER_TOOBIT_ADAPTIVE_PROFIT_PROTECTION_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}:
             logger.info("ADAPTIVE_PROFIT_PROTECTION_CYCLE_START")
             try:
@@ -3812,6 +3798,20 @@ async def paper_worker():
             except Exception as exc:
                 logger.warning(
                     "Adaptive profit-protection cycle failed error=%s",
+                    type(exc).__name__,
+                )
+        if _live_strategy_execution_enabled():
+            try:
+                protection_stats = await reconcile_live_protection_growth_once(limit=50)
+                if protection_stats["growth_detected"]:
+                    logger.info(
+                        "Automatic TP/SL growth reconciliation scanned=%s growth=%s verified=%s attention=%s",
+                        protection_stats["scanned"], protection_stats["growth_detected"],
+                        protection_stats["verified"], protection_stats["attention"],
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "Automatic TP/SL growth worker unavailable error=%s",
                     type(exc).__name__,
                 )
         await asyncio.sleep(60)

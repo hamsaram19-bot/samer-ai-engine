@@ -1653,7 +1653,6 @@ async def _ensure_saved_position_protection(
     return stop_verified, tp_verified
 
 
-@router.post("/api/private/toobit/order")
 def _is_definitive_insufficient_margin_rejection(exc: ToobitV2OrderError) -> bool:
     """Recognize Toobit's explicit business rejection; it cannot represent a fill."""
     message = str(exc)
@@ -1663,6 +1662,7 @@ def _is_definitive_insufficient_margin_rejection(exc: ToobitV2OrderError) -> boo
     )
 
 
+@router.post("/api/private/toobit/order")
 async def submit_toobit_live_order(
     response: Response,
     intent: dict[str, Any] = Body(...),

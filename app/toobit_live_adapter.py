@@ -955,7 +955,8 @@ async def read_staged_profit_lifecycle_audit(
                        m.stop_loss_order_id, m.stop_loss_client_order_id,
                        m.take_profit_order_id, m.take_profit_client_order_id,
                        m.stop_price, m.take_profit_price, m.protected_quantity,
-                       m.pre_entry_position_contracts, m.pre_entry_snapshot_at
+                       m.pre_entry_position_contracts,
+                       m.pre_entry_opposite_position_contracts, m.pre_entry_snapshot_at
                 FROM samer_order_ledger AS l
                 LEFT JOIN samer_live_order_protection AS m
                   ON m.client_order_id = l.client_order_id
@@ -982,6 +983,7 @@ async def read_staged_profit_lifecycle_audit(
                 # this order opened the currently non-flat lifecycle.
                 "lifecycle_verified": False,
                 "pre_entry_position_contracts": item.get("pre_entry_position_contracts"),
+                "pre_entry_opposite_position_contracts": item.get("pre_entry_opposite_position_contracts"),
                 "pre_entry_snapshot_at": item.get("pre_entry_snapshot_at"),
                 "protection": {
                     "stop_loss_order_id": item.get("stop_loss_order_id"),

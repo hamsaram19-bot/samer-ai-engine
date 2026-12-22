@@ -122,7 +122,7 @@ def _meta_db(path: str) -> None:
             "amendment_replacement_client_order_id",
             "pre_entry_position_contracts", "pre_entry_opposite_position_contracts",
             "pre_entry_snapshot_at", "initial_net_risk_estimate_usdt",
-            "initial_order_quantity", "protection_resize_target_quantity",
+            "initial_order_quantity",
         ):
             if column not in columns:
                 db.execute(
@@ -262,7 +262,7 @@ def persist_staged_protection_metadata(
             """UPDATE samer_live_order_protection
                SET stop_loss_order_id=?, stop_loss_client_order_id=?,
                    take_profit_order_id=?, take_profit_client_order_id=?,
-                   protected_quantity=?, protection_resize_target_quantity=NULL
+                   protected_quantity=?
                WHERE client_order_id=? AND stop_loss_order_id=?
                  AND stop_loss_client_order_id=? AND take_profit_order_id=?
                  AND take_profit_client_order_id=?""",

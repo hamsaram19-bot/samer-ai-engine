@@ -43,6 +43,34 @@ class MarketConfirmationGateTests(unittest.TestCase):
         self.assertEqual(len(oi_batch), 24)
         self.assertEqual(len(market_symbols & oi_symbols), 0)
 
+    def test_two_independent_context_confirmations_can_replace_neutral_orderbook(self):
+        result = market_confirmation_decision(
+            "SHORT", orderbook_imbalance=0.03,
+            long_account=0.80, trade_flow_imbalance=-0.25,
+        )
+        self.assertTrue(result["eligible"])
+        self.assertEqual(result["confirmation_basis"], "MULTI_FACTOR_CONTEXT")
+        self.assertEqual(result["required_score"], 2)
+
+    def test_opposed_orderbook_needs_stronger_context_and_news_still_blocks(self):
+        weak = market_confirmation_decision(
+            "SHORT", orderbook_imbalance=0.30,
+            long_account=0.80, trade_flow_imbalance=-0.25,
+        )
+        self.assertFalse(weak["eligible"])
+        strong = market_confirmation_decision(
+            "SHORT", orderbook_imbalance=0.30,
+            long_account=0.80, trade_flow_imbalance=-0.25,
+            oi_15m_change_pct=1.5, price_15m_change_pct=-0.8,
+        )
+        self.assertTrue(strong["eligible"])
+        blocked = market_confirmation_decision(
+            "SHORT", orderbook_imbalance=0.03,
+            long_account=0.80, trade_flow_imbalance=-0.25,
+            news_risk={"blocked": True, "reason": "FRESH_HIGH_IMPACT_NEWS"},
+        )
+        self.assertFalse(blocked["eligible"])
+
     def test_news_and_orderbook_requirements_remain_enforced(self):
         news = market_confirmation_decision(
             "LONG", orderbook_imbalance=0.20,

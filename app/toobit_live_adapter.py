@@ -11,6 +11,7 @@ import hmac
 import os
 import re
 import sqlite3
+import uuid
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -55,6 +56,7 @@ router = APIRouter()
 logger = logging.getLogger("samer.toobit.live")
 BASE_URL = "https://api.toobit.com"
 _SUBMIT_LOCK = asyncio.Lock()
+_STAGED_PROFIT_LOCK = asyncio.Lock()
 
 
 def _credentials() -> tuple[str, str]:
@@ -71,6 +73,12 @@ def adaptive_profit_protection_enabled() -> bool:
     """Live entries require the independent adaptive profit-lock worker."""
     return os.getenv(
         "SAMER_TOOBIT_ADAPTIVE_PROFIT_PROTECTION_ENABLED", "false"
+    ).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def staged_profit_taking_enabled() -> bool:
+    return os.getenv(
+        "SAMER_TOOBIT_STAGED_PROFIT_TAKING_ENABLED", "false"
     ).strip().lower() in {"1", "true", "yes", "on"}
 
 
@@ -1573,6 +1581,102 @@ async def _build_staged_profit_lifecycle_audit(response: Response) -> dict[str, 
         "results": results,
         "checked_at": datetime.now(timezone.utc).isoformat(),
     }
+
+
+async def _read_staged_position_quantities(
+    client: ToobitV2OrderClient, *, symbol: str, position_side: str,
+) -> tuple[Decimal, Decimal]:
+    payload = await client.get_positions(symbol=symbol, side=position_side)
+    rows = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise StagedPositionLifecycleError("staged_position_snapshot_shape_invalid")
+    matches = [
+        row for row in rows
+        if str(row.get("symbol") or "").strip().upper() == symbol.upper()
+        and str(row.get("side") or row.get("positionSide") or "").strip().upper() == position_side.upper()
+    ]
+    if len(matches) != 1:
+        raise StagedPositionLifecycleError("staged_position_snapshot_not_unique")
+    try:
+        quantity = Decimal(str(matches[0].get("position")))
+        available = Decimal(str(matches[0].get("available")))
+    except (InvalidOperation, TypeError, ValueError):
+        raise StagedPositionLifecycleError("staged_position_quantity_invalid") from None
+    if (
+        not quantity.is_finite() or not available.is_finite()
+        or quantity <= 0 or available != quantity
+    ):
+        raise StagedPositionLifecycleError("staged_position_not_fully_available")
+    return quantity, available
+
+
+async def _resize_and_verify_stage_protection(
+    client: ToobitV2OrderClient, *, path: str, entry_client_order_id: str,
+    symbol: str, position_side: str, target_quantity: Decimal,
+    pre_close_quantity: Decimal,
+) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+    """Resize both existing protection legs and read both back before stage verification."""
+    if target_quantity <= 0 or pre_close_quantity < target_quantity:
+        raise ProtectionVerificationError("invalid_stage_protection_resize_quantities")
+    meta = _get_meta(path, entry_client_order_id)
+    try:
+        baseline = Decimal(str(meta.get("protected_quantity")))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ProtectionVerificationError("saved_protection_quantity_invalid") from None
+    if not baseline.is_finite() or baseline < target_quantity or baseline > pre_close_quantity:
+        raise ProtectionVerificationError("saved_protection_quantity_outside_stage_lifecycle")
+    _set_protection_resize_target(
+        path, entry_client_order_id,
+        expected_protected_quantity=baseline,
+        target_quantity=target_quantity,
+    )
+    position_quantity, available_quantity = await _read_staged_position_quantities(
+        client, symbol=symbol, position_side=position_side,
+    )
+    if position_quantity != target_quantity or available_quantity != target_quantity:
+        raise ProtectionVerificationError("stage_position_changed_before_protection_resize")
+
+    algo_payload = await client.list_open_algo_orders_all(symbol=symbol)
+    stop, _ = await _sync_one_fixed_protection_leg(
+        client, path=path, client_order_id=entry_client_order_id,
+        symbol=symbol, meta=_get_meta(path, entry_client_order_id),
+        quantity=target_quantity, available_quantity=available_quantity,
+        algo_payload=algo_payload, leg="STOP_LOSS",
+    )
+    algo_payload = await client.list_open_algo_orders_all(symbol=symbol)
+    take_profit, _ = await _sync_one_fixed_protection_leg(
+        client, path=path, client_order_id=entry_client_order_id,
+        symbol=symbol, meta=_get_meta(path, entry_client_order_id),
+        quantity=target_quantity, available_quantity=available_quantity,
+        algo_payload=algo_payload, leg="TAKE_PROFIT",
+    )
+
+    final_position, final_available = await _read_staged_position_quantities(
+        client, symbol=symbol, position_side=position_side,
+    )
+    final_algo_payload = await client.list_open_algo_orders_all(symbol=symbol)
+    final_meta = _get_meta(path, entry_client_order_id)
+    verified_stop = verify_effective_stop_loss(
+        final_algo_payload, symbol=symbol, position_side=position_side,
+        quantity=target_quantity, available_quantity=final_available,
+        stop_price=Decimal(final_meta["stop_price"]),
+        trigger_by=final_meta["trigger_by"],
+    )
+    verified_take_profit = verify_effective_take_profit(
+        final_algo_payload, symbol=symbol, position_side=position_side,
+        quantity=target_quantity, available_quantity=final_available,
+        take_profit_price=Decimal(final_meta["take_profit_price"]),
+        trigger_by=final_meta["tp_trigger_by"],
+    )
+    _save_verified_protection_ids(
+        path, entry_client_order_id, stop=verified_stop,
+        take_profit=verified_take_profit, protected_quantity=target_quantity,
+    )
+    return (
+        final_position, final_available,
+        Decimal(str(verified_stop["quantity"])),
+        Decimal(str(verified_take_profit["quantity"])),
+    )
 
 
 @router.get("/api/private/toobit/staged-profit/lifecycle-audit")

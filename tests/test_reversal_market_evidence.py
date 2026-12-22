@@ -54,6 +54,35 @@ class ReversalMarketEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid_15m_volume_baseline"):
             build_reversal_timeframe_evidence(data, now_ms=self.now_ms)
 
+    def test_rejects_stale_latest_closed_candle(self):
+        data = self._data()
+        for row in data["5m"]:
+            row["time"] -= 60_000
+        with self.assertRaisesRegex(ValueError, "stale_5m_candles"):
+            build_reversal_timeframe_evidence(data, now_ms=self.now_ms)
+
+    def test_rejects_inconsistent_ohlc(self):
+        data = self._data()
+        data["15m"][-1]["high"] = data["15m"][-1]["close"] - 1
+        with self.assertRaisesRegex(ValueError, "invalid_15m_ohlc"):
+            build_reversal_timeframe_evidence(data, now_ms=self.now_ms)
+
+    def test_rejects_nonfinite_volume(self):
+        data = self._data()
+        data["1h"][-1]["volume"] = float("nan")
+        with self.assertRaisesRegex(ValueError, "invalid_1h_volume"):
+            build_reversal_timeframe_evidence(data, now_ms=self.now_ms)
+
+    def test_rejects_boolean_timestamp_and_prices(self):
+        data = self._data()
+        data["5m"][-1]["time"] = True
+        with self.assertRaisesRegex(ValueError, "invalid_5m_candle_time"):
+            build_reversal_timeframe_evidence(data, now_ms=self.now_ms)
+        data = self._data()
+        data["15m"][-1]["close"] = True
+        with self.assertRaisesRegex(ValueError, "invalid_15m_close"):
+            build_reversal_timeframe_evidence(data, now_ms=self.now_ms)
+
 
 if __name__ == "__main__":
     unittest.main()

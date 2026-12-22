@@ -67,6 +67,7 @@ class AdaptiveProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
                 "positionSide": "LONG", "stopOrderType": "STOP_LOSS",
                 "stopType": "FIXED_STOP", "status": "ORDER_NEW",
                 "stopPrice": "98", "triggerBy": "MARK_PRICE",
+                "origQty": "2",
             },
             "intent_key": "BTC-SWAP-USDT|LONG|2",
             "begin_intent": begin, "finish_intent": finish,

@@ -716,7 +716,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(query["category"], ["USDT"])
                 return httpx.Response(200, json=[self._valid_existing_v1_tpsl()])
             self.assertEqual(request.method, "POST")
-            self.assertEqual(request.url.path, "/api/v2/futures/algo-order/update")
+            self.assertEqual(request.url.path, "/api/v1/futures/order/update")
             self.assertEqual(request.content, b"")
             self.assertEqual(query["orderId"], ["123456789"])
             self.assertEqual(query["type"], ["STOP_PROFIT_LOSS"])

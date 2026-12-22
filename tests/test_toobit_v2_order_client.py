@@ -726,6 +726,40 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["data"]["clientOrderId"], "toobit-new-protection-id")
         self.assertEqual([r.method for r in seen], ["GET", "POST"])
 
+    async def test_amend_fixed_tpsl_can_preflight_by_exact_client_order_id(self):
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            query = parse_qs(request.url.query.decode("ascii"))
+            if request.method == "GET":
+                self.assertEqual(query["origClientOrderId"], ["old-stop-client"])
+                self.assertNotIn("orderId", query)
+                return httpx.Response(200, json={"code": 200, "data": self._valid_existing_algo()})
+            body = request.content
+            self.assertIn(b'"origClientOrderId":"old-stop-client"', body)
+            self.assertNotIn(b'"orderId":', body)
+            signed = query.copy()
+            signature = signed.pop("signature")[0]
+            raw_query = request.url.query.decode("ascii").split("&signature=")[0]
+            expected_signature = hmac.new(
+                b"secret", raw_query.encode("utf-8") + body, hashlib.sha256
+            ).hexdigest()
+            self.assertEqual(signature, expected_signature)
+            return httpx.Response(200, json={"code": 200, "data": self._amended_algo()})
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient(
+                "key", "secret", http_client=http, mutations_enabled=True
+            )
+            args = self._valid_amend_args()
+            args["client_order_id"] = "old-stop-client"
+            result = await client.amend_fixed_tpsl_order(**args)
+        self.assertEqual(result["data"]["orderId"], "123456790")
+        self.assertEqual([request.method for request in seen], ["GET", "POST"])
+
+
     async def test_amend_fixed_tpsl_refuses_mismatched_preflight_without_post(self):
         def handler(request):
             if request.method == "GET":

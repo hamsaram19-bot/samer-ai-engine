@@ -1,6 +1,6 @@
 import unittest
 
-from app.toobit_live_adapter import _fetch_complete_futures_balance_flow
+from app.toobit_live_adapter import (\n    _fetch_complete_funding_settlements,\n    _fetch_complete_futures_balance_flow,\n)
 from app.toobit_v2_order_client import ToobitV2OrderError
 
 
@@ -76,6 +76,31 @@ class CompleteFundingFlowFetchTests(unittest.IsolatedAsyncioTestCase):
                 start_time_ms=1, end_time_ms=90 * 24 * 60 * 60 * 1000 + 2,
             )
         self.assertEqual(client.calls, [])
+
+
+    async def test_funding_settlements_use_symbol_scoped_v1_and_filter_other_flows(self):
+        fee = flow(31, 3100)
+        fee["flowType"] = "FEE"
+        client = FakeFlowClient({
+            None: [fee, flow(30, 3000), flow(20, 2000)],
+        })
+        result = await _fetch_complete_funding_settlements(
+            client, target_symbol="BTC-SWAP-USDT",
+            start_time_ms=1900, end_time_ms=3100, page_limit=3,
+        )
+        self.assertEqual([item["id"] for item in result], ["20", "30"])
+        self.assertEqual(len(client.calls), 1)
+        self.assertEqual(client.calls[0]["symbol"], "BTC-SWAP-USDT")
+
+    async def test_funding_settlements_reject_non_usdt_funding_row(self):
+        bad = flow(30, 3000)
+        bad["coin"] = "BTC"
+        client = FakeFlowClient({None: [bad]})
+        with self.assertRaisesRegex(ToobitV2OrderError, "unexpected_funding_settlement_asset"):
+            await _fetch_complete_funding_settlements(
+                client, target_symbol="BTC-SWAP-USDT",
+                start_time_ms=1900, end_time_ms=3100, page_limit=2,
+            )
 
 
 if __name__ == "__main__":

@@ -1,12 +1,30 @@
 import unittest
 from types import SimpleNamespace
 
-from app.toobit_atr_protection import approved_protection_repair_targets
+from fastapi import HTTPException
+
+from app.toobit_atr_protection import (
+    _is_duplicate_protection_repair_cycle,
+    approved_protection_repair_targets,
+)
 
 
 class ApprovedProtectionRepairTargetsTests(unittest.TestCase):
     def position(self, symbol, side):
         return SimpleNamespace(symbol=symbol, side=side)
+
+    def test_duplicate_worker_lease_conflict_is_benign(self):
+        self.assertTrue(_is_duplicate_protection_repair_cycle(
+            HTTPException(status_code=409, detail="protection_repair_already_running")
+        ))
+
+    def test_other_conflicts_are_not_suppressed(self):
+        self.assertFalse(_is_duplicate_protection_repair_cycle(
+            HTTPException(status_code=409, detail="target_positions_changed_or_not_unique")
+        ))
+        self.assertFalse(_is_duplicate_protection_repair_cycle(
+            HTTPException(status_code=503, detail="protection_repair_already_running")
+        ))
 
     def test_returns_only_currently_open_allowlisted_symbol_side_pairs(self):
         positions = [

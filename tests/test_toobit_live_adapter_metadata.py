@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from app.live_execution import PreparedOrder
 from app.order_ledger import SQLiteOrderLedger
+from app.staged_profit_ledger import SQLiteStagedProfitLedger
 
 from app.toobit_live_adapter import (
     _get_meta,

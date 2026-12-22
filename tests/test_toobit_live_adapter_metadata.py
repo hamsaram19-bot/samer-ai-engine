@@ -90,21 +90,21 @@ class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
         record = ledger.get(position_key, "P1")
         persist_staged_protection_metadata(
             record,
-            {"orderId": "sl-101", "clientOrderId": "sl-client-101"},
-            {"orderId": "tp-202", "clientOrderId": "tp-client-202"},
+            {"orderId": "sl-301", "clientOrderId": "sl-client-301"},
+            {"orderId": "tp-402", "clientOrderId": "tp-client-402"},
             Decimal("0.75"), path=self.db_path,
         )
         meta = _get_meta(self.db_path, "entry-123")
         updated = ledger.get(position_key, "P1")
-        self.assertEqual(meta["stop_loss_order_id"], "sl-101")
-        self.assertEqual(meta["stop_loss_client_order_id"], "sl-client-101")
-        self.assertEqual(meta["take_profit_order_id"], "tp-202")
-        self.assertEqual(meta["take_profit_client_order_id"], "tp-client-202")
+        self.assertEqual(meta["stop_loss_order_id"], "sl-301")
+        self.assertEqual(meta["stop_loss_client_order_id"], "sl-client-301")
+        self.assertEqual(meta["take_profit_order_id"], "tp-402")
+        self.assertEqual(meta["take_profit_client_order_id"], "tp-client-402")
         self.assertEqual(meta["protected_quantity"], "0.75")
-        self.assertEqual(updated["pre_close_stop_order_id"], "sl-101")
-        self.assertEqual(updated["pre_close_stop_client_order_id"], "sl-client-101")
-        self.assertEqual(updated["pre_close_take_profit_order_id"], "tp-202")
-        self.assertEqual(updated["pre_close_take_profit_client_order_id"], "tp-client-202")
+        self.assertEqual(updated["pre_close_stop_order_id"], "sl-301")
+        self.assertEqual(updated["pre_close_stop_client_order_id"], "sl-client-301")
+        self.assertEqual(updated["pre_close_take_profit_order_id"], "tp-402")
+        self.assertEqual(updated["pre_close_take_profit_client_order_id"], "tp-client-402")
         with self.assertRaisesRegex(ProtectionVerificationError, "compare_and_swap_failed"):
             persist_staged_protection_metadata(
                 record,

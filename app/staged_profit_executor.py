@@ -582,11 +582,9 @@ async def run_staged_profit_taking_cycle(
                             }
                         results.append(result)
                     elif updated["state"] == "PARTIALLY_FILLED":
-                        results.append({
-                            "status": "PARTIALLY_FILLED", "symbol": symbol, "side": side,
-                            "executed_quantity": str(updated["executed_quantity"]),
-                            "detail": "no_blind_retry;await_terminal_exchange_state",
-                        })
+                        results.append(await _reconcile_record(
+                            client=client, ledger=ledger, record=updated,
+                        ))
                     else:
                         results.append({"status": updated["state"], "symbol": symbol, "side": side})
                 except Exception as exc:

@@ -39,7 +39,7 @@ _TRANSITIONS = {
     "AMBIGUOUS": {"RECONCILING", "FAILED_CLOSED"},
     "ACKNOWLEDGED": {"RECONCILING", "FAILED_CLOSED"},
     "RECONCILING": {
-        "OLD_POSITION_CLOSED", "REVERSED_POSITION_FOUND", "PROTECTION_PENDING",
+        "OLD_POSITION_CLOSED", "REVERSED_POSITION_FOUND",
         "AMBIGUOUS", "FAILED_CLOSED",
     },
     "OLD_POSITION_CLOSED": {"RECONCILING", "FAILED_CLOSED"},
@@ -52,12 +52,12 @@ _TRANSITIONS = {
 _TERMINAL = {"PROTECTION_VERIFIED", "FAILED_CLOSED", "CANCELLED"}
 
 
-def _decimal(value: Any, field: str) -> Decimal:
+def _decimal(value: Any, field: str, *, allow_zero: bool = False) -> Decimal:
     try:
         result = Decimal(str(value))
     except (InvalidOperation, TypeError, ValueError):
         raise ValueError(f"invalid_{field}") from None
-    if not result.is_finite() or result <= 0:
+    if not result.is_finite() or result < 0 or (not allow_zero and result == 0):
         raise ValueError(f"invalid_{field}")
     return result
 
@@ -213,11 +213,17 @@ class SQLiteReverseExecutionLedger:
                 raise ValueError("invalid_reverse_execution_detail") from None
         else:
             encoded_detail = None
-        old_qty = str(_decimal(old_position_quantity, "old_position_quantity")) if old_position_quantity is not None else None
+        old_qty = str(_decimal(old_position_quantity, "old_position_quantity", allow_zero=True)) if old_position_quantity is not None else None
         new_qty = str(_decimal(new_position_quantity, "new_position_quantity")) if new_position_quantity is not None else None
         stop_id = str(protection_stop_id or "").strip() or None
         tp_id = str(protection_take_profit_id or "").strip() or None
         protected_qty = str(_decimal(protected_quantity, "protected_quantity")) if protected_quantity is not None else None
+        if target == "OLD_POSITION_CLOSED" and (old_qty is None or Decimal(old_qty) != 0):
+            raise ReverseExecutionLifecycleError("old_position_zero_quantity_readback_required")
+        if target == "REVERSED_POSITION_FOUND" and (
+            old_qty is None or Decimal(old_qty) != 0 or not new_qty
+        ):
+            raise ReverseExecutionLifecycleError("both_position_sides_must_be_reconciled")
         if target == "PROTECTION_VERIFIED":
             if not stop_id or not tp_id or not new_qty or not protected_qty:
                 raise ReverseExecutionLifecycleError("both_protections_and_position_readback_required")

@@ -1316,6 +1316,58 @@ async def _build_staged_profit_lifecycle_audit(response: Response) -> dict[str, 
                     if state == "CANCELED" and executed == 0:
                         continue
                     if state not in {"FILLED", "PARTIALLY_FILLED", "CANCELED"} or executed <= 0:
+                        # Ledger state can lag an accepted entry when the process
+                        # loses the response. Resolve from the exchange by the
+                        # durable client ID; this audit remains read-only and
+                        # never resubmits or changes the local ledger.
+                        client_id = str(candidate.get("client_order_id") or "").strip()
+                        if not client_id:
+                            raise StagedPositionLifecycleError("entry_order_state_not_reconciled")
+                        try:
+                            exchange_payload = await trade_client.get_order(
+                                symbol=position.symbol, orig_client_order_id=client_id
+                            )
+                            exchange_data = _order_data(exchange_payload)
+                            returned_symbol = str(exchange_data.get("symbol") or position.symbol).upper()
+                            returned_client_id = str(
+                                exchange_data.get("clientOrderId")
+                                or exchange_data.get("origClientOrderId")
+                                or client_id
+                            )
+                            returned_exchange_id = str(exchange_data.get("orderId") or "").strip()
+                            exchange_status = str(exchange_data.get("status") or "").upper()
+                            if (
+                                returned_symbol != position.symbol.upper()
+                                or returned_client_id != client_id
+                                or (
+                                    candidate.get("exchange_order_id")
+                                    and returned_exchange_id
+                                    and returned_exchange_id != str(candidate["exchange_order_id"])
+                                )
+                            ):
+                                raise StagedPositionLifecycleError("entry_order_exchange_identity_mismatch")
+                            if exchange_status == "CANCELLED":
+                                exchange_status = "CANCELED"
+                            exchange_executed = Decimal(str(
+                                exchange_data.get("executedQty", exchange_data.get("executeQty", "0"))
+                            ))
+                            if not exchange_executed.is_finite() or exchange_executed < 0:
+                                raise StagedPositionLifecycleError("entry_order_exchange_quantity_invalid")
+                            state = exchange_status
+                            executed = exchange_executed
+                            logger.info(
+                                "STAGED_PROFIT_ENTRY_ORDER_READONLY_RECONCILED symbol=%s client_order_id=%s state=%s executed=%s",
+                                position.symbol, client_id, state, executed,
+                            )
+                        except (ToobitV2OrderError, InvalidOperation, TypeError, ValueError) as reconcile_exc:
+                            logger.warning(
+                                "STAGED_PROFIT_ENTRY_ORDER_READONLY_RECONCILE_FAILED symbol=%s reason=%s",
+                                position.symbol, type(reconcile_exc).__name__,
+                            )
+                            raise StagedPositionLifecycleError("entry_order_state_not_reconciled") from None
+                    if state in {"REJECTED", "CANCELLED", "EXPIRED"} and executed == 0:
+                        continue
+                    if state not in {"FILLED", "PARTIALLY_FILLED", "CANCELED"} or executed <= 0:
                         raise StagedPositionLifecycleError("entry_order_state_not_reconciled")
 
                     try:

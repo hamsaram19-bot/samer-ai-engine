@@ -140,6 +140,7 @@ async def amend_and_verify_adaptive_stop(
             order_id=order_id,
             symbol=symbol,
             client_order_id=str(stop_order.get("clientOrderId") or "").strip() or None,
+            full_position_close=Decimal(str(stop_order.get("origQty"))) == 0,
             side=close_side,
             position_side=side,
             stop_order_type="STOP_LOSS",

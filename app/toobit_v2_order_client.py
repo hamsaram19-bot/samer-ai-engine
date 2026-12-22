@@ -681,16 +681,18 @@ class ToobitV2OrderClient:
         }:
             raise ToobitV2OrderError("toobit_tpsl_preflight_wrong_order_family")
 
+        identity_parameter = (
+            {"origClientOrderId": normalized_client_id}
+            if normalized_client_id else {"orderId": normalized_id}
+        )
         body = {
+            **identity_parameter,
             "type": "STOP_PROFIT_LOSS",
             "quantity": format(qty, "f"),
             "stopPrice": format(price, "f"),
             "triggerBy": trigger_by,
             "executionType": "MARKET",
         }
-        body["origClientOrderId" if normalized_client_id else "orderId"] = (
-            normalized_client_id if normalized_client_id else normalized_id
-        )
         raw_body = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         query = self._signed_json_body_query({"category": "USDT"}, raw_body)
         try:

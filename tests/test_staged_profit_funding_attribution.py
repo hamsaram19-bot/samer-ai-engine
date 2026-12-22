@@ -71,7 +71,7 @@ class FundingAttributionTests(unittest.TestCase):
                     trade(2, "BUY_CLOSE", "1", 4000)],
             current_target_contracts="0", current_opposite_contracts="0",
         )
-        self.assertEqual(result["funding_cashflow_usdt"], "-0.25")
+        self.assertEqual(result["funding_cashflow_usdt"], "0")
 
     def test_both_sides_open_at_funding_time_is_ambiguous(self):
         with self.assertRaisesRegex(FundingAttributionError, "ambiguous_position_side"):

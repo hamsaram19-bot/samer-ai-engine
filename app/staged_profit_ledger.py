@@ -80,6 +80,8 @@ class SQLiteStagedProfitLedger:
             for column in (
                 "expected_remaining_quantity", "position_verified_quantity",
                 "stop_protection_verified_quantity", "take_profit_protection_verified_quantity",
+                "pre_close_stop_order_id", "pre_close_stop_client_order_id",
+                "pre_close_take_profit_order_id", "pre_close_take_profit_client_order_id",
             ):
                 if column not in columns:
                     db.execute(

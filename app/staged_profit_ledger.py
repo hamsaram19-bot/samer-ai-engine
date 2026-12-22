@@ -132,6 +132,12 @@ class SQLiteStagedProfitLedger:
         order_id = str(exchange_order_id).strip()
         if not order_id:
             raise ValueError("exchange_order_id_required")
+        current = self.get(position_key, stage)
+        if current is None:
+            raise StagedProfitLifecycleError("unknown_stage_intent")
+        existing_order_id = str(current.get("exchange_order_id") or "").strip()
+        if existing_order_id and existing_order_id != order_id:
+            raise StagedProfitLifecycleError("exchange_order_id_mismatch")
         return self._transition(
             position_key, stage, {"SUBMITTING", "AMBIGUOUS"},
             state="ACKNOWLEDGED", exchange_order_id=order_id,

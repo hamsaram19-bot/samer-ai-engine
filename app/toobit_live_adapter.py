@@ -1205,6 +1205,18 @@ def _history_decimal(value: Any, field: str) -> Decimal:
     return number
 
 
+def _closed_history_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Accept only documented history states; unknown rows cannot be silently omitted."""
+    closed = []
+    for row in rows:
+        status = str(row.get("status", "")).strip().upper()
+        if status not in {"CLOSED", "PARTIAL_CLOSE"}:
+            raise HTTPException(status_code=502, detail="Toobit history row has unknown status")
+        if status == "CLOSED":
+            closed.append(row)
+    return closed
+
+
 def _history_close_time(row: dict[str, Any]) -> int:
     raw = row.get("closeTime")
     if isinstance(raw, bool) or raw in (None, ""):
@@ -1297,7 +1309,7 @@ async def read_live_toobit_reports(
         if previous is not None and previous != row:
             raise HTTPException(status_code=502, detail="Conflicting duplicate Toobit history position")
         by_id[row_id] = row
-    closed = [row for row in by_id.values() if str(row.get("status", "")).upper() == "CLOSED"]
+    closed = _closed_history_rows(list(by_id.values()))
 
     summary = _summarize_history_positions(closed)
     for row in closed:

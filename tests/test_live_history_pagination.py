@@ -10,6 +10,7 @@ from app.toobit_live_adapter import (
     _summarize_history_positions,
     _validated_history_rows,
     _validate_history_report_query,
+    router,
 )
 
 
@@ -132,6 +133,15 @@ class LiveHistoryPnlIntegrityTests(unittest.TestCase):
                 with self.assertRaises(HTTPException) as raised:
                     _validated_history_rows([row])
                 self.assertEqual(raised.exception.status_code, 502)
+
+    def test_private_history_report_route_is_registered_on_handler(self):
+        matches = [
+            route for route in router.routes
+            if getattr(route, "path", None) == "/api/private/toobit/reports"
+        ]
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0].endpoint.__name__, "read_live_toobit_reports")
+        self.assertIn("GET", matches[0].methods)
 
     def test_all_time_history_query_is_valid(self):
         _validate_history_report_query(0, 500)

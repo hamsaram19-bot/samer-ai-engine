@@ -1192,7 +1192,6 @@ async def _fetch_history_positions_range(
     return left + right
 
 
-@router.get("/api/private/toobit/reports")
 def _history_decimal(value: Any, field: str) -> Decimal:
     """Parse a required finite Toobit amount; never silently turn malformed data into zero."""
     if value in (None, "") or isinstance(value, bool):
@@ -1314,6 +1313,7 @@ def _validate_history_report_query(days: int, limit: int) -> None:
         )
 
 
+@router.get("/api/private/toobit/reports")
 async def read_live_toobit_reports(
     response: Response,
     days: int = 30,

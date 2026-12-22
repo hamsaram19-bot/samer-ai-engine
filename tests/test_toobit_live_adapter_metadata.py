@@ -54,6 +54,20 @@ class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
             meta["pre_entry_snapshot_at"], "2026-12-22T00:00:00+00:00"
         )
 
+    def test_initial_net_risk_and_order_quantity_are_durably_persisted(self):
+        _save_meta(
+            self.db_path, "entry-risk", "LONG", "90", "MARK_PRICE",
+            "SELL", "120", "MARK_PRICE",
+            pre_entry_position_contracts="0",
+            pre_entry_opposite_position_contracts="0",
+            pre_entry_snapshot_at="2026-12-22T00:00:00+00:00",
+            initial_net_risk_estimate_usdt="12.5",
+            initial_order_quantity="25",
+        )
+        meta = _get_meta(self.db_path, "entry-risk")
+        self.assertEqual(meta["initial_net_risk_estimate_usdt"], "12.5")
+        self.assertEqual(meta["initial_order_quantity"], "25")
+
     def test_amendment_intent_is_durably_recorded_before_exchange_write(self):
         _save_verified_protection_ids(
             self.db_path, "entry-123", stop=self.stop,

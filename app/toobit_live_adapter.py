@@ -1201,11 +1201,11 @@ async def read_live_toobit_reports(
 ):
     """Read-only, paginated account-wide closed-position PnL from Toobit."""
     _authorize(authorization)
-    if days not in (1, 7, 30, 90) or limit < 1 or limit > 1000:
+    if days not in (0, 1, 7, 30, 90) or limit < 1 or limit > 1000:
         raise HTTPException(status_code=422, detail="days must be 1, 7, 30 or 90 and limit 1..1000")
     key, secret = _credentials()
     now = datetime.now(timezone.utc)
-    start_ms = int((now.timestamp() - days * 86400) * 1000)
+    start_ms = 0 if days == 0 else int((now.timestamp() - days * 86400) * 1000)
     end_ms = int(now.timestamp() * 1000)
     try:
         async with httpx.AsyncClient(

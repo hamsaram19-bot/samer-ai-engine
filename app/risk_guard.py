@@ -17,11 +17,11 @@ class RiskRejected(ValueError):
 
 @dataclass(frozen=True)
 class RiskPolicy:
-    per_trade_risk_pct: Decimal = Decimal("0.005")
+    per_trade_risk_pct: Decimal | None = Decimal("0.005")
     daily_loss_limit_pct: Decimal | None = Decimal("0.02")
-    portfolio_open_risk_pct: Decimal = Decimal("0.015")
+    portfolio_open_risk_pct: Decimal | None = Decimal("0.015")
     max_leverage: Decimal = Decimal("3")
-    max_single_position_notional_pct: Decimal = Decimal("0.10")
+    max_single_position_notional_pct: Decimal | None = Decimal("0.10")
     max_snapshot_age_seconds: Decimal = Decimal("5")
 
 
@@ -107,11 +107,11 @@ def evaluate_order_risk(
     notional = underlying_qty * entry
     risk_amount = underlying_qty * abs(entry - stop)
     required_margin = notional / lev
-    if notional > equity * policy.max_single_position_notional_pct:
+    if policy.max_single_position_notional_pct is not None and notional > equity * policy.max_single_position_notional_pct:
         reasons.append("single_position_notional_limit_exceeded")
-    if risk_amount > equity * policy.per_trade_risk_pct:
+    if policy.per_trade_risk_pct is not None and risk_amount > equity * policy.per_trade_risk_pct:
         reasons.append("per_trade_risk_limit_exceeded")
-    if open_risk + risk_amount > equity * policy.portfolio_open_risk_pct:
+    if policy.portfolio_open_risk_pct is not None and open_risk + risk_amount > equity * policy.portfolio_open_risk_pct:
         reasons.append("portfolio_open_risk_limit_exceeded")
     if policy.daily_loss_limit_pct is not None and daily_pnl <= -(equity * policy.daily_loss_limit_pct):
         reasons.append("daily_loss_lock_active")

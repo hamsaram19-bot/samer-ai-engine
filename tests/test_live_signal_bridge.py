@@ -18,8 +18,7 @@ from app.live_signal_bridge import (
     _validate_exchange_minimum,
     _risk_compliant_quantity,
     _build_exchange_minimum_advice,
-    LIVE_PER_TRADE_RISK_PCT, LIVE_PORTFOLIO_OPEN_RISK_PCT,
-    LIVE_MAX_SINGLE_POSITION_NOTIONAL_PCT, MIN_NET_REWARD_RISK_RATIO,
+    MIN_NET_REWARD_RISK_RATIO,
     _commission_rates,
     _net_trade_cost_estimates,
     prepare_live_signal,
@@ -27,12 +26,6 @@ from app.live_signal_bridge import (
 
 
 class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
-    def test_owner_approved_risk_relaxation_keeps_net_profit_floor(self):
-        self.assertEqual(LIVE_PER_TRADE_RISK_PCT, Decimal("0.015"))
-        self.assertEqual(LIVE_PORTFOLIO_OPEN_RISK_PCT, Decimal("0.05"))
-        self.assertEqual(LIVE_MAX_SINGLE_POSITION_NOTIONAL_PCT, Decimal("1.50"))
-        self.assertEqual(MIN_NET_REWARD_RISK_RATIO, Decimal("2.0"))
-
     def test_credential_cleanup_preserves_valid_key_characters(self):
         self.assertEqual(
             _clean_credential("  tRnfV-123\t\r\n\v\f "),
@@ -162,7 +155,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                 "atr": "2",
             })
 
-    async def test_live_preflight_reads_account_positions_history_and_stops_then_sizes_by_risk(self):
+    async def test_live_preflight_reads_account_positions_and_protection_then_sizes_by_margin(self):
         exchange_info = {
             "contracts": [{
                 "symbol": "BTC-SWAP-USDT", "status": "TRADING",
@@ -246,11 +239,19 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
             })
 
         self.assertEqual(result["mode"], "READ_ONLY_LIVE_SIGNAL_PREFLIGHT")
-        self.assertEqual(result["risk_limits"]["automatic_limits"], "enforced")
-        self.assertEqual(result["notional_usdt"], "4600.000")
+        self.assertEqual(
+            result["risk_limits"]["automatic_limits"],
+            "exchange_validity_margin_and_profit_protection_only",
+        )
+        self.assertEqual(result["risk_limits"]["per_trade_risk_pct"], "DISABLED")
+        self.assertEqual(result["risk_limits"]["portfolio_open_risk_pct"], "DISABLED")
+        self.assertEqual(result["risk_limits"]["max_single_position_notional_pct"], "DISABLED")
+        self.assertEqual(result["notional_usdt"], "19950.000")
         self.assertEqual(result["existing_open_risk_usdt"], "0")
         self.assertTrue(result["risk_decision"]["approved"])
-        self.assertEqual(result["quantity_contracts"], "92")
+        self.assertEqual(result["quantity_contracts"], "399")
+        self.assertEqual(result["minimum_net_reward_risk_ratio"], "ADVISORY_ONLY")
+        self.assertEqual(result["daily_pnl_usdt"], "DISABLED")
         self.assertEqual(result["financial_advice"]["engine"], "SAMER_DETERMINISTIC_FINANCIAL_ADVISOR")
         self.assertTrue(result["financial_advice"]["advisory_only"])
         self.assertEqual(result["financial_advice"]["execution_authority"], "NONE")

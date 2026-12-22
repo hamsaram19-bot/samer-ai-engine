@@ -95,6 +95,28 @@ class RiskGuardTests(unittest.TestCase):
         self.assertIn("per_trade_risk_limit_exceeded", result.reasons)
         self.assertIn("portfolio_open_risk_limit_exceeded", result.reasons)
 
+    def test_live_policy_can_disable_local_caps_but_keeps_margin_and_kill_switch(self):
+        policy = __import__("app.risk_guard", fromlist=["RiskPolicy"]).RiskPolicy(
+            per_trade_risk_pct=None,
+            portfolio_open_risk_pct=None,
+            max_single_position_notional_pct=None,
+            daily_loss_limit_pct=None,
+            max_leverage=Decimal("2"),
+        )
+        approved = evaluate_order_risk(
+            side="BUY", quantity="10", entry_price="100",
+            stop_price="99", leverage="2", snapshot=snapshot(),
+            policy=policy,
+        )
+        self.assertTrue(approved.approved)
+        insufficient = evaluate_order_risk(
+            side="BUY", quantity="60", entry_price="100",
+            stop_price="99", leverage="2",
+            snapshot=snapshot(available_margin="100"),
+            policy=policy,
+        )
+        self.assertIn("insufficient_available_margin", insufficient.reasons)
+
     def test_daily_loss_lock_blocks(self):
         result = evaluate_order_risk(
             side="BUY", quantity="1", entry_price="100",

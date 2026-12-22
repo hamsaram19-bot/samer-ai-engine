@@ -23,9 +23,8 @@ from app.position_sync import parse_futures_positions, PositionSnapshotError
 from app.toobit_contracts_readonly import ContractSpecError, parse_contract_spec
 from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
 from app.live_risk_snapshot import (
-    LiveRiskSnapshotError, calculate_daily_realized_pnl,
-    calculate_verified_open_risk, validate_existing_position_leverage,
-    require_no_open_regular_orders,
+    LiveRiskSnapshotError, calculate_verified_open_risk,
+    validate_existing_position_leverage, require_no_open_regular_orders,
 )
 from app.risk_guard import RiskPolicy, RiskSnapshot, RiskRejected, require_risk_approval
 from app.live_kill_switch import DurableLiveKillSwitch, KillSwitchUnavailable
@@ -53,9 +52,6 @@ BASE_URL = "https://api.toobit.com"
 MAX_ACCOUNT_SNAPSHOT_FETCH_SECONDS = Decimal("15")
 MAX_FUNDING_OBSERVATION_AGE_SECONDS = Decimal("30")
 MIN_NET_REWARD_RISK_RATIO = Decimal("2.0")
-LIVE_PER_TRADE_RISK_PCT = Decimal("0.015")
-LIVE_PORTFOLIO_OPEN_RISK_PCT = Decimal("0.05")
-LIVE_MAX_SINGLE_POSITION_NOTIONAL_PCT = Decimal("1.50")
 
 
 class LiveSignalPreflightError(RuntimeError):
@@ -495,21 +491,14 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     started = time.monotonic()
     timeout = httpx.Timeout(12.0, connect=5.0)
     now = datetime.now(timezone.utc)
-    utc_day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    history_params = {
-        "startTime": int(utc_day_start.timestamp() * 1000),
-        "endTime": int(now.timestamp() * 1000),
-        "limit": 1000,
-    }
     try:
         async with httpx.AsyncClient(base_url=BASE_URL, timeout=timeout, follow_redirects=False) as client:
-            balance_response, leverage_response, exchange_response, commission_response, positions_response, history_response = await __import__("asyncio").gather(
+            balance_response, leverage_response, exchange_response, commission_response, positions_response = await __import__("asyncio").gather(
                 client.get(_signed_path("/api/v1/futures/balance", secret), headers=headers),
                 client.get(_signed_path("/api/v1/futures/accountLeverage", secret, {"symbol": symbol}), headers=headers),
                 client.get("/api/v1/exchangeInfo"),
                 client.get(_signed_path("/api/v1/futures/commissionRate", secret, {"symbol": symbol}), headers=headers),
                 client.get(_signed_path("/api/v1/futures/positions", secret), headers=headers),
-                client.get(_signed_path("/api/v1/futures/historyPositions", secret, history_params), headers=headers),
             )
             named_responses = (
                 ("futures_balance", balance_response),
@@ -517,7 +506,6 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
                 ("futures_exchange_info", exchange_response),
                 ("futures_commission_rate", commission_response),
                 ("futures_positions", positions_response),
-                ("futures_history_positions", history_response),
             )
             for endpoint, response in named_responses:
                 if response.is_error:
@@ -548,7 +536,6 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             exchange_payload = exchange_response.json()
             commission_payload = commission_response.json()
             positions_payload = positions_response.json()
-            history_payload = history_response.json()
             algo_client = ToobitV2OrderClient(
                 key, secret, http_client=client, mutations_enabled=False, timeout=12.0
             )
@@ -560,7 +547,6 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
                 (balance_payload, "futures_balance"),
                 (leverage_payload, "futures_account_leverage"),
                 (positions_payload, "futures_positions"),
-                (history_payload, "futures_history_positions"),
                 (open_tpsl_payload, "open_tpsl"),
                 (open_orders_payload, "open_orders"),
             ):
@@ -570,7 +556,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     except (httpx.RequestError, httpx.HTTPStatusError, ValueError, ToobitV2OrderError) as exc:
         raise LiveSignalPreflightError(f"toobit_account_snapshot_unavailable:{type(exc).__name__}") from None
 
-    # This measures the complete fresh account, positions, history and TP/SL read.
+    # This measures the complete fresh account, positions, orders and TP/SL read.
     fetch_duration = _validated_snapshot_fetch_duration(started, time.monotonic())
     balances = _rows(balance_payload, "futures_balance")
     usdt = [row for row in balances if str(row.get("coin", "")).upper() == "USDT"]
@@ -609,7 +595,6 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         position_rows = _rows(positions_payload, "futures_positions")
         positions = parse_futures_positions(position_rows)
         require_no_open_regular_orders(open_orders_payload)
-        daily_realized_pnl = calculate_daily_realized_pnl(history_payload)
         existing_open_risk = calculate_verified_open_risk(
             positions=positions,
             open_tpsl_payload=open_tpsl_payload,
@@ -622,28 +607,18 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         # positive exchange-reported value, without mutating those positions.
         validate_existing_position_leverage(positions)
         policy = RiskPolicy(
-            # Owner-approved removal of the 2% daily-loss entry lock.
-            # Per-trade, portfolio, leverage, margin, kill-switch and data
-            # freshness controls remain enforced.
-            # Owner-approved higher live-entry risk budget. These are hard
-            # ceilings, not targets: the exchange minimum may use more only
-            # when both per-trade and remaining portfolio budgets permit it.
-            # Owner-approved 50% single-position notional ceiling applies only
-            # after the 2.0 minimum net reward/risk gate and all independent
-            # per-trade, portfolio, margin, exchange and protection checks.
-            per_trade_risk_pct=LIVE_PER_TRADE_RISK_PCT,
-            portfolio_open_risk_pct=LIVE_PORTFOLIO_OPEN_RISK_PCT,
+            # Owner-approved: no locally imposed per-trade, portfolio,
+            # daily-loss or notional caps. Exchange leverage, available margin,
+            # verified account state and protected-exit requirements remain.
+            per_trade_risk_pct=None,
+            portfolio_open_risk_pct=None,
             daily_loss_limit_pct=None,
             max_leverage=configured_leverage,
-            max_single_position_notional_pct=LIVE_MAX_SINGLE_POSITION_NOTIONAL_PCT,
+            max_single_position_notional_pct=None,
             max_snapshot_age_seconds=MAX_ACCOUNT_SNAPSHOT_FETCH_SECONDS,
         )
-        daily_unrealized_pnl = sum(
-            (position.unrealized_pnl for position in positions), Decimal("0")
-        )
-        # Conservative daily-loss basis: UTC-day realized PnL plus current
-        # unrealized PnL on every open position, including positions opened earlier.
-        daily_pnl = daily_realized_pnl + daily_unrealized_pnl
+        # Daily-loss entry lock is disabled; this field remains for snapshot compatibility.
+        daily_pnl = Decimal("0")
         kill_state = DurableLiveKillSwitch().status()
         kill_verified = isinstance(kill_state, dict) and isinstance(
             kill_state.get("stopped"), bool
@@ -695,120 +670,23 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     # This route sends contract quantity, not valueQuantity. Toobit MIN_NOTIONAL
     # applies to valueQuantity; quantity-based orders use LOT_SIZE filters.
     minimum_for_filters = exchange_minimum
-    # Size downward from the strictest of per-trade risk, remaining portfolio
-    # stop risk, and single-position notional. Never upscale to exchange minimum.
-    economics_per_underlying = _net_trade_cost_estimates(
-        side=side, entry=entry, stop=stop, target=target, quantity=Decimal("1"),
-        open_fee_rate=open_taker_fee_rate, close_fee_rate=close_taker_fee_rate,
-        funding_rate=funding_rate, funding_periods=funding_periods,
-        slippage_rate=slippage_rate,
+    # Position size is bounded only by actual available margin, exchange
+    # maximum and quantity grids. Reserve the estimated opening taker fee and
+    # entry slippage so the order does not overrun free margin.
+    margin_cost_per_underlying = (
+        entry / configured_leverage
+        + entry * open_taker_fee_rate
+        + entry * slippage_rate
     )
-    effective_entry = economics_per_underlying["effective_entry_price"]
-    effective_stop = economics_per_underlying["effective_stop_price"]
-    effective_target = economics_per_underlying["effective_target_price"]
-    funding_cost_per_underlying = economics_per_underlying["funding_cost_usdt"]
-    fee_adjusted_risk_per_underlying = economics_per_underlying["risk_per_underlying"]
-    per_trade_budget = equity * policy.per_trade_risk_pct
-    portfolio_budget = equity * policy.portfolio_open_risk_pct - existing_open_risk
-    if portfolio_budget <= 0:
-        raise LiveSignalPreflightError("portfolio_open_risk_limit_exhausted")
-    max_underlying_by_trade = per_trade_budget / fee_adjusted_risk_per_underlying
-    max_underlying_by_portfolio = portfolio_budget / fee_adjusted_risk_per_underlying
-    max_underlying_by_notional = equity * policy.max_single_position_notional_pct / entry
+    if margin_cost_per_underlying <= 0:
+        raise LiveSignalPreflightError("invalid_margin_cost_per_underlying")
+    max_underlying_by_margin = available_margin / margin_cost_per_underlying
     exchange_max_underlying = _d(spec.get("max_qty_underlying"), "max_qty_underlying")
-    risk_quantity_ceiling = min(
-        max_underlying_by_trade,
-        max_underlying_by_portfolio,
-        max_underlying_by_notional,
-        exchange_max_underlying,
-    )
-    # Diagnostic only: quantify how far the exchange's minimum order sits
-    # above the existing risk ceiling. Never round up or relax a risk limit.
-    try:
-        minimum_underlying, _minimum_contracts = _minimum_compliant_quantity(
-            max_underlying=exchange_max_underlying,
-            minimum_underlying=minimum_for_filters,
-            underlying_step=underlying_step,
-            contract_multiplier=multiplier,
-            contract_precision=precision,
-        )
-        if minimum_underlying > risk_quantity_ceiling:
-            minimum_order_risk_pct = (
-                minimum_underlying * fee_adjusted_risk_per_underlying / equity
-            ) * Decimal("100")
-            minimum_order_notional_pct = (
-                minimum_underlying * entry / equity
-            ) * Decimal("100")
-            remaining_portfolio_risk_pct = (
-                portfolio_budget / equity
-            ) * Decimal("100")
-            sizing_ceilings = {
-                "PER_TRADE_RISK": max_underlying_by_trade,
-                "PORTFOLIO_OPEN_RISK": max_underlying_by_portfolio,
-                "SINGLE_POSITION_NOTIONAL": max_underlying_by_notional,
-                "EXCHANGE_MAX_QUANTITY": exchange_max_underlying,
-            }
-            binding_limit = min(sizing_ceilings, key=sizing_ceilings.get)
-            logger.warning(
-                "LIVE_SIZING_BLOCKED_BY_EXCHANGE_MINIMUM symbol=%s side=%s "
-                "binding_limit=%s minimum_order_risk_pct=%.6f "
-                "minimum_order_notional_pct=%.6f per_trade_limit_pct=%.6f "
-                "remaining_portfolio_limit_pct=%.6f "
-                "single_position_notional_limit_pct=%.6f "
-                "trade_ceiling_underlying=%s portfolio_ceiling_underlying=%s "
-                "notional_ceiling_underlying=%s exchange_max_underlying=%s "
-                "risk_ceiling_underlying=%s exchange_min_underlying=%s "
-                "configured_symbol_leverage=%s",
-                symbol,
-                side,
-                binding_limit,
-                minimum_order_risk_pct,
-                minimum_order_notional_pct,
-                policy.per_trade_risk_pct * Decimal("100"),
-                remaining_portfolio_risk_pct,
-                policy.max_single_position_notional_pct * Decimal("100"),
-                format(max_underlying_by_trade, "f"),
-                format(max_underlying_by_portfolio, "f"),
-                format(max_underlying_by_notional, "f"),
-                format(exchange_max_underlying, "f"),
-                format(risk_quantity_ceiling, "f"),
-                format(minimum_underlying, "f"),
-                format(configured_leverage, "f"),
-            )
-            # Informational only: model the exchange minimum, label it non-executable,
-            # and continue to the unchanged hard risk-compliant sizing check below.
-            minimum_advice = _build_exchange_minimum_advice(
-                symbol=symbol, side=side, minimum_underlying=minimum_underlying,
-                entry=entry, stop=stop, target=target,
-                open_fee_rate=open_taker_fee_rate, close_fee_rate=close_taker_fee_rate,
-                funding_rate=funding_rate, funding_periods=funding_periods,
-                slippage_rate=slippage_rate, available_margin=available_margin,
-                configured_leverage=configured_leverage, equity=equity,
-                per_trade_budget=per_trade_budget, existing_open_risk=existing_open_risk,
-                portfolio_open_risk_pct=policy.portfolio_open_risk_pct,
-                single_position_notional_pct=policy.max_single_position_notional_pct,
-            )
-            if minimum_advice:
-                _emit_financial_advice_log(
-                    "LIVE_FINANCIAL_ADVICE_HYPOTHETICAL_MINIMUM symbol=%s side=%s verdict=%s "
-                    "quality_score=%s net_rr=%s hypothetical_notional_usdt=%s "
-                    "hypothetical_risk_usdt=%s executable=%s execution_authority=%s" % (
-                        symbol, side, minimum_advice.get("verdict"),
-                        minimum_advice.get("financial_setup_quality_score"),
-                        minimum_advice.get("net_reward_risk_ratio"),
-                        minimum_advice.get("hypothetical_minimum_notional_usdt"),
-                        minimum_advice.get("hypothetical_minimum_risk_usdt"),
-                        minimum_advice.get("executable"),
-                        minimum_advice.get("execution_authority"),
-                    )
-                )
-    except LiveSignalPreflightError:
-        # Keep the existing fail-closed quantity check authoritative.
-        pass
+    quantity_ceiling = min(max_underlying_by_margin, exchange_max_underlying)
     underlying_quantity, contract_quantity = _risk_compliant_quantity(
-        max_underlying=risk_quantity_ceiling,
+        max_underlying=quantity_ceiling,
         minimum_underlying=minimum_for_filters,
-        exchange_max_underlying=_d(spec.get("max_qty_underlying"), "max_qty_underlying"),
+        exchange_max_underlying=exchange_max_underlying,
         underlying_step=underlying_step,
         contract_multiplier=multiplier,
         contract_precision=precision,
@@ -821,6 +699,9 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         funding_rate=funding_rate, funding_periods=funding_periods,
         slippage_rate=slippage_rate,
     )
+    effective_entry = final_economics["effective_entry_price"]
+    effective_stop = final_economics["effective_stop_price"]
+    effective_target = final_economics["effective_target_price"]
     gross_reward = final_economics["gross_reward_usdt"]
     entry_fee_estimate = final_economics["entry_fee_usdt"]
     stop_exit_fee_estimate = final_economics["stop_exit_fee_usdt"]
@@ -844,10 +725,10 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         available_margin_usdt=available_margin,
         required_margin_usdt=required_margin,
         equity_usdt=equity,
-        per_trade_risk_budget_usdt=per_trade_budget,
+        per_trade_risk_budget_usdt=None,
         existing_open_risk_usdt=existing_open_risk,
-        portfolio_open_risk_limit_pct=policy.portfolio_open_risk_pct,
-        minimum_net_reward_risk_ratio=MIN_NET_REWARD_RISK_RATIO,
+        portfolio_open_risk_limit_pct=None,
+        minimum_net_reward_risk_ratio=None,
     )
     _emit_financial_advice_log(
         "LIVE_FINANCIAL_ADVICE symbol=%s side=%s verdict=%s quality_score=%s net_rr=%s "
@@ -861,21 +742,8 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         )
     )
     if net_reward_estimate <= 0 or net_loss_estimate <= 0:
-        raise LiveSignalPreflightError("expected_net_profit_not_positive_after_taker_fees")
+        raise LiveSignalPreflightError("expected_net_profit_not_positive_after_all_modeled_costs")
     net_reward_risk_ratio = net_reward_estimate / net_loss_estimate
-    if net_reward_risk_ratio < MIN_NET_REWARD_RISK_RATIO:
-        logger.warning(
-            "LIVE_NET_REWARD_RISK_BLOCKED symbol=%s side=%s net_rr=%.6f required_net_rr=%.2f "
-            "net_reward_usdt=%.8f net_loss_usdt=%.8f gross_reward_usdt=%.8f "
-            "entry_fee_usdt=%.8f target_exit_fee_usdt=%.8f funding_cost_usdt=%.8f "
-            "slippage_rate=%.8f stop_distance=%.8f target_distance=%.8f",
-            symbol, side, float(net_reward_risk_ratio), float(MIN_NET_REWARD_RISK_RATIO),
-            float(net_reward_estimate), float(net_loss_estimate), float(gross_reward),
-            float(entry_fee_estimate), float(target_exit_fee_estimate),
-            float(funding_cost_estimate), float(slippage_rate),
-            float(abs(entry - stop)), float(abs(target - entry)),
-        )
-        raise LiveSignalPreflightError("net_reward_risk_ratio_below_minimum")
     if required_margin > available_margin:
         raise LiveSignalPreflightError("minimum_exchange_quantity_exceeds_available_margin")
 
@@ -906,11 +774,6 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         )
     except RiskRejected as exc:
         raise LiveSignalPreflightError(f"live_risk_rejected:{str(exc)[:120]}") from None
-    if net_loss_estimate > per_trade_budget:
-        raise LiveSignalPreflightError("fee_adjusted_per_trade_risk_limit_exceeded")
-    if existing_open_risk + net_loss_estimate > equity * policy.portfolio_open_risk_pct:
-        raise LiveSignalPreflightError("fee_adjusted_portfolio_risk_limit_exceeded")
-
     return {
         "status": "PREPARED",
         "mode": "READ_ONLY_LIVE_SIGNAL_PREFLIGHT",
@@ -942,12 +805,12 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         "estimated_net_loss_usdt": format(net_loss_estimate, "f"),
         "estimated_net_reward_usdt": format(net_reward_estimate, "f"),
         "estimated_net_reward_risk_ratio": format(net_reward_risk_ratio, "f"),
-        "minimum_net_reward_risk_ratio": format(MIN_NET_REWARD_RISK_RATIO, "f"),
+        "minimum_net_reward_risk_ratio": "ADVISORY_ONLY",
         "open_taker_fee_rate": format(open_taker_fee_rate, "f"),
         "close_taker_fee_rate": format(close_taker_fee_rate, "f"),
         "existing_open_risk_usdt": format(existing_open_risk, "f"),
-        "daily_pnl_basis": "UTC_REALIZED_PLUS_ALL_CURRENT_OPEN_UNREALIZED",
-        "daily_pnl_usdt": format(daily_pnl, "f"),
+        "daily_pnl_basis": "DISABLED",
+        "daily_pnl_usdt": "DISABLED",
         "financial_advice": financial_advice,
         "risk_decision": {
             "approved": risk_decision.approved,
@@ -959,13 +822,13 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         "notional_usdt": format(notional, "f"),
         "required_margin_at_configured_leverage_usdt": format(required_margin, "f"),
         "risk_limits": {
-            "automatic_limits": "enforced",
-            "per_trade_risk_pct": format(policy.per_trade_risk_pct, "f"),
-            "portfolio_open_risk_pct": format(policy.portfolio_open_risk_pct, "f"),
+            "automatic_limits": "exchange_validity_margin_and_profit_protection_only",
+            "per_trade_risk_pct": "DISABLED",
+            "portfolio_open_risk_pct": "DISABLED",
             "daily_loss_limit_pct": "DISABLED",
             "max_leverage": format(policy.max_leverage, "f"),
-            "max_single_position_notional_pct": format(policy.max_single_position_notional_pct, "f"),
-            "quantity_policy": "risk_budget_rounded_down_to_exchange_filters",
+            "max_single_position_notional_pct": "DISABLED",
+            "quantity_policy": "available_margin_and_exchange_filters",
         },
         "snapshot_age_seconds": format(fetch_duration, "f"),
         "snapshot_fetch_duration_seconds": format(fetch_duration, "f"),

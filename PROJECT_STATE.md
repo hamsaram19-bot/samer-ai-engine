@@ -221,3 +221,12 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
   - Live scan at `02:55:23.225 UTC`: 12 pending candidates, 27 market contexts, 2 passed market confirmation. AAVE failed the revised ceilings because Toobit minimum quantity implied about `2.5074%` net risk and `288.38%` notional, above the new `1.5%` and `150%` ceilings. 1000PEPE failed the unchanged net reward/risk floor at about `1.4692` versus `2.0`. No new order was submitted.
 - Public RSS/news sources emitted transient `ReadTimeout` errors during the observation window. The scanner completed a cycle and the high-impact-news gate remains fail-closed; monitor source freshness rather than bypassing this safety check.
 - Do not further increase these risk ceilings or reduce the 2.0 net-RR floor without a separate explicit review. Never place live test orders or claim guaranteed profitability.
+
+
+## 17. Owner-approved removal of locally imposed live-entry caps
+- User explicitly confirmed: retain only invalid-order prevention, the bot's own strategy filters, and the user's requirements for net-profit/cost calculations and stop-loss/profit protection; disable other locally imposed entry restrictions.
+- Removed from live preflight: the locally imposed 1.5% per-trade risk ceiling, 5% aggregate open-risk ceiling, 150% single-position notional ceiling, daily-loss entry lock, and hard 2.0 net reward/risk entry threshold. The 2.0 ratio remains an advisory reference only.
+- Position sizing now uses the fresh Toobit available-margin snapshot, the account-configured symbol leverage, opening taker fee and estimated entry slippage, then rounds down to exchange quantity grids and caps at the exchange's maximum quantity. It does not scale up to bypass an exchange minimum.
+- Preserved: positive modeled net reward after fees/funding/slippage; exact exchange symbol/contract status, minimum/maximum quantity and precision; available margin; configured account leverage; fresh account/position/order snapshots; kill-switch state; duplicate/conflicting-order checks; attached SL/TP; exchange readback verification; adaptive profit protection and monotonic stop tightening.
+- Financial advisor remains advisory-only with no execution authority. Net reward/risk below 2.0 can be reported as a caution but no longer blocks the live preflight.
+- No live test order was submitted. Changes are staged on branch `remove-owner-unrequested-entry-caps`; merge/deploy only after CI and production-safety review succeed.

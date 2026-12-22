@@ -75,6 +75,53 @@ class StagedProfitLedgerTests(unittest.TestCase):
         self.assertEqual(record["state"], "VERIFIED")
         self.assertEqual(record["position_verified_quantity"], "0.75")
 
+    def test_protection_resize_attempt_is_durable_and_not_retried(self):
+        self._register()
+        self.ledger.reconcile(
+            position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+            exchange_status="FILLED", executed_quantity="0.25",
+            exchange_order_id="order-1",
+        )
+        record = self.ledger.mark_protection_resize_attempted(
+            position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+        )
+        self.assertEqual(record["state"], "PROTECTION_RESIZE_PENDING_READBACK")
+        self.assertIn(record, self.ledger.list_pending())
+        with self.assertRaises(StagedProfitLifecycleError):
+            self.ledger.mark_protection_resize_attempted(
+                position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+            )
+        verified = self.ledger.verify_filled_stage(
+            position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+            position_quantity="0.75", available_quantity="0.75",
+            stop_protection_quantity="0.75", take_profit_protection_quantity="0.75",
+        )
+        self.assertEqual(verified["state"], "VERIFIED")
+
+    def test_partial_protection_resize_attempt_is_durable_and_not_retried(self):
+        self._register()
+        self.ledger.reconcile(
+            position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+            exchange_status="CANCELED", executed_quantity="0.10",
+            exchange_order_id="order-1",
+        )
+        record = self.ledger.mark_partial_protection_resize_attempted(
+            position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+        )
+        self.assertEqual(record["state"], "PARTIALLY_FILLED")
+        self.assertTrue(record["detail"].startswith("partial_protection_resize_attempted"))
+        with self.assertRaises(StagedProfitLifecycleError):
+            self.ledger.mark_partial_protection_resize_attempted(
+                position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+            )
+        verified = self.ledger.verify_partial_fill_protection(
+            position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+            position_quantity="0.90", available_quantity="0.90",
+            stop_protection_quantity="0.90", take_profit_protection_quantity="0.90",
+        )
+        self.assertEqual(verified["state"], "PARTIALLY_FILLED")
+        self.assertIn("manual_reconciliation_required", verified["detail"])
+
     def test_filled_stage_is_not_verified_until_both_protection_legs_match(self):
         self._register()
         self.ledger.reconcile(

@@ -35,6 +35,7 @@ class StagedProfitTradeReconciliationTests(unittest.TestCase):
         result = self.resolve(rows)
         self.assertTrue(result["verified"])
         self.assertEqual(result["current_contracts"], "0.75")
+        self.assertEqual(result["initial_open_quantity"], "1")
         self.assertEqual(result["authorized_close_order_ids"], ["stage-close-1"])
         self.assertFalse(result["net_profit_calculation_ready"])
 

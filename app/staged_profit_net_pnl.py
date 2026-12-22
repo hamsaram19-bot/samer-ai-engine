@@ -111,18 +111,11 @@ def calculate_verified_net_profit_after_costs(
     realized_net_at_precision = realized_if_net.quantize(
         realized_quantum, rounding=ROUND_DOWN
     )
-    realized_precision_unavailable = (
-        exchange_realized == 0 and realized_exponent >= 0
-        and (trade_realized != 0 or realized_if_net != 0)
-    )
-    matches_gross = (
-        not realized_precision_unavailable
-        and exchange_realized == realized_gross_at_precision
-    )
-    matches_net = (
-        not realized_precision_unavailable
-        and exchange_realized == realized_net_at_precision
-    )
+    # Even a zero-valued exchange field can be reconciled at its reported
+    # precision. Exact ledger netting plus min(exchange, ledger) below keeps
+    # the result conservative when coarse precision collapses both fee bases.
+    matches_gross = exchange_realized == realized_gross_at_precision
+    matches_net = exchange_realized == realized_net_at_precision
     if matches_gross and matches_net:
         # Both exchange fee bases can collapse to the same reported precision.
         # Complete fills plus exact commissions still determine the net value.

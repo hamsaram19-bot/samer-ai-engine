@@ -974,6 +974,11 @@ async def _fetch_complete_futures_balance_flow(
             if previous is None:
                 by_id[flow_id] = dict(row)
                 new_ids += 1
+        if any(
+            numeric_ids[index] <= numeric_ids[index + 1]
+            for index in range(len(numeric_ids) - 1)
+        ):
+            raise ToobitV2OrderError("balance_flow_page_not_strictly_descending")
         if len(rows) < page_limit:
             complete = True
             break

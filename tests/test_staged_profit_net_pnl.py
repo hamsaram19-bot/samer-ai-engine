@@ -31,7 +31,7 @@ class VerifiedNetProfitAccountingTests(unittest.TestCase):
     def test_calculates_net_profit_when_exchange_realized_pnl_is_net_of_fees(self):
         result = self.base()
         self.assertEqual(result["realized_pnl_fee_basis"], "NET_OF_RECORDED_TRADING_FEES")
-        self.assertEqual(result["net_profit_after_costs"], "0.284")
+        self.assertEqual(result["net_profit_after_costs"], "0.2840")
 
     def test_subtracts_historical_fees_when_exchange_realized_pnl_is_gross(self):
         result = self.base(exchange_realized_pnl="0.12")
@@ -53,28 +53,28 @@ class VerifiedNetProfitAccountingTests(unittest.TestCase):
         self.assertIn("expected=0.20", str(raised.exception))
         self.assertIn("multiplier=0.01", str(raised.exception))
 
-    def test_accepts_positive_exchange_truncation_at_reported_precision(self):
+    def test_accepts_negative_exchange_truncation_at_reported_precision(self):
         result = self.base(
             position_contracts="7341", average_entry_price="0.000818",
             mark_price="0.000802", contract_multiplier="1",
-            exchange_unrealized_pnl="0.1174",
+            exchange_unrealized_pnl="-0.1174",
         )
-        self.assertEqual(result["expected_unrealized_pnl"], "0.117456")
+        self.assertEqual(result["expected_unrealized_pnl"], "-0.117456")
 
-    def test_accepts_negative_exchange_truncation_toward_zero(self):
+    def test_accepts_positive_exchange_truncation_toward_zero(self):
         result = self.base(
             position_side="SHORT", position_contracts="24",
             average_entry_price="0.02943", mark_price="0.02937",
-            contract_multiplier="1", exchange_unrealized_pnl="-0.0014",
+            contract_multiplier="1", exchange_unrealized_pnl="0.0014",
         )
-        self.assertEqual(result["expected_unrealized_pnl"], "-0.00144")
+        self.assertEqual(result["expected_unrealized_pnl"], "0.00144")
 
     def test_rejects_geometry_value_that_does_not_truncate_to_exchange_value(self):
         with self.assertRaisesRegex(NetProfitAccountingError, "geometry_mismatch") as raised:
             self.base(
                 position_contracts="7341", average_entry_price="0.000818",
                 mark_price="0.000802", contract_multiplier="1",
-                exchange_unrealized_pnl="0.1173",
+                exchange_unrealized_pnl="-0.1173",
             )
         self.assertIn("expected_truncated=-0.1174", str(raised.exception))
 

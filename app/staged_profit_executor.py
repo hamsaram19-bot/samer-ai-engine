@@ -93,7 +93,7 @@ def _protection_legs(
 async def _verify_protection_readback(
     *, client: Any, symbol: str, side: str, expected_quantity: Decimal,
     stop_price: Decimal | None = None, take_profit_price: Decimal | None = None,
-) -> tuple[Decimal, Decimal]:
+) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
     position_payload = await client.get_positions(symbol=symbol, side=side)
     position = _position_row(position_payload, symbol=symbol, side=side)
     actual = _decimal(position.get("position"), "position_quantity")
@@ -118,13 +118,14 @@ async def _verify_protection_readback(
         raise StagedProfitExecutionError("post_close_stop_price_mismatch")
     if take_profit_price is not None and _decimal(target.get("stopPrice"), "take_profit_price") != take_profit_price:
         raise StagedProfitExecutionError("post_close_take_profit_price_mismatch")
-    return stop_qty, target_qty
+    return stop, target
 
 
 async def _resize_and_verify_protection(
     *, client: Any, ledger: SQLiteStagedProfitLedger,
     record: Mapping[str, Any], expected_quantity: Decimal,
     partial: bool,
+    protection_metadata_writer: Callable[[Mapping[str, Any], Mapping[str, Any], Mapping[str, Any], Decimal], None] | None = None,
 ) -> dict[str, Any]:
     symbol = str(record["symbol"]).upper()
     side = str(record["position_side"]).upper()
@@ -160,11 +161,13 @@ async def _resize_and_verify_protection(
             tp_size=format(expected_quantity, "f"),
         )
 
-    await _verify_protection_readback(
+    verified_stop, verified_target = await _verify_protection_readback(
         client=client, symbol=symbol, side=side,
         expected_quantity=expected_quantity,
         stop_price=stop_price, take_profit_price=target_price,
     )
+    if protection_metadata_writer is not None:
+        protection_metadata_writer(record, verified_stop, verified_target, expected_quantity)
     if partial:
         verified = ledger.verify_partial_fill_protection(
             position_key=str(record["position_key"]), stage=str(record["stage"]),
@@ -201,6 +204,7 @@ def _order_data(payload: Any) -> Mapping[str, Any]:
 async def _reconcile_record(
     *, client: Any, ledger: SQLiteStagedProfitLedger,
     record: Mapping[str, Any],
+    protection_metadata_writer: Callable[[Mapping[str, Any], Mapping[str, Any], Mapping[str, Any], Decimal], None] | None = None,
 ) -> dict[str, Any]:
     state = str(record.get("state", "")).upper()
     position_key = str(record["position_key"])
@@ -212,14 +216,14 @@ async def _reconcile_record(
 
     if state == "PROTECTION_RESIZE_PENDING_READBACK":
         try:
-            return await _resize_readback_only(client=client, ledger=ledger, record=record, partial=False)
+            return await _resize_readback_only(client=client, ledger=ledger, record=record, partial=False, protection_metadata_writer=protection_metadata_writer)
         except Exception as exc:
             return {"status": "PENDING_PROTECTION", "symbol": symbol, "side": side, "reason": type(exc).__name__}
     if state == "PARTIALLY_FILLED" and str(record.get("detail") or "").startswith((
         "partial_protection_resize_attempted", "partial_fill_protected",
     )):
         try:
-            return await _resize_readback_only(client=client, ledger=ledger, record=record, partial=True)
+            return await _resize_readback_only(client=client, ledger=ledger, record=record, partial=True, protection_metadata_writer=protection_metadata_writer)
         except Exception as exc:
             return {"status": "PARTIAL_FILL_PROTECTION_PENDING", "symbol": symbol, "side": side, "reason": type(exc).__name__}
 
@@ -304,6 +308,7 @@ async def _reconcile_record(
             return await _resize_and_verify_protection(
                 client=client, ledger=ledger, record=updated,
                 expected_quantity=expected_remaining, partial=False,
+                protection_metadata_writer=protection_metadata_writer,
             )
         except Exception as exc:
             return {"status": "PENDING_PROTECTION", "symbol": symbol, "side": side, "reason": type(exc).__name__}
@@ -325,6 +330,7 @@ async def _reconcile_record(
                 return await _resize_and_verify_protection(
                     client=client, ledger=ledger, record=updated,
                     expected_quantity=remaining, partial=True,
+                    protection_metadata_writer=protection_metadata_writer,
                 )
             except Exception as exc:
                 return {"status": "PARTIAL_FILL_PROTECTION_PENDING", "symbol": symbol, "side": side, "reason": type(exc).__name__}
@@ -337,6 +343,7 @@ async def _reconcile_record(
 async def _resize_readback_only(
     *, client: Any, ledger: SQLiteStagedProfitLedger,
     record: Mapping[str, Any], partial: bool,
+    protection_metadata_writer: Callable[[Mapping[str, Any], Mapping[str, Any], Mapping[str, Any], Decimal], None] | None = None,
 ) -> dict[str, Any]:
     symbol = str(record["symbol"]).upper()
     side = str(record["position_side"]).upper()
@@ -347,9 +354,13 @@ async def _resize_readback_only(
         expected = requested + planned_remaining - _decimal(
             record["executed_quantity"], "executed_quantity", allow_zero=True
         )
-    stop_qty, tp_qty = await _verify_protection_readback(
+    verified_stop, verified_target = await _verify_protection_readback(
         client=client, symbol=symbol, side=side, expected_quantity=expected,
     )
+    stop_qty = _decimal(verified_stop.get("origQty"), "stop_quantity", allow_zero=True)
+    tp_qty = _decimal(verified_target.get("origQty"), "take_profit_quantity", allow_zero=True)
+    if protection_metadata_writer is not None:
+        protection_metadata_writer(record, verified_stop, verified_target, expected)
     if partial:
         verified = ledger.verify_partial_fill_protection(
             position_key=str(record["position_key"]), stage=str(record["stage"]),
@@ -376,6 +387,7 @@ async def run_staged_profit_taking_cycle(
     client_factory: Callable[[], Any],
     ledger: SQLiteStagedProfitLedger,
     submit_lock: Any,
+    protection_metadata_writer: Callable[[Mapping[str, Any], Mapping[str, Any], Mapping[str, Any], Decimal], None] | None = None,
 ) -> dict[str, Any]:
     """Reconcile existing stage intents, then submit at most one stage per position."""
     audit = await audit_reader()
@@ -395,7 +407,10 @@ async def run_staged_profit_taking_cycle(
         pending_keys = {(str(row["position_key"]), str(row["stage"])) for row in pending}
         for record in pending:
             async with submit_lock:
-                results.append(await _reconcile_record(client=client, ledger=ledger, record=record))
+                results.append(await _reconcile_record(
+                    client=client, ledger=ledger, record=record,
+                    protection_metadata_writer=protection_metadata_writer,
+                ))
 
         pending_position_keys = {
             str(row["position_key"]) for row in ledger.list_pending(limit=500)
@@ -574,6 +589,7 @@ async def run_staged_profit_taking_cycle(
                             result = await _resize_and_verify_protection(
                                 client=client, ledger=ledger, record=updated,
                                 expected_quantity=expected_remaining, partial=False,
+                                protection_metadata_writer=protection_metadata_writer,
                             )
                         except Exception as protection_exc:
                             result = {
@@ -584,6 +600,7 @@ async def run_staged_profit_taking_cycle(
                     elif updated["state"] == "PARTIALLY_FILLED":
                         results.append(await _reconcile_record(
                             client=client, ledger=ledger, record=updated,
+                            protection_metadata_writer=protection_metadata_writer,
                         ))
                     else:
                         results.append({"status": updated["state"], "symbol": symbol, "side": side})

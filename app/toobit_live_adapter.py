@@ -1202,9 +1202,57 @@ async def read_staged_profit_lifecycle_audit(
                             f"funding_attribution:{str(funding_exc)[:100]}"
                         ) from funding_exc
 
+                    commission_payload = await trade_client.get_commission_rate(
+                        symbol=position.symbol
+                    )
+                    commission_data = commission_payload.get("data") if isinstance(commission_payload, dict) else None
+                    if not isinstance(commission_data, dict):
+                        raise StagedPositionLifecycleError("commission_rate_snapshot_invalid")
+                    try:
+                        close_taker_rate = Decimal(str(commission_data["closeTakerFee"]))
+                        slippage_rate = Decimal(
+                            os.getenv("SAMER_PREFLIGHT_SLIPPAGE_RATE", "0.001")
+                        )
+                    except (KeyError, InvalidOperation, TypeError, ValueError):
+                        raise StagedPositionLifecycleError("exit_cost_configuration_invalid") from None
+                    if (
+                        not close_taker_rate.is_finite() or close_taker_rate < 0 or close_taker_rate >= 1
+                        or not slippage_rate.is_finite() or slippage_rate < 0 or slippage_rate >= 1
+                    ):
+                        raise StagedPositionLifecycleError("exit_cost_rate_out_of_range")
+                    current_notional = (
+                        position.contracts * filters.contract_multiplier * position.mark_price
+                    )
+                    estimated_exit_fee = current_notional * close_taker_rate
+                    estimated_exit_slippage = current_notional * slippage_rate
+                    try:
+                        net_profit = calculate_verified_net_profit_after_costs(
+                            position_side=position.side,
+                            position_contracts=position.contracts,
+                            average_entry_price=position.average_price,
+                            mark_price=position.mark_price,
+                            contract_multiplier=filters.contract_multiplier,
+                            exchange_unrealized_pnl=position.unrealized_pnl,
+                            exchange_realized_pnl=position.realized_pnl,
+                            trade_realized_pnl=trade_reconciliation["realized_pnl_from_close_trades"],
+                            opening_net_commission=trade_reconciliation["opening_net_commission_usdt"],
+                            closing_net_commission=trade_reconciliation["closing_net_commission_usdt"],
+                            funding_cashflow=funding_attribution["funding_cashflow_usdt"],
+                            estimated_exit_fee=estimated_exit_fee,
+                            estimated_exit_slippage_cost=estimated_exit_slippage,
+                            trade_history_complete=True,
+                            funding_attribution_verified=True,
+                        )
+                    except NetProfitAccountingError as pnl_exc:
+                        raise StagedPositionLifecycleError(
+                            f"net_profit_accounting:{str(pnl_exc)[:100]}"
+                        ) from pnl_exc
+
                     candidate["lifecycle_verified"] = True
                     candidate["funding_cashflow_usdt"] = funding_attribution["funding_cashflow_usdt"]
                     candidate["trade_reconciliation"] = trade_reconciliation
+                    candidate["net_profit_after_costs"] = net_profit["net_profit_after_costs"]
+                    candidate["net_profit_accounting"] = net_profit
                     verified_entries.append(candidate)
 
                 lifecycle = resolve_staged_position_lifecycle(

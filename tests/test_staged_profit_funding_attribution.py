@@ -47,6 +47,7 @@ class FundingAttributionTests(unittest.TestCase):
             ],
             current_target_contracts="1",
             funding_flows=[flow(10, "-0.25", 4000)],
+            trade_flow_ambiguity_window_ms=0,
         )
         self.assertEqual(result["funding_cashflow_usdt"], "-0.25")
 

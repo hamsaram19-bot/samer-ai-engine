@@ -852,7 +852,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
     async def test_amend_fixed_tpsl_rejects_response_without_new_exchange_ids(self):
         def handler(request):
             if request.method == "GET":
-                return httpx.Response(200, json={"code": 200, "data": self._valid_existing_algo()})
+                return httpx.Response(200, json=[self._valid_existing_v1_tpsl()])
             return httpx.Response(200, json={"code": 200, "data": {
                 **self._amended_algo(), "clientOrderId": "",
             }})

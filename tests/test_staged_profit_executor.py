@@ -328,7 +328,7 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
         client = PendingOppositeOrderClient()
         result = await self._run(client)
         self.assertEqual(client.close_calls, 0)
-        self.assertEqual(result["skipped"], 1)
+        self.assertEqual(result["live_close_submissions"], 0)
         self.assertIsNone(self.ledger.get("toobit-entry:entry-123:exchange-456", "P1"))
 
     async def test_unfilled_new_market_order_is_cancelled_and_never_resubmitted(self):

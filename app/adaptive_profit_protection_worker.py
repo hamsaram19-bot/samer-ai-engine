@@ -169,6 +169,16 @@ async def run_adaptive_profit_protection_cycle(
         "verified": sum(item.get("status") == "VERIFIED" for item in results),
         "skipped": sum(item.get("status") == "SKIPPED" for item in results),
         "results": results,
+        "skip_reasons": {
+            reason: sum(
+                item.get("reason") == reason
+                for item in results if item.get("status") == "SKIPPED"
+            )
+            for reason in sorted({
+                str(item.get("reason", "unknown"))
+                for item in results if item.get("status") == "SKIPPED"
+            })
+        },
         "new_positions_opened": 0,
         "positions_closed": 0,
         "take_profit_amendments": 0,

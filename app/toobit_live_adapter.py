@@ -1392,6 +1392,15 @@ async def read_staged_profit_lifecycle_audit(
                 )
                 verified_entry = verified_entries[0]
                 try:
+                    history_opened_quantity = Decimal(
+                        str(verified_entry["trade_reconciliation"]["initial_open_quantity"])
+                    )
+                    ledger_opened_quantity = Decimal(str(lifecycle["entry_executed_quantity"]))
+                    if (
+                        not history_opened_quantity.is_finite()
+                        or history_opened_quantity != ledger_opened_quantity
+                    ):
+                        raise ValueError("entry_trade_quantity_ledger_mismatch")
                     initial_order_quantity = Decimal(str(verified_entry.get("initial_order_quantity")))
                     initial_risk_estimate = Decimal(str(verified_entry.get("initial_net_risk_estimate_usdt")))
                     filled_initial_quantity = Decimal(str(lifecycle["entry_executed_quantity"]))

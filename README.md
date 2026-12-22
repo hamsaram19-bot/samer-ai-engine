@@ -74,3 +74,10 @@ For web push, configure `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY_PEM` and `VAPID_S
 
 ## Native iOS wrapper source
 An Xcode SwiftUI project is provided under `ios/SAMERApp`. It wraps the hosted dashboard in WKWebView. The GitHub workflow builds an unsigned iOS Simulator app to validate the source. Installing on a physical iPhone or publishing to the App Store requires macOS/Xcode signing with an Apple Developer team. Native APNs push is not configured; use the documented Home Screen web-push path instead.
+
+
+## Adaptive live profit protection
+- The adaptive manager evaluates closed 15-minute mark-price candles and ATR. It moves an existing fixed stop toward break-even and then trails it; it never loosens a stop or opens a reverse position.
+- A live stop change is submitted only against the exact currently active Toobit fixed stop order ID. The worker refreshes position quantity, availability and mark price before submission, persists a protection intent, and verifies the replacement stop plus the unchanged take-profit and full position coverage from fresh exchange reads.
+- Unknown amendment outcomes remain ambiguous and are not retried automatically. They require exchange reconciliation. Duplicate, stale, partial-availability, unsupported or inconsistent protection snapshots fail closed.
+- The worker is disabled by default. Enable only after reviewing the deployment and completing paper/shadow and exchange-readback validation by setting `SAMER_TOOBIT_ADAPTIVE_PROFIT_PROTECTION_ENABLED=true`. This flag does not enable new-position entry or take-profit amendments. No strategy can guarantee profits.

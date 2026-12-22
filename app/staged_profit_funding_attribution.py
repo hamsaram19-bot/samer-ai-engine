@@ -139,8 +139,8 @@ def attribute_symbol_funding_to_position(
         if str(raw.get("coin") or "").strip().upper() != "USDT":
             raise FundingAttributionError("unsupported_funding_asset")
         flow_id = str(raw.get("id") or "").strip()
-        if not flow_id:
-            raise FundingAttributionError("funding_flow_id_missing")
+        if not flow_id.isdigit() or int(flow_id) <= 0:
+            raise FundingAttributionError("funding_flow_id_missing_or_invalid")
         try:
             timestamp = int(str(raw.get("created")))
         except (TypeError, ValueError):
@@ -155,7 +155,7 @@ def attribute_symbol_funding_to_position(
         if previous is None:
             seen_flow_ids[flow_id] = item
             funding_events.append(item)
-    funding_events.sort(key=lambda item: (item["time"], int(item["id"]) if item["id"].isdigit() else item["id"]))
+    funding_events.sort(key=lambda item: (item["time"], int(item["id"])))
 
     total = Decimal("0")
     trade_index = 0

@@ -868,8 +868,10 @@ async def _fetch_complete_user_trade_history(
             end_time_ms=end_time_ms, limit=page_limit, from_id=cursor,
         )
         rows = payload.get("data") if isinstance(payload, dict) else None
-        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        if not isinstance(rows, list) or len(rows) > page_limit or any(not isinstance(row, dict) for row in rows):
             raise ToobitV2OrderError("user_trade_page_shape_invalid")
+        if any(str(row.get("symbol") or "").strip().upper() != symbol.upper() for row in rows):
+            raise ToobitV2OrderError("user_trade_page_symbol_mismatch")
         if not rows:
             complete = True
             break

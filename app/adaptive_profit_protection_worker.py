@@ -106,7 +106,9 @@ async def run_adaptive_profit_protection_cycle(
                 results.append({"symbol": symbol, "side": side, "status": "SKIPPED", "reason": "invalid_exchange_tick"})
                 continue
             proposed_stop = format(rounded_stop, "f")
-            if proposed_stop is None or current_tp is None or proposed_tp not in (None, current_tp):
+            if proposed_stop is None or current_tp is None or (
+                proposed_tp is not None and _decimal(proposed_tp) != _decimal(current_tp)
+            ):
                 # TP extension is deliberately not applied in this worker.
                 results.append({"symbol": symbol, "side": side, "status": "SKIPPED", "reason": "unsupported_or_missing_tp_state"})
                 continue

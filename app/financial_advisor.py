@@ -42,10 +42,10 @@ def build_financial_advice(
     available_margin_usdt: Any,
     required_margin_usdt: Any,
     equity_usdt: Any,
-    per_trade_risk_budget_usdt: Any,
+    per_trade_risk_budget_usdt: Any | None,
     existing_open_risk_usdt: Any,
-    portfolio_open_risk_limit_pct: Any,
-    minimum_net_reward_risk_ratio: Any = "2.0",
+    portfolio_open_risk_limit_pct: Any | None,
+    minimum_net_reward_risk_ratio: Any | None = "2.0",
     notional_usdt: Any | None = None,
     single_position_notional_limit_usdt: Any | None = None,
 ) -> dict[str, Any]:
@@ -65,10 +65,10 @@ def build_financial_advice(
     available = _decimal(available_margin_usdt, "available_margin_usdt", signed=True)
     required = _decimal(required_margin_usdt, "required_margin_usdt")
     equity = _decimal(equity_usdt, "equity_usdt")
-    risk_budget = _decimal(per_trade_risk_budget_usdt, "per_trade_risk_budget_usdt")
+    risk_budget = _decimal(per_trade_risk_budget_usdt, "per_trade_risk_budget_usdt") if per_trade_risk_budget_usdt is not None else None
     open_risk = _decimal(existing_open_risk_usdt, "existing_open_risk_usdt")
-    portfolio_limit_pct = _decimal(portfolio_open_risk_limit_pct, "portfolio_open_risk_limit_pct")
-    minimum_rr = _decimal(minimum_net_reward_risk_ratio, "minimum_net_reward_risk_ratio")
+    portfolio_limit_pct = _decimal(portfolio_open_risk_limit_pct, "portfolio_open_risk_limit_pct") if portfolio_open_risk_limit_pct is not None else None
+    minimum_rr = _decimal(minimum_net_reward_risk_ratio, "minimum_net_reward_risk_ratio") if minimum_net_reward_risk_ratio is not None else None
     if (notional_usdt is None) != (single_position_notional_limit_usdt is None):
         raise FinancialAdvisorInputError("incomplete_single_position_notional_inputs")
     notional = _decimal(notional_usdt, "notional_usdt") if notional_usdt is not None else None
@@ -78,9 +78,9 @@ def build_financial_advice(
     )
     notional_headroom = notional_limit - notional if notional is not None and notional_limit is not None else None
 
-    if net_loss <= 0 or equity <= 0 or required <= 0 or minimum_rr <= 0:
+    if net_loss <= 0 or equity <= 0 or required <= 0 or (minimum_rr is not None and minimum_rr <= 0):
         raise FinancialAdvisorInputError("non_positive_financial_denominator")
-    if slippage >= 1 or portfolio_limit_pct > 1:
+    if slippage >= 1 or (portfolio_limit_pct is not None and portfolio_limit_pct > 1):
         raise FinancialAdvisorInputError("invalid_advisor_rate")
     net_rr = net_reward / net_loss
     cost_drag = gross_reward - net_reward
@@ -88,12 +88,13 @@ def build_financial_advice(
     funding_burden_pct = (max(funding, Decimal("0")) / gross_reward * 100) if gross_reward > 0 else Decimal("100")
     margin_headroom = available / required
     projected_open_risk = open_risk + net_loss
-    portfolio_risk_limit = equity * portfolio_limit_pct
-    risk_headroom = portfolio_risk_limit - projected_open_risk
-    budget_headroom = risk_budget - net_loss
+    portfolio_risk_limit = equity * portfolio_limit_pct if portfolio_limit_pct is not None else None
+    risk_headroom = portfolio_risk_limit - projected_open_risk if portfolio_risk_limit is not None else None
+    budget_headroom = risk_budget - net_loss if risk_budget is not None else None
 
     score = Decimal("50")
-    score += min(Decimal("25"), max(Decimal("-35"), (net_rr - minimum_rr) * Decimal("12")))
+    if minimum_rr is not None:
+        score += min(Decimal("25"), max(Decimal("-35"), (net_rr - minimum_rr) * Decimal("12")))
     score += min(Decimal("12"), max(Decimal("-20"), (margin_headroom - Decimal("1")) * Decimal("12")))
     score -= min(Decimal("18"), max(Decimal("0"), cost_drag_pct - Decimal("5")) * Decimal("0.35"))
     score -= min(Decimal("12"), max(Decimal("0"), funding_burden_pct - Decimal("5")) * Decimal("0.25"))
@@ -110,12 +111,11 @@ def build_financial_advice(
     if net_reward <= 0:
         verdict = "UNFAVORABLE"
         concerns.append("modeled_net_reward_not_positive")
-    elif net_rr < minimum_rr:
+    elif (minimum_rr is not None and net_rr < minimum_rr) or (budget_headroom is not None and budget_headroom < 0) or (risk_headroom is not None and risk_headroom < 0) or (notional_headroom is not None and notional_headroom < 0):
         verdict = "CAUTION"
-        concerns.append("net_reward_risk_below_policy_floor")
-    elif budget_headroom < 0 or risk_headroom < 0 or (notional_headroom is not None and notional_headroom < 0):
-        verdict = "CAUTION"
-        if budget_headroom < 0 or risk_headroom < 0:
+        if minimum_rr is not None and net_rr < minimum_rr:
+            concerns.append("net_reward_risk_below_advisory_reference")
+        if (budget_headroom is not None and budget_headroom < 0) or (risk_headroom is not None and risk_headroom < 0):
             concerns.append("risk_budget_headroom_insufficient")
         if notional_headroom is not None and notional_headroom < 0:
             concerns.append("single_position_notional_limit_exceeded")
@@ -139,7 +139,7 @@ def build_financial_advice(
         recommendations.append("Avoid adding correlated exposure while margin headroom remains limited.")
     if notional_headroom is not None and notional_headroom < 0:
         recommendations.append("Do not increase size to satisfy an exchange minimum; retain the independent single-position notional ceiling.")
-    if risk_headroom < risk_budget * Decimal("0.25"):
+    if risk_headroom is not None and risk_budget is not None and risk_headroom < risk_budget * Decimal("0.25"):
         recommendations.append("Preserve remaining portfolio risk capacity; do not stack similar directional positions.")
 
     return {
@@ -153,7 +153,7 @@ def build_financial_advice(
         "net_reward_usdt": _fmt(net_reward),
         "net_loss_usdt": _fmt(net_loss),
         "net_reward_risk_ratio": _fmt(net_rr),
-        "minimum_net_reward_risk_ratio": _fmt(minimum_rr),
+        "minimum_net_reward_risk_ratio": _fmt(minimum_rr) if minimum_rr is not None else None,
         "gross_reward_usdt": _fmt(gross_reward),
         "modeled_cost_drag_usdt": _fmt(cost_drag),
         "modeled_cost_drag_pct_of_gross_reward": _fmt(cost_drag_pct),
@@ -163,8 +163,8 @@ def build_financial_advice(
         "funding_burden_pct_of_gross_reward": _fmt(funding_burden_pct),
         "slippage_rate_each_side": _fmt(slippage),
         "margin_headroom_multiple": _fmt(margin_headroom),
-        "risk_budget_headroom_usdt": _fmt(budget_headroom),
-        "portfolio_risk_headroom_usdt": _fmt(risk_headroom),
+        "risk_budget_headroom_usdt": _fmt(budget_headroom) if budget_headroom is not None else None,
+        "portfolio_risk_headroom_usdt": _fmt(risk_headroom) if risk_headroom is not None else None,
         "single_position_notional_usdt": _fmt(notional) if notional is not None else None,
         "single_position_notional_limit_usdt": _fmt(notional_limit) if notional_limit is not None else None,
         "single_position_notional_headroom_usdt": _fmt(notional_headroom) if notional_headroom is not None else None,

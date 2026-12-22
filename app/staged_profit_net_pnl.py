@@ -49,11 +49,14 @@ def calculate_verified_net_profit_after_costs(
 
     Toobit position realizedPnL is accepted only if it matches either the
     trade-fill realized PnL before fees or that same PnL net of all recorded
-    opening/closing commissions and rebates. Unrealized PnL is checked against
-    signed contract geometry at the decimal scale reported by Toobit. Live
-    evidence shows the exchange truncates this field toward zero; a strict
-    truncation equality avoids false mismatches without introducing a broad
-    numeric tolerance. Estimated remaining exit fee and slippage are mandatory.
+    opening/closing commissions and rebates, truncated at the exchange's
+    reported decimal precision. When both fee bases round to the same value,
+    the complete trade ledger determines net realized PnL. Unrealized PnL is
+    checked against signed contract geometry at the reported exchange precision.
+    Exchange PnL is truncated toward zero; strict truncation equality avoids
+    broad numeric tolerances. Net PnL uses the conservative lower of the exact
+    ledger/geometry value and exchange-reported value. Estimated remaining
+    exit fee and slippage are mandatory.
     """
     side = str(position_side or "").strip().upper()
     if side not in {"LONG", "SHORT"}:

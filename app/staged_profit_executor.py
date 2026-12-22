@@ -203,7 +203,9 @@ async def _reconcile_record(
             return await _resize_readback_only(client=client, ledger=ledger, record=record, partial=False)
         except Exception as exc:
             return {"status": "PENDING_PROTECTION", "symbol": symbol, "side": side, "reason": type(exc).__name__}
-    if state == "PARTIALLY_FILLED" and str(record.get("detail") or "").startswith("partial_protection_resize_attempted"):
+    if state == "PARTIALLY_FILLED" and str(record.get("detail") or "").startswith((
+        "partial_protection_resize_attempted", "partial_fill_protected",
+    )):
         try:
             return await _resize_readback_only(client=client, ledger=ledger, record=record, partial=True)
         except Exception as exc:

@@ -226,6 +226,28 @@ class SQLiteStagedProfitLedger:
                     raise StagedProfitLifecycleError("unknown_stage_intent")
                 if row["state"] not in allowed:
                     raise StagedProfitLifecycleError("invalid_staged_profit_state_transition")
+                # Enforce cumulative-fill and exchange-order identity invariants
+                # inside the same BEGIN IMMEDIATE transaction as the update.
+                # A pre-read-only check in reconcile() is insufficient under
+                # concurrent worker/reconciliation calls.
+                if "executed_quantity" in fields:
+                    try:
+                        next_executed = Decimal(str(fields["executed_quantity"]))
+                        previous_executed = Decimal(str(row["executed_quantity"]))
+                        requested = Decimal(str(row["requested_quantity"]))
+                    except (InvalidOperation, TypeError, ValueError):
+                        raise ValueError("invalid_executed_quantity") from None
+                    if not next_executed.is_finite() or next_executed < 0:
+                        raise ValueError("invalid_executed_quantity")
+                    if next_executed < previous_executed:
+                        raise StagedProfitLifecycleError("executed_quantity_regression")
+                    if next_executed > requested:
+                        raise StagedProfitLifecycleError("executed_quantity_exceeds_intent")
+                if "exchange_order_id" in fields:
+                    existing_id = str(row["exchange_order_id"] or "").strip()
+                    next_id = str(fields["exchange_order_id"] or "").strip()
+                    if existing_id and next_id and existing_id != next_id:
+                        raise StagedProfitLifecycleError("exchange_order_id_mismatch")
                 assignments = ["updated_at=?"]
                 values: list[Any] = [self._now()]
                 for key, value in fields.items():

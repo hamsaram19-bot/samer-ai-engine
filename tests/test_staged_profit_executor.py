@@ -265,6 +265,33 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.ledger.get("toobit-entry:entry-123:exchange-456", "P1"))
         self.assertEqual(result["verified"], 0)
 
+    async def test_pending_intent_reconciles_even_when_fresh_audit_fails(self):
+        self.ledger.register_submission(
+            position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+            symbol="BTC-SWAP-USDT", position_side="LONG",
+            client_order_id="samer-stage-p1-123",
+            requested_quantity="0.25", expected_remaining_quantity="0.75",
+        )
+        self.ledger.mark_acknowledged(
+            position_key="BTC-SWAP-USDT|LONG|entry-123", stage="P1",
+            exchange_order_id="close-1",
+        )
+        client = FakeStagedProfitClient()
+        client.position_calls = 1
+        async def broken_audit():
+            raise RuntimeError("fresh audit unavailable")
+        with self.assertRaisesRegex(RuntimeError, "fresh audit unavailable"):
+            await run_staged_profit_taking_cycle(
+                audit_reader=broken_audit, client_factory=lambda: client,
+                ledger=self.ledger, submit_lock=asyncio.Lock(),
+            )
+        self.assertEqual(
+            self.ledger.get("BTC-SWAP-USDT|LONG|entry-123", "P1")["state"],
+            "VERIFIED",
+        )
+        self.assertEqual(client.close_calls, 0)
+        self.assertEqual(client.resize_calls, 1)
+
     async def test_closed_submission_gate_prevents_new_order_without_claiming_stage(self):
         client = FakeStagedProfitClient()
         async def audit_reader():

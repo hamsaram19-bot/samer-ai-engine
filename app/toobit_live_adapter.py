@@ -1413,23 +1413,16 @@ async def read_staged_profit_lifecycle_audit(
                         and str(item.get("state") or "").upper() == "VERIFIED"
                     }
                     net_profit_value = Decimal(str(verified_entry["net_profit_after_costs"]))
-                    if net_profit_value < 0:
-                        stage_plan = {
-                            "action": "HOLD",
-                            "reason": "net_profit_not_positive",
-                            "net_r": str(net_profit_value / initial_net_risk),
-                        }
-                    else:
-                        stage_plan = plan_staged_profit_take(
-                            side=position.side,
-                            initial_quantity=filled_initial_quantity,
-                            remaining_quantity=position.contracts,
-                            net_profit_after_costs=net_profit_value,
-                            initial_risk_amount=initial_net_risk,
-                            quantity_step=quantity_step,
-                            minimum_quantity=minimum_close_quantity,
-                            completed_stages=completed_stages,
-                        )
+                    stage_plan = plan_staged_profit_take(
+                        side=position.side,
+                        initial_quantity=filled_initial_quantity,
+                        remaining_quantity=position.contracts,
+                        net_profit_after_costs=net_profit_value,
+                        initial_risk_amount=initial_net_risk,
+                        quantity_step=quantity_step,
+                        minimum_quantity=minimum_close_quantity,
+                        completed_stages=completed_stages,
+                    )
                 except (InvalidOperation, TypeError, ValueError, KeyError) as plan_exc:
                     initial_net_risk = None
                     stage_plan = {

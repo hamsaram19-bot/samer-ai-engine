@@ -76,6 +76,12 @@ class StagedProfitTakingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self._plan(initial_quantity="10", remaining_quantity="11")
 
+    def test_negative_net_profit_after_costs_returns_hold(self):
+        result = self._plan(net_profit_after_costs="-0.1")
+        self.assertEqual(result["action"], "HOLD")
+        self.assertEqual(result["reason"], "net_profit_not_positive_after_costs")
+        self.assertLess(Decimal(result["net_r"]), 0)
+
     def test_unknown_stage_and_invalid_values_fail_closed(self):
         with self.assertRaises(ValueError):
             self._plan(completed_stages={"P4"})

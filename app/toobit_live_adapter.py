@@ -1073,15 +1073,26 @@ def _canonicalize_balance_flow_symbol(value: str) -> str:
 def _balance_flow_row_matches_symbol(row: dict[str, Any], symbol: str) -> bool:
     """Resolve compact/full aliases; fail on missing or conflicting identities."""
     target = _canonicalize_balance_flow_symbol(symbol)
-    observed = [
-        _canonicalize_balance_flow_symbol(str(row.get(field)))
+    observed_by_field = {
+        field: _canonicalize_balance_flow_symbol(str(row.get(field)))
         for field in ("symbol", "symbolId")
         if str(row.get(field) or "").strip()
-    ]
+    }
+    observed = list(observed_by_field.values())
     if not observed:
         raise ToobitV2OrderError("balance_flow_page_symbol_missing")
     if len(set(observed)) != 1:
-        raise ToobitV2OrderError("balance_flow_page_symbol_conflict")
+        # Keep the fail-closed behavior, but expose only sanitized symbol
+        # identifiers so a production mismatch can be diagnosed precisely.
+        safe_values = {
+            field: re.sub(r"[^A-Z0-9_-]", "", value.upper())[:64]
+            for field, value in observed_by_field.items()
+        }
+        raise ToobitV2OrderError(
+            "balance_flow_page_symbol_conflict:"
+            f"symbol={safe_values.get('symbol', 'MISSING')}:"
+            f"symbolId={safe_values.get('symbolId', 'MISSING')}"
+        )
     return observed[0] == target
 
 
@@ -1364,7 +1375,7 @@ async def _build_staged_profit_lifecycle_audit(response: Response) -> dict[str, 
                             # The order client sanitizes exchange errors; retain its
                             # safe reason code so a read-only lookup failure can be
                             # diagnosed without exposing signed URLs or credentials.
-                            safe_reason = re.sub(r"[\r\n\t]+", " ", str(reconcile_exc))[:180]
+                            safe_reason = re.sub(r"[\r\n\t]+", " ", str(reconcile_exc))[:500]
                             logger.warning(
                                 "STAGED_PROFIT_ENTRY_ORDER_READONLY_RECONCILE_FAILED symbol=%s reason_type=%s reason=%s",
                                 position.symbol, type(reconcile_exc).__name__, safe_reason,

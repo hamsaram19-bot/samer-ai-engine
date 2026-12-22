@@ -18,6 +18,8 @@ from app.live_signal_bridge import (
     _validate_exchange_minimum,
     _risk_compliant_quantity,
     _build_exchange_minimum_advice,
+    LIVE_PER_TRADE_RISK_PCT, LIVE_PORTFOLIO_OPEN_RISK_PCT,
+    LIVE_MAX_SINGLE_POSITION_NOTIONAL_PCT, MIN_NET_REWARD_RISK_RATIO,
     _commission_rates,
     _net_trade_cost_estimates,
     prepare_live_signal,
@@ -25,6 +27,12 @@ from app.live_signal_bridge import (
 
 
 class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
+    def test_owner_approved_risk_relaxation_keeps_net_profit_floor(self):
+        self.assertEqual(LIVE_PER_TRADE_RISK_PCT, Decimal("0.015"))
+        self.assertEqual(LIVE_PORTFOLIO_OPEN_RISK_PCT, Decimal("0.05"))
+        self.assertEqual(LIVE_MAX_SINGLE_POSITION_NOTIONAL_PCT, Decimal("1.50"))
+        self.assertEqual(MIN_NET_REWARD_RISK_RATIO, Decimal("2.0"))
+
     def test_credential_cleanup_preserves_valid_key_characters(self):
         self.assertEqual(
             _clean_credential("  tRnfV-123\t\r\n\v\f "),

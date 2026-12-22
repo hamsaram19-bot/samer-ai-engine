@@ -32,6 +32,9 @@ from app.staged_profit_position_lifecycle import (
 from app.staged_profit_trade_reconciliation import (
     TradeLifecycleReconciliationError, reconcile_current_position_trade_lifecycle,
 )
+from app.staged_profit_funding_attribution import (
+    FundingAttributionError, attribute_symbol_funding_to_position,
+)
 from app.position_sync import PositionSnapshotError, parse_futures_positions
 from app.live_portfolio_analytics import build_live_portfolio_analytics, PortfolioAnalyticsError
 from app.toobit_contracts_readonly import parse_contract_spec

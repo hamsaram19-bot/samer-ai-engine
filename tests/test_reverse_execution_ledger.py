@@ -1,0 +1,93 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from app.reverse_execution_ledger import (
+    ReverseExecutionLifecycleError,
+    SQLiteReverseExecutionLedger,
+)
+
+
+class ReverseExecutionLedgerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = str(Path(self.temp.name) / "reverse.sqlite3")
+        self.ledger = SQLiteReverseExecutionLedger(self.db)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def create(self, **kw):
+        args = dict(intent_id="intent-1", symbol="BTC-SWAP-USDT",
+                    old_side="LONG", new_side="SHORT", quantity="2",
+                    account_mode="ONE_WAY", evidence_fingerprint="snapshot-abc")
+        args.update(kw)
+        return self.ledger.create_intent(**args)
+
+    def test_create_is_idempotent_and_durable(self):
+        first = self.create()
+        again = self.create()
+        self.assertTrue(first["created"])
+        self.assertFalse(again["created"])
+        self.assertEqual(self.ledger.get("intent-1")["state"], "INTENT_RECORDED")
+        self.assertFalse(again["execution_authorized"])
+
+    def test_conflicting_id_and_unknown_mode_fail_closed(self):
+        self.create()
+        with self.assertRaises(ReverseExecutionLifecycleError):
+            self.create(quantity="3")
+        with self.assertRaises(ReverseExecutionLifecycleError):
+            self.create(intent_id="intent-2", account_mode="UNKNOWN")
+
+    def test_only_one_submission_claim(self):
+        self.create()
+        self.ledger.claim_exchange_submission("intent-1")
+        with self.assertRaises(ReverseExecutionLifecycleError):
+            self.ledger.claim_exchange_submission("intent-1")
+        self.assertEqual(self.ledger.get("intent-1")["attempt_count"], 1)
+
+    def test_ambiguous_outcome_never_retries(self):
+        self.create()
+        self.ledger.claim_exchange_submission("intent-1")
+        self.ledger.mark_ambiguous("intent-1", reason="request_timeout")
+        self.ledger.transition("intent-1", "RECONCILING")
+        with self.assertRaises(ReverseExecutionLifecycleError):
+            self.ledger.claim_exchange_submission("intent-1")
+
+    def test_restart_recovery_lists_all_nonterminal_intents(self):
+        self.create()
+        self.ledger.claim_exchange_submission("intent-1")
+        restarted = SQLiteReverseExecutionLedger(self.db)
+        pending = restarted.list_recovery_candidates()
+        self.assertEqual([x["intent_id"] for x in pending], ["intent-1"])
+
+    def test_protection_cannot_be_verified_without_readback(self):
+        self.create()
+        self.ledger.claim_exchange_submission("intent-1")
+        self.ledger.transition("intent-1", "ACKNOWLEDGED")
+        self.ledger.transition("intent-1", "RECONCILING")
+        self.ledger.transition("intent-1", "REVERSED_POSITION_FOUND",
+                                new_position_quantity="2")
+        self.ledger.transition("intent-1", "PROTECTION_PENDING")
+        with self.assertRaises(ReverseExecutionLifecycleError):
+            self.ledger.transition("intent-1", "PROTECTION_VERIFIED")
+        result = self.ledger.transition(
+            "intent-1", "PROTECTION_VERIFIED", new_position_quantity="2",
+            protection_stop_id="sl-1", protection_take_profit_id="tp-1")
+        self.assertEqual(result["state"], "PROTECTION_VERIFIED")
+
+    def test_terminal_state_cannot_transition(self):
+        self.create()
+        self.ledger.transition("intent-1", "CANCELLED")
+        with self.assertRaises(ReverseExecutionLifecycleError):
+            self.ledger.transition("intent-1", "SUBMITTING")
+
+    def test_invalid_quantity_and_side_rejected(self):
+        with self.assertRaises(ValueError):
+            self.create(quantity="NaN")
+        with self.assertRaises(ValueError):
+            self.create(old_side="BOTH")
+
+
+if __name__ == "__main__":
+    unittest.main()

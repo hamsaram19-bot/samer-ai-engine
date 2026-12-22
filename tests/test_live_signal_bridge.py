@@ -242,6 +242,10 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["existing_open_risk_usdt"], "0")
         self.assertTrue(result["risk_decision"]["approved"])
         self.assertEqual(result["quantity_contracts"], "61")
+        self.assertEqual(result["financial_advice"]["engine"], "SAMER_DETERMINISTIC_FINANCIAL_ADVISOR")
+        self.assertTrue(result["financial_advice"]["advisory_only"])
+        self.assertEqual(result["financial_advice"]["execution_authority"], "NONE")
+        self.assertIn(result["financial_advice"]["verdict"], {"FAVORABLE", "CAUTION", "UNFAVORABLE"})
 
     def test_invalid_exchange_order_intent_becomes_preflight_blocker(self):
         with self.assertRaisesRegex(

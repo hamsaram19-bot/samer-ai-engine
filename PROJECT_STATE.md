@@ -312,3 +312,19 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - PR #189 remains unmerged and not deployed. The planner, V1 close transport and stage-intent ledger remain disconnected from the production position worker; no live staged close was sent.
 - Remaining blockers are unchanged: durable entry-to-position lifecycle association; authoritative per-position PnL/fees/funding; complete trade-history pagination/coverage; fresh position and available quantity checks; live order/fill reconciliation including partial fills; TP/SL resizing and readback after partial fills; worker integration; concurrency/restart tests; latest-head CI and read-only production verification.
 - No live test order was submitted.
+
+
+
+### 19.5. Durable entry-lifecycle resolver foundation (2026-12-22)
+- Added `app/staged_profit_position_lifecycle.py`, a pure fail-closed resolver for matching one live Toobit position to one durable SAMER entry lifecycle.
+- Stable key format is `toobit-entry:<entry_client_order_id>:<entry_exchange_order_id>`; it does not use symbol+side as a lifecycle identity.
+- Resolver requires exact symbol/side and exact exchange-contract quantity; an entry order in a fill-bearing terminal/partial state; both saved TP/SL exchange and client IDs plus prices; and protection metadata whose verified protected quantity equals the projected remaining quantity.
+- Previously staged closes are subtracted only when their ledger state is VERIFIED and executed quantity exactly equals requested quantity. Any non-terminal/ambiguous stage outcome, unresolved historical entry on the same symbol/side, multiple exact matches, missing protection metadata, or quantity drift fails closed.
+- Added `tests/test_staged_profit_position_lifecycle.py` covering exact match, verified stage projection, ambiguous stage, protection quantity drift, untracked position, multiple entry matches, opposite side, and unresolved historical entry attribution.
+- This module is a pure projection foundation only. It is not yet wired to SQLite reads or the live worker; no exchange calls, PnL calculations, funding attribution, or order mutations occur in it.
+- CI for exact implementation head `cf6f0128cd75cb230049b3426ebe044623a8c699` passed:
+  - Automated tests `51014008663`: SUCCESS.
+  - Toobit regressions `51014008569`: SUCCESS.
+  - Supplementary read-only production safety watch `51014008583`: SUCCESS.
+- PR #189 remains open, mergeable, unmerged and undeployed. No live test order was submitted.
+- Remaining blockers: connect the resolver to authoritative SQLite order/protection/stage records; prove actual current position quantity and available-to-close quantity immediately before close; obtain complete, position-attributed trade/commission/rebate history; resolve funding attribution (or continue to fail closed); compute net PnL including remaining exit fee/slippage; serialize per lifecycle; submit/reconcile close orders including partial/ambiguous outcomes; resize and read back both TP/SL legs safely after each verified partial close; integrate a worker; and run latest-head CI plus read-only production verification before activation.

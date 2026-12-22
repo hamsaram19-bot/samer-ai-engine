@@ -41,6 +41,61 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                     quantity="1", new_client_order_id="samer-close-1",
                 )
 
+    async def test_v1_close_order_lookup_uses_client_id(self):
+        def handler(request):
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(request.url.path, "/api/v1/futures/order")
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
+            self.assertEqual(query["origClientOrderId"], ["samer-close-1"])
+            self.assertEqual(query["category"], ["USDT"])
+            self.assertIn("timestamp", query)
+            self.assertRegex(query["signature"][0], r"^[0-9a-f]{64}$")
+            return httpx.Response(200, json={
+                "code": 200,
+                "data": {"symbol": "BTC-SWAP-USDT", "orderId": "123",
+                         "clientOrderId": "samer-close-1", "status": "FILLED",
+                         "executedQty": "0.25"},
+            })
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client.get_close_order_v1(
+                symbol="BTC-SWAP-USDT", orig_client_order_id="samer-close-1",
+            )
+        self.assertEqual(result["data"]["orderId"], "123")
+
+    async def test_v1_close_order_cancel_is_disabled_by_default(self):
+        seen = []
+        transport = httpx.MockTransport(lambda request: seen.append(request))
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            with self.assertRaisesRegex(LiveMutationDisabled, "partial_close_cancellation_disabled"):
+                await client.cancel_close_order_v1(
+                    symbol="BTC-SWAP-USDT", orig_client_order_id="samer-close-1",
+                )
+        self.assertEqual(seen, [])
+
+    async def test_v1_close_order_cancel_uses_signed_delete(self):
+        def handler(request):
+            self.assertEqual(request.method, "DELETE")
+            self.assertEqual(request.url.path, "/api/v1/futures/order")
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
+            self.assertEqual(query["origClientOrderId"], ["samer-close-1"])
+            self.assertEqual(query["category"], ["USDT"])
+            unsigned = request.url.query.decode("ascii").split("&signature=", 1)[0]
+            expected = hmac.new(b"secret", unsigned.encode("ascii"), hashlib.sha256).hexdigest()
+            self.assertEqual(query["signature"][0], expected)
+            return httpx.Response(200, json={"code": 200, "data": {"status": "CANCELLED"}})
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http, mutations_enabled=True)
+            result = await client.cancel_close_order_v1(
+                symbol="BTC-SWAP-USDT", orig_client_order_id="samer-close-1",
+            )
+        self.assertEqual(result["data"]["status"], "CANCELLED")
+
     async def test_v1_partial_close_uses_explicit_close_side_and_signed_market_contract(self):
         requests = []
 

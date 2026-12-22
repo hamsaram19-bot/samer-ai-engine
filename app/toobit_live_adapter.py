@@ -1880,6 +1880,10 @@ async def submit_toobit_live_order(
         positions = await _positions(key, secret)
         if any(p.symbol == symbol and p.side == position_side and p.contracts > 0 for p in positions):
             raise HTTPException(status_code=409, detail="existing_position_on_symbol_side; ambiguous_stop_link")
+        # Persist evidence that the exact symbol/side was flat at this fresh
+        # pre-entry snapshot. Trade-history reconciliation must still prove
+        # no intervening manual open/close/reopen occurred after this time.
+        pre_entry_snapshot_at = datetime.now(timezone.utc).isoformat()
         client = ToobitV2OrderClient(key, secret, mutations_enabled=True)
         try:
             open_orders = await client.list_open_orders(symbol=symbol)
@@ -1899,6 +1903,8 @@ async def submit_toobit_live_order(
             _save_meta(
                 path, cid, position_side, stop_loss, trigger_by,
                 close_side, take_profit, trigger_by,
+                pre_entry_position_contracts="0",
+                pre_entry_snapshot_at=pre_entry_snapshot_at,
             )
             body = {
                 "category": "USDT", "symbol": prepared.symbol, "side": prepared.side,

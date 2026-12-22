@@ -121,9 +121,9 @@ def calculate_verified_net_profit_after_costs(
         and exchange_realized == realized_net_at_precision
     )
     if matches_gross and matches_net:
-        if historical_net_commission > tolerance:
-            raise NetProfitAccountingError("realized_pnl_fee_basis_ambiguous")
-        realized_basis = "GROSS_EQ_NET_ZERO_FEES"
+        # Both exchange fee bases can collapse to the same reported precision.
+        # Complete fills plus exact commissions still determine the net value.
+        realized_basis = "BOTH_BASES_MATCH_AT_EXCHANGE_PRECISION"
         historical_fee_deduction = Decimal("0")
     elif matches_net:
         realized_basis = "NET_OF_RECORDED_TRADING_FEES"

@@ -1340,6 +1340,7 @@ async def read_live_toobit_reports(
         "mode": "TOOBIT_ACCOUNT_WIDE_CLOSED_POSITIONS",
         "source": "Toobit authenticated GET /api/v1/futures/historyPositions",
         "scope": "تمام معاملات حساب توبیت؛ انتساب اختصاصی به ربات از این endpoint قابل اثبات نیست.",
+        "pnl_scope": "جمع realizedPnL معاملات کاملاً بسته‌شده؛ تغییر موجودی حساب، انتقال‌ها و جریان‌های funding که جداگانه گزارش می‌شوند در این گزارش نیستند.",
         "period_days": days,
         "page_limit": limit,
         "records_complete": True,

@@ -34,6 +34,14 @@ class CompleteTradeHistoryFetchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item["id"] for item in result], ["10", "11", "12"])
         self.assertEqual([call.get("from_id") for call in client.calls], [None, "11"])
 
+    async def test_non_descending_trade_ids_fail_closed(self):
+        client = FakeTradeClient({None: [row(11, 1100), row(12, 1200)]})
+        with self.assertRaisesRegex(ToobitV2OrderError, "not_strictly_descending"):
+            await _fetch_complete_user_trade_history(
+                client, symbol="BTC-SWAP-USDT",
+                start_time_ms=900, end_time_ms=1300, page_limit=2,
+            )
+
     async def test_saturated_page_limit_without_final_page_fails_closed(self):
         client = FakeTradeClient({None: [row(12, 1200)]})
         with self.assertRaisesRegex(ToobitV2OrderError, "page_limit_reached"):

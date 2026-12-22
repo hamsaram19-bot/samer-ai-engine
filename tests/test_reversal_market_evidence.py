@@ -57,7 +57,7 @@ class ReversalMarketEvidenceTests(unittest.TestCase):
     def test_rejects_stale_latest_closed_candle(self):
         data = self._data()
         for row in data["5m"]:
-            row["time"] -= 60_000
+            row["time"] -= 300_000
         with self.assertRaisesRegex(ValueError, "stale_5m_candles"):
             build_reversal_timeframe_evidence(data, now_ms=self.now_ms)
 

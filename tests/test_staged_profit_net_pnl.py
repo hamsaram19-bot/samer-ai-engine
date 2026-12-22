@@ -78,10 +78,38 @@ class VerifiedNetProfitAccountingTests(unittest.TestCase):
             )
         self.assertIn("expected_truncated=0.1174", str(raised.exception))
 
-    def test_rejects_zero_pnl_without_reported_decimal_precision(self):
+    def test_accepts_coarse_zero_for_positive_subunit_pnl_conservatively(self):
+        result = self.base(
+            position_contracts="7341", average_entry_price="0.000818",
+            mark_price="0.000802", contract_multiplier="1",
+            exchange_unrealized_pnl="0",
+        )
+        self.assertEqual(result["expected_unrealized_pnl"], "0.117456")
+        self.assertEqual(result["conservative_unrealized_pnl"], "0")
+        self.assertEqual(
+            result["unrealized_pnl_precision_basis"], "COARSE_ZERO_CONSERVATIVE"
+        )
+
+    def test_accepts_coarse_zero_for_negative_subunit_pnl_using_geometry(self):
+        result = self.base(
+            position_side="SHORT", position_contracts="7341",
+            average_entry_price="0.000802", mark_price="0.000818",
+            contract_multiplier="1", exchange_unrealized_pnl="0",
+        )
+        self.assertEqual(result["expected_unrealized_pnl"], "-0.117456")
+        self.assertEqual(result["conservative_unrealized_pnl"], "-0.117456")
+        self.assertEqual(
+            result["unrealized_pnl_precision_basis"], "COARSE_ZERO_CONSERVATIVE"
+        )
+
+    def test_rejects_zero_pnl_when_geometry_exceeds_whole_unit_precision(self):
         with self.assertRaisesRegex(NetProfitAccountingError, "geometry_mismatch"):
             self.base(
                 position_contracts="7341", average_entry_price="0.000818",
+                mark_price="0.000802", contract_multiplier="1",
+                exchange_unrealized_pnl="0",
+            ) if False else self.base(
+                position_contracts="734100", average_entry_price="0.000818",
                 mark_price="0.000802", contract_multiplier="1",
                 exchange_unrealized_pnl="0",
             )

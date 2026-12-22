@@ -328,3 +328,19 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
   - Supplementary read-only production safety watch `51014008583`: SUCCESS.
 - PR #189 remains open, mergeable, unmerged and undeployed. No live test order was submitted.
 - Remaining blockers: connect the resolver to authoritative SQLite order/protection/stage records; prove actual current position quantity and available-to-close quantity immediately before close; obtain complete, position-attributed trade/commission/rebate history; resolve funding attribution (or continue to fail closed); compute net PnL including remaining exit fee/slippage; serialize per lifecycle; submit/reconcile close orders including partial/ambiguous outcomes; resize and read back both TP/SL legs safely after each verified partial close; integrate a worker; and run latest-head CI plus read-only production verification before activation.
+
+
+
+### 19.6. Read-only lifecycle audit endpoint (2026-12-22)
+- Added authenticated GET `/api/private/toobit/staged-profit/lifecycle-audit` in `app/toobit_live_adapter.py`.
+- Endpoint reads fresh exchange open positions and joins local `samer_order_ledger`, `samer_live_order_protection`, and `samer_staged_profit_intents` records. It prefers the explicitly persisted protection `position_side`, using entry order side only as a fallback for older metadata.
+- Each live position is reported as MAPPED only when one exact durable entry lifecycle, verified prior staged-close projection, and saved protection quantity/identity match. Otherwise it reports UNRESOLVED with a bounded reason. It also reports whether available-to-close quantity equals current position quantity.
+- Endpoint is read-only: it does not calculate profit triggers, place/close orders, change TP/SL, or enable staged-profit execution. `profit_trigger_ready_positions` is hardcoded to 0 until authoritative position-attributed net PnL/funding accounting and execution protections are implemented.
+- Resolver hardening: unresolved entry states block mapping; canceled zero-fill entries are ignored; any unresolvable historical entry on the same symbol/side blocks mapping rather than being silently ignored.
+- CI for exact head `0102f1d823e87c9953afb901c3acae3e450ca47e` passed:
+  - SAMER automated tests `51014444445`: SUCCESS.
+  - Toobit regression tests `51014444334`: SUCCESS.
+  - Supplementary read-only production safety watch `51014444328`: SUCCESS.
+- Previous head `76d78f13113ca8373120cc3381f433dc7855213e` also passed unit tests `51014354013`, Toobit regressions `51014354002`, and supplementary safety watch `51014353961`.
+- This endpoint has not been called against production in this session; no endpoint response or live position mapping is claimed. PR #189 remains unmerged and undeployed. No live test order was submitted.
+- Remaining blockers: verify the new endpoint on a safe read-only production call; implement complete position-attributed PnL/commission/rebate/funding data (or fail closed when any component is missing); add conservative exit fee/slippage; implement per-position serialization and live close reconciliation; safely resize and read back both TP/SL legs after verified partial fills; integrate the worker; run latest-head CI and read-only production checks before activation.

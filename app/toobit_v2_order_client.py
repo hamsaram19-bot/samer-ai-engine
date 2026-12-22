@@ -1030,6 +1030,11 @@ class ToobitV2OrderClient:
             raise ValueError("invalid_funding_flow_time_range")
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
             raise ValueError("invalid_funding_flow_limit")
+        # The v2 account balance-flow endpoint does not use the futures
+        # category parameter (it is reserved and documented as unused).
+        # Sending category=USDT can be rejected by Toobit's parameter
+        # validator with -1130; accountType + coin + flowType scope this
+        # query to USDT futures funding settlements.
         params: dict[str, Any] = {
             "accountType": "FUTURES",
             "coin": "USDT",

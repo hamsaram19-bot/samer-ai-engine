@@ -1192,6 +1192,88 @@ async def _fetch_history_positions_range(
     return left + right
 
 
+def _history_decimal(value: Any, field: str) -> Decimal:
+    """Parse a required finite Toobit history amount; never silently turn bad data into zero."""
+    if value in (None, "") or isinstance(value, bool):
+        raise HTTPException(status_code=502, detail=f"Toobit history row is missing {field}")
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        raise HTTPException(status_code=502, detail=f"Toobit history row has invalid {field}") from None
+    if not number.is_finite():
+        raise HTTPException(status_code=502, detail=f"Toobit history row has non-finite {field}")
+    return number
+
+
+def _closed_history_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Accept only documented history states; unknown rows cannot be silently omitted."""
+    closed = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise HTTPException(status_code=502, detail="Toobit history response contains a non-object row")
+        status = str(row.get("status", "")).strip().upper()
+        if status not in {"CLOSED", "PARTIAL_CLOSE"}:
+            raise HTTPException(status_code=502, detail="Toobit history row has unknown status")
+        if status == "CLOSED":
+            closed.append(row)
+    return closed
+
+
+def _history_close_time(row: dict[str, Any]) -> int:
+    raw = row.get("closeTime")
+    if isinstance(raw, bool) or raw in (None, ""):
+        raise HTTPException(status_code=502, detail="Toobit history row is missing closeTime")
+    text_value = str(raw).strip()
+    if not re.fullmatch(r"[0-9]+", text_value):
+        raise HTTPException(status_code=502, detail="Toobit history row has invalid closeTime")
+    try:
+        stamp = int(text_value)
+    except (TypeError, ValueError, OverflowError):
+        raise HTTPException(status_code=502, detail="Toobit history row has invalid closeTime") from None
+    return stamp
+
+
+def _summarize_history_positions(closed: list[dict[str, Any]]) -> dict[str, Any]:
+    """Calculate account-wide gross/net PnL only from validated exchange fields."""
+    net_values: list[Decimal] = []
+    gross_values: list[Decimal] = []
+    fee_values: list[Decimal] = []
+    for row in closed:
+        net = _history_decimal(row.get("realizedPnL"), "realizedPnL")
+        open_fee = _history_decimal(row.get("openFee"), "openFee")
+        close_fee = _history_decimal(row.get("closeFee"), "closeFee")
+        fees = open_fee + close_fee
+        gross_raw = row.get("realizedPnlWithoutFee")
+        gross = (
+            _history_decimal(gross_raw, "realizedPnlWithoutFee")
+            if gross_raw not in (None, "")
+            else net + fees
+        )
+        net_values.append(net)
+        gross_values.append(gross)
+        fee_values.append(fees)
+
+    wins = sum(1 for value in net_values if value > 0)
+    losses = sum(1 for value in net_values if value < 0)
+    total_net = sum(net_values, Decimal("0"))
+    gross_profit = sum((max(value, Decimal("0")) for value in gross_values), Decimal("0"))
+    gross_loss = abs(sum((min(value, Decimal("0")) for value in gross_values), Decimal("0")))
+    fees = sum(fee_values, Decimal("0"))
+    return {
+        "win_count": wins,
+        "loss_count": losses,
+        "breakeven_count": len(closed) - wins - losses,
+        "win_rate_pct": (
+            (Decimal(wins) * 100 / Decimal(len(closed))).quantize(Decimal("0.01"))
+            if closed else None
+        ),
+        "gross_profit": gross_profit,
+        "gross_loss": gross_loss,
+        "realized_net_pnl": total_net,
+        "reported_open_and_close_fees": fees,
+    }
+
+
 @router.get("/api/private/toobit/reports")
 async def read_live_toobit_reports(
     response: Response,
@@ -1229,35 +1311,18 @@ async def read_live_toobit_reports(
         if previous is not None and previous != row:
             raise HTTPException(status_code=502, detail="Conflicting duplicate Toobit history position")
         by_id[row_id] = row
-    closed = [row for row in by_id.values() if str(row.get("status", "")).upper() in {"CLOSED", "PARTIAL_CLOSE"}]
+    closed = _closed_history_rows(list(by_id.values()))
 
-    def dec(value: Any) -> Decimal:
-        try:
-            number = Decimal(str(value))
-            return number if number.is_finite() else Decimal("0")
-        except (InvalidOperation, TypeError, ValueError):
-            return Decimal("0")
-
-    pnl_values = [dec(row.get("realizedPnL")) for row in closed]
-    gross_values = [
-        dec(row.get("realizedPnlWithoutFee"))
-        if row.get("realizedPnlWithoutFee") not in (None, "")
-        else dec(row.get("realizedPnL")) + dec(row.get("openFee")) + dec(row.get("closeFee"))
-        for row in closed
-    ]
-    total_net = sum(pnl_values, Decimal("0"))
-    gross_profit = sum((max(value, Decimal("0")) for value in gross_values), Decimal("0"))
-    gross_loss = abs(sum((min(value, Decimal("0")) for value in gross_values), Decimal("0")))
-    wins = sum(1 for value in pnl_values if value > 0)
-    losses = sum(1 for value in pnl_values if value < 0)
-    fees = sum((dec(row.get("openFee")) + dec(row.get("closeFee")) for row in closed), Decimal("0"))
+    summary = _summarize_history_positions(closed)
+    for row in closed:
+        _history_close_time(row)
     safe_rows = []
-    for row in sorted(closed, key=lambda item: int(item.get("closeTime") or 0), reverse=True):
+    for row in sorted(closed, key=_history_close_time, reverse=True):
         safe_rows.append({
             "id": str(row["id"]),
             "symbol": str(row.get("symbol", "")),
             "side": str(row.get("side", "")),
-            "status": str(row.get("status", "")).upper(),
+            "status": "CLOSED",
             "open_time": row.get("openTime"),
             "close_time": row.get("closeTime"),
             "open_avg_price": row.get("openAvgPrice"),
@@ -1277,24 +1342,23 @@ async def read_live_toobit_reports(
         "mode": "TOOBIT_ACCOUNT_WIDE_CLOSED_POSITIONS",
         "source": "Toobit authenticated GET /api/v1/futures/historyPositions",
         "scope": "تمام معاملات حساب توبیت؛ انتساب اختصاصی به ربات از این endpoint قابل اثبات نیست.",
+        "pnl_scope": "جمع realizedPnL معاملات کاملاً بسته‌شده؛ تغییر موجودی حساب، انتقال‌ها و جریان‌های funding که جداگانه گزارش می‌شوند در این گزارش نیستند.",
         "period_days": days,
         "page_limit": limit,
         "records_complete": True,
-        "returned_history_positions": len(safe_rows),
-        "returned_closed_positions": sum(1 for row in safe_rows if row["status"] == "CLOSED"),
-        "returned_partial_close_positions": sum(1 for row in safe_rows if row["status"] == "PARTIAL_CLOSE"),
-        "win_count": wins,
-        "loss_count": losses,
-        "breakeven_count": len(closed) - wins - losses,
-        "win_rate_pct": str((Decimal(wins) * 100 / Decimal(len(closed))).quantize(Decimal("0.01"))) if closed else None,
-        "gross_profit_usdt": str(gross_profit),
-        "gross_loss_usdt": str(gross_loss),
-        "realized_net_pnl_usdt": str(total_net),
-        "realized_pnl_usdt": str(total_net),
-        "reported_open_and_close_fees_usdt": str(fees),
+        "returned_closed_positions": len(safe_rows),
+        "win_count": summary["win_count"],
+        "loss_count": summary["loss_count"],
+        "breakeven_count": summary["breakeven_count"],
+        "win_rate_pct": str(summary["win_rate_pct"]) if summary["win_rate_pct"] is not None else None,
+        "gross_profit_usdt": str(summary["gross_profit"]),
+        "gross_loss_usdt": str(summary["gross_loss"]),
+        "realized_net_pnl_usdt": str(summary["realized_net_pnl"]),
+        "realized_pnl_usdt": str(summary["realized_net_pnl"]),
+        "reported_open_and_close_fees_usdt": str(summary["reported_open_and_close_fees"]),
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "positions": safe_rows,
-        "note": "تاریخچهٔ پوزیشن‌های بسته‌شده و بسته‌شدهٔ جزئی حساب توبیت با تقسیم بازه‌های اشباع‌شده و حذف شناسه‌های تکراری دریافت می‌شود. سود و زیان ناخالص از realizedPnlWithoutFee و خالص تحقق‌یافته از realizedPnL رسمی صرافی است. این گزارش حساب‌گسترده است و معاملات دستی را از معاملات ربات تفکیک نمی‌کند.",
+        "note": "تاریخچهٔ بسته‌شدهٔ حساب توبیت با تقسیم بازه‌های اشباع‌شده و حذف شناسه‌های تکراری دریافت می‌شود. سود و زیان ناخالص از realizedPnlWithoutFee و خالص تحقق‌یافته از realizedPnL رسمی صرافی است. این گزارش حساب‌گسترده است و معاملات دستی را از معاملات ربات تفکیک نمی‌کند.",
     }
 
 

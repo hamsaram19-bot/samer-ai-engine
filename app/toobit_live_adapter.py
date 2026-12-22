@@ -222,23 +222,58 @@ def persist_staged_protection_metadata(
     take_profit: dict[str, Any],
     protected_quantity: Decimal,
 ) -> None:
-    """Persist the exchange-read-back TP/SL identities and new protected size."""
+    """CAS-persist both exchange-read-back protection identities and size."""
     position_key = str(record.get("position_key") or "")
     parts = position_key.split(":")
     if len(parts) != 3 or parts[0] != "toobit-entry":
         raise ProtectionVerificationError("staged_position_key_entry_identity_invalid")
-    stop_payload = {
-        "order_id": str(stop.get("orderId") or ""),
-        "stop_client_order_id": str(stop.get("clientOrderId") or ""),
-    }
-    target_payload = {
-        "order_id": str(take_profit.get("orderId") or ""),
-        "take_profit_client_order_id": str(take_profit.get("clientOrderId") or ""),
-    }
-    _save_verified_protection_ids(
-        _db_path(), parts[1], stop=stop_payload,
-        take_profit=target_payload, protected_quantity=protected_quantity,
-    )
+    cid = parts[1]
+    stop_id = str(stop.get("orderId") or "").strip()
+    stop_client_id = str(stop.get("clientOrderId") or "").strip()
+    tp_id = str(take_profit.get("orderId") or "").strip()
+    tp_client_id = str(take_profit.get("clientOrderId") or "").strip()
+    try:
+        quantity = Decimal(str(protected_quantity))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ProtectionVerificationError("staged_protection_quantity_invalid") from None
+    if (
+        not all((stop_id, stop_client_id, tp_id, tp_client_id))
+        or stop_id == tp_id or stop_client_id == tp_client_id
+        or not quantity.is_finite() or quantity <= 0
+    ):
+        raise ProtectionVerificationError("staged_protection_readback_invalid")
+
+    path = _db_path()
+    _meta_db(path)
+    with closing(sqlite3.connect(path, timeout=10)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            """SELECT stop_loss_order_id, stop_loss_client_order_id,
+                      take_profit_order_id, take_profit_client_order_id
+               FROM samer_live_order_protection WHERE client_order_id=?""",
+            (cid,),
+        ).fetchone()
+        if row is None:
+            raise ProtectionVerificationError("protection_metadata_missing")
+        expected = tuple(str(value or "") for value in row)
+        if not all(expected) or len(set(expected)) != 4:
+            raise ProtectionVerificationError("existing_protection_identity_incomplete")
+        cursor = db.execute(
+            """UPDATE samer_live_order_protection
+               SET stop_loss_order_id=?, stop_loss_client_order_id=?,
+                   take_profit_order_id=?, take_profit_client_order_id=?,
+                   protected_quantity=?, protection_resize_target_quantity=NULL
+               WHERE client_order_id=? AND stop_loss_order_id=?
+                 AND stop_loss_client_order_id=? AND take_profit_order_id=?
+                 AND take_profit_client_order_id=?""",
+            (
+                stop_id, stop_client_id, tp_id, tp_client_id, format(quantity, "f"),
+                cid, *expected,
+            ),
+        )
+        if cursor.rowcount != 1:
+            raise ProtectionVerificationError("staged_protection_metadata_compare_and_swap_failed")
+        db.commit()
 
 
 def _set_protection_amendment_state(

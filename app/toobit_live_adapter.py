@@ -2054,6 +2054,14 @@ async def submit_toobit_live_order(
         # Persist evidence that the exact symbol/side was flat at this fresh
         # pre-entry snapshot. Trade-history reconciliation must still prove
         # no intervening manual open/close/reopen occurred after this time.
+        opposite_position_side = "SHORT" if position_side == "LONG" else "LONG"
+        pre_entry_opposite_quantity = next(
+            (
+                p.contracts for p in positions
+                if p.symbol == symbol and p.side == opposite_position_side
+            ),
+            Decimal("0"),
+        )
         pre_entry_snapshot_at = datetime.now(timezone.utc).isoformat()
         client = ToobitV2OrderClient(key, secret, mutations_enabled=True)
         try:
@@ -2075,6 +2083,7 @@ async def submit_toobit_live_order(
                 path, cid, position_side, stop_loss, trigger_by,
                 close_side, take_profit, trigger_by,
                 pre_entry_position_contracts="0",
+                pre_entry_opposite_position_contracts=str(pre_entry_opposite_quantity),
                 pre_entry_snapshot_at=pre_entry_snapshot_at,
             )
             body = {

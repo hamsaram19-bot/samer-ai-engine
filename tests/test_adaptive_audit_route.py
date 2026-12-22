@@ -44,7 +44,19 @@ class AdaptiveAuditRouteTests(unittest.IsolatedAsyncioTestCase):
                 return [{"s": "BTC-SWAP-USDT", "b": "99.99", "a": "100.01", "t": now_ms}]
             return [{"symbol": "BTC-SWAP-USDT", "rate": "0.0001"}]
 
+        class FakeModeClient:
+            async def get_account_leverage(self):
+                return [{"symbolId": "BTC-SWAP-USDT", "positionMode": "ONE_WAY"}]
+
+            async def aclose(self):
+                return None
+
         with (
+            patch.dict("os.environ", {
+                "TOOBIT_LIVE_API_KEY": "test-key",
+                "TOOBIT_LIVE_API_SECRET": "test-secret",
+            }),
+            patch.object(main, "ToobitV2OrderClient", return_value=FakeModeClient()) as mode_client,
             patch.object(main, "_require_internal_admin") as auth,
             patch.object(main, "fetch_closed_futures_mark_price_candles", new=AsyncMock(return_value=candles)) as fetch,
             patch.object(main, "fetch_closed_candles", new=AsyncMock(return_value=candles)) as trade_fetch,
@@ -62,6 +74,9 @@ class AdaptiveAuditRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(trade_fetch.await_count, 3)
         self.assertEqual(public_data.await_count, 2)
         build.assert_called_once()
+        self.assertEqual(result["account_mode"]["mode"], "ONE_WAY")
+        self.assertEqual(result["account_mode"]["status"], "CONFIRMED")
+        mode_client.assert_called_once_with("test-key", "test-secret", mutations_enabled=False)
         self.assertEqual(result["endpoint_mode"], "READ_ONLY")
         self.assertEqual(result["exchange_mutations"], 0)
         self.assertFalse(result["live_order_submission"])

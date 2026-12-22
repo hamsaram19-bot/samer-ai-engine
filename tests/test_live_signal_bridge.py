@@ -249,7 +249,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["notional_usdt"], "19950.000")
         self.assertEqual(result["existing_open_risk_usdt"], "0")
         self.assertTrue(result["risk_decision"]["approved"])
-        self.assertEqual(result["quantity_contracts"], "399.0")
+        self.assertEqual(result["quantity_contracts"], "399")
         self.assertEqual(result["minimum_net_reward_risk_ratio"], "ADVISORY_ONLY")
         self.assertEqual(result["daily_pnl_usdt"], "DISABLED")
         self.assertEqual(result["financial_advice"]["engine"], "SAMER_DETERMINISTIC_FINANCIAL_ADVISOR")

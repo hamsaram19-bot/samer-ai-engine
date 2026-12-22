@@ -133,7 +133,7 @@ class LiveHistoryPnlTests(unittest.TestCase):
         self.assertEqual(_closed_history_rows(rows), [rows[0]])
 
     def test_history_status_filter_rejects_unknown_or_missing_status(self):
-        for row in ({"id": "1"}, {"id": "2", "status": "OPEN"}, {"id": "3", "status": "UNKNOWN"}):
+        for row in ({"id": "1"}, {"id": "2", "status": "OPEN"}, {"id": "3", "status": "UNKNOWN"}, "not-an-object"):
             with self.subTest(row=row):
                 with self.assertRaises(HTTPException) as raised:
                     _closed_history_rows([row])

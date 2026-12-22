@@ -17,6 +17,7 @@ from app.live_signal_bridge import (
     _validate_symbol_leverage,
     _validate_exchange_minimum,
     _risk_compliant_quantity,
+    _build_exchange_minimum_advice,
     _commission_rates,
     _net_trade_cost_estimates,
     prepare_live_signal,
@@ -383,6 +384,34 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                     "funding_rate": "0.0001",
                     "funding_observed_at_ms": future_ms,
                 })
+
+    def test_exchange_minimum_advice_is_hypothetical_and_non_executable(self):
+        result = _build_exchange_minimum_advice(
+            symbol="BTC-SWAP-USDT",
+            side="LONG",
+            minimum_underlying=Decimal("6"),
+            entry=Decimal("100"),
+            stop=Decimal("95"),
+            target=Decimal("112.5"),
+            open_fee_rate=Decimal("0.001"),
+            close_fee_rate=Decimal("0.001"),
+            funding_rate=Decimal("0"),
+            funding_periods=3,
+            slippage_rate=Decimal("0.001"),
+            available_margin=Decimal("500"),
+            configured_leverage=Decimal("5"),
+            equity=Decimal("1000"),
+            per_trade_budget=Decimal("10"),
+            existing_open_risk=Decimal("5"),
+            portfolio_open_risk_pct=Decimal("0.03"),
+            single_position_notional_pct=Decimal("0.50"),
+        )
+        self.assertTrue(result["advisory_only"])
+        self.assertEqual(result["advisory_context"], "HYPOTHETICAL_EXCHANGE_MINIMUM")
+        self.assertFalse(result["executable"])
+        self.assertEqual(result["execution_authority"], "NONE")
+        self.assertEqual(result["hypothetical_minimum_notional_usdt"], "600")
+        self.assertIn("single_position_notional_limit_exceeded", result["concerns"])
 
     def test_snapshot_fetch_duration_accepts_fresh_exchange_reads(self):
         self.assertEqual(_validated_snapshot_fetch_duration(10.0, 18.5), Decimal("8.5"))

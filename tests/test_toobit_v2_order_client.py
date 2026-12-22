@@ -41,6 +41,28 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                     quantity="1", new_client_order_id="samer-close-1",
                 )
 
+    async def test_account_leverage_is_read_only_and_preserves_mode_fields(self):
+        def handler(request):
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(request.url.path, "/api/v1/futures/accountLeverage")
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertEqual(query["category"], ["USDT"])
+            self.assertIn("timestamp", query)
+            self.assertIn("recvWindow", query)
+            unsigned = request.url.query.decode("ascii").split("&signature=", 1)[0]
+            expected = hmac.new(b"secret", unsigned.encode("ascii"), hashlib.sha256).hexdigest()
+            self.assertEqual(query["signature"][0], expected)
+            return httpx.Response(200, json=[
+                {"symbolId": "BTC-SWAP-USDT", "leverage": "10",
+                 "marginType": "CROSS", "positionMode": "ONE_WAY"}
+            ])
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            rows = await client.get_account_leverage()
+        self.assertEqual(rows[0]["positionMode"], "ONE_WAY")
+
     async def test_v1_close_order_lookup_uses_client_id(self):
         def handler(request):
             self.assertEqual(request.method, "GET")

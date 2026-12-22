@@ -29,6 +29,7 @@ from app.live_risk_snapshot import (
 )
 from app.risk_guard import RiskPolicy, RiskSnapshot, RiskRejected, require_risk_approval
 from app.live_kill_switch import DurableLiveKillSwitch, KillSwitchUnavailable
+from app.financial_advisor import build_financial_advice
 
 
 logger = logging.getLogger("samer.toobit")
@@ -764,6 +765,25 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     if existing_open_risk + net_loss_estimate > equity * policy.portfolio_open_risk_pct:
         raise LiveSignalPreflightError("fee_adjusted_portfolio_risk_limit_exceeded")
 
+    # Independent advisory layer: explain verified economics without changing
+    # preflight approval or taking execution authority from the trading engine.
+    financial_advice = build_financial_advice(
+        gross_reward_usdt=gross_reward,
+        net_reward_usdt=net_reward_estimate,
+        net_loss_usdt=net_loss_estimate,
+        entry_fee_usdt=entry_fee_estimate,
+        target_exit_fee_usdt=target_exit_fee_estimate,
+        funding_cost_usdt=funding_cost_estimate,
+        slippage_rate_each_side=slippage_rate,
+        available_margin_usdt=available_margin,
+        required_margin_usdt=required_margin,
+        equity_usdt=equity,
+        per_trade_risk_budget_usdt=per_trade_budget,
+        existing_open_risk_usdt=existing_open_risk,
+        portfolio_open_risk_limit_pct=policy.portfolio_open_risk_pct,
+        minimum_net_reward_risk_ratio=MIN_NET_REWARD_RISK_RATIO,
+    )
+
     return {
         "status": "PREPARED",
         "mode": "READ_ONLY_LIVE_SIGNAL_PREFLIGHT",
@@ -801,6 +821,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         "existing_open_risk_usdt": format(existing_open_risk, "f"),
         "daily_pnl_basis": "UTC_REALIZED_PLUS_ALL_CURRENT_OPEN_UNREALIZED",
         "daily_pnl_usdt": format(daily_pnl, "f"),
+        "financial_advice": financial_advice,
         "risk_decision": {
             "approved": risk_decision.approved,
             "reasons": list(risk_decision.reasons),

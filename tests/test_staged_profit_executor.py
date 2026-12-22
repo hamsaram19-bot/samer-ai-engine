@@ -82,7 +82,7 @@ class FakeStagedProfitClient:
 
     async def get_close_order_v1(self, *, symbol, orig_client_order_id):
         return {"code": 200, "data": {
-            "orderId": "close-1", "clientOrderId": orig_client_order_id,
+            "symbol": symbol, "orderId": "close-1", "clientOrderId": orig_client_order_id,
             "status": "FILLED", "executedQty": "0.25",
         }}
 
@@ -186,7 +186,7 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
                 return {"code": 200, "data": tpsl_rows("0.9" if self.resized else "0")}
             async def get_close_order_v1(self, *, symbol, orig_client_order_id):
                 return {"code": 200, "data": {
-                    "orderId": "close-1", "clientOrderId": orig_client_order_id,
+                    "symbol": symbol, "orderId": "close-1", "clientOrderId": orig_client_order_id,
                     "status": self.order_status, "executedQty": "0.1",
                 }}
         client = PartialFillClient()

@@ -115,7 +115,11 @@
 - Increased PAPER_SCAN_LIMIT from 24 to 32 symbols per cycle; independent OI-only sampling remains 24 symbols and batches remain non-overlapping.
 - Added a regression test asserting 32 full-context symbols, 24 OI-only symbols, and no overlap; updated the fallback OI rotation estimate test from 19 to 17 minutes to reflect the 56 combined samples per cycle.
 - This increases full-context public market-data request volume by approximately 33%. It does not relax market confirmation, net reward/risk, exchange minimum, margin, position-duplicate, or risk-budget checks.
-- Deployment and production rate-limit/scan-quality verification are pending; do not claim this change is live until CI and Railway show success.
+- Functional code commit `b9427caf2375246972cbdc28faa3c647ab49b365` deployed successfully to Railway as deployment `44afc936-b1fc-486f-8770-f5f599a6d36e` at `2026-12-22T02:27:08.201Z`.
+- Production `/health` returned HTTP 200 repeatedly after rollout. First observed live scan after rollout reported `market_contexts=27`, `pending=12`, `gate_eligible=4`, and 8 insufficient-confirmation rejections. Three candidates then failed net reward/risk below 2.0 and one failed because exchange minimum size exceeded the risk/notional ceiling; no new entry was opened in that cycle.
+- GitHub `SAMER automated tests` run `50954058554` completed successfully, including Python safety/unit tests and JavaScript risk-guard tests. Production smoke run `50954058485` and production watchdog run `50954058609` succeeded. Free paper-trading state backup run `50954058607` was still in progress at the last check.
+- An earlier test run exposed one stale OI-rotation expectation (19 minutes); the test was updated to 17 minutes, and the subsequent full automated test run passed.
+- No market-confirmation, net-RR, exchange-minimum, margin, position-duplicate, or risk-budget thresholds were relaxed. No live order was created as a test.
 
 ## 10. Next session checklist
 

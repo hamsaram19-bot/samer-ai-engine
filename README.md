@@ -28,9 +28,9 @@ Mobile-first Persian market-intelligence and live-trading platform.
 - Thin-history, stale or malformed market data is skipped rather than traded.
 
 ## Quantitative financial advisory engine
-- The deterministic read-only SAMER financial advisor is attached to every successfully prepared live candidate. It reviews modeled net reward/risk, gross-to-net cost drag, entry/exit taker fees, funding, slippage assumptions, available-margin headroom, per-trade budget headroom and aggregate portfolio-risk headroom.
-- It returns a transparent FAVORABLE / CAUTION / UNFAVORABLE opinion, a financial-setup quality score (not a win probability), concerns and actionable recommendations. The opinion is logged for the trading engine and returned with preflight data.
-- The advisor has no order authority and does not replace, weaken or override the exchange preflight, risk controls, minimum-size checks, protection verification or execution engine. No probability of winning or guaranteed return is fabricated; calibrated win probability requires validated out-of-sample strategy statistics.
+- The deterministic read-only SAMER financial advisor reviews modeled net reward/risk, gross-to-net cost drag, entry/exit taker fees, funding, slippage assumptions, available-margin headroom, per-trade budget headroom and aggregate portfolio-risk headroom after a risk-compliant candidate size is available, before the remaining independent preflight checks.
+- It returns a transparent FAVORABLE / CAUTION / UNFAVORABLE opinion, a financial-setup quality score (not a win probability), concerns and actionable recommendations. Opinions are logged at the advisory stage, including candidates later rejected by independent preflight checks, and returned with prepared preflight data.
+- The advisor is strictly best-effort and non-blocking: exceptions or invalid advisory inputs produce an unavailable opinion and cannot reject, approve, delay, resize, create, cancel or otherwise modify a trade. It has no order authority; all existing exchange preflight, risk controls, minimum-size checks, protection verification and execution decisions remain unchanged. No probability of winning or guaranteed return is fabricated; calibrated win probability requires validated out-of-sample strategy statistics.
 
 ## Important limitations
 - The RSS sources are a narrow official-source set, not a complete global financial/geopolitical newswire.

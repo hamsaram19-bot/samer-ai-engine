@@ -25,6 +25,10 @@ from app.live_execution import (
 )
 from app.live_signal_bridge import prepare_live_signal, LiveSignalPreflightError
 from app.order_ledger import SQLiteOrderLedger
+from app.staged_profit_ledger import SQLiteStagedProfitLedger
+from app.staged_profit_position_lifecycle import (
+    StagedPositionLifecycleError, resolve_staged_position_lifecycle,
+)
 from app.position_sync import PositionSnapshotError, parse_futures_positions
 from app.live_portfolio_analytics import build_live_portfolio_analytics, PortfolioAnalyticsError
 from app.toobit_contracts_readonly import parse_contract_spec
@@ -826,6 +830,123 @@ async def read_live_toobit_positions(authorization: str | None = Header(default=
         ],
     }
 
+
+
+@router.get("/api/private/toobit/staged-profit/lifecycle-audit")
+async def read_staged_profit_lifecycle_audit(
+    response: Response,
+    authorization: str | None = Header(default=None),
+):
+    """Read-only exact lifecycle mapping; never calculates a profit trigger or mutates an order."""
+    _authorize(authorization)
+    path = _db_path()
+    positions = await get_live_open_positions_readonly()
+    try:
+        _meta_db(path)
+        SQLiteOrderLedger(path)
+        SQLiteStagedProfitLedger(path)
+        with closing(sqlite3.connect(path, timeout=10)) as db:
+            db.row_factory = sqlite3.Row
+            entry_rows = db.execute(
+                """
+                SELECT l.client_order_id, l.exchange_order_id, l.symbol,
+                       l.side, l.state, l.executed_quantity,
+                       CASE UPPER(l.side)
+                           WHEN 'BUY' THEN 'LONG'
+                           WHEN 'SELL' THEN 'SHORT'
+                           ELSE ''
+                       END AS position_side,
+                       m.stop_loss_order_id, m.stop_loss_client_order_id,
+                       m.take_profit_order_id, m.take_profit_client_order_id,
+                       m.stop_price, m.take_profit_price, m.protected_quantity
+                FROM samer_order_ledger AS l
+                LEFT JOIN samer_live_order_protection AS m
+                  ON m.client_order_id = l.client_order_id
+                ORDER BY l.created_at DESC
+                """
+            ).fetchall()
+            stage_rows = db.execute(
+                "SELECT position_key, stage, state, requested_quantity, executed_quantity "
+                "FROM samer_staged_profit_intents ORDER BY created_at"
+            ).fetchall()
+        stages = [dict(row) for row in stage_rows]
+        entries_by_key: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for row in entry_rows:
+            item = dict(row)
+            key = (str(item.get("symbol") or "").upper(), str(item.get("position_side") or "").upper())
+            entries_by_key.setdefault(key, []).append({
+                "client_order_id": item.get("client_order_id"),
+                "exchange_order_id": item.get("exchange_order_id"),
+                "symbol": item.get("symbol"),
+                "position_side": item.get("position_side"),
+                "state": item.get("state"),
+                "executed_quantity": item.get("executed_quantity"),
+                "protection": {
+                    "stop_loss_order_id": item.get("stop_loss_order_id"),
+                    "stop_loss_client_order_id": item.get("stop_loss_client_order_id"),
+                    "take_profit_order_id": item.get("take_profit_order_id"),
+                    "take_profit_client_order_id": item.get("take_profit_client_order_id"),
+                    "stop_price": item.get("stop_price"),
+                    "take_profit_price": item.get("take_profit_price"),
+                    "protected_quantity": item.get("protected_quantity"),
+                },
+            })
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        logger.warning("Staged-profit lifecycle audit unavailable error=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Staged-profit lifecycle records unavailable") from exc
+
+    results: list[dict[str, Any]] = []
+    for position in positions:
+        key = (position.symbol.upper(), position.side.upper())
+        try:
+            lifecycle = resolve_staged_position_lifecycle(
+                symbol=position.symbol,
+                position_side=position.side,
+                exchange_contracts=position.contracts,
+                entry_orders=entries_by_key.get(key, []),
+                stage_intents=stages,
+            )
+            available_matches = position.available_contracts == position.contracts
+            results.append({
+                "symbol": position.symbol,
+                "position_side": position.side,
+                "status": "MAPPED",
+                "position_key": lifecycle["position_key"],
+                "entry_client_order_id": lifecycle["client_order_id"],
+                "entry_exchange_order_id": lifecycle["exchange_order_id"],
+                "exchange_contracts": str(position.contracts),
+                "available_contracts": str(position.available_contracts),
+                "verified_staged_close_quantity": lifecycle["verified_staged_close_quantity"],
+                "protection_verified_quantity": lifecycle["protection_verified_quantity"],
+                "available_quantity_matches": available_matches,
+                "profit_trigger_ready": False,
+                "profit_trigger_block_reason": "authoritative_position_attributed_net_pnl_not_integrated",
+            })
+        except StagedPositionLifecycleError as exc:
+            results.append({
+                "symbol": position.symbol,
+                "position_side": position.side,
+                "status": "UNRESOLVED",
+                "exchange_contracts": str(position.contracts),
+                "available_contracts": str(position.available_contracts),
+                "reason": str(exc)[:140],
+                "profit_trigger_ready": False,
+            })
+
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    return {
+        "status": "completed",
+        "mode": "READ_ONLY_STAGED_PROFIT_LIFECYCLE_AUDIT",
+        "positions_seen": len(positions),
+        "mapped_positions": sum(item["status"] == "MAPPED" for item in results),
+        "unresolved_positions": sum(item["status"] == "UNRESOLVED" for item in results),
+        "profit_trigger_ready_positions": 0,
+        "live_order_submission": False,
+        "positions_closed": False,
+        "results": results,
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 @router.get("/api/private/toobit/protection-intents")

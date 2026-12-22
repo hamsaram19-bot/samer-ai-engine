@@ -1306,16 +1306,23 @@ def _summarize_history_positions(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _validate_history_report_query(days: int, limit: int) -> None:
+    if days not in (0, 1, 7, 30, 90) or limit < 1 or limit > 1000:
+        raise HTTPException(
+            status_code=422,
+            detail="days must be 0 (all available), 1, 7, 30 or 90 and limit 1..1000",
+        )
+
+
 async def read_live_toobit_reports(
     response: Response,
     days: int = 30,
     limit: int = 500,
     authorization: str | None = Header(default=None),
 ):
-    """Read-only, paginated account-wide closed-position PnL from Toobit."""
+    """Read-only, paginated account-wide realized/unrealized position history from Toobit."""
     _authorize(authorization)
-    if days not in (0, 1, 7, 30, 90) or limit < 1 or limit > 1000:
-        raise HTTPException(status_code=422, detail="days must be 0 (all available), 1, 7, 30 or 90 and limit 1..1000")
+    _validate_history_report_query(days, limit)
     key, secret = _credentials()
     now = datetime.now(timezone.utc)
     start_ms = 0 if days == 0 else int((now.timestamp() - days * 86400) * 1000)
@@ -1331,7 +1338,7 @@ async def read_live_toobit_reports(
     except HTTPException:
         raise
     except (httpx.RequestError, httpx.HTTPStatusError, ValueError) as exc:
-        raise HTTPException(status_code=502, detail="Unable to fetch complete Toobit closed-position history") from exc
+        raise HTTPException(status_code=502, detail="Unable to fetch complete Toobit position history") from exc
 
     by_id: dict[str, dict[str, Any]] = {}
     for row in rows:

@@ -110,7 +110,14 @@
 - Historical decisions, requirements, rejected approaches, completed milestones and outstanding tasks should be extracted from the Project conversations when relevant and added here with dates and evidence.
 - Do not claim an item was implemented merely because it was discussed or approved in a chat; verify it in code, tests and deployment.
 
-## 9. Next session checklist
+## 9. Latest scanner-capacity change (2026-12-22)
+
+- Increased PAPER_SCAN_LIMIT from 24 to 32 symbols per cycle; independent OI-only sampling remains 24 symbols and batches remain non-overlapping.
+- Added a regression test asserting 32 full-context symbols, 24 OI-only symbols, and no overlap.
+- This increases full-context public market-data request volume by approximately 33%. It does not relax market confirmation, net reward/risk, exchange minimum, margin, position-duplicate, or risk-budget checks.
+- Deployment and production rate-limit/scan-quality verification are pending; do not claim this change is live until CI and Railway show success.
+
+## 10. Next session checklist
 
 - [ ] Read this file and README.
 - [x] Verify latest `main` commit and GitHub Actions results, including the new advisor isolation tests.

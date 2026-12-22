@@ -249,3 +249,15 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - The earlier Toobit `-1131 Balance insufficient` responses are now classified as definitive REJECTED outcomes for future attempts; previously persisted UNKNOWN records are not retroactively rewritten. Other transport-ambiguous submissions remain UNKNOWN and must be reconciled before any retry.
 - Margin sizing now keeps a 1.20x headroom reserve over initial margin plus estimated opening taker fee and entry slippage. This is a margin-validity reserve only; no per-trade, portfolio, daily-loss, single-position notional or hard net-RR entry cap has been reintroduced.
 - No live test order was submitted.
+
+
+## 19. Staged net-profit taking — implementation in progress (2026-12-22)
+
+- User requested staged profit-taking be implemented and applied to every currently open position.
+- Added `app/staged_profit_taking.py`, a deterministic pure planner with net-R stages P1=1.0R, P2=1.5R, P3=2.0R. Each stage plans 25% of original quantity, leaving approximately 25% as a runner. Threshold input is explicitly `net_profit_after_costs`; the caller must calculate net PnL after fees, funding and slippage.
+- Planner validates LONG/SHORT close direction, exchange quantity step and minimum, remaining quantity, and dust. It returns at most the next eligible stage and requires stage completion to be durably recorded only after exchange fill reconciliation.
+- Added `tests/test_staged_profit_taking.py` for thresholds, sequencing, short close side, net-vs-gross threshold, precision, minimums, dust and invalid inputs.
+- PR #189: https://github.com/hamsaram19-bot/samer-ai-engine/pull/189; branch `feature/staged-net-profit-taking`; head commit `b32df8f5b312ce1f73ee85237fbf02069bc96631`.
+- **Not production-ready / not live-enabled:** the PR currently contains planning logic and unit tests only. It does not submit partial-close orders, persist per-stage execution intents, reconcile partial fills, resize/reverify remaining TP/SL, or attach this planner to the live position worker. No currently open position has had a staged close applied. Do not merge/deploy or enable live stage mutations until these integration and regression tasks are complete.
+- Toobit API docs reviewed: V1 futures orders expose explicit `BUY_CLOSE`/`SELL_CLOSE` sides; V2 regular orders encode close direction using `side` + `positionSide`. V2 plan-order documentation warns specified quantities do not automatically track remaining position size. Implement the supported close path with exact live quantity preflight and post-fill position/order reconciliation; never blindly retry ambiguous writes.
+- No live test order was placed. Next: implement the dedicated partial-close transport and durable per-position/per-stage ledger; then worker orchestration, fill/fee reconciliation and protection resizing, tests, CI, merge, deploy, and read-only verification across all open positions.

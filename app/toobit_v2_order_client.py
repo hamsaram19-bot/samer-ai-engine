@@ -197,18 +197,27 @@ class ToobitV2OrderClient:
         return payload
 
     async def get_order(
-        self, *, symbol: str, orig_client_order_id: str
+        self, *, symbol: str, orig_client_order_id: str,
+        exchange_order_id: str | None = None,
     ) -> dict[str, Any]:
         if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", str(symbol).upper()):
             raise ValueError("invalid_futures_symbol")
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", str(orig_client_order_id)):
             raise ValueError("invalid_client_order_id")
-        # Toobit's documented GET /api/v2/futures/order accepts
-        # origClientOrderId (or orderId), category, timestamp and recvWindow.
-        # It does NOT accept a symbol parameter; sending symbol causes -1130,
-        # which previously made post-submit reconciliation look ambiguous.
+        # Prefer the durable exchange order ID when the ledger has one. Toobit
+        # supports either orderId or origClientOrderId; the ID path avoids
+        # ambiguity in client-ID lookups while preserving the same identity
+        # checks in the caller after the read.
+        normalized_exchange_id = str(exchange_order_id or "").strip()
+        if normalized_exchange_id and not re.fullmatch(r"[0-9]{1,32}", normalized_exchange_id):
+            raise ValueError("invalid_exchange_order_id")
+        lookup_identity = (
+            {"orderId": normalized_exchange_id}
+            if normalized_exchange_id
+            else {"origClientOrderId": str(orig_client_order_id)}
+        )
         query = self._signed_query({
-            "origClientOrderId": str(orig_client_order_id),
+            **lookup_identity,
             "category": "USDT",
         })
         v2_error: ToobitV2OrderError | None = None
@@ -233,7 +242,8 @@ class ToobitV2OrderClient:
         # order fields needed for reconciliation. This is read-only and is
         # attempted only when the V2 lookup fails or returns no order.
         v1_query = self._signed_query({
-            "origClientOrderId": str(orig_client_order_id),
+            **lookup_identity,
+            "type": "LIMIT",
             "category": "USDT",
         })
         try:

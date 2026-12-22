@@ -91,6 +91,14 @@ class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
                 self.db_path, "entry-123",
                 expected_protected_quantity="1", target_quantity="0.5",
             )
+        _save_verified_protection_ids(
+            self.db_path, "entry-123", stop=self.stop,
+            take_profit=self.take_profit, protected_quantity=Decimal("0.75"),
+        )
+        self.assertEqual(
+            _get_meta(self.db_path, "entry-123")["protection_resize_target_quantity"],
+            "",
+        )
 
     async def test_previously_resized_leg_is_readback_verified_after_restart(self):
         _save_verified_protection_ids(

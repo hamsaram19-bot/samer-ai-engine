@@ -1381,7 +1381,7 @@ async def read_live_toobit_reports(
         "mode": "TOOBIT_ACCOUNT_WIDE_HISTORY_POSITIONS",
         "source": "Toobit authenticated GET /api/v1/futures/historyPositions",
         "scope": "تمام معاملات حساب توبیت؛ انتساب اختصاصی به ربات از این endpoint قابل اثبات نیست.",
-        "pnl_scope": "سود تحقق‌یافته شامل سوابق CLOSED و PARTIAL_CLOSE است؛ سود تحقق‌نیافته پوزیشن‌های جزئی جداگانه گزارش می‌شود. انتقال‌ها و funding جداگانه خارج از این جمع هستند.",
+        "pnl_scope": "سود تحقق‌یافته شامل سوابق CLOSED و PARTIAL_CLOSE است؛ سود تحقق‌نیافته پوزیشن‌های جزئی جداگانه گزارش می‌شود؛ درصد برد فقط از پوزیشن‌های کاملاً CLOSED محاسبه می‌شود. انتقال‌ها و funding جداگانه خارج از این جمع هستند.",
         "period_days": days,
         "page_limit": limit,
         "records_complete": True,
@@ -1401,7 +1401,7 @@ async def read_live_toobit_reports(
         "reported_open_and_close_fees_usdt": str(summary["reported_open_and_close_fees"]),
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "positions": safe_rows,
-        "note": "تاریخچهٔ پوزیشن‌های بسته‌شده و بسته‌شدهٔ جزئی حساب توبیت با تقسیم بازه‌های اشباع‌شده و حذف شناسه‌های تکراری دریافت می‌شود. سود و زیان ناخالص از realizedPnlWithoutFee و خالص تحقق‌یافته از realizedPnL رسمی صرافی است. این گزارش حساب‌گسترده است و معاملات دستی را از معاملات ربات تفکیک نمی‌کند.",
+        "note": "تاریخچهٔ پوزیشن‌های CLOSED و PARTIAL_CLOSE حساب توبیت با تقسیم بازه‌های اشباع‌شده و حذف شناسه‌های تکراری دریافت می‌شود. realizedPnL تحقق‌یافته شامل هر دو وضعیت است؛ unrealizedPnL پوزیشن‌های جزئی جداست و درصد برد فقط از CLOSED محاسبه می‌شود. این گزارش حساب‌گسترده است و معاملات دستی را از معاملات ربات تفکیک نمی‌کند.",
     }
 
 

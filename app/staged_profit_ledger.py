@@ -160,6 +160,7 @@ class SQLiteStagedProfitLedger:
                     if actual != expected:
                         raise StagedProfitLifecycleError("stage_intent_conflict_or_retry_blocked")
                     db.commit()
+                    record["submission_claimed"] = False
                     return record
                 db.execute("""
                     INSERT INTO samer_staged_profit_intents
@@ -173,7 +174,9 @@ class SQLiteStagedProfitLedger:
             except Exception:
                 db.rollback()
                 raise
-        return self.get(position_key, stage) or {}
+        created = self.get(position_key, stage) or {}
+        created["submission_claimed"] = True
+        return created
 
     def mark_acknowledged(
         self, *, position_key: str, stage: str, exchange_order_id: str

@@ -38,6 +38,16 @@ class StagedProfitTradeReconciliationTests(unittest.TestCase):
         self.assertEqual(result["authorized_close_order_ids"], ["stage-close-1"])
         self.assertFalse(result["net_profit_calculation_ready"])
 
+    def test_historical_closed_manual_lifecycle_does_not_poison_current_bot_lifecycle(self):
+        rows = [
+            trade("1", "old-manual-open", "BUY_OPEN", "0.5", "95", 500),
+            trade("2", "old-manual-close", "SELL_CLOSE", "0.5", "98", 750),
+            trade("3", "entry-1", "BUY_OPEN", "0.75", "100", 1000),
+        ]
+        result = self.resolve(rows)
+        self.assertEqual(result["current_contracts"], "0.75")
+        self.assertEqual(result["entry_exchange_order_id"], "entry-1")
+
     def test_manual_close_is_rejected(self):
         rows = [
             trade("1", "entry-1", "BUY_OPEN", "1", "100", 1000),

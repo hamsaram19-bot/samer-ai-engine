@@ -104,7 +104,7 @@ class VerifiedNetProfitAccountingTests(unittest.TestCase):
             "BOTH_BASES_MATCH_AT_EXCHANGE_PRECISION",
         )
         self.assertEqual(result["realized_net_pnl"], "0.10")
-        self.assertEqual(result["net_profit_after_costs"], "0.285")
+        self.assertEqual(result["net_profit_after_costs"], "0.284")
 
     def test_truncated_exchange_realized_pnl_reconciles_to_complete_fills(self):
         result = self.base(

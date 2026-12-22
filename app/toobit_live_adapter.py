@@ -1211,6 +1211,29 @@ async def _fetch_complete_funding_settlements(
     )
 
 
+def _select_verified_lifecycle_entry(
+    lifecycle: dict[str, Any],
+    verified_entries: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Select the exact ledger entry proven by the lifecycle resolver.
+
+    Do not rely on list order: older, fully reconciled entries can precede the
+    one that opened the currently active non-flat position.
+    """
+    client_id = str(lifecycle.get("client_order_id") or "").strip()
+    exchange_id = str(lifecycle.get("exchange_order_id") or "").strip()
+    if not client_id or not exchange_id:
+        raise StagedPositionLifecycleError("resolved_entry_identity_missing")
+    matches = [
+        item for item in verified_entries
+        if str(item.get("client_order_id") or "").strip() == client_id
+        and str(item.get("exchange_order_id") or "").strip() == exchange_id
+    ]
+    if len(matches) != 1:
+        raise StagedPositionLifecycleError("resolved_entry_identity_not_unique")
+    return matches[0]
+
+
 async def _build_staged_profit_lifecycle_audit(response: Response) -> dict[str, Any]:
     """Build read-only lifecycle and net-R plans; never submits or mutates an order."""
     path = _db_path()
@@ -1478,7 +1501,7 @@ async def _build_staged_profit_lifecycle_audit(response: Response) -> dict[str, 
                     entry_orders=verified_entries,
                     stage_intents=stages,
                 )
-                verified_entry = verified_entries[0]
+                verified_entry = _select_verified_lifecycle_entry(lifecycle, verified_entries)
                 try:
                     history_opened_quantity = Decimal(
                         str(verified_entry["trade_reconciliation"]["initial_open_quantity"])

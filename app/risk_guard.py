@@ -17,11 +17,11 @@ class RiskRejected(ValueError):
 
 @dataclass(frozen=True)
 class RiskPolicy:
-    per_trade_risk_pct: Decimal = Decimal("0.005")
+    per_trade_risk_pct: Decimal | None = Decimal("0.005")
     daily_loss_limit_pct: Decimal | None = Decimal("0.02")
-    portfolio_open_risk_pct: Decimal = Decimal("0.015")
+    portfolio_open_risk_pct: Decimal | None = Decimal("0.015")
     max_leverage: Decimal = Decimal("3")
-    max_single_position_notional_pct: Decimal = Decimal("0.10")
+    max_single_position_notional_pct: Decimal | None = Decimal("0.10")
     max_snapshot_age_seconds: Decimal = Decimal("5")
 
 

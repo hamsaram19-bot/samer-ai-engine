@@ -46,6 +46,8 @@ def build_financial_advice(
     existing_open_risk_usdt: Any,
     portfolio_open_risk_limit_pct: Any,
     minimum_net_reward_risk_ratio: Any = "2.0",
+    notional_usdt: Any | None = None,
+    single_position_notional_limit_usdt: Any | None = None,
 ) -> dict[str, Any]:
     """Return a transparent financial opinion for a preflighted candidate.
 
@@ -67,6 +69,14 @@ def build_financial_advice(
     open_risk = _decimal(existing_open_risk_usdt, "existing_open_risk_usdt")
     portfolio_limit_pct = _decimal(portfolio_open_risk_limit_pct, "portfolio_open_risk_limit_pct")
     minimum_rr = _decimal(minimum_net_reward_risk_ratio, "minimum_net_reward_risk_ratio")
+    if (notional_usdt is None) != (single_position_notional_limit_usdt is None):
+        raise FinancialAdvisorInputError("incomplete_single_position_notional_inputs")
+    notional = _decimal(notional_usdt, "notional_usdt") if notional_usdt is not None else None
+    notional_limit = (
+        _decimal(single_position_notional_limit_usdt, "single_position_notional_limit_usdt")
+        if single_position_notional_limit_usdt is not None else None
+    )
+    notional_headroom = notional_limit - notional if notional is not None and notional_limit is not None else None
 
     if net_loss <= 0 or equity <= 0 or required <= 0 or minimum_rr <= 0:
         raise FinancialAdvisorInputError("non_positive_financial_denominator")
@@ -87,6 +97,8 @@ def build_financial_advice(
     score += min(Decimal("12"), max(Decimal("-20"), (margin_headroom - Decimal("1")) * Decimal("12")))
     score -= min(Decimal("18"), max(Decimal("0"), cost_drag_pct - Decimal("5")) * Decimal("0.35"))
     score -= min(Decimal("12"), max(Decimal("0"), funding_burden_pct - Decimal("5")) * Decimal("0.25"))
+    if notional_headroom is not None and notional_headroom < 0:
+        score -= Decimal("15")
     score = max(Decimal("0"), min(Decimal("100"), score))
 
     concerns: list[str] = []
@@ -101,9 +113,12 @@ def build_financial_advice(
     elif net_rr < minimum_rr:
         verdict = "CAUTION"
         concerns.append("net_reward_risk_below_policy_floor")
-    elif budget_headroom < 0 or risk_headroom < 0:
+    elif budget_headroom < 0 or risk_headroom < 0 or (notional_headroom is not None and notional_headroom < 0):
         verdict = "CAUTION"
-        concerns.append("risk_budget_headroom_insufficient")
+        if budget_headroom < 0 or risk_headroom < 0:
+            concerns.append("risk_budget_headroom_insufficient")
+        if notional_headroom is not None and notional_headroom < 0:
+            concerns.append("single_position_notional_limit_exceeded")
     elif margin_headroom < Decimal("1.20"):
         verdict = "CAUTION"
         concerns.append("limited_available_margin_headroom")
@@ -122,6 +137,8 @@ def build_financial_advice(
         recommendations.append("Costs consume a material share of gross reward; compare execution quality and target distance.")
     if margin_headroom < Decimal("1.50"):
         recommendations.append("Avoid adding correlated exposure while margin headroom remains limited.")
+    if notional_headroom is not None and notional_headroom < 0:
+        recommendations.append("Do not increase size to satisfy an exchange minimum; retain the independent single-position notional ceiling.")
     if risk_headroom < risk_budget * Decimal("0.25"):
         recommendations.append("Preserve remaining portfolio risk capacity; do not stack similar directional positions.")
 
@@ -148,6 +165,9 @@ def build_financial_advice(
         "margin_headroom_multiple": _fmt(margin_headroom),
         "risk_budget_headroom_usdt": _fmt(budget_headroom),
         "portfolio_risk_headroom_usdt": _fmt(risk_headroom),
+        "single_position_notional_usdt": _fmt(notional) if notional is not None else None,
+        "single_position_notional_limit_usdt": _fmt(notional_limit) if notional_limit is not None else None,
+        "single_position_notional_headroom_usdt": _fmt(notional_headroom) if notional_headroom is not None else None,
         "concerns": concerns,
         "recommendations": recommendations,
         "limitations": [

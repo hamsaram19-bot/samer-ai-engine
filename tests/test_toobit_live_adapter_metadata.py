@@ -39,6 +39,19 @@ class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):
             "take_profit_client_order_id": "tp-client-202",
         }
 
+    def test_zero_position_pre_entry_snapshot_is_durably_persisted(self):
+        _save_meta(
+            self.db_path, "entry-123", "LONG", "90", "MARK_PRICE",
+            "SELL", "120", "MARK_PRICE",
+            pre_entry_position_contracts="0",
+            pre_entry_snapshot_at="2026-12-22T00:00:00+00:00",
+        )
+        meta = _get_meta(self.db_path, "entry-123")
+        self.assertEqual(meta["pre_entry_position_contracts"], "0")
+        self.assertEqual(
+            meta["pre_entry_snapshot_at"], "2026-12-22T00:00:00+00:00"
+        )
+
     def test_amendment_intent_is_durably_recorded_before_exchange_write(self):
         _save_verified_protection_ids(
             self.db_path, "entry-123", stop=self.stop,

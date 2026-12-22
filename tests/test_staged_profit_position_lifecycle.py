@@ -1,6 +1,8 @@
 from decimal import Decimal
 import unittest
 
+from app.toobit_live_adapter import _select_verified_lifecycle_entry
+
 from app.staged_profit_position_lifecycle import (
     StagedPositionLifecycleError,
     resolve_staged_position_lifecycle,
@@ -40,6 +42,26 @@ class StagedPositionLifecycleTests(unittest.TestCase):
                 symbol="BTC-SWAP-USDT", position_side="LONG",
                 exchange_contracts="1.00", entry_orders=[unverified],
                 stage_intents=[],
+            )
+
+    def test_selects_resolved_entry_not_first_historical_candidate(self):
+        older = entry(client="older-client", exchange="older-exchange")
+        current = entry(client="current-client", exchange="current-exchange")
+        lifecycle = {
+            "client_order_id": "current-client",
+            "exchange_order_id": "current-exchange",
+        }
+        selected = _select_verified_lifecycle_entry(lifecycle, [older, current])
+        self.assertIs(selected, current)
+
+    def test_rejects_non_unique_resolved_entry_identity(self):
+        duplicate = entry()
+        with self.assertRaisesRegex(
+            StagedPositionLifecycleError, "resolved_entry_identity_not_unique"
+        ):
+            _select_verified_lifecycle_entry(
+                {"client_order_id": "entry-client-1", "exchange_order_id": "entry-exchange-1"},
+                [duplicate, dict(duplicate)],
             )
 
     def test_resolves_exact_unique_entry_lifecycle(self):

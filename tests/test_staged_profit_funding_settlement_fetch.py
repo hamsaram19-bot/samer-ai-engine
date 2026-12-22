@@ -68,6 +68,16 @@ class CompleteFundingSettlementFetchTests(unittest.IsolatedAsyncioTestCase):
                 start_time_ms=900, end_time_ms=3100, page_limit=2,
             )
 
+    async def test_non_descending_funding_ids_fail_closed(self):
+        client = FakeV2FundingClient({
+            None: [flow(20, 2000, "BTCUSDT"), flow(30, 3000, "BTCUSDT")]
+        })
+        with self.assertRaisesRegex(ToobitV2OrderError, "not_strictly_descending"):
+            await _fetch_complete_funding_settlements(
+                client, target_symbol="BTC-SWAP-USDT",
+                start_time_ms=900, end_time_ms=3100, page_limit=2,
+            )
+
     async def test_page_saturation_without_completion_fails_closed(self):
         client = FakeV2FundingClient({None: [flow(30, 3000, "BTCUSDT")]})
         with self.assertRaisesRegex(ToobitV2OrderError, "page_limit_reached"):

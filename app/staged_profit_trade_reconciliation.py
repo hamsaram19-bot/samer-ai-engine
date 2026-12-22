@@ -147,8 +147,6 @@ def reconcile_current_position_trade_lifecycle(
         else:
             if active is None or quantity <= 0 or trade["qty"] > quantity:
                 raise TradeLifecycleReconciliationError("close_fill_exceeds_open_position")
-            if trade["order_id"] not in allowed_close_ids:
-                raise TradeLifecycleReconciliationError("unrecognized_close_order_in_active_lifecycle")
             quantity -= trade["qty"]
             active["close_order_ids"].add(trade["order_id"])
             active["closing_fee"] += trade["net_commission"]
@@ -164,6 +162,8 @@ def reconcile_current_position_trade_lifecycle(
         raise TradeLifecycleReconciliationError("no_current_open_trade_lifecycle")
     if active["opening_order_ids"] != {entry_order_id}:
         raise TradeLifecycleReconciliationError("current_lifecycle_not_owned_by_entry_order")
+    if not active["close_order_ids"].issubset(allowed_close_ids):
+        raise TradeLifecycleReconciliationError("unrecognized_close_order_in_active_lifecycle")
     if quantity != target_qty:
         raise TradeLifecycleReconciliationError("trade_quantity_differs_from_exchange_position")
     if abs(average - target_avg) > tick:

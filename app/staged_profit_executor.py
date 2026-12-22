@@ -31,6 +31,15 @@ def _decimal(value: Any, field: str, *, allow_zero: bool = False) -> Decimal:
     return result
 
 
+def _submission_gate_open(callback: Callable[[], bool] | None) -> bool:
+    if callback is None:
+        return True
+    try:
+        return bool(callback())
+    except Exception:
+        return False
+
+
 def _client_id(position_key: str, stage: str) -> str:
     digest = hashlib.sha256(f"{position_key}|{stage}".encode("utf-8")).hexdigest()[:24]
     return f"samer-sp-{stage.lower()}-{digest}"[:36]
@@ -477,7 +486,7 @@ async def run_staged_profit_taking_cycle(
 
             async with submit_lock:
                 try:
-                    if submission_allowed is not None and not submission_allowed():
+                    if not _submission_gate_open(submission_allowed):
                         results.append({"status": "SKIPPED", "symbol": symbol, "side": side, "reason": "live_submission_gate_closed"})
                         continue
                     # Re-run the read-only net-PnL audit under the global lock so

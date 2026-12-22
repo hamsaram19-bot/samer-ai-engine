@@ -271,8 +271,15 @@ class SQLiteReverseExecutionLedger:
                 raise
         return self.get(intent_id) or {}
 
-    def claim_exchange_submission(self, intent_id: str) -> dict[str, Any]:
-        """Atomically consume the sole submission claim. Does not submit anything."""
+    def claim_exchange_submission(
+        self, intent_id: str, *, execution_approved: bool = False,
+    ) -> dict[str, Any]:
+        """Consume the sole submission claim after a separate explicit approval.
+
+        This records authorization intent only; it does not submit an exchange request.
+        """
+        if execution_approved is not True:
+            raise ReverseExecutionLifecycleError("explicit_execution_approval_required")
         return self.transition(intent_id, "SUBMITTING")
 
     def mark_ambiguous(self, intent_id: str, *, reason: str) -> dict[str, Any]:

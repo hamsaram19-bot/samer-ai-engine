@@ -28,8 +28,9 @@ Mobile-first Persian market-intelligence and live-trading platform.
 - Thin-history, stale or malformed market data is skipped rather than traded.
 
 ## Quantitative financial advisory engine
-- The deterministic read-only SAMER financial advisor reviews modeled net reward/risk, gross-to-net cost drag, entry/exit taker fees, funding, slippage assumptions, available-margin headroom, per-trade budget headroom and aggregate portfolio-risk headroom after a risk-compliant candidate size is available, before the remaining independent preflight checks.
-- It returns a transparent FAVORABLE / CAUTION / UNFAVORABLE opinion, a financial-setup quality score (not a win probability), concerns and actionable recommendations. Opinions are logged at the advisory stage, including candidates later rejected by independent preflight checks, and returned with prepared preflight data.
+- The deterministic read-only SAMER financial advisor reviews modeled net reward/risk, gross-to-net cost drag, entry/exit taker fees, funding, slippage assumptions, available-margin headroom, per-trade budget headroom, aggregate portfolio-risk headroom and single-position notional headroom for normally sized candidates.
+- When the exchange minimum exceeds an independent risk/notional ceiling, it separately evaluates that minimum as a clearly labeled hypothetical scenario. Such advice is marked `executable=false`, includes the sizing blocker, and never changes quantity or the live preflight result.
+- It returns a transparent FAVORABLE / CAUTION / UNFAVORABLE opinion, a financial-setup quality score (not a win probability), concerns and actionable recommendations. Opinions are logged for risk-compliant candidates and for hypothetical exchange-minimum cases, and returned with prepared preflight data when a normal preflight succeeds.
 - The advisor is strictly best-effort and non-blocking: exceptions or invalid advisory inputs produce an unavailable opinion and cannot reject, approve, delay, resize, create, cancel or otherwise modify a trade. It has no order authority; all existing exchange preflight, risk controls, minimum-size checks, protection verification and execution decisions remain unchanged. No probability of winning or guaranteed return is fabricated; calibrated win probability requires validated out-of-sample strategy statistics.
 
 ## Important limitations

@@ -51,6 +51,7 @@ class FakeStagedProfitClient:
         self.protection_error = protection_error
         self.close_calls = 0
         self.resize_calls = 0
+        self.cancel_calls = 0
         self.position_calls = 0
         self.algo_calls = 0
         self.resized = False
@@ -79,11 +80,17 @@ class FakeStagedProfitClient:
             "clientOrderId": kwargs["new_client_order_id"],
         }}
 
-    async def get_order(self, *, symbol, orig_client_order_id):
+    async def get_close_order_v1(self, *, symbol, orig_client_order_id):
         return {"code": 200, "data": {
             "orderId": "close-1", "clientOrderId": orig_client_order_id,
             "status": "FILLED", "executedQty": "0.25",
         }}
+
+    async def cancel_close_order_v1(self, *, symbol, orig_client_order_id):
+        self.cancel_calls += 1
+        if hasattr(self, "order_status"):
+            self.order_status = "CANCELED"
+        return {"code": 200, "data": {"status": "CANCELED"}}
 
     async def set_trading_stop(self, **kwargs):
         self.resize_calls += 1
@@ -168,7 +175,7 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
             async def list_open_algo_orders(self, *, symbol):
                 self.algo_calls += 1
                 return {"code": 200, "data": tpsl_rows("0.9" if self.resized else "0")}
-            async def get_order(self, *, symbol, orig_client_order_id):
+            async def get_close_order_v1(self, *, symbol, orig_client_order_id):
                 return {"code": 200, "data": {
                     "orderId": "close-1", "clientOrderId": orig_client_order_id,
                     "status": self.order_status, "executedQty": "0.1",
@@ -176,15 +183,14 @@ class StagedProfitExecutorTests(unittest.IsolatedAsyncioTestCase):
         client = PartialFillClient()
         first = await self._run(client)
         self.assertEqual(first["partial_fills"], 1)
-        self.assertEqual(client.resize_calls, 0)
-        client.order_status = "CANCELED"
-        second = await self._run(client)
+        self.assertEqual(client.cancel_calls, 1)
         self.assertEqual(client.resize_calls, 1)
         record = self.ledger.get("BTC-SWAP-USDT|LONG|entry-123", "P1")
         self.assertEqual(record["state"], "PARTIALLY_FILLED")
-        self.assertIn("partial_fill_protected", record["detail"], msg=str(second))
+        self.assertTrue(record["detail"].startswith("partial_protection_resize_attempted"), msg=str(first))
         await self._run(client)
         self.assertEqual(client.resize_calls, 1)
+        self.assertEqual(client.close_calls, 1)
 
     async def test_fresh_net_profit_audit_must_still_authorize_stage_under_lock(self):
         calls = 0

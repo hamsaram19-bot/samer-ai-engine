@@ -20,17 +20,36 @@ class AdaptiveAuditRouteTests(unittest.IsolatedAsyncioTestCase):
             "results": [],
         }
 
+        evidence = {
+            tf: {"fast_ema": 2, "slow_ema": 1, "adx": 30, "volume_ratio": 1.2,
+                 "closed_closes": [1, 2, 3], "age_seconds": 1}
+            for tf in ("5m", "15m", "1h")
+        }
+        now_ms = int(main.datetime.now(main.timezone.utc).timestamp() * 1000)
+
         async def exercise_readers(**kwargs):
             self.assertEqual(await kwargs["positions_reader"](), [])
             self.assertEqual(await kwargs["protection_reader"](), {"results": []})
             market = await kwargs["market_reader"]("BTC-SWAP-USDT")
-            self.assertEqual(market, snapshot)
+            self.assertEqual(market["candles"], candles)
+            self.assertEqual(market["atr"], "1")
+            self.assertEqual(market["reversal_timeframes"], evidence)
+            self.assertEqual(market["spread_pct"], 0.02)
+            self.assertEqual(market["funding_rate_pct"], 0.01)
             self.assertEqual(kwargs["interval_ms"], 900_000)
             return audit
+
+        async def public_get(path):
+            if "bookTicker" in path:
+                return [{"s": "BTC-SWAP-USDT", "b": "99.99", "a": "100.01", "t": now_ms}]
+            return [{"symbol": "BTC-SWAP-USDT", "rate": "0.0001"}]
 
         with (
             patch.object(main, "_require_internal_admin") as auth,
             patch.object(main, "fetch_closed_futures_mark_price_candles", new=AsyncMock(return_value=candles)) as fetch,
+            patch.object(main, "fetch_closed_candles", new=AsyncMock(return_value=candles)) as trade_fetch,
+            patch.object(main, "build_reversal_timeframe_evidence", return_value=evidence),
+            patch.object(main, "toobit_get", new=AsyncMock(side_effect=public_get)) as public_data,
             patch.object(main, "build_adaptive_market_snapshot", return_value=snapshot) as build,
             patch.object(main, "run_read_only_adaptive_position_audit", new=AsyncMock(side_effect=exercise_readers)) as run_audit,
             patch.object(main, "get_live_open_positions_readonly", new=AsyncMock(return_value=[])) as positions,
@@ -40,6 +59,8 @@ class AdaptiveAuditRouteTests(unittest.IsolatedAsyncioTestCase):
 
         auth.assert_called_once_with("Bearer test-token")
         fetch.assert_awaited_once_with("BTC-SWAP-USDT", "15m", limit=100)
+        self.assertEqual(trade_fetch.await_count, 3)
+        self.assertEqual(public_data.await_count, 2)
         build.assert_called_once()
         self.assertEqual(result["endpoint_mode"], "READ_ONLY")
         self.assertEqual(result["exchange_mutations"], 0)

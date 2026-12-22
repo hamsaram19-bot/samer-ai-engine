@@ -1012,6 +1012,79 @@ async def _fetch_complete_futures_balance_flow(
     )
 
 
+async def _fetch_complete_funding_settlements(
+    client: ToobitV2OrderClient, *, target_symbol: str,
+    start_time_ms: int, end_time_ms: int,
+    page_limit: int = 1000, max_pages: int = 100,
+) -> list[dict[str, Any]]:
+    """Read all V2 USDT futures funding settlements, then select one symbol."""
+    if start_time_ms <= 0 or end_time_ms < start_time_ms:
+        raise ValueError("invalid_funding_settlement_range")
+    if end_time_ms - start_time_ms > 90 * 24 * 60 * 60 * 1000:
+        raise ValueError("funding_settlement_window_exceeds_90_days")
+    target = target_symbol.upper()
+    compact_target = target.replace("-SWAP-", "")
+    by_id: dict[str, dict[str, Any]] = {}
+    cursor: str | None = None
+    complete = False
+    for _ in range(max_pages):
+        payload = await client.get_funding_flows(
+            start_time_ms=start_time_ms, end_time_ms=end_time_ms,
+            limit=page_limit, from_id=cursor,
+        )
+        rows = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(rows, list) or len(rows) > page_limit or any(not isinstance(row, dict) for row in rows):
+            raise ToobitV2OrderError("funding_settlement_page_shape_invalid")
+        if not rows:
+            complete = True
+            break
+        new_ids = 0
+        numeric_ids: list[int] = []
+        for row in rows:
+            flow_id = str(row.get("id") or "").strip()
+            if not flow_id.isdigit() or int(flow_id) <= 0:
+                raise ToobitV2OrderError("funding_settlement_missing_id")
+            numeric_ids.append(int(flow_id))
+            if str(row.get("flowType") or "").strip().upper() != "FUNDING_SETTLEMENT":
+                raise ToobitV2OrderError("unexpected_flow_type_in_funding_query")
+            if str(row.get("coin") or "").strip().upper() != "USDT":
+                raise ToobitV2OrderError("unexpected_funding_settlement_asset")
+            flow_symbol = str(row.get("symbol") or row.get("symbolId") or "").strip().upper()
+            if not flow_symbol:
+                raise ToobitV2OrderError("funding_settlement_symbol_missing")
+            try:
+                created = int(str(row.get("created")))
+            except (TypeError, ValueError):
+                raise ToobitV2OrderError("funding_settlement_timestamp_invalid") from None
+            if created < start_time_ms or created > end_time_ms:
+                raise ToobitV2OrderError("funding_settlement_outside_requested_window")
+            previous = by_id.get(flow_id)
+            if previous is not None and previous != row:
+                raise ToobitV2OrderError("conflicting_duplicate_funding_settlement")
+            if previous is None:
+                by_id[flow_id] = dict(row)
+                new_ids += 1
+        if len(rows) < page_limit:
+            complete = True
+            break
+        if new_ids == 0:
+            raise ToobitV2OrderError("funding_settlement_pagination_made_no_progress")
+        next_cursor = str(min(numeric_ids))
+        if cursor is not None and int(next_cursor) >= int(cursor):
+            raise ToobitV2OrderError("funding_settlement_cursor_did_not_decrease")
+        cursor = next_cursor
+    if not complete:
+        raise ToobitV2OrderError("funding_settlement_page_limit_reached")
+    return sorted(
+        [
+            row for row in by_id.values()
+            if str(row.get("symbol") or row.get("symbolId") or "").strip().upper()
+            in {target, compact_target}
+        ],
+        key=lambda row: (int(str(row["created"])), int(str(row["id"]))),
+    )
+
+
 @router.get("/api/private/toobit/staged-profit/lifecycle-audit")
 async def read_staged_profit_lifecycle_audit(
     response: Response,

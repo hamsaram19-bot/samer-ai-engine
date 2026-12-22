@@ -78,6 +78,14 @@ class VerifiedNetProfitAccountingTests(unittest.TestCase):
             )
         self.assertIn("expected_truncated=0.1174", str(raised.exception))
 
+    def test_rejects_zero_pnl_without_reported_decimal_precision(self):
+        with self.assertRaisesRegex(NetProfitAccountingError, "geometry_mismatch"):
+            self.base(
+                position_contracts="7341", average_entry_price="0.000818",
+                mark_price="0.000802", contract_multiplier="1",
+                exchange_unrealized_pnl="0",
+            )
+
     def test_realized_pnl_fee_basis_must_reconcile(self):
         with self.assertRaisesRegex(NetProfitAccountingError, "trade_history_mismatch") as raised:
             self.base(exchange_realized_pnl="0.5")

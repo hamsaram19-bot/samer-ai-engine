@@ -296,3 +296,19 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - Remaining implementation before activation: add/verify durable entry-to-position lifecycle association; read/paginate and validate userTrades; define authoritative realized/unrealized PnL and commission/rebate accounting; resolve funding attribution or fail closed; include conservative estimated exit slippage and close fees; serialize per symbol/side; validate fresh position and available quantity immediately before close; reconcile order/fills and partial fills; resize/read back TP/SL protection without leaving any uncovered remainder; integrate the worker and test restart/concurrency/ambiguous states.
 - README on this PR branch was corrected because it still described obsolete live-entry risk ceilings. It now reflects the owner-approved removal of locally imposed entry caps while retaining strategy filters, positive net-after-costs, exchange validity, available-margin validation with 1.20x reserve, and mandatory TP/SL/profit protection. This documentation change is not merged or deployed.
 - No live test order was submitted. Do not merge/deploy or enable staged-profit mutations until the remaining items and full regression suite are complete.
+
+
+
+### 19.4. Stage-ledger reconciliation hardening (2026-12-22)
+- Review of the durable ledger found that reconciliation did not reject a cumulative executed-quantity decrease, and could accept a changed exchange order ID. Added explicit guards for both conditions and regression tests.
+- A second review identified a concurrency race: checking monotonic fill quantity before opening the SQLite transaction was not sufficient because two workers could read the same old value and write in reverse order. The invariants are now enforced again inside `BEGIN IMMEDIATE` in the same transaction as the update; a regression test exercises the transactional guard against a stale lower fill update.
+- ACK handling also refuses to replace an already-known exchange order ID. Tests cover this identity invariant.
+- Latest implementation/test commit: `c179b230d54adf21d1d43f3e1a3c902720fafe06` (current branch head may advance for this checkpoint update).
+- GitHub Actions for that implementation commit passed:
+  - Automated tests run `51012896327`: SUCCESS; Python safety/unit tests and JavaScript risk-guard tests completed successfully.
+  - Toobit regression run `51012896286`: SUCCESS.
+  - Supplementary read-only production safety watch run `51012896214`: SUCCESS.
+- The previous CI pass for the docs-correction commit `355629e1a6ce552f0bfd3732f03e878722228a7b` also passed all three workflows: automated tests `51012668225`, Toobit regressions `51012668251`, and read-only production safety check `51012668239`.
+- PR #189 remains unmerged and not deployed. The planner, V1 close transport and stage-intent ledger remain disconnected from the production position worker; no live staged close was sent.
+- Remaining blockers are unchanged: durable entry-to-position lifecycle association; authoritative per-position PnL/fees/funding; complete trade-history pagination/coverage; fresh position and available quantity checks; live order/fill reconciliation including partial fills; TP/SL resizing and readback after partial fills; worker integration; concurrency/restart tests; latest-head CI and read-only production verification.
+- No live test order was submitted.

@@ -1177,13 +1177,8 @@ async def _fetch_complete_funding_settlements(
     )
 
 
-@router.get("/api/private/toobit/staged-profit/lifecycle-audit")
-async def read_staged_profit_lifecycle_audit(
-    response: Response,
-    authorization: str | None = Header(default=None),
-):
-    """Read-only lifecycle and net-R stage planner; never submits or mutates an order."""
-    _authorize(authorization)
+async def _build_staged_profit_lifecycle_audit(response: Response) -> dict[str, Any]:
+    """Build read-only lifecycle and net-R plans; never submits or mutates an order."""
     path = _db_path()
     positions = await get_live_open_positions_readonly()
     try:
@@ -1578,6 +1573,15 @@ async def read_staged_profit_lifecycle_audit(
         "results": results,
         "checked_at": datetime.now(timezone.utc).isoformat(),
     }
+
+
+@router.get("/api/private/toobit/staged-profit/lifecycle-audit")
+async def read_staged_profit_lifecycle_audit(
+    response: Response,
+    authorization: str | None = Header(default=None),
+):
+    _authorize(authorization)
+    return await _build_staged_profit_lifecycle_audit(response)
 
 
 @router.get("/api/private/toobit/protection-intents")

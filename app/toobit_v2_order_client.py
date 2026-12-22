@@ -1362,7 +1362,7 @@ class ToobitV2OrderClient:
         params = {
             "symbol": normalized_symbol,
             "side": "SELL_CLOSE" if normalized_position_side == "LONG" else "BUY_CLOSE",
-            "type": "LIMIT",
+            
             "quantity": format(qty, "f"),
             "priceType": "MARKET",
             "newClientOrderId": client_id,

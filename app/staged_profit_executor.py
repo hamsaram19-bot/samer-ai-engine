@@ -230,6 +230,10 @@ async def _reconcile_record(
     except Exception as exc:
         return {"status": "UNRESOLVED", "symbol": symbol, "side": side, "reason": f"order_lookup:{type(exc).__name__}"}
 
+    returned_symbol = str(order.get("symbol") or "").strip().upper()
+    returned_client_id = str(order.get("clientOrderId") or order.get("origClientOrderId") or "").strip()
+    if returned_symbol != symbol or returned_client_id != client_order_id:
+        return {"status": "UNRESOLVED", "symbol": symbol, "side": side, "reason": "order_lookup_identity_mismatch"}
     exchange_order_id = str(order.get("orderId") or record.get("exchange_order_id") or "").strip() or None
     exchange_status = str(order.get("status") or "").upper()
     executed_raw = order.get("executedQty", order.get("executeQty"))
@@ -256,7 +260,13 @@ async def _reconcile_record(
                     "status": "UNRESOLVED", "symbol": symbol, "side": side,
                     "reason": f"post_cancel_order_lookup:{type(exc).__name__}",
                 }
+            final_symbol = str(final_order.get("symbol") or "").strip().upper()
+            final_client_id = str(final_order.get("clientOrderId") or final_order.get("origClientOrderId") or "").strip()
+            if final_symbol != symbol or final_client_id != client_order_id:
+                return {"status": "UNRESOLVED", "symbol": symbol, "side": side, "reason": "post_cancel_order_identity_mismatch"}
             final_status = str(final_order.get("status") or "").upper()
+            if not final_status:
+                return {"status": "UNRESOLVED", "symbol": symbol, "side": side, "reason": "post_cancel_order_status_missing"}
             final_executed = final_order.get("executedQty", final_order.get("executeQty"))
             if final_executed is None:
                 return {
@@ -384,7 +394,8 @@ async def run_staged_profit_taking_cycle(
         pending = ledger.list_pending(limit=500)
         pending_keys = {(str(row["position_key"]), str(row["stage"])) for row in pending}
         for record in pending:
-            results.append(await _reconcile_record(client=client, ledger=ledger, record=record))
+            async with submit_lock:
+                results.append(await _reconcile_record(client=client, ledger=ledger, record=record))
 
         pending_position_keys = {
             str(row["position_key"]) for row in ledger.list_pending(limit=500)

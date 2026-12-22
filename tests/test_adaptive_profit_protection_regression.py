@@ -66,8 +66,8 @@ class AdaptiveProfitPolicyTests(unittest.TestCase):
         self.assertFalse(result["allow_reverse_entry"])
 
     def test_same_direction_confirmed_trend_only_extends_target(self):
-        result = decide(confirmed_trend="LONG", closed_candle_confirmations=2,
-                        trend_strength="0.75")
+        result = decide(mark_price="109", confirmed_trend="LONG",
+                        closed_candle_confirmations=2, trend_strength="0.75")
         self.assertEqual(result["action"], "UPDATE_PROTECTION")
         self.assertGreater(Decimal(result["take_profit"]), Decimal("110"))
 

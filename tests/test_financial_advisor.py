@@ -55,6 +55,15 @@ class FinancialAdvisorTests(unittest.TestCase):
         self.assertEqual(result["verdict"], "CAUTION")
         self.assertIn("net_reward_risk_below_policy_floor", result["concerns"])
 
+    def test_single_position_notional_limit_is_flagged(self):
+        result = self._advice(
+            notional_usdt="600",
+            single_position_notional_limit_usdt="500",
+        )
+        self.assertEqual(result["verdict"], "CAUTION")
+        self.assertIn("single_position_notional_limit_exceeded", result["concerns"])
+        self.assertEqual(result["single_position_notional_headroom_usdt"], "-100")
+
     def test_invalid_or_non_finite_inputs_fail_closed(self):
         for value in (None, "NaN", "Infinity", True):
             with self.subTest(value=value):

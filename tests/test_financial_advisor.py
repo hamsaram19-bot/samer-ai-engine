@@ -1,3 +1,4 @@
+import logging
 import unittest
 from unittest.mock import patch
 
@@ -76,6 +77,7 @@ class FinancialAdvisorTests(unittest.TestCase):
         self.assertEqual(result["execution_authority"], "NONE")
 
     def test_advisory_info_logger_is_explicitly_enabled(self):
+        self.assertEqual(advice_logger.level, logging.INFO)
         with self.assertLogs("samer.toobit.advisor", level="INFO") as captured:
             advice_logger.info("LIVE_FINANCIAL_ADVICE_TEST")
         self.assertTrue(any("LIVE_FINANCIAL_ADVICE_TEST" in item for item in captured.output))

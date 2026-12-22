@@ -58,7 +58,6 @@ class VerifiedNetProfitAccountingTests(unittest.TestCase):
         with self.assertRaisesRegex(NetProfitAccountingError, "fee_basis_ambiguous"):
             self.base(
                 exchange_realized_pnl="0.11", trade_realized_pnl="0.12",
-                opening_net_commission="0.005", closing_net_commission="0.005",
                 pnl_tolerance="0.01",
             )
 

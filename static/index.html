@@ -379,7 +379,7 @@ document.getElementById('savePositionsToken').addEventListener('click',()=>{
 });
 document.getElementById('refreshLivePositions').addEventListener('click',refreshLivePositions);
 document.getElementById('refreshLivePortfolio').addEventListener('click',()=>refreshLivePortfolioWithToken(sessionStorage.getItem('samer_positions_token')||''));
-async async function refreshLiveReportsWithToken(token){
+async function refreshLiveReportsWithToken(token){
  const state=document.getElementById('liveReportsState');
  const clear=()=>{['reportClosedCount','reportWinRate','reportGrossProfit','reportGrossLoss','reportRealizedPnl','reportFees'].forEach(id=>document.getElementById(id).textContent='نامشخص');document.getElementById('liveReportRows').innerHTML='<tr><td colspan="7">گزارش تازه دریافت نشد؛ داده قبلی پاک شد.</td></tr>';};
  if(!token){state.textContent='ابتدا اتصال امن پوزیشن‌ها را انجام دهید.';clear();return;}

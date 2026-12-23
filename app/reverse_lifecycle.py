@@ -190,8 +190,10 @@ async def reconcile_intent(
 
     if state == "INTENT_RECORDED":
         age = datetime.now(timezone.utc) - datetime.fromisoformat(record["created_at"])
-        if age.total_seconds() > STALE_INTENT_SECONDS:
-            ledger.transition(intent_id, "CANCELLED", detail={"cancel_reason": "never_submitted"})
+        # A fresh, explicit operator approval extends this unsubmitted intent
+        # only for its own five-minute approval window.
+        if age.total_seconds() > STALE_INTENT_SECONDS and not record.get("execution_authorized"):
+            ledger.transition(intent_id, "CANCELLED", detail={"cancel_reason": "never_submitted_or_approval_expired"})
         return ledger.get(intent_id)
 
     order_id = record["exchange_order_id"]

@@ -312,6 +312,7 @@ def evaluate_multi_agent_research(snapshot: Mapping[str, Any], *, now_ms: int) -
             conflicts.extend([f'{item["agent"]}:{c}' for c in item["concerns"]])
         if item["direction"] not in ("NEUTRAL", decision):
             countercase.append(f'{item["agent"]}:direction_disagrees')
+    risk_metrics = {item["metric"]: item["value"] for item in by_name["risk"]["evidence"]}
     return {
         "engine": "SAMER_MULTI_AGENT_RESEARCH",
         "version": VERSION,
@@ -330,7 +331,15 @@ def evaluate_multi_agent_research(snapshot: Mapping[str, Any], *, now_ms: int) -
             "evidence": by_name["risk"]["evidence"],
             "concerns": by_name["risk"]["concerns"],
             "role": "ADVISORY_ONLY",
-            "position_size_authority": "NONE",\n            "recommendation_authority": "ADVISORY_ONLY",\n            "costs_included": False,
+            "position_size_authority": "NONE",
+            "recommendation_authority": "ADVISORY_ONLY",
+            "costs_included": False,
+            "reference_entry_price": risk_metrics.get("entry_reference_price"),
+            "suggested_stop_distance": risk_metrics.get("suggested_stop_distance"),
+            "suggested_take_profit_distance": risk_metrics.get("suggested_take_profit_distance"),
+            "suggested_risk_budget_usdt": risk_metrics.get("per_trade_risk_budget_usdt"),
+            "suggested_notional_usdt_before_costs": risk_metrics.get("suggested_notional_usdt_before_costs"),
+            "notional_estimate_assumption": "1x margin cap; excludes fees, funding, slippage, leverage and contract filters",
         },
         "advisory_only": True,
         "execution_authority": "NONE",

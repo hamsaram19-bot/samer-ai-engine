@@ -1,3 +1,4 @@
+import math
 import unittest
 
 from app.multi_agent_research import evaluate_multi_agent_research
@@ -10,7 +11,7 @@ def candles(interval, slope=1.0, count=40):
     base = NOW - count * interval
     rows = []
     for i in range(count):
-        close = 100 + slope * i
+        close = 100 + slope * i + 1.5 * math.sin(i * math.pi / 2)
         rows.append({
             "time": base + i * interval,
             "open": close - 0.2 * slope,
@@ -84,7 +85,7 @@ class MultiAgentResearchTests(unittest.TestCase):
 
     def test_stale_candles_block_decision(self):
         data = snapshot()
-        data["market"]["candles"]["15m"][-1]["time"] -= 900_000
+        for row in data["market"]["candles"]["15m"]:\n            row["time"] -= 3 * 900_000
         result = evaluate_multi_agent_research(data, now_ms=NOW)
         self.assertEqual(result["decision"], "NO_TRADE")
         self.assertIn("technical:stale_candles", result["blockers"])

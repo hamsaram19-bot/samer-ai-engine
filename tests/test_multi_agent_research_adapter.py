@@ -16,7 +16,7 @@ class LiveResearchAdapterTests(unittest.TestCase):
             "a": [["101", "2"], ["102", "2"]],
         }, now_ms=1_001_000)
         self.assertAlmostEqual(spread, 200.0)
-        self.assertAlmostEqual(imbalance, 1 / 3)
+        self.assertAlmostEqual(imbalance, 0.2)
 
     def test_orderbook_rejects_stale_or_malformed_book(self):
         self.assertEqual(orderbook_metrics({

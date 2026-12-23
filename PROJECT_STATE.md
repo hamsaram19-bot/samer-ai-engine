@@ -524,3 +524,10 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - This is branch-only work. PR #223 remains draft, unmerged and undeployed. Production Railway service remains on `main`; no live Toobit orders, positions, account settings or execution gates were changed.
 - Hard release blocker remains unchanged: Toobit has not provided authoritative One-Way/Hedge mode evidence. Even a per-intent approval cannot override UNKNOWN account mode.
 - Follow-up documentation head `992d63d610849f91d148da3c0a5a682efafb94e7` completed all four workflows successfully: SAMER automated tests 51358831211, Toobit regression 51358831152, multi-agent research 51358831151, supplementary safety watch 51358831184.
+
+
+### 19.16 Toobit position-mode enum normalization (2026-12-23)
+- Official Toobit error-code documentation distinguishes WHOLE-position and SEPARATE-position modes: -3152 requires SEPARATE; -3153 requires WHOLE; -3151 states separate-position mode is unsupported for the relevant operation.
+- The accountLeverage published response still does not expose a documented position-mode field, so this does not remove the live account-mode blocker. However, if a future authoritative symbol row exposes `positionType=WHOLE` or `positionType=SEPARATE`, the mode parser now normalizes those values to ONE_WAY/HEDGE respectively rather than incorrectly returning UNKNOWN.
+- Added regression coverage for both documented enum values. Latest code head: d1718f23162a0a33eccc3ba5f17f121bc7d07ddc. Four CI checks were observed queued/in progress at 2026-12-23T16:07Z; do not mark validation complete until all four conclude successfully.
+- Branch-only; PR #223 remains draft, unmerged and undeployed. No exchange/account mutation performed.

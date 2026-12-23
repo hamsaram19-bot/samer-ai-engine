@@ -533,3 +533,10 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - Branch-only; PR #223 remains draft, unmerged and undeployed. No exchange/account mutation performed.
 
 - Updated `docs/TOOBIT_REVERSE_LIFECYCLE.md` at commit a858754dccfd280d4d9e4b38bab49d0470e27820 to reflect current separate-isolated product availability and the WHOLE/SEPARATE enum parser. This is documentation-only; no account-mode API field has been established.
+
+### 19.17 Staged close/open alternative research (2026-12-23)
+- Current official Toobit API docs show standard V1 orders return both exchange `orderId` and `clientOrderId`; `GET /api/v1/futures/order` accepts `origClientOrderId` as a lookup key. V1 market orders use `type=LIMIT` plus `priceType=MARKET`. Existing adapter has a caller-ID V1 close submission/readback and client-ID-based opening order support/readback.
+- Documented a potential two-stage replacement for the one-click reverse route in `docs/TOOBIT_REVERSE_LIFECYCLE.md`: persist/claim close ID, close once and reconcile, verify old side flat, then persist/claim a separate open ID, open once with attached protection and reconcile. No stage ledger/state machine has yet been implemented; this design is research only and remains disabled.
+- The staged approach can reduce unknown-order identity risk but creates a flat-position interval and cannot guarantee the opposite opening order will fill. It still requires verified account mode, crash-safe per-stage atomic claims, partial-fill/recovery handling, and extensive tests.
+- Separate isolated margin is now officially live for standard Futures; the account's own mode remains unobservable from the published `accountLeverage` example, so the existing UNKNOWN gate remains mandatory.
+- Runbook research commits: 7278c3251bca093d7cf293a647070dbdca7a4cd8 and 2a2816233f8399dc7d8701722e208cd1fc852df8. Branch-only, unmerged, undeployed; no exchange mutation.

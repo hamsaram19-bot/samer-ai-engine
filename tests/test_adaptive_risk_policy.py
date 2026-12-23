@@ -54,6 +54,15 @@ class AdaptiveRiskPolicyTests(unittest.TestCase):
         self.assertEqual(next_day.peak_drawdown_pct, Decimal("5.00"))
         self.assertEqual(next_day.size_multiplier, Decimal("0.50"))
 
+    def test_correlation_multiplier_scales_per_trade_budget(self):
+        result = evaluate_and_record_adaptive_risk(
+            equity="10000", existing_open_risk="0", candidate_risk_per_unit="1",
+            correlation_risk_multiplier="0.5", now=self.now, db_path=self.path,
+        )
+        self.assertTrue(result.allowed)
+        self.assertEqual(result.quantity_risk_budget_usdt, Decimal("25.000"))
+        self.assertEqual(result.correlation_risk_multiplier, Decimal("0.5"))
+
     def test_invalid_or_naive_inputs_fail_closed(self):
         with self.assertRaises(Exception):
             evaluate_and_record_adaptive_risk(

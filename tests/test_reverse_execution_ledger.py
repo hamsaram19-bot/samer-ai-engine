@@ -26,6 +26,11 @@ class ReverseExecutionLedgerTests(unittest.TestCase):
         return self.ledger.create_intent(**args)
 
     def approve(self, intent_id="intent-1"):
+        record = self.ledger.get(intent_id)
+        if not record.get("stop_price"):
+            self.ledger.set_protection_plan(
+                intent_id, stop_price="105", take_profit_price="90", trigger_by="MARK_PRICE"
+            )
         return self.ledger.approve_execution(
             intent_id, confirmation=self.ledger.approval_phrase(intent_id)
         )
@@ -143,7 +148,12 @@ class ReverseExecutionLedgerTests(unittest.TestCase):
     def test_approval_phrase_is_intent_specific_and_single_use(self):
         self.create()
         phrase = self.ledger.approval_phrase("intent-1")
+        self.ledger.set_protection_plan(
+            "intent-1", stop_price="105", take_profit_price="90", trigger_by="MARK_PRICE"
+        )
+        phrase = self.ledger.approval_phrase("intent-1")
         self.assertIn("BTC-SWAP-USDT LONG->SHORT QTY=2", phrase)
+        self.assertIn("STOP=105 TP=90 TRIGGER=MARK_PRICE", phrase)
         with self.assertRaisesRegex(ReverseExecutionLifecycleError, "explicit_intent_confirmation_mismatch"):
             self.ledger.approve_execution("intent-1", confirmation="APPROVE")
         approved = self.ledger.approve_execution("intent-1", confirmation=phrase)

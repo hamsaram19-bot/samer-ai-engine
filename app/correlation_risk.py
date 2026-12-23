@@ -35,6 +35,8 @@ def assess_candidate_correlation(
     candidate_returns: list[float],
     open_positions: list[Any],
     returns_by_symbol: dict[str, list[float]],
+    candidate_candle_time: int | None = None,
+    candle_time_by_symbol: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Reduce size for highly correlated directional exposure; never globally veto."""
     if candidate_side not in {"LONG", "SHORT"}:
@@ -50,6 +52,10 @@ def assess_candidate_correlation(
         if not symbol or side not in {"LONG", "SHORT"} or symbol == candidate_symbol.upper():
             continue
         other_returns = returns_by_symbol.get(symbol)
+        other_time = (candle_time_by_symbol or {}).get(symbol)
+        if candidate_candle_time is not None and other_time != candidate_candle_time:
+            missing.append(symbol)
+            continue
         if not other_returns:
             missing.append(symbol)
             continue

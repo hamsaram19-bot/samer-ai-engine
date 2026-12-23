@@ -7,6 +7,7 @@ on:
       - "app/multi_agent_research_adapter.py"
       - "tests/test_multi_agent_research.py"
       - "tests/test_multi_agent_research_adapter.py"
+      - "tests/test_multi_agent_research_route.py"
       - "static/index.html"
       - "docs/MULTI_AGENT_RESEARCH.md"
       - ".github/workflows/multi-agent-research.yml"
@@ -35,4 +36,4 @@ jobs:
       - name: Compile API and research modules
         run: python -m py_compile app/main.py app/multi_agent_research.py app/multi_agent_research_adapter.py
       - name: Run multi-agent research tests
-        run: python -m unittest -v tests.test_multi_agent_research tests.test_multi_agent_research_adapter
+        run: python -m unittest -v tests.test_multi_agent_research tests.test_multi_agent_research_adapter tests.test_multi_agent_research_route

@@ -18,6 +18,7 @@ from app.live_signal_bridge import (
     _require_openable_contract,
     _prepare_order_intent_safely,
     _validated_snapshot_fetch_duration,
+    _verified_account_equity,
     _validate_symbol_leverage,
     _validate_exchange_minimum,
     _margin_compliant_quantity,
@@ -40,6 +41,44 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
     def tearDown(self):
         self._risk_env.stop()
         self._risk_temp.cleanup()
+
+    def test_equity_includes_isolated_unrealized_pnl(self):
+        equity = _verified_account_equity(
+            Decimal("10000"), Decimal("0"),
+            (SimpleNamespace(
+                margin_type="ISOLATED", unrealized_pnl=Decimal("-100"),
+                unrealized_pnl_reported=True,
+            ),),
+        )
+        self.assertEqual(equity, Decimal("9900"))
+
+    def test_cross_unrealized_balance_is_reconciled_to_position_rows(self):
+        equity = _verified_account_equity(
+            Decimal("10000"), Decimal("-50"),
+            (SimpleNamespace(
+                margin_type="CROSSED", unrealized_pnl=Decimal("-50"),
+                unrealized_pnl_reported=True,
+            ),),
+        )
+        self.assertEqual(equity, Decimal("9950"))
+        with self.assertRaisesRegex(LiveSignalPreflightError, "cross_unrealized_pnl_snapshot_mismatch"):
+            _verified_account_equity(
+                Decimal("10000"), Decimal("0"),
+                (SimpleNamespace(
+                    margin_type="CROSSED", unrealized_pnl=Decimal("-50"),
+                    unrealized_pnl_reported=True,
+                ),),
+            )
+
+    def test_equity_fails_closed_when_position_unrealized_pnl_is_missing(self):
+        with self.assertRaisesRegex(LiveSignalPreflightError, "position_unrealized_pnl_unreported"):
+            _verified_account_equity(
+                Decimal("10000"), Decimal("0"),
+                (SimpleNamespace(
+                    margin_type="ISOLATED", unrealized_pnl=Decimal("0"),
+                    unrealized_pnl_reported=False,
+                ),),
+            )
 
     def test_credential_cleanup_preserves_valid_key_characters(self):
         self.assertEqual(

@@ -51,6 +51,15 @@ class LivePortfolioAnalyticsTests(unittest.TestCase):
         )
         self.assertEqual(verified_equity_from_analytics(report), Decimal("985"))
 
+    def test_verified_equity_rejects_unknown_position_margin_mode(self):
+        report = {
+            "status": "complete", "wallet_balance_usdt": "1000",
+            "exchange_cross_unrealized_pnl_usdt": "0",
+            "positions": [{"unrealized_pnl_usdt": "-10", "margin_type": "UNKNOWN"}],
+        }
+        with self.assertRaisesRegex(PortfolioAnalyticsError, "position_margin_type_unverified"):
+            verified_equity_from_analytics(report)
+
     def test_verified_equity_rejects_cross_pnl_mismatch_and_partial_report(self):
         report = {
             "status": "complete", "wallet_balance_usdt": "1000",

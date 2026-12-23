@@ -64,6 +64,7 @@ from app.adaptive_shadow_evaluator import record_adaptive_shadow_audit_result
 from app.adaptive_audit_worker import adaptive_readonly_audit_background_worker
 from app.adaptive_shadow_worker import adaptive_shadow_background_worker
 from app.adaptive_strategy_engine import select_regime_aware_strategy
+from app.adaptive_strategy_backtest import run_regime_adaptive_backtest
 from app.strategy_learning_journal import record_strategy_signal, record_strategy_outcome, mark_strategy_signal_status, strategy_performance_summary
 from app.adaptive_paper_management import manage_paper_position
 from app.paper_sample_quality import assess_paper_sample
@@ -1668,6 +1669,78 @@ def chronological_holdout_evaluation(trades, candles, split_fraction=0.70, minim
         "excluded_boundary_trades": len(crossing),
         "warning": ("Holdout sample is below the minimum screening threshold; do not infer strategy quality from this small sample. "
                     "Even an adequate sample is historical screening, not proof of future profitability."),
+    }
+
+
+@app.get("/api/analysis/adaptive-backtest/{symbol}")
+async def adaptive_strategy_backtest(
+    symbol: str,
+    interval: str = Query("15m", pattern="^(1m|3m|5m|15m|30m|1h|2h|4h|6h|8h|12h|1d)$"),
+    limit: int = Query(500, ge=80, le=1000),
+    fee_bps_per_side: float = Query(5.0, ge=0, le=100),
+    slippage_bps_per_side: float = Query(2.0, ge=0, le=100),
+):
+    """Cost-aware adaptive strategy backtest with chronological holdout; no exchange mutations."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{3,40}", symbol):
+        raise HTTPException(status_code=400, detail="Invalid futures symbol")
+    futures_symbol = toobit_futures_symbol(symbol)
+    if not futures_symbol:
+        raise HTTPException(status_code=400, detail="Unsupported Toobit USDT-M futures symbol")
+    candles = await fetch_closed_futures_mark_price_candles(
+        futures_symbol, interval, limit=limit
+    )
+    if not isinstance(candles, list) or len(candles) < 80:
+        raise HTTPException(status_code=502, detail="Not enough closed candles for adaptive backtest")
+    interval_ms = {
+        "1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000,
+        "30m": 1_800_000, "1h": 3_600_000, "2h": 7_200_000,
+        "4h": 14_400_000, "6h": 21_600_000, "8h": 28_800_000,
+        "12h": 43_200_000, "1d": 86_400_000,
+    }[interval]
+    quality = candle_sequence_quality(
+        candles, interval_ms, int(datetime.now(timezone.utc).timestamp() * 1000)
+    )
+    if quality.get("status") != "ok":
+        raise HTTPException(status_code=502, detail="Adaptive backtest candle sequence is stale or incomplete")
+    funding_events = []
+    funding_status = "UNAVAILABLE"
+    funding_payload = await optional_toobit_get(
+        f"/api/v1/futures/historyFundingRate?symbol={futures_symbol}&limit=1000"
+    )
+    raw_funding = funding_payload if isinstance(funding_payload, list) else []
+    for row in raw_funding:
+        try:
+            if row.get("symbol") == futures_symbol:
+                stamp, rate = int(row.get("settleTime")), float(row.get("settleRate"))
+                if stamp > 0 and math.isfinite(rate):
+                    funding_events.append({"time": stamp, "rate": rate})
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            continue
+    funding_events.sort(key=lambda item: item["time"])
+    if funding_events:
+        funding_status = "AVAILABLE_PARTIAL_POSSIBLE"
+    try:
+        result = run_regime_adaptive_backtest(
+            candles,
+            fee_bps_per_side=fee_bps_per_side,
+            slippage_bps_per_side=slippage_bps_per_side,
+            funding_events=funding_events,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=f"adaptive_backtest_invalid:{str(exc)[:100]}") from None
+    return {
+        **result,
+        "symbol": futures_symbol,
+        "interval": interval,
+        "candle_quality": quality,
+        "funding": {
+            "status": funding_status,
+            "events_available": len(funding_events),
+            "coverage_completeness": "UNVERIFIED",
+            "method": "observed settlement events applied within each trade window",
+        },
+        "exchange_mutations": 0,
+        "live_order_submission": False,
     }
 
 

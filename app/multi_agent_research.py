@@ -198,8 +198,13 @@ def market_agent(snapshot: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def risk_agent(snapshot: Mapping[str, Any]) -> dict[str, Any]:
+    """Produce advisory risk levels and a conservative notional estimate, never authority."""
     evidence: list[dict[str, Any]] = []
     try:
+        market = snapshot.get("market")
+        candles = _validated_candles(snapshot, "15m", int(snapshot["generated_at_ms"]), 2)
+        if not isinstance(market, Mapping):
+            raise ResearchInputError("missing_market_snapshot")
         account = snapshot.get("account")
         if not isinstance(account, Mapping):
             raise ResearchInputError("missing_account_risk_snapshot")
@@ -211,8 +216,24 @@ def risk_agent(snapshot: Mapping[str, Any]) -> dict[str, Any]:
         per_trade_pct = _number(account.get("per_trade_risk_pct"), "per_trade_risk_pct",
                                 minimum=0.000001, maximum=1.0)
         risk_limit = equity * max_open_pct
-        trade_budget = equity * per_trade_pct
-        headroom = risk_limit - open_risk
+        configured_budget = equity * per_trade_pct
+        headroom = max(0.0, risk_limit - open_risk)
+        trade_budget = min(configured_budget, headroom)
+        ranges = []
+        for previous, current in zip(candles[-15:-1], candles[-14:]):
+            ranges.append(max(current["high"] - current["low"],
+                              abs(current["high"] - previous["close"]),
+                              abs(current["low"] - previous["close"])))
+        atr14 = sum(ranges) / len(ranges)
+        entry = candles[-1]["close"]
+        if atr14 <= 0 or entry <= 0:
+            raise ResearchInputError("invalid_atr_or_entry_price")
+        stop_distance = atr14 * 1.5
+        target_distance = stop_distance * 2.0
+        stop_pct = stop_distance / entry
+        # Notional is an estimate from loss budget / stop-distance fraction.
+        # It excludes fees, funding, slippage, leverage and contract filters.
+        suggested_notional = min(trade_budget / stop_pct, available) if stop_pct > 0 else 0.0
         evidence = [
             {"metric": "equity_usdt", "value": equity},
             {"metric": "available_margin_usdt", "value": available},
@@ -220,19 +241,28 @@ def risk_agent(snapshot: Mapping[str, Any]) -> dict[str, Any]:
             {"metric": "portfolio_risk_limit_usdt", "value": round(risk_limit, 8)},
             {"metric": "portfolio_risk_headroom_usdt", "value": round(headroom, 8)},
             {"metric": "per_trade_risk_budget_usdt", "value": round(trade_budget, 8)},
+            {"metric": "atr14_15m", "value": round(atr14, 8)},
+            {"metric": "entry_reference_price", "value": round(entry, 8)},
+            {"metric": "suggested_stop_distance", "value": round(stop_distance, 8)},
+            {"metric": "suggested_take_profit_distance", "value": round(target_distance, 8)},
+            {"metric": "suggested_notional_usdt_before_costs", "value": round(suggested_notional, 8)},
         ]
         concerns = []
         if headroom <= 0:
             concerns.append("portfolio_risk_limit_exhausted")
         if available <= 0:
             concerns.append("no_available_margin")
-        if trade_budget <= 0 or trade_budget > headroom:
-            concerns.append("per_trade_budget_exceeds_portfolio_headroom")
+        if trade_budget <= 0:
+            concerns.append("no_risk_budget_available")
+        if configured_budget > headroom:
+            concerns.append("per_trade_budget_capped_by_portfolio_headroom")
         if concerns:
-            return _agent("risk", "BLOCKED", "NEUTRAL", 0.0, evidence, concerns)
-        return _agent("risk", "OK", "NEUTRAL", min(1.0, headroom / risk_limit), evidence)
-    except ResearchInputError as exc:
-        return _agent("risk", "BLOCKED", "NEUTRAL", 0.0, evidence, [str(exc)])
+            return _agent("risk", "WARNING", "NEUTRAL", 0.0, evidence, concerns)
+        return _agent("risk", "OK", "NEUTRAL", min(1.0, headroom / risk_limit), evidence,
+                      ["notional_estimate_excludes_fees_funding_slippage_and_contract_filters"])
+    except (ResearchInputError, KeyError) as exc:
+        reason = str(exc) if isinstance(exc, ResearchInputError) else "missing_snapshot_timestamp"
+        return _agent("risk", "BLOCKED", "NEUTRAL", 0.0, evidence, [reason])
 
 
 def evaluate_multi_agent_research(snapshot: Mapping[str, Any], *, now_ms: int) -> dict[str, Any]:
@@ -300,7 +330,7 @@ def evaluate_multi_agent_research(snapshot: Mapping[str, Any], *, now_ms: int) -
             "evidence": by_name["risk"]["evidence"],
             "concerns": by_name["risk"]["concerns"],
             "role": "ADVISORY_ONLY",
-            "position_size_authority": "NONE",
+            "position_size_authority": "NONE",\n            "recommendation_authority": "ADVISORY_ONLY",\n            "costs_included": False,
         },
         "advisory_only": True,
         "execution_authority": "NONE",

@@ -6,7 +6,7 @@ The TradingAgents-inspired research layer now has an authenticated read-only Too
 - Trend: 5m/15m/1h fully closed Toobit mark-price candles.
 - Technical: 15m EMA, RSI(14), and relative-volume confirmation.
 - Market: funding, spread, order-book imbalance, and a measured open-interest delta.
-- Risk: live wallet-balance proxy, available margin, open-risk visibility, and explicit risk-policy fractions.
+- Risk: advisory wallet-balance proxy, available margin, open-risk visibility, ATR-based stop/target distances, and a capped notional estimate when inputs are complete.
 - Coordinator: evidence alignment, disagreement/countercase, and fail-closed NO_TRADE.
 
 ## Operational endpoint
@@ -33,6 +33,6 @@ The multi-agent panel uses the same session-only internal token as the existing 
 ## Safety
 - Advisory-only; execution_authority=NONE.
 - No LLM-generated order path, exchange mutation, order submission, cancellation, close, or reversal.
-- Missing/stale/malformed data and risk-policy gaps fail closed.
+- Missing/stale/malformed market evidence fails closed for directional research. Missing risk inputs remain explicit advisory warnings and never grant execution permission.
 - Evidence scores are heuristic, not calibrated win probabilities.
 - Existing SAMER risk, protection, execution, and kill-switch gates remain authoritative.

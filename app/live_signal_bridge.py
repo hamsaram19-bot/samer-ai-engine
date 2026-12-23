@@ -588,10 +588,11 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             flush=True,
         )
         raise
-    unrealized = _d(balance.get("crossUnRealizedPnl", "0"), "cross_unrealized_pnl", allow_negative=True)
-    equity = wallet_balance + unrealized
-    if equity <= 0:
-        raise LiveSignalPreflightError("non_positive_futures_equity")
+    cross_unrealized_raw = balance.get("crossUnRealizedPnl")
+    cross_unrealized = (
+        _d(cross_unrealized_raw, "cross_unrealized_pnl", allow_negative=True)
+        if cross_unrealized_raw is not None else None
+    )
     if available_margin <= 0:
         raise LiveSignalPreflightError("no_available_futures_margin")
 
@@ -617,6 +618,22 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     try:
         position_rows = _rows(positions_payload, "futures_positions")
         positions = parse_futures_positions(position_rows)
+        if any(not position.unrealized_pnl_reported for position in positions):
+            raise LiveSignalPreflightError("position_unrealized_pnl_unreported")
+        position_unrealized = sum(
+            (position.unrealized_pnl for position in positions), Decimal("0")
+        )
+        cross_position_unrealized = sum(
+            (position.unrealized_pnl for position in positions
+             if position.margin_type in {"CROSS", "CROSSED"}), Decimal("0")
+        )
+        if cross_unrealized is not None:
+            mismatch_tolerance = max(Decimal("0.01"), abs(cross_unrealized) * Decimal("0.01"))
+            if abs(cross_position_unrealized - cross_unrealized) > mismatch_tolerance:
+                raise LiveSignalPreflightError("cross_unrealized_pnl_snapshot_mismatch")
+        equity = wallet_balance + position_unrealized
+        if equity <= 0:
+            raise LiveSignalPreflightError("non_positive_futures_equity")
         require_no_open_regular_orders(open_orders_payload)
         existing_open_risk = calculate_verified_open_risk(
             positions=positions,

@@ -147,7 +147,6 @@ class ReverseExecutionLedgerTests(unittest.TestCase):
 
     def test_approval_phrase_is_intent_specific_and_single_use(self):
         self.create()
-        phrase = self.ledger.approval_phrase("intent-1")
         self.ledger.set_protection_plan(
             "intent-1", stop_price="105", take_profit_price="90", trigger_by="MARK_PRICE"
         )

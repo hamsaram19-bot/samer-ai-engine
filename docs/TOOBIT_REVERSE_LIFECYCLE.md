@@ -31,7 +31,13 @@ order ID. The official API also documents ordinary futures orders with
 `newClientOrderId` and an order lookup by that ID.
 
 This makes a separately staged close-then-open workflow technically feasible
-to investigate:
+to investigate. The documented V1 new-order response returns both `orderId` and
+`clientOrderId`; its lookup accepts either `orderId` or `origClientOrderId`.
+The V1 market-order convention is `type=LIMIT` plus `priceType=MARKET`.
+References: [Toobit USDT-M Account/Trades API](https://api-docs.toobit.com/api/usdt-m-account-and-trading.html),
+[Separate Isolated Margin guide](https://www.toobit.com/en-US/support/toobit-separate-isolated-margin-guide).
+
+Implementation outline:
 1. Persist and atomically claim a unique close-stage client ID.
 2. Submit exactly one market close; after any uncertain response, reconcile
    only by that client ID and fresh position reads. Never retry.

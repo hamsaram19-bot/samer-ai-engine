@@ -3605,7 +3605,11 @@ async def paper_scan_once():
         successful_symbols+=1
         candidate_candles_by_symbol[toobit_futures_symbol(symbol)] = candles
         market_candidates.append((symbol, price))
-        strategy_decision = select_regime_aware_strategy(candles)
+        try:
+            strategy_decision = select_regime_aware_strategy(candles)
+        except (ValueError, TypeError, OverflowError) as strategy_exc:
+            scan_errors.append({"symbol": symbol, "error": "STRATEGY_INPUT_" + type(strategy_exc).__name__})
+            continue
         side = strategy_decision["side"] if strategy_decision["side"] != "NEUTRAL" else None
         if side:
             strategy_metadata_by_symbol[symbol] = {

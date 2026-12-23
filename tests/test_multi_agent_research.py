@@ -85,7 +85,8 @@ class MultiAgentResearchTests(unittest.TestCase):
 
     def test_stale_candles_block_decision(self):
         data = snapshot()
-        for row in data["market"]["candles"]["15m"]:\n            row["time"] -= 3 * 900_000
+        for row in data["market"]["candles"]["15m"]:
+            row["time"] -= 3 * 900_000
         result = evaluate_multi_agent_research(data, now_ms=NOW)
         self.assertEqual(result["decision"], "NO_TRADE")
         self.assertIn("technical:stale_candles", result["blockers"])

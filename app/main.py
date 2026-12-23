@@ -67,6 +67,8 @@ from app.adaptive_shadow_worker import adaptive_shadow_background_worker
 from app.adaptive_strategy_engine import select_regime_aware_strategy
 from app.adaptive_strategy_backtest import run_regime_adaptive_backtest
 from app.correlation_risk import close_returns, assess_candidate_correlation
+from app.adaptive_risk_policy import evaluate_and_record_adaptive_risk
+from app.live_portfolio_analytics import verified_equity_from_analytics
 from app.strategy_learning_journal import record_strategy_signal, record_strategy_outcome, mark_strategy_signal_status, strategy_performance_summary
 from app.adaptive_paper_management import manage_paper_position
 from app.paper_sample_quality import assess_paper_sample
@@ -4395,26 +4397,47 @@ async def paper_worker():
             now_mono = asyncio.get_running_loop().time()
             if now_mono - last_strategy_outcome_sync >= 300:
                 last_strategy_outcome_sync = now_mono
-                try:
-                    token = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
-                    if not internal_token_is_configured(token):
-                        raise RuntimeError("internal_api_token_unavailable")
-                    report = await read_live_toobit_reports(
-                        Response(), days=1, limit=500,
-                        authorization=f"Bearer {token}",
-                    )
-                    logger.info(
-                        "LIVE_STRATEGY_OUTCOME_SYNC positions=%s closed=%s partial=%s fills=%s",
-                        report.get("history_position_count"),
-                        report.get("returned_closed_positions"),
-                        report.get("returned_partial_close_positions"),
-                        report.get("user_trade_fill_count"),
-                    )
-                except Exception as report_exc:
-                    logger.warning(
-                        "LIVE_STRATEGY_OUTCOME_SYNC_UNAVAILABLE error=%s",
-                        type(report_exc).__name__,
-                    )
+                token = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
+                if not internal_token_is_configured(token):
+                    logger.warning("LIVE_RISK_AND_OUTCOME_SYNC_UNAVAILABLE reason=internal_api_token_unavailable")
+                else:
+                    try:
+                        portfolio_report = await read_live_portfolio_analytics(
+                            Response(), authorization=f"Bearer {token}"
+                        )
+                        equity = verified_equity_from_analytics(portfolio_report)
+                        risk_snapshot = evaluate_and_record_adaptive_risk(
+                            equity=equity, existing_open_risk="0",
+                            candidate_risk_per_unit="1",
+                        )
+                        logger.info(
+                            "LIVE_ADAPTIVE_RISK_EQUITY_SNAPSHOT status=verified daily_drawdown_pct=%s peak_drawdown_pct=%s reason=%s",
+                            format(risk_snapshot.daily_drawdown_pct, "f"),
+                            format(risk_snapshot.peak_drawdown_pct, "f"),
+                            risk_snapshot.reason,
+                        )
+                    except Exception as risk_snapshot_exc:
+                        logger.warning(
+                            "LIVE_ADAPTIVE_RISK_EQUITY_SNAPSHOT_UNAVAILABLE error=%s",
+                            type(risk_snapshot_exc).__name__,
+                        )
+                    try:
+                        report = await read_live_toobit_reports(
+                            Response(), days=1, limit=500,
+                            authorization=f"Bearer {token}",
+                        )
+                        logger.info(
+                            "LIVE_STRATEGY_OUTCOME_SYNC positions=%s closed=%s partial=%s fills=%s",
+                            report.get("history_position_count"),
+                            report.get("returned_closed_positions"),
+                            report.get("returned_partial_close_positions"),
+                            report.get("user_trade_fill_count"),
+                        )
+                    except Exception as outcome_sync_exc:
+                        logger.warning(
+                            "LIVE_STRATEGY_OUTCOME_SYNC_UNAVAILABLE error=%s",
+                            type(outcome_sync_exc).__name__,
+                        )
         if os.getenv("SAMER_TOOBIT_ADAPTIVE_PROFIT_PROTECTION_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}:
             print("ADAPTIVE_PROFIT_PROTECTION_CYCLE_START", flush=True)
             try:

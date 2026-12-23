@@ -25,20 +25,25 @@ def adaptive_audit_interval_seconds() -> int:
     return min(3600, max(60, value))
 
 
-def adaptive_audit_summary(result: dict[str, Any]) -> dict[str, int]:
+def adaptive_audit_summary(result: dict[str, Any]) -> dict[str, Any]:
     """Return counts only; never log account, price, or position-level details."""
     rows = result.get("results", [])
     if not isinstance(rows, list):
         rows = []
     actions = [str(row.get("action", "UNKNOWN")).upper()
                for row in rows if isinstance(row, dict)]
-    return {
+    summary: dict[str, Any] = {
         "positions": len(rows),
         "hold": actions.count("HOLD"),
         "update_protection_candidates": actions.count("UPDATE_PROTECTION"),
         "close_and_reevaluate_candidates": actions.count("CLOSE_AND_REEVALUATE"),
         "exchange_mutations": int(result.get("exchange_mutations", 0) or 0),
     }
+    account_mode = result.get("account_mode")
+    if isinstance(account_mode, dict):
+        summary["position_mode"] = str(account_mode.get("mode", "UNKNOWN"))
+        summary["position_mode_source"] = str(account_mode.get("source", "UNAVAILABLE"))
+    return summary
 
 
 AuditCallable = Callable[[str], Awaitable[dict[str, Any]]]

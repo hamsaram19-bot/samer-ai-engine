@@ -5,6 +5,7 @@ from typing import Any
 
 from app.adaptive_market_analysis import derive_closed_candle_trend, validate_closed_candle_sequence
 from app.adaptive_position_management import build_adaptive_position_decision
+from app.reversal_signal_quality import assess_reversal_signal_quality
 
 
 def audit_adaptive_positions(
@@ -71,6 +72,44 @@ def audit_adaptive_positions(
                 trend_strength=trend["trend_strength"],
                 market_data_fresh=True,
             )
+            reversal_quality = None
+            # Only a close candidate needs reversal evidence; weaker opposite
+            # trends must keep the ordinary protective-stop management.
+            if decision["action"] == "CLOSE_AND_REEVALUATE":
+                # A single 15m stream is insufficient to nominate a reversal.
+                # Require independently supplied, fresh 5m/15m/1h closed-candle evidence.
+                reversal_timeframes = market.get("reversal_timeframes")
+                if not isinstance(reversal_timeframes, dict):
+                    results.append({
+                        "symbol": symbol, "side": side, "action": "HOLD",
+                        "reason": "multi_timeframe_reversal_evidence_unavailable",
+                        "exchange_mutation_performed": False,
+                        "allow_reverse_entry": False,
+                    })
+                    continue
+                try:
+                    reversal_quality = assess_reversal_signal_quality(
+                        timeframes=reversal_timeframes,
+                        spread_pct=market.get("spread_pct"),
+                        funding_rate_pct=market.get("funding_rate_pct"),
+                    )
+                except (ValueError, TypeError, ArithmeticError):
+                    results.append({
+                        "symbol": symbol, "side": side, "action": "HOLD",
+                        "reason": "multi_timeframe_reversal_evidence_invalid",
+                        "exchange_mutation_performed": False,
+                        "allow_reverse_entry": False,
+                    })
+                    continue
+                if reversal_quality.get("status") != "CONFIRMED" or reversal_quality.get("direction") != trend["trend"]:
+                    results.append({
+                        "symbol": symbol, "side": side, "action": "HOLD",
+                        "reason": "multi_timeframe_reversal_not_confirmed",
+                        "reversal_signal_quality": reversal_quality,
+                        "exchange_mutation_performed": False,
+                        "allow_reverse_entry": False,
+                    })
+                    continue
             results.append({
                 "symbol": symbol,
                 "side": side,
@@ -85,6 +124,7 @@ def audit_adaptive_positions(
                 "proposed_take_profit": decision.get("take_profit"),
                 "allow_reverse_entry": False,
                 "exchange_mutation_performed": False,
+                "reversal_signal_quality": reversal_quality,
                 "decision": decision,
             })
         except (ValueError, TypeError, ArithmeticError):

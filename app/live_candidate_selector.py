@@ -115,35 +115,30 @@ def _normalize_position_symbol(value: Any) -> str:
 def exclude_candidates_with_open_positions(
     candidates: list[Mapping[str, Any]], positions: list[Any]
 ) -> list[Mapping[str, Any]]:
-    """Exclude only candidates whose exact symbol and position side are already open.
+    """Block every ordinary entry for a symbol that already has an open position.
 
-    This is a read-only pre-selection filter. The final exchange submission route
-    still performs its own fresh duplicate-position check before any order write.
+    Opposite-side transitions are reserved for the dedicated, separately gated
+    reverse coordinator. Unknown position sides also block the symbol because
+    treating an ambiguous snapshot as empty could create an unintended hedge.
     """
-    occupied: set[tuple[str, str]] = set()
+    occupied_symbols: set[str] = set()
     for position in positions:
         if isinstance(position, Mapping):
             symbol = position.get("symbol")
-            side = position.get("side")
             contracts = position.get("contracts")
         else:
             symbol = getattr(position, "symbol", None)
-            side = getattr(position, "side", None)
             contracts = getattr(position, "contracts", None)
         quantity = _decimal(contracts)
         normalized_symbol = _normalize_position_symbol(symbol)
-        normalized_side = str(side or "").strip().upper()
-        if normalized_symbol and normalized_side in {"LONG", "SHORT"} and quantity is not None and quantity > 0:
-            occupied.add((normalized_symbol, normalized_side))
+        if normalized_symbol and quantity is not None and quantity > 0:
+            occupied_symbols.add(normalized_symbol)
 
     return [
         candidate for candidate in candidates
         if isinstance(candidate, Mapping)
         and isinstance(candidate.get("signal"), Mapping)
-        and (
-            _normalize_position_symbol(candidate["signal"].get("symbol")),
-            str(candidate["signal"].get("side") or "").strip().upper(),
-        ) not in occupied
+        and _normalize_position_symbol(candidate["signal"].get("symbol")) not in occupied_symbols
     ]
 
 

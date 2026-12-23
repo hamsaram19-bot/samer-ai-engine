@@ -63,7 +63,8 @@ class AdaptiveShadowEvaluatorTests(unittest.TestCase):
             self.event("snapshot-2", positions, market)
         ])
         decision = result["decision_log"][0]["decisions"][0]
-        self.assertEqual(decision["action"], "CLOSE_AND_REEVALUATE")
+        self.assertEqual(decision["action"], "HOLD")
+        self.assertEqual(decision["reason"], "multi_timeframe_reversal_evidence_unavailable")
         self.assertFalse(decision["allow_reverse_entry"])
         self.assertFalse(result["reverse_entries_allowed"])
         self.assertEqual(result["exchange_mutations"], 0)

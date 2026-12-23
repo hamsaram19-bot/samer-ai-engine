@@ -489,3 +489,79 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - Funding stays account-wide, symbol-level and unattributed. Close reason is null (NOT_PROVIDED_BY_EXCHANGE).
 - Report persistence is one SQLite transaction off the event loop; failure returns persistence_complete=false without failing the report.
 - PR #219 is rebased onto PR #220 and depends on it. Verified only with mocks and local tests; no live Toobit calls.
+
+## 19.13 Reverse-position lifecycle, PR #223 (2026-12-23, not merged or deployed)
+
+- Added startup recovery, reconciliation, partial-open handling, one-shot replacement TP/SL with readback, and per-symbol position-mode verification. See docs/TOOBIT_REVERSE_LIFECYCLE.md.
+- Real reversal execution stays blocked: Toobit exposes no One-Way/Hedge field. No route submits a reversal; only the live scan can, behind default-off gates.
+- SAMER_TOOBIT_REVERSE_LIFECYCLE_ENABLED defaults to false.
+- Added the funding report elements that static/index.html's script referenced but never had.
+- Verified with mocks only; no live Toobit calls. The user has said a separate independent reviewer is not required; hard safety blockers and an explicit production release decision still apply.
+- The live scan now calls app/reverse_coordinator.py for gate-approved opposite signals. New gates SAMER_TOOBIT_REVERSE_COORDINATOR_ENABLED and SAMER_TOOBIT_REVERSE_EXECUTION_ENABLED default to false. Position mode remains a hard external blocker.
+- Ordinary live-entry filtering now blocks every candidate for a symbol with any positive open position, including opposite-side candidates; unknown side data also blocks. The dedicated reverse coordinator remains the only permitted transition path and stays default-off.
+- Reversal candle freshness uses the interval-specific closed-candle age plus a 30-second bounded publication grace. Future, incomplete, misaligned, discontinuous, and genuinely stale candles remain rejected.
+- Initial CI on the preceding head exposed two test expectation/fixture issues; both were corrected. All four required workflows passed on code head `497b3e6a07c8b1ddc3064ffaba8a85dc5f5a8dc8`: automated tests, Toobit regression, multi-agent research, and supplementary safety watch.
+
+
+## 19.14 Reverse-position runbook correction (2026-12-23)
+
+- Updated `docs/TOOBIT_REVERSE_LIFECYCLE.md` to remove obsolete statements about 45s/120s/300s fixed candle freshness and opposite-side ordinary entries.
+- Runbook now documents timeframe interval + 30-second publication grace, future/incomplete/stale candle rejection, and fail-closed ordinary-entry blocking for any symbol with an open position.
+- Clarified that Toobit `reversePosition` returns an opening `orderId` when acknowledged but accepts no caller-supplied client order ID; if the response is lost, history matching is not deterministic enough to release the symbol.
+- Documentation-only commit `48becdc1134a944dd63c2955a1102a6d073a2bcb`; no runtime code changed in this commit. All four required workflows remain green on the latest runtime-code commit above.
+- PR #223 remains open, draft, unmerged and undeployed. Production Railway service remains on `main`, with its existing successful deployment online. No live Toobit orders, positions, account settings, or execution gates were changed.
+- Position mode remains UNKNOWN: the official `accountLeverage` example exposes `symbolId`, `leverage`, and `marginType`, not a documented One-Way/Hedge field. Real reverse execution remains blocked pending authoritative Toobit evidence.
+
+
+## 19.15 Per-intent operator approval hardening (2026-12-23)
+
+- Removed implicit coordinator self-approval. A ready reverse plan now waits in `AWAITING_OPERATOR_APPROVAL`; the coordinator no longer turns an environment gate into approval for a specific trade.
+- Added durable one-time operator approval to the SQLite reversal ledger. Approval is valid for five minutes and bound to the exact symbol, old/new side, contract quantity, replacement SL/TP prices, trigger type and closed-candle evidence fingerprint.
+- Added authenticated `POST /api/private/toobit/reverse/intents/{intent_id}/approve`. The endpoint only records approval; it performs zero exchange mutations. The next live scan must reproduce the same evidence and re-pass current position, margin, protection, account-mode and kill-switch checks before the approval can be consumed once.
+- Unsubmitted intents are superseded when evidence changes; expired unsubmitted intents are cancelled by recovery. Approval cannot release or retry an ambiguous submission.
+- Regression tests cover exact-phrase matching, missing protection-plan rejection, single-use approval, lifecycle expiry/recovery, coordinator approval flow and kill-switch recheck.
+- Latest full CI on documentation head `c9bc9107c947af79cbe14a4ce6e1577b19fd6082`: Toobit regression, multi-agent research and supplementary safety watch passed; SAMER automated tests were still running at the time of this note.
+- This is branch-only work. PR #223 remains draft, unmerged and undeployed. Production Railway service remains on `main`; no live Toobit orders, positions, account settings or execution gates were changed.
+- Hard release blocker remains unchanged: Toobit has not provided authoritative One-Way/Hedge mode evidence. Even a per-intent approval cannot override UNKNOWN account mode.
+- Follow-up documentation head `992d63d610849f91d148da3c0a5a682efafb94e7` completed all four workflows successfully: SAMER automated tests 51358831211, Toobit regression 51358831152, multi-agent research 51358831151, supplementary safety watch 51358831184.
+
+
+### 19.16 Toobit position-mode enum normalization (2026-12-23)
+- Official Toobit error-code documentation distinguishes WHOLE-position and SEPARATE-position modes: -3152 requires SEPARATE; -3153 requires WHOLE; -3151 states separate-position mode is unsupported for the relevant operation.
+- The accountLeverage published response still does not expose a documented position-mode field, so this does not remove the live account-mode blocker. However, if a future authoritative symbol row exposes `positionType=WHOLE` or `positionType=SEPARATE`, the mode parser now normalizes those values to ONE_WAY/HEDGE respectively rather than incorrectly returning UNKNOWN.
+- Added regression coverage for both documented enum values. The code/test commit d1718f23162a0a33eccc3ba5f17f121bc7d07ddc passed automated tests, Toobit regressions and multi-agent research; its safety-watch run was cancelled when the PR head advanced. All four workflows then passed on documentation/state head ad380c43e10bcbd3440cdfe7cbc32ffb3e5b1613. A subsequent comment-only clarification is at current PR head c58c6cfeb173e9d8ac73fe00c6395f7de5e41255.
+- Branch-only; PR #223 remains draft, unmerged and undeployed. No exchange/account mutation performed.
+
+- Updated `docs/TOOBIT_REVERSE_LIFECYCLE.md` at commit a858754dccfd280d4d9e4b38bab49d0470e27820 to reflect current separate-isolated product availability and the WHOLE/SEPARATE enum parser. This is documentation-only; no account-mode API field has been established.
+
+### 19.17 Staged close/open alternative research (2026-12-23)
+- Current official Toobit API docs show standard V1 orders return both exchange `orderId` and `clientOrderId`; `GET /api/v1/futures/order` accepts `origClientOrderId` as a lookup key. V1 market orders use `type=LIMIT` plus `priceType=MARKET`. Existing adapter has a caller-ID V1 close submission/readback and client-ID-based opening order support/readback.
+- Documented a potential two-stage replacement for the one-click reverse route in `docs/TOOBIT_REVERSE_LIFECYCLE.md`: persist/claim close ID, close once and reconcile, verify old side flat, then persist/claim a separate open ID, open once with attached protection and reconcile. No stage ledger/state machine has yet been implemented; this design is research only and remains disabled.
+- The staged approach can reduce unknown-order identity risk but creates a flat-position interval and cannot guarantee the opposite opening order will fill. It still requires verified account mode, crash-safe per-stage atomic claims, partial-fill/recovery handling, and extensive tests.
+- Separate isolated margin is now officially live for standard Futures; the account's own mode remains unobservable from the published `accountLeverage` example, so the existing UNKNOWN gate remains mandatory.
+- Runbook research commits: 7278c3251bca093d7cf293a647070dbdca7a4cd8 and 2a2816233f8399dc7d8701722e208cd1fc852df8. Branch-only, unmerged, undeployed; no exchange mutation.
+
+### 19.18 Critical correction: WHOLE/SEPARATE are not One-Way/Hedge (2026-12-23)
+- A closer read of Toobit's official error-code definitions (-3152 SEPARATE_POSITION_WITH_WRONG_MODE; -3153 WHOLE_POSITION_WITH_WRONG_MODE) shows they distinguish separate vs whole position handling. The docs do not state these are synonyms for One-Way vs Hedge. The previous parser mapping of WHOLE -> ONE_WAY and SEPARATE -> HEDGE was therefore unsupported and unsafe.
+- Corrected `app/toobit_position_mode.py`: WHOLE and SEPARATE are no longer accepted as One-Way/Hedge evidence. Added regression test requiring both values to remain UNKNOWN. Updated the runbook accordingly.
+- This correction supersedes the earlier 19.16 enum-normalization note. Account mode remains UNKNOWN pending an explicit documented One-Way/Hedge field or written Toobit confirmation.
+- Code commit c1e765fc4402d5de9ef35f7d08cc34a3834fba14; regression test commit 87b5815592292368ee331f91a79da6ecee594ccf; runbook correction 9a2ce30ccae73e0dcb8bd4199b90073e22092039. Latest code requires CI verification. No exchange/account mutation.
+
+- Additional V2 docs check: opening orders accept `newClientOrderId` and order queries accept `origClientOrderId`; attached TP/SL orders receive separate IDs and are not linked to the opening order in its response. Toobit warns concurrent openings on the same symbol/direction may make TP/SL-to-entry mapping ambiguous. The staged design now explicitly requires serialized opening and unique protection readback. Source: https://api-docs.toobit.com/api/usdt-m-api-v2.html
+
+### 19.19 Require explicit mode field; positions cannot infer Hedge (2026-12-23)
+- Follow-up safety review found the same inference risk in simultaneous LONG+SHORT rows: the newly live Separate Isolated mode creates independent positions, and Toobit does not document that opposite-side rows are equivalent to Hedge mode. The parser previously inferred HEDGE from both sides; that inference is now removed.
+- `assess_toobit_position_mode` now accepts only explicit One-Way/Hedge mode fields. Margin type, WHOLE/SEPARATE, one-sided positions, and simultaneous opposite-side positions all remain UNKNOWN. Added regression test and updated runbook.
+- Code commit 303c46ff0c8f6a980a93a2b4537b26db0ba96504; test commit 293bb9c82871a892095d61501bd00e55debb1d56; docs b940fd7bf23952108d1512e6c71505b7eae352f5. All four workflows passed on PR head fb5e705bd1680820219e6352793e2e66958e2502.
+
+
+### 19.20 Per-stage close/open ledger foundation (2026-12-23)
+- Added `app/staged_reverse_execution_ledger.py` and mock-only tests `tests/test_staged_reverse_execution_ledger.py`.
+- Ledger supports immutable CLOSE/OPEN stage identity, unique client IDs, atomic one-shot submission claims, no-retry ambiguous reconciliation, terminal fill checks, fresh flat-position evidence, opposite-side/same-symbol/exact-quantity validation for OPEN, and exact protection quantity plus distinct SL/TP IDs before reporting completion.
+- This is not yet integrated with the reverse coordinator, signed order lookup, startup recovery or Toobit transport. It is not production-operational and must not be used to submit orders.
+- Runbook updated to clearly record the implementation boundary and remaining integration tasks.
+- PR #223 remains draft, unmerged and undeployed; all execution flags remain off; account mode remains UNKNOWN; no exchange mutation.
+
+- Follow-up: added read-only `get_order_by_client_order_id()` for Toobit V2 regular orders using documented `GET /api/v2/futures/order?origClientOrderId=...&category=USDT`; added MockTransport signature/path/response tests. This is a reconciliation primitive only; it is not connected to a live submission path. Commits 48abc7fe8bea70bf9cff30185a36dfd9039eab09 and 48eb166eb8e4bab479d6482a36b3b560d6bfc236. Official API reference: https://api-docs.toobit.com/api/usdt-m-api-v2.html
+
+- Additional staged-ledger hardening: OPEN submission claim rechecks that the close-side flat-position proof is still within five seconds; a terminal FILLED order must report executed quantity exactly equal to requested quantity; order readback must include an exchange order ID. Regression tests added for stale flat proof and mismatched terminal fill quantity. Commits 3ce890802413e2c26cbb7245e529751def814931 and 61b1ac790afd122e4098a5347bc6175103e77ec8. New-head workflow results have not yet been returned by GitHub; do not treat these changes as CI-verified.

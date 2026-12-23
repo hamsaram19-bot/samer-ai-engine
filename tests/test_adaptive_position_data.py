@@ -41,6 +41,8 @@ class AdaptivePositionDataTests(unittest.IsolatedAsyncioTestCase):
         protection_reader = AsyncMock(return_value=self._protection())
         market_reader = AsyncMock(return_value={
             "candles": self._candles(now_ms), "atr": "2",
+            "reversal_timeframes": {"5m": {"age_seconds": 1}, "15m": {"age_seconds": 2}, "1h": {"age_seconds": 3}},
+            "spread_pct": "0.02", "funding_rate_pct": "0.01",
         })
         with patch("app.adaptive_position_data.time.time", return_value=now_ms / 1000):
             result = await run_read_only_adaptive_position_audit(

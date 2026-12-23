@@ -196,6 +196,140 @@ class ToobitV2OrderClient:
             )
         return payload
 
+    async def get_account_leverage(self) -> list[dict[str, Any]]:
+        """Read Toobit leverage settings; preserve any explicit mode fields verbatim."""
+        query = self._signed_query({"category": "USDT"})
+        try:
+            response = await self._http.get(
+                f"/api/v1/futures/accountLeverage?{query}", headers=self._headers()
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_account_leverage_transport:{type(exc).__name__}"
+            ) from None
+        if response.is_error:
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = {}
+            code = payload.get("code") if isinstance(payload, dict) else None
+            message = payload.get("msg") if isinstance(payload, dict) else None
+            raise ToobitV2OrderError(
+                f"toobit_account_leverage_http_{response.status_code}:"
+                f"{_safe_text(code)}:{_safe_text(message)}"
+            )
+        try:
+            payload = response.json()
+        except ValueError:
+            raise ToobitV2OrderError("toobit_account_leverage_invalid_json") from None
+        if isinstance(payload, dict):
+            if payload.get("code") not in (None, 0, "0", "SUCCESS", 200, "200"):
+                raise ToobitV2OrderError(
+                    "toobit_account_leverage_rejected:"
+                    f"{_safe_text(payload.get('code'))}:{_safe_text(payload.get('msg'))}"
+                )
+            rows = payload.get("data", payload.get("result"))
+        else:
+            rows = payload
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise ToobitV2OrderError("toobit_account_leverage_unexpected_shape")
+        return rows
+
+    async def reverse_position_v1(
+        self,
+        *,
+        symbol: str,
+        position_side: str,
+        quantity: Any,
+        account_position_mode: str,
+        endpoint_supported_for_account_mode: bool,
+        planner_status: str,
+        execution_approved: bool,
+        ledger: Any,
+        intent_id: str,
+    ) -> dict[str, Any]:
+        """Submit exactly once, consuming a durable ledger claim before network I/O.
+
+        Any transport, HTTP, or response-shape uncertainty is persisted as
+        AMBIGUOUS. The caller must reconcile positions and protection read-only;
+        this method never retries and never treats the reverse response as a fill.
+        """
+        if not self._mutations_enabled:
+            raise LiveMutationDisabled("live_reverse_position_disabled")
+        if str(account_position_mode).upper() != "ONE_WAY":
+            raise LiveMutationDisabled("reverse_position_requires_verified_one_way_mode")
+        if endpoint_supported_for_account_mode is not True:
+            raise LiveMutationDisabled("reverse_endpoint_not_verified_for_account_mode")
+        if planner_status != "READY_FOR_SEPARATE_EXECUTION_APPROVAL":
+            raise LiveMutationDisabled("reverse_position_plan_not_ready")
+        if execution_approved is not True:
+            raise LiveMutationDisabled("reverse_position_execution_not_approved")
+        normalized_symbol = str(symbol).upper()
+        normalized_side = str(position_side).upper()
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized_symbol):
+            raise ValueError("invalid_futures_symbol")
+        if normalized_side not in {"LONG", "SHORT"}:
+            raise ValueError("invalid_position_side")
+        if isinstance(quantity, bool) or quantity is None:
+            raise ValueError("invalid_reverse_quantity")
+        try:
+            qty = Decimal(str(quantity))
+        except (InvalidOperation, TypeError, ValueError):
+            raise ValueError("invalid_reverse_quantity") from None
+        if not qty.is_finite() or qty <= 0:
+            raise ValueError("invalid_reverse_quantity")
+        if ledger is None or not isinstance(intent_id, str) or not intent_id.strip():
+            raise LiveMutationDisabled("durable_reverse_intent_required")
+        intent = ledger.get(intent_id)
+        if not intent:
+            raise LiveMutationDisabled("durable_reverse_intent_required")
+        expected_new_side = "SHORT" if normalized_side == "LONG" else "LONG"
+        if (
+            intent.get("symbol") != normalized_symbol
+            or intent.get("old_side") != normalized_side
+            or intent.get("new_side") != expected_new_side
+            or Decimal(str(intent.get("quantity", "0"))) != qty
+            or intent.get("account_mode") != "ONE_WAY"
+            or intent.get("state") != "INTENT_RECORDED"
+            or intent.get("attempt_count") != 0
+        ):
+            raise LiveMutationDisabled("durable_reverse_intent_mismatch_or_already_claimed")
+
+        # Commit the atomic one-shot claim before the exchange can receive a
+        # request. A restart or concurrent caller cannot submit this intent again.
+        ledger.claim_exchange_submission(intent_id, execution_approved=True)
+        query = self._signed_query({
+            "symbol": normalized_symbol,
+            "side": normalized_side,
+            "quantity": format(qty, "f"),
+            "category": "USDT",
+        })
+        try:
+            response = await self._http.post(
+                f"/api/v1/futures/reversePosition?{query}",
+                headers=self._headers(),
+            )
+            payload = self._decode(response)
+            data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+            order_id = str(data.get("orderId") or "").strip() if isinstance(data, dict) else ""
+            if not order_id or not re.fullmatch(r"[0-9]{1,32}", order_id):
+                ledger.mark_ambiguous(intent_id, reason="reverse_response_missing_valid_order_id")
+                raise ToobitV2OrderError("toobit_reverse_submission_state_unknown:missing_order_id")
+            ledger.transition(
+                intent_id, "ACKNOWLEDGED", exchange_order_id=order_id,
+                detail={"exchange_acknowledged": True},
+            )
+            return payload
+        except httpx.RequestError as exc:
+            ledger.mark_ambiguous(intent_id, reason=f"transport:{type(exc).__name__}")
+            raise ToobitV2OrderError(
+                f"toobit_reverse_submission_state_unknown:{type(exc).__name__}"
+            ) from None
+        except ToobitV2OrderError:
+            if ledger.get(intent_id).get("state") == "SUBMITTING":
+                ledger.mark_ambiguous(intent_id, reason="exchange_response_uncertain")
+            raise
+
     async def get_order(
         self, *, symbol: str, orig_client_order_id: str,
         exchange_order_id: str | None = None,
@@ -1401,6 +1535,22 @@ class ToobitV2OrderClient:
             ) from None
         return self._decode(response)
 
+    async def get_order_by_exchange_id(self, *, exchange_order_id: str) -> dict[str, Any]:
+        """Read one order by exchange orderId (e.g. the reversePosition opening order)."""
+        order_id = str(exchange_order_id)
+        if not re.fullmatch(r"[0-9]{1,32}", order_id):
+            raise ValueError("invalid_exchange_order_id")
+        query = self._signed_query({"orderId": order_id, "category": "USDT"})
+        try:
+            response = await self._http.get(
+                f"/api/v1/futures/order?{query}", headers=self._headers(),
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_order_by_id_lookup_unknown:{type(exc).__name__}"
+            ) from None
+        return self._decode(response)
+
     async def get_close_order_v1(
         self, *, symbol: str, orig_client_order_id: str,
     ) -> dict[str, Any]:
@@ -1508,6 +1658,27 @@ class ToobitV2OrderClient:
         except httpx.RequestError as exc:
             raise ToobitV2OrderError(
                 f"toobit_close_submission_state_unknown:{type(exc).__name__}"
+            ) from None
+        return self._decode(response)
+
+    async def get_order_by_client_order_id(
+        self, *, orig_client_order_id: str,
+    ) -> dict[str, Any]:
+        """Read one V2 regular order by its unique origClientOrderId."""
+        client_id = str(orig_client_order_id)
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", client_id):
+            raise ValueError("invalid_client_order_id")
+        query = self._signed_query({
+            "origClientOrderId": client_id,
+            "category": "USDT",
+        })
+        try:
+            response = await self._http.get(
+                f"{ORDER_PATH}?{query}", headers=self._headers(),
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_v2_order_by_client_id_lookup_unknown:{type(exc).__name__}"
             ) from None
         return self._decode(response)
 

@@ -16,7 +16,7 @@ import uuid
 import xml.etree.ElementTree as ET
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException, Query, Response
+from fastapi import Body, FastAPI, Header, HTTPException, Query, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from app import persistence
@@ -34,6 +34,7 @@ from app.toobit_live_adapter import (
     persist_staged_protection_metadata,
     _SUBMIT_LOCK,
     _contract_filters,
+    _db_path,
 )
 from app.toobit_atr_protection import (
     router as toobit_atr_protection_router,
@@ -54,6 +55,11 @@ from app.adaptive_market_data import (
     normalize_toobit_mark_price_klines,
 )
 from app.adaptive_position_data import run_read_only_adaptive_position_audit
+from app.reversal_market_evidence import build_reversal_timeframe_evidence
+from app.toobit_position_mode import assess_toobit_position_mode
+from app.reverse_coordinator import coordinate_reverse_candidates
+from app.reverse_execution_ledger import ReverseExecutionLifecycleError, SQLiteReverseExecutionLedger
+from app.reverse_lifecycle import reverse_recovery_background_worker
 from app.adaptive_profit_protection_worker import run_adaptive_profit_protection_cycle
 from app.staged_profit_ledger import SQLiteStagedProfitLedger
 from app.staged_profit_flags import should_run_staged_profit_executor
@@ -1054,6 +1060,67 @@ async def toobit_multi_agent_research_readonly(
     return result
 
 
+async def read_reversal_evidence(contract_symbol: str) -> dict[str, Any]:
+    """Fresh closed-candle, spread and funding evidence; raises when unavailable."""
+    timeframe_candles = {}
+    for interval in ("5m", "15m", "1h"):
+        timeframe_candles[interval] = await fetch_closed_candles(
+            contract_symbol, interval, limit=60
+        )
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    reversal_timeframes = build_reversal_timeframe_evidence(
+        timeframe_candles, now_ms=now_ms
+    )
+
+    # A reversal cannot be confirmed without a fresh, valid futures spread
+    # and a current funding observation. Missing data fails closed upstream.
+    book_data = await toobit_get(
+        f"/quote/v1/contract/ticker/bookTicker?symbol={contract_symbol}"
+    )
+    book_rows = book_data if isinstance(book_data, list) else [book_data] if isinstance(book_data, dict) else []
+    book = next(
+        (row for row in book_rows
+         if isinstance(row, dict) and str(row.get("s", "")).upper() == contract_symbol),
+        None,
+    )
+    if book is None:
+        raise ValueError("reversal_book_ticker_unavailable")
+    bid, ask = float(book.get("b")), float(book.get("a"))
+    book_time = int(book.get("t") or 0)
+    book_age_ms = now_ms - book_time
+    if (
+        not all(math.isfinite(value) for value in (bid, ask))
+        or bid <= 0 or ask < bid
+        or book_time <= 0 or not -5_000 <= book_age_ms <= 30_000
+    ):
+        raise ValueError("reversal_book_ticker_invalid_or_stale")
+    midpoint = (bid + ask) / 2.0
+    spread_pct = ((ask - bid) / midpoint) * 100.0
+
+    funding_data = await toobit_get(
+        f"/api/v1/futures/fundingRate?symbol={contract_symbol}"
+    )
+    funding_rows = funding_data if isinstance(funding_data, list) else [funding_data] if isinstance(funding_data, dict) else []
+    funding_row = next(
+        (row for row in funding_rows
+         if isinstance(row, dict) and str(row.get("symbol", "")).upper() == contract_symbol),
+        None,
+    )
+    if funding_row is None or funding_row.get("rate") is None:
+        raise ValueError("reversal_funding_rate_unavailable")
+    funding_rate_pct = float(funding_row["rate"]) * 100.0
+    if not math.isfinite(funding_rate_pct):
+        raise ValueError("reversal_funding_rate_invalid")
+    return {
+        "reversal_timeframes": reversal_timeframes,
+        "spread_pct": spread_pct,
+        "funding_rate_pct": funding_rate_pct,
+        "reversal_market_source": "TOOBIT_USDT_M_CONTRACT_OHLCV",
+        "reversal_book_observed_at_ms": book_time,
+        "reversal_funding_observed_at_ms": now_ms,
+    }
+
+
 @app.get("/api/private/toobit/adaptive-audit")
 async def toobit_adaptive_position_audit_readonly(
     authorization: str | None = Header(default=None),
@@ -1062,13 +1129,27 @@ async def toobit_adaptive_position_audit_readonly(
     _require_internal_admin(authorization)
 
     async def read_market(symbol: str) -> dict[str, Any]:
-        # Use the futures mark-price candle endpoint with the contract symbol.
-        # Spot quote klines do not exist for every listed futures contract.
-        candles = await fetch_closed_futures_mark_price_candles(symbol, "15m", limit=100)
-        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-        return build_adaptive_market_snapshot(
-            candles, interval_ms=900_000, now_ms=now_ms, atr_period=14
+        # The 15m mark-price stream remains the ATR/position-management reference.
+        # Reversal evidence uses actual contract OHLCV candles on all three timeframes.
+        contract_symbol = toobit_futures_symbol(symbol)
+        if not contract_symbol:
+            raise ValueError("unsupported_futures_symbol_for_reversal_audit")
+        mark_candles = await fetch_closed_futures_mark_price_candles(
+            contract_symbol, "15m", limit=100
         )
+
+        # Missing reversal evidence only disables reversal candidates; it must
+        # never remove the mark-price snapshot used for protective-stop updates.
+        try:
+            reversal_evidence = await read_reversal_evidence(contract_symbol)
+        except Exception as exc:
+            logger.warning("Reversal evidence unavailable symbol=%s error=%s", symbol, type(exc).__name__)
+            reversal_evidence = {}
+        market_snapshot = build_adaptive_market_snapshot(
+            mark_candles, interval_ms=900_000,
+            now_ms=int(datetime.now(timezone.utc).timestamp() * 1000), atr_period=14
+        )
+        return {**market_snapshot, **reversal_evidence}
 
     result = await run_read_only_adaptive_position_audit(
         positions_reader=get_live_open_positions_readonly,
@@ -1076,6 +1157,38 @@ async def toobit_adaptive_position_audit_readonly(
         market_reader=read_market,
         interval_ms=900_000,
     )
+
+    # Toobit's documented accountLeverage sample exposes leverage and marginType,
+    # not One-Way/Hedge. Inspect the actual signed response for an explicit mode
+    # field and otherwise use only simultaneous opposite-side positions as
+    # positive Hedge evidence. Never infer One-Way from CROSS/ISOLATED.
+    account_mode = {
+        "status": "UNKNOWN",
+        "mode": "UNKNOWN",
+        "source": "TOOBIT_ACCOUNT_LEVERAGE_UNAVAILABLE",
+        "reason": "account_mode_snapshot_not_read",
+    }
+    api_key = os.getenv("TOOBIT_LIVE_API_KEY", "").strip()
+    api_secret = os.getenv("TOOBIT_LIVE_API_SECRET", "").strip()
+    if api_key and api_secret:
+        mode_client = ToobitV2OrderClient(
+            api_key, api_secret, mutations_enabled=False
+        )
+        try:
+            leverage_rows = await mode_client.get_account_leverage()
+            account_mode = assess_toobit_position_mode(
+                leverage_rows, result.get("results", [])
+            )
+        except Exception as exc:
+            account_mode = {
+                "status": "UNKNOWN",
+                "mode": "UNKNOWN",
+                "source": "TOOBIT_ACCOUNT_LEVERAGE_UNAVAILABLE",
+                "reason": type(exc).__name__,
+            }
+        finally:
+            await mode_client.aclose()
+    result = {**result, "account_mode": account_mode}
     return {
         **result,
         "endpoint_mode": "READ_ONLY",
@@ -3807,6 +3920,23 @@ async def paper_scan_once():
             })
         try:
             existing_live_positions = await get_live_open_positions_readonly()
+            # Opposite-direction signals that passed the gate above. No-op unless
+            # SAMER_TOOBIT_REVERSE_COORDINATOR_ENABLED is set.
+            reverse_results = await coordinate_reverse_candidates(
+                selector_candidates, existing_live_positions,
+                authorization=f"Bearer {internal_token}",
+                evidence_reader=read_reversal_evidence,
+                funding_refresher=refresh_live_candidate_funding,
+                preflight=prepare_live_signal,
+            )
+            reverse_written = {
+                item["symbol"] for item in reverse_results
+                if item["exchange_mutation_performed"]
+            }
+            selector_candidates = [
+                item for item in selector_candidates
+                if item["signal"]["symbol"] not in reverse_written
+            ]
             before_filter_count = len(selector_candidates)
             selector_candidates = exclude_candidates_with_open_positions(
                 selector_candidates, existing_live_positions
@@ -4229,6 +4359,77 @@ async def paper_worker():
                     type(exc).__name__,
                 )
         await asyncio.sleep(60)
+
+REVERSE_RECOVERY_TASK: asyncio.Task | None = None
+
+
+@app.get("/api/private/toobit/reverse/intents")
+async def toobit_reverse_unresolved_intents(
+    response: Response, authorization: str | None = Header(default=None),
+):
+    """Authenticated operator view; exposes the exact per-intent approval phrase."""
+    _require_internal_admin(authorization)
+    response.headers["Cache-Control"] = "no-store"
+    ledger = SQLiteReverseExecutionLedger(_db_path())
+    fields = (
+        "intent_id", "symbol", "old_side", "new_side", "quantity", "state",
+        "exchange_order_id", "stop_price", "take_profit_price", "trigger_by",
+        "last_reason", "created_at", "updated_at", "execution_authorized",
+        "execution_approval_expires_at",
+    )
+    records = ledger.list_blocking()
+    return {
+        "intents": [
+            {**{name: record[name] for name in fields},
+             "approval_phrase": ledger.approval_phrase(record["intent_id"])
+             if record["state"] == "INTENT_RECORDED" else None}
+            for record in records
+        ],
+        "exchange_mutations": 0,
+    }
+
+
+@app.post("/api/private/toobit/reverse/intents/{intent_id}/approve")
+async def approve_toobit_reverse_intent(
+    intent_id: str,
+    confirmation: str = Body(..., embed=True),
+    authorization: str | None = Header(default=None),
+):
+    """Persist a single five-minute approval for this exact intent; does not trade."""
+    _require_internal_admin(authorization)
+    if not re.fullmatch(r"rev-[a-f0-9]{32}", intent_id):
+        raise HTTPException(status_code=400, detail="Invalid reverse intent id")
+    ledger = SQLiteReverseExecutionLedger(_db_path())
+    try:
+        record = ledger.approve_execution(intent_id, confirmation=confirmation)
+    except ReverseExecutionLifecycleError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {
+        "intent_id": intent_id,
+        "execution_authorized": bool(record.get("execution_authorized")),
+        "approval_expires_at": record.get("execution_approval_expires_at"),
+        "exchange_mutations": 0,
+    }
+
+
+@app.on_event("startup")
+async def start_reverse_recovery_worker():
+    global REVERSE_RECOVERY_TASK
+    if REVERSE_RECOVERY_TASK is None or REVERSE_RECOVERY_TASK.done():
+        REVERSE_RECOVERY_TASK = asyncio.create_task(reverse_recovery_background_worker())
+
+
+@app.on_event("shutdown")
+async def stop_reverse_recovery_worker():
+    global REVERSE_RECOVERY_TASK
+    if REVERSE_RECOVERY_TASK is not None:
+        REVERSE_RECOVERY_TASK.cancel()
+        try:
+            await REVERSE_RECOVERY_TASK
+        except asyncio.CancelledError:
+            pass
+        REVERSE_RECOVERY_TASK = None
+
 
 @app.on_event("startup")
 async def start_paper_worker():

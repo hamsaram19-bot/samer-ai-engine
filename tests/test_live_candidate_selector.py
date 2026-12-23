@@ -30,18 +30,28 @@ class LiveCandidateSelectorTests(unittest.TestCase):
             "required_margin_at_configured_leverage_usdt": "20",
         }
 
-    def test_open_same_side_position_is_filtered_but_opposite_side_is_kept(self):
-        candidates = [
-            self._candidate("AAA-SWAP-USDT", 3),
-            self._candidate("BBB-SWAP-USDT", 2),
-        ]
-        candidates[1]["signal"]["side"] = "SHORT"
+    def test_open_position_blocks_same_side_and_opposite_side_entries(self):
+        long_entry = self._candidate("AAA-SWAP-USDT", 3)
+        short_entry = self._candidate("BBB-SWAP-USDT", 2)
+        short_entry["signal"]["side"] = "SHORT"
         positions = [
             {"symbol": "AAAUSDT", "side": "LONG", "contracts": "2"},
             {"symbol": "BBB-SWAP-USDT", "side": "LONG", "contracts": "1"},
         ]
-        filtered = exclude_candidates_with_open_positions(candidates, positions)
-        self.assertEqual([x["signal"]["symbol"] for x in filtered], ["BBB-SWAP-USDT"])
+        self.assertEqual(exclude_candidates_with_open_positions(
+            [long_entry], positions
+        ), [])
+        self.assertEqual(exclude_candidates_with_open_positions(
+            [short_entry], positions
+        ), [])
+
+    def test_unknown_open_position_side_still_blocks_symbol(self):
+        candidate = self._candidate("AAA-SWAP-USDT", 3)
+        filtered = exclude_candidates_with_open_positions(
+            [candidate],
+            [{"symbol": "AAA-SWAP-USDT", "side": "BOTH", "contracts": "1"}],
+        )
+        self.assertEqual(filtered, [])
 
     def test_zero_contract_position_does_not_block_candidate(self):
         candidate = self._candidate("AAA-SWAP-USDT", 3)

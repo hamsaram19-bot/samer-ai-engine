@@ -142,6 +142,9 @@ async def run_read_only_adaptive_position_audit(
                 "atr": snapshot.get("atr"),
                 "interval_ms": interval_ms,
                 "now_ms": int(time.time() * 1000),
+                "reversal_timeframes": snapshot.get("reversal_timeframes"),
+                "spread_pct": snapshot.get("spread_pct"),
+                "funding_rate_pct": snapshot.get("funding_rate_pct"),
             }
         except Exception:
             return symbol, None

@@ -106,7 +106,8 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             query = parse_qs(request.url.query.decode("ascii"))
             self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
             self.assertEqual(query["side"], ["SELL_CLOSE"])
-            self.assertNotIn("type", query)
+            # Toobit V1 market execution is encoded as type=LIMIT plus priceType=MARKET.
+            self.assertEqual(query["type"], ["LIMIT"])
             self.assertEqual(query["quantity"], ["1.25"])
             self.assertEqual(query["priceType"], ["MARKET"])
             self.assertEqual(query["newClientOrderId"], ["samer-close-1"])

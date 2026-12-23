@@ -80,9 +80,9 @@ class VerifiedNetProfitAccountingTests(unittest.TestCase):
 
     def test_accepts_coarse_zero_for_positive_subunit_pnl_conservatively(self):
         result = self.base(
-            position_contracts="7341", average_entry_price="0.000818",
-            mark_price="0.000802", contract_multiplier="1",
-            exchange_unrealized_pnl="0",
+            position_side="SHORT", position_contracts="7341",
+            average_entry_price="0.000818", mark_price="0.000802",
+            contract_multiplier="1", exchange_unrealized_pnl="0",
         )
         self.assertEqual(result["expected_unrealized_pnl"], "0.117456")
         self.assertEqual(result["conservative_unrealized_pnl"], "0")

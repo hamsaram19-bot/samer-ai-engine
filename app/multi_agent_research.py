@@ -197,9 +197,14 @@ def market_agent(snapshot: Mapping[str, Any]) -> dict[str, Any]:
         return _agent("market", "BLOCKED", "NEUTRAL", 0.0, evidence, [str(exc)])
 
 
-def risk_agent(snapshot: Mapping[str, Any]) -> dict[str, Any]:
+def risk_agent(snapshot: Mapping[str, Any], now_ms: int) -> dict[str, Any]:
+    """Produce advisory risk levels and a conservative notional estimate, never authority."""
     evidence: list[dict[str, Any]] = []
     try:
+        market = snapshot.get("market")
+        candles = _validated_candles(snapshot, "15m", now_ms, 2)
+        if not isinstance(market, Mapping):
+            raise ResearchInputError("missing_market_snapshot")
         account = snapshot.get("account")
         if not isinstance(account, Mapping):
             raise ResearchInputError("missing_account_risk_snapshot")
@@ -211,8 +216,24 @@ def risk_agent(snapshot: Mapping[str, Any]) -> dict[str, Any]:
         per_trade_pct = _number(account.get("per_trade_risk_pct"), "per_trade_risk_pct",
                                 minimum=0.000001, maximum=1.0)
         risk_limit = equity * max_open_pct
-        trade_budget = equity * per_trade_pct
-        headroom = risk_limit - open_risk
+        configured_budget = equity * per_trade_pct
+        headroom = max(0.0, risk_limit - open_risk)
+        trade_budget = min(configured_budget, headroom)
+        ranges = []
+        for previous, current in zip(candles[-15:-1], candles[-14:]):
+            ranges.append(max(current["high"] - current["low"],
+                              abs(current["high"] - previous["close"]),
+                              abs(current["low"] - previous["close"])))
+        atr14 = sum(ranges) / len(ranges)
+        entry = candles[-1]["close"]
+        if atr14 <= 0 or entry <= 0:
+            raise ResearchInputError("invalid_atr_or_entry_price")
+        stop_distance = atr14 * 1.5
+        target_distance = stop_distance * 2.0
+        stop_pct = stop_distance / entry
+        # Notional is an estimate from loss budget / stop-distance fraction.
+        # It excludes fees, funding, slippage, leverage and contract filters.
+        suggested_notional = min(trade_budget / stop_pct, available) if stop_pct > 0 else 0.0
         evidence = [
             {"metric": "equity_usdt", "value": equity},
             {"metric": "available_margin_usdt", "value": available},
@@ -220,19 +241,28 @@ def risk_agent(snapshot: Mapping[str, Any]) -> dict[str, Any]:
             {"metric": "portfolio_risk_limit_usdt", "value": round(risk_limit, 8)},
             {"metric": "portfolio_risk_headroom_usdt", "value": round(headroom, 8)},
             {"metric": "per_trade_risk_budget_usdt", "value": round(trade_budget, 8)},
+            {"metric": "atr14_15m", "value": round(atr14, 8)},
+            {"metric": "entry_reference_price", "value": round(entry, 8)},
+            {"metric": "suggested_stop_distance", "value": round(stop_distance, 8)},
+            {"metric": "suggested_take_profit_distance", "value": round(target_distance, 8)},
+            {"metric": "suggested_notional_usdt_before_costs", "value": round(suggested_notional, 8)},
         ]
         concerns = []
         if headroom <= 0:
             concerns.append("portfolio_risk_limit_exhausted")
         if available <= 0:
             concerns.append("no_available_margin")
-        if trade_budget <= 0 or trade_budget > headroom:
-            concerns.append("per_trade_budget_exceeds_portfolio_headroom")
+        if trade_budget <= 0:
+            concerns.append("no_risk_budget_available")
+        if configured_budget > headroom:
+            concerns.append("per_trade_budget_capped_by_portfolio_headroom")
         if concerns:
-            return _agent("risk", "BLOCKED", "NEUTRAL", 0.0, evidence, concerns)
-        return _agent("risk", "OK", "NEUTRAL", min(1.0, headroom / risk_limit), evidence)
-    except ResearchInputError as exc:
-        return _agent("risk", "BLOCKED", "NEUTRAL", 0.0, evidence, [str(exc)])
+            return _agent("risk", "WARNING", "NEUTRAL", 0.0, evidence, concerns)
+        return _agent("risk", "OK", "NEUTRAL", min(1.0, headroom / risk_limit), evidence,
+                      ["notional_estimate_excludes_fees_funding_slippage_and_contract_filters"])
+    except (ResearchInputError, KeyError) as exc:
+        reason = str(exc) if isinstance(exc, ResearchInputError) else "missing_snapshot_timestamp"
+        return _agent("risk", "BLOCKED", "NEUTRAL", 0.0, evidence, [reason])
 
 
 def evaluate_multi_agent_research(snapshot: Mapping[str, Any], *, now_ms: int) -> dict[str, Any]:
@@ -250,15 +280,19 @@ def evaluate_multi_agent_research(snapshot: Mapping[str, Any], *, now_ms: int) -
         trend_agent(snapshot, now_ms),
         technical_agent(snapshot, now_ms),
         market_agent(snapshot),
-        risk_agent(snapshot),
+        risk_agent(snapshot, now_ms),
     ]
     by_name = {item["agent"]: item for item in agents}
+    # Risk is advisory; it does not veto directional research. Independent execution
+    # safety gates remain authoritative and are not changed by this research layer.
     blockers = [f'{item["agent"]}:{reason}' for item in agents
-                if item["status"] == "BLOCKED" for reason in item["concerns"]]
+                if item["agent"] != "risk" and item["status"] == "BLOCKED"
+                for reason in item["concerns"]]
+    risk_advisories = [f'risk:{reason}' for reason in by_name["risk"]["concerns"]]
     directional = [by_name[name]["direction"] for name in ("trend", "technical", "market")
                    if by_name[name]["status"] == "OK" and by_name[name]["direction"] != "NEUTRAL"]
-    if blockers or by_name["risk"]["status"] != "OK":
-        decision, reason = "NO_TRADE", "required_agent_blocked"
+    if blockers:
+        decision, reason = "NO_TRADE", "required_market_agent_blocked"
     elif (by_name["trend"]["status"] == "OK" and
           by_name["technical"]["status"] == "OK" and
           by_name["market"]["status"] == "OK" and
@@ -278,6 +312,25 @@ def evaluate_multi_agent_research(snapshot: Mapping[str, Any], *, now_ms: int) -
             conflicts.extend([f'{item["agent"]}:{c}' for c in item["concerns"]])
         if item["direction"] not in ("NEUTRAL", decision):
             countercase.append(f'{item["agent"]}:direction_disagrees')
+    risk_metrics = {item["metric"]: item["value"] for item in by_name["risk"]["evidence"]}
+    entry_reference = risk_metrics.get("entry_reference_price")
+    stop_distance = risk_metrics.get("suggested_stop_distance")
+    target_distance = risk_metrics.get("suggested_take_profit_distance")
+    stop_loss_price = None
+    take_profit_price = None
+    if (decision in ("LONG", "SHORT") and isinstance(entry_reference, (int, float))
+            and isinstance(stop_distance, (int, float))
+            and isinstance(target_distance, (int, float))
+            and entry_reference > 0 and stop_distance > 0 and target_distance > 0):
+        if decision == "LONG":
+            stop_loss_price = round(entry_reference - stop_distance, 8)
+            take_profit_price = round(entry_reference + target_distance, 8)
+        else:
+            stop_loss_price = round(entry_reference + stop_distance, 8)
+            take_profit_price = round(entry_reference - target_distance, 8)
+        if stop_loss_price <= 0 or take_profit_price <= 0:
+            stop_loss_price = None
+            take_profit_price = None
     return {
         "engine": "SAMER_MULTI_AGENT_RESEARCH",
         "version": VERSION,
@@ -290,6 +343,29 @@ def evaluate_multi_agent_research(snapshot: Mapping[str, Any], *, now_ms: int) -
         "countercase": sorted(set(countercase)),
         "conflicts": sorted(set(conflicts)),
         "blockers": blockers,
+        "risk_advisories": risk_advisories,
+        "risk_recommendation": {
+            "status": by_name["risk"]["status"],
+            "evidence": by_name["risk"]["evidence"],
+            "concerns": by_name["risk"]["concerns"],
+            "role": "ADVISORY_ONLY",
+            "position_size_authority": "NONE",
+            "recommendation_authority": "ADVISORY_ONLY",
+            "costs_included": False,
+            "reference_entry_price": entry_reference,
+            "suggested_stop_distance": stop_distance,
+            "suggested_take_profit_distance": target_distance,
+            "suggested_stop_loss_price": stop_loss_price,
+            "suggested_take_profit_price": take_profit_price,
+            "price_levels_status": "ADVISORY_ONLY" if stop_loss_price is not None else "UNAVAILABLE_WITHOUT_DIRECTION_OR_VALID_RISK_INPUTS",
+            "estimated_fees_usdt": None,
+            "estimated_funding_usdt": None,
+            "estimated_slippage_usdt": None,
+            "cost_estimates_status": "NOT_AVAILABLE_NO_VERIFIED_FEE_FUNDING_SLIPPAGE_INPUTS",
+            "suggested_risk_budget_usdt": risk_metrics.get("per_trade_risk_budget_usdt"),
+            "suggested_notional_usdt_before_costs": risk_metrics.get("suggested_notional_usdt_before_costs"),
+            "notional_estimate_assumption": "1x margin cap; excludes fees, funding, slippage, leverage and contract filters",
+        },
         "advisory_only": True,
         "execution_authority": "NONE",
         "live_order_submitted": False,

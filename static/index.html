@@ -387,7 +387,9 @@ async function refreshMultiAgentResearch(){
    const concerns=(agent.concerns||[]).join('، ');
    lines.push((multiAgentLabels[agent.agent]||agent.agent)+': '+(evidence||'شاهد کافی نیست')+(concerns?' · ملاحظات: '+concerns:''));
   }
-  if((data.blockers||[]).length)lines.push('موانع: '+data.blockers.join('، '));
+  if((data.risk_advisories||[]).length)lines.push('پیشنهادها و هشدارهای عامل ریسک (مشورتی): '+data.risk_advisories.join('، '));
+  if(data.risk_recommendation)lines.push('وضعیت مشاوره ریسک: '+(multiAgentStatus[data.risk_recommendation.status]||data.risk_recommendation.status)+' · بدون اختیار تعیین حجم یا اجرای معامله');
+  if((data.blockers||[]).length)lines.push('موانع داده/تحلیل: '+data.blockers.join('، '));
   if((data.countercase||[]).length)lines.push('دلایل مخالف: '+data.countercase.join('، '));
   document.getElementById('multiAgentEvidence').textContent=lines.join('\n');
   state.textContent='آخرین تحلیل: '+(data.checked_at?new Date(data.checked_at).toLocaleString('fa-IR'):'نامشخص')+' · '+esc(data.endpoint_mode)+' · بدون تغییر در صرافی';

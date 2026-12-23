@@ -1043,7 +1043,8 @@ async def toobit_multi_agent_research_readonly(
     }
     result["account_risk_note"] = (
         "Wallet balance is used as a conservative capital proxy, not exchange-reported equity. "
-        "Existing positions or missing risk-policy configuration force NO_TRADE."
+        "Risk-policy or account-data gaps are advisory warnings in research and do not authorize execution. "
+        "Any future execution must independently pass exchange, margin, position, protection, and kill-switch gates."
     )
     result["checked_at"] = datetime.now(timezone.utc).isoformat()
     result["endpoint_mode"] = "AUTHENTICATED_READ_ONLY"

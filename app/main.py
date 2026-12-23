@@ -1,5 +1,4 @@
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
 import asyncio
 import logging
@@ -69,6 +68,7 @@ from app.adaptive_strategy_engine import select_regime_aware_strategy
 from app.adaptive_strategy_backtest import run_regime_adaptive_backtest
 from app.correlation_risk import close_returns, assess_candidate_correlation
 from app.adaptive_risk_policy import evaluate_and_record_adaptive_risk
+from app.live_portfolio_analytics import verified_equity_from_analytics
 from app.strategy_learning_journal import record_strategy_signal, record_strategy_outcome, mark_strategy_signal_status, strategy_performance_summary
 from app.adaptive_paper_management import manage_paper_position
 from app.paper_sample_quality import assess_paper_sample
@@ -78,41 +78,6 @@ from app.live_execution import (
     live_trading_environment_enabled, live_release_gates_satisfied,
 )
 from app.live_candidate_selector import rank_live_candidates, live_preflight_is_executable, exclude_candidates_with_open_positions, candidate_symbol_is_selected
-
-def _verified_equity_from_portfolio_report(report: dict[str, Any]) -> Decimal:
-    """Verify Toobit wallet plus all open-position uPnL before refreshing risk state."""
-    if not isinstance(report, dict) or report.get("status") != "complete":
-        raise ValueError("portfolio_snapshot_incomplete")
-    try:
-        wallet = Decimal(str(report["wallet_balance_usdt"]))
-        cross_balance = Decimal(str(report["exchange_cross_unrealized_pnl_usdt"]))
-        rows = report["positions"]
-    except (KeyError, InvalidOperation, TypeError, ValueError):
-        raise ValueError("portfolio_equity_fields_missing") from None
-    if not wallet.is_finite() or wallet < 0 or not cross_balance.is_finite() or not isinstance(rows, list):
-        raise ValueError("portfolio_equity_fields_invalid")
-    total_unrealized = Decimal("0")
-    cross_unrealized = Decimal("0")
-    for row in rows:
-        if not isinstance(row, dict):
-            raise ValueError("portfolio_position_row_invalid")
-        try:
-            pnl = Decimal(str(row["unrealized_pnl_usdt"]))
-        except (KeyError, InvalidOperation, TypeError, ValueError):
-            raise ValueError("portfolio_position_pnl_missing") from None
-        if not pnl.is_finite():
-            raise ValueError("portfolio_position_pnl_invalid")
-        total_unrealized += pnl
-        if str(row.get("margin_type") or "").upper() in {"CROSS", "CROSSED"}:
-            cross_unrealized += pnl
-    tolerance = max(Decimal("0.01"), abs(cross_balance) * Decimal("0.01"))
-    if abs(cross_unrealized - cross_balance) > tolerance:
-        raise ValueError("portfolio_cross_unrealized_pnl_mismatch")
-    equity = wallet + total_unrealized
-    if equity <= 0:
-        raise ValueError("portfolio_equity_non_positive")
-    return equity
-
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOBIT_BASE = "https://api.toobit.com"
@@ -4439,7 +4404,7 @@ async def paper_worker():
                     portfolio_report = await read_live_portfolio_analytics(
                         Response(), authorization=f"Bearer {token}"
                     )
-                    equity = _verified_equity_from_portfolio_report(portfolio_report)
+                    equity = verified_equity_from_analytics(portfolio_report)
                     risk_snapshot = evaluate_and_record_adaptive_risk(
                         equity=equity, existing_open_risk="0",
                         candidate_risk_per_unit="1",

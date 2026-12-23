@@ -553,3 +553,11 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - Follow-up safety review found the same inference risk in simultaneous LONG+SHORT rows: the newly live Separate Isolated mode creates independent positions, and Toobit does not document that opposite-side rows are equivalent to Hedge mode. The parser previously inferred HEDGE from both sides; that inference is now removed.
 - `assess_toobit_position_mode` now accepts only explicit One-Way/Hedge mode fields. Margin type, WHOLE/SEPARATE, one-sided positions, and simultaneous opposite-side positions all remain UNKNOWN. Added regression test and updated runbook.
 - Code commit 303c46ff0c8f6a980a93a2b4537b26db0ba96504; test commit 293bb9c82871a892095d61501bd00e55debb1d56; docs b940fd7bf23952108d1512e6c71505b7eae352f5. All four workflows passed on PR head fb5e705bd1680820219e6352793e2e66958e2502.
+
+
+### 19.20 Per-stage close/open ledger foundation (2026-12-23)
+- Added `app/staged_reverse_execution_ledger.py` and mock-only tests `tests/test_staged_reverse_execution_ledger.py`.
+- Ledger supports immutable CLOSE/OPEN stage identity, unique client IDs, atomic one-shot submission claims, no-retry ambiguous reconciliation, terminal fill checks, fresh flat-position evidence, opposite-side/same-symbol/exact-quantity validation for OPEN, and exact protection quantity plus distinct SL/TP IDs before reporting completion.
+- This is not yet integrated with the reverse coordinator, signed order lookup, startup recovery or Toobit transport. It is not production-operational and must not be used to submit orders.
+- Runbook updated to clearly record the implementation boundary and remaining integration tasks.
+- PR #223 remains draft, unmerged and undeployed; all execution flags remain off; account mode remains UNKNOWN; no exchange mutation.

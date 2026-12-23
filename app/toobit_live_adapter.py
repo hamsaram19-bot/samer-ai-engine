@@ -1209,6 +1209,46 @@ async def _fetch_complete_funding_settlements(
     )
 
 
+def _candidate_has_pre_entry_snapshot_metadata(candidate: dict[str, Any]) -> bool:
+    """Whether a ledger candidate has the minimum pre-entry evidence fields.
+
+    Legacy candidates without these fields are not proof of a lifecycle. They
+    may be skipped while other candidates are independently reconciled; if no
+    candidate verifies, the lifecycle remains blocked.
+    """
+    quantity = candidate.get("pre_entry_position_contracts")
+    timestamp = str(candidate.get("pre_entry_snapshot_at") or "").strip()
+    return quantity not in (None, "") and bool(timestamp)
+
+
+def _candidate_is_terminal_without_fill(candidate: dict[str, Any]) -> bool:
+    """Whether the ledger shows a terminal order that never executed anything."""
+    if str(candidate.get("state") or "").upper() not in {"REJECTED", "CANCELLED", "CANCELED", "EXPIRED"}:
+        return False
+    try:
+        return Decimal(str(candidate.get("executed_quantity"))) == 0
+    except (InvalidOperation, TypeError, ValueError):
+        return False
+
+
+def _candidate_snapshot_predates_history_window(
+    candidate: dict[str, Any], earliest_supported_ms: int,
+) -> bool:
+    """Whether a readable, timezone-aware snapshot is older than complete history.
+
+    Missing or malformed timestamps return False so the normal checks still
+    reject them.
+    """
+    text = str(candidate.get("pre_entry_snapshot_at") or "").strip()
+    try:
+        snapshot = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if snapshot.tzinfo is None:
+        return False
+    return int(snapshot.timestamp() * 1000) < earliest_supported_ms
+
+
 def _select_verified_lifecycle_entry(
     lifecycle: dict[str, Any],
     verified_entries: list[dict[str, Any]],
@@ -1313,19 +1353,35 @@ async def _build_staged_profit_lifecycle_audit(response: Response) -> dict[str, 
             key = (position.symbol.upper(), position.side.upper())
             verified_entries: list[dict[str, Any]] = []
             unresolved_reason: str | None = None
+            legacy_missing_snapshot_candidates = 0
+            outside_history_window_candidates = 0
             try:
                 raw_candidates = entries_by_key.get(key, [])
                 now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+                earliest_supported_ms = now_ms - 90 * 24 * 60 * 60 * 1000 + 60_000
                 for candidate in raw_candidates:
+                    # A terminal order with no fill cannot own any position,
+                    # whether or not it carries pre-entry evidence.
+                    if _candidate_is_terminal_without_fill(candidate):
+                        continue
+                    # Do not let an unrelated legacy order row with no pre-entry
+                    # snapshot prevent reconciliation of a newer, fully evidenced
+                    # entry for the currently open lifecycle. The legacy row is
+                    # never trusted or repaired from inferred data.
+                    if not _candidate_has_pre_entry_snapshot_metadata(candidate):
+                        legacy_missing_snapshot_candidates += 1
+                        continue
+                    # An entry older than the complete trade-history window can
+                    # never be verified. Skip it without trusting it: a newer
+                    # entry must still prove it owns the current lifecycle.
+                    if _candidate_snapshot_predates_history_window(candidate, earliest_supported_ms):
+                        outside_history_window_candidates += 1
+                        continue
                     state = str(candidate.get("state") or "").upper()
                     try:
                         executed = Decimal(str(candidate.get("executed_quantity")))
                     except (InvalidOperation, TypeError, ValueError):
                         raise StagedPositionLifecycleError("entry_executed_quantity_invalid") from None
-                    if state in {"REJECTED", "CANCELLED", "EXPIRED"} and executed == 0:
-                        continue
-                    if state == "CANCELED" and executed == 0:
-                        continue
                     if state not in {"FILLED", "PARTIALLY_FILLED", "CANCELED"} or executed <= 0:
                         # Ledger state can lag an accepted entry when the process
                         # loses the response. Resolve from the exchange by the
@@ -1412,7 +1468,6 @@ async def _build_staged_profit_lifecycle_audit(response: Response) -> dict[str, 
                     if snapshot_dt.tzinfo is None:
                         raise StagedPositionLifecycleError("entry_preflight_snapshot_timezone_missing")
                     start_ms = int(snapshot_dt.timestamp() * 1000)
-                    earliest_supported_ms = now_ms - 90 * 24 * 60 * 60 * 1000 + 60_000
                     if start_ms < earliest_supported_ms or start_ms > now_ms:
                         raise StagedPositionLifecycleError("entry_trade_history_outside_complete_90_day_window")
 
@@ -1577,6 +1632,10 @@ async def _build_staged_profit_lifecycle_audit(response: Response) -> dict[str, 
                     candidate["net_profit_accounting"] = net_profit
                     verified_entries.append(candidate)
 
+                if not verified_entries and legacy_missing_snapshot_candidates:
+                    raise StagedPositionLifecycleError("entry_preflight_position_snapshot_missing")
+                if not verified_entries and outside_history_window_candidates:
+                    raise StagedPositionLifecycleError("entry_trade_history_outside_complete_90_day_window")
                 lifecycle = resolve_staged_position_lifecycle(
                     symbol=position.symbol,
                     position_side=position.side,
@@ -1691,6 +1750,8 @@ async def _build_staged_profit_lifecycle_audit(response: Response) -> dict[str, 
                     "stage_candidate_ready": stage_plan.get("action") == "PARTIAL_CLOSE",
                     "profit_trigger_ready": False,
                     "profit_trigger_block_reason": "execution_requires_fresh_locked_preflight_and_exchange_acknowledgment",
+                    "skipped_legacy_missing_snapshot_candidates": legacy_missing_snapshot_candidates,
+                    "skipped_outside_history_window_candidates": outside_history_window_candidates,
                 })
             except (StagedPositionLifecycleError, ToobitV2OrderError, HTTPException, ValueError) as exc:
                 unresolved_reason = str(getattr(exc, "detail", None) or exc)
@@ -1702,6 +1763,8 @@ async def _build_staged_profit_lifecycle_audit(response: Response) -> dict[str, 
                     "available_contracts": str(position.available_contracts),
                     "reason": unresolved_reason[:140],
                     "profit_trigger_ready": False,
+                    "skipped_legacy_missing_snapshot_candidates": legacy_missing_snapshot_candidates,
+                    "skipped_outside_history_window_candidates": outside_history_window_candidates,
                 })
     finally:
         await trade_client.aclose()
@@ -1714,8 +1777,11 @@ async def _build_staged_profit_lifecycle_audit(response: Response) -> dict[str, 
     )
     for item in unresolved_items:
         logger.warning(
-            "STAGED_PROFIT_LIFECYCLE_UNRESOLVED symbol=%s side=%s reason=%s",
+            "STAGED_PROFIT_LIFECYCLE_UNRESOLVED symbol=%s side=%s reason=%s "
+            "skipped_legacy=%s skipped_outside_window=%s",
             item.get("symbol"), item.get("position_side"), item.get("reason"),
+            item.get("skipped_legacy_missing_snapshot_candidates"),
+            item.get("skipped_outside_history_window_candidates"),
         )
     response.headers["Cache-Control"] = "no-store"
     response.headers["Pragma"] = "no-cache"

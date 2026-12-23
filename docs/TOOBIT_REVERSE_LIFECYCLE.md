@@ -34,6 +34,12 @@ This makes a separately staged close-then-open workflow technically feasible
 to investigate. The documented V1 new-order response returns both `orderId` and
 `clientOrderId`; its lookup accepts either `orderId` or `origClientOrderId`.
 The V1 market-order convention is `type=LIMIT` plus `priceType=MARKET`.
+The V2 opening-order API also supports `newClientOrderId` and lookup by
+`origClientOrderId`. Its attached TP/SL orders receive separate IDs and are not
+linked back to the opening order in the response; Toobit warns that concurrent
+openings on the same symbol/direction can make their mapping ambiguous. Any
+staged design must serialize openings and require unique readback of both
+protection legs for the exact position quantity.
 References: [Toobit USDT-M Account/Trades API](https://api-docs.toobit.com/api/usdt-m-account-and-trading.html),
 [Separate Isolated Margin guide](https://www.toobit.com/en-US/support/toobit-separate-isolated-margin-guide).
 

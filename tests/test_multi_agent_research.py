@@ -70,6 +70,21 @@ class MultiAgentResearchTests(unittest.TestCase):
         self.assertEqual(result["decision_reason"], "agent_disagreement_or_insufficient_confirmation")
         self.assertIn("market:direction_disagrees", result["countercase"])
 
+    def test_extreme_funding_conflict_forces_no_trade(self):
+        data = snapshot()
+        data["market"]["funding_rate"] = 0.004
+        result = evaluate_multi_agent_research(data, now_ms=NOW)
+        self.assertEqual(result["decision"], "NO_TRADE")
+        self.assertIn("market:extreme_funding", result["conflicts"])
+        self.assertIn("market:extreme_funding", result["countercase"])
+
+    def test_contracting_open_interest_is_preserved_in_countercase(self):
+        data = snapshot()
+        data["market"]["open_interest_change_pct"] = -3.0
+        result = evaluate_multi_agent_research(data, now_ms=NOW)
+        self.assertEqual(result["decision"], "LONG")
+        self.assertIn("market:open_interest_contracting", result["countercase"])
+
     def test_missing_risk_data_fails_closed(self):
         data = snapshot()
         del data["account"]["available_margin_usdt"]

@@ -259,7 +259,10 @@ def evaluate_multi_agent_research(snapshot: Mapping[str, Any], *, now_ms: int) -
                    if by_name[name]["status"] == "OK" and by_name[name]["direction"] != "NEUTRAL"]
     if blockers or by_name["risk"]["status"] != "OK":
         decision, reason = "NO_TRADE", "required_agent_blocked"
-    elif (by_name["trend"]["direction"] in ("LONG", "SHORT") and
+    elif (by_name["trend"]["status"] == "OK" and
+          by_name["technical"]["status"] == "OK" and
+          by_name["market"]["status"] == "OK" and
+          by_name["trend"]["direction"] in ("LONG", "SHORT") and
           by_name["technical"]["direction"] == by_name["trend"]["direction"] and
           by_name["market"]["direction"] in (by_name["trend"]["direction"], "NEUTRAL")):
         decision, reason = by_name["trend"]["direction"], "independent_evidence_aligned"
@@ -268,11 +271,13 @@ def evaluate_multi_agent_research(snapshot: Mapping[str, Any], *, now_ms: int) -
     score = (sum(by_name[name]["evidence_score"] for name in ("trend", "technical", "market")) / 3.0
              if decision in ("LONG", "SHORT") else 0.0)
     countercase = []
+    conflicts = []
     for item in agents:
-        if item["status"] != "OK" or (item["direction"] not in ("NEUTRAL", decision)):
-            countercase.extend([f'{item["agent"]}:{c}' for c in item["concerns"]])
-            if item["direction"] not in ("NEUTRAL", decision):
-                countercase.append(f'{item["agent"]}:direction_disagrees')
+        countercase.extend([f'{item["agent"]}:{c}' for c in item["concerns"]])
+        if item["status"] == "CONFLICT":
+            conflicts.extend([f'{item["agent"]}:{c}' for c in item["concerns"]])
+        if item["direction"] not in ("NEUTRAL", decision):
+            countercase.append(f'{item["agent"]}:direction_disagrees')
     return {
         "engine": "SAMER_MULTI_AGENT_RESEARCH",
         "version": VERSION,
@@ -283,6 +288,7 @@ def evaluate_multi_agent_research(snapshot: Mapping[str, Any], *, now_ms: int) -
         "score_is_win_probability": False,
         "agents": agents,
         "countercase": sorted(set(countercase)),
+        "conflicts": sorted(set(conflicts)),
         "blockers": blockers,
         "advisory_only": True,
         "execution_authority": "NONE",

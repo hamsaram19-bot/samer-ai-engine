@@ -74,6 +74,20 @@ def record_strategy_outcome(
         return cur.rowcount == 1
 
 
+def mark_strategy_signal_status(
+    *, event_id: str, status: str, path: str | None = None,
+) -> bool:
+    if status not in {"NOT_EXECUTED", "FILTERED", "REJECTED"}:
+        raise ValueError("invalid_non_execution_status")
+    with _connect(path) as db:
+        cur = db.execute(
+            """UPDATE samer_strategy_journal SET outcome_status=?
+               WHERE event_id=? AND event_type='SIGNAL' AND outcome_status='PENDING'""",
+            (status, event_id),
+        )
+        return cur.rowcount == 1
+
+
 def strategy_performance_summary(*, path: str | None = None) -> dict[str, Any]:
     with _connect(path) as db:
         rows = db.execute(
@@ -94,6 +108,9 @@ def strategy_performance_summary(*, path: str | None = None) -> dict[str, Any]:
         partial = db.execute(
             "SELECT COUNT(*) FROM samer_strategy_journal WHERE event_type='OUTCOME' AND outcome_status='PARTIAL'"
         ).fetchone()[0]
+        not_executed = db.execute(
+            "SELECT COUNT(*) FROM samer_strategy_journal WHERE event_type='SIGNAL' AND outcome_status IN ('NOT_EXECUTED','FILTERED','REJECTED')"
+        ).fetchone()[0]
     groups = []
     for row in rows:
         trades, wins = row[4], row[5]
@@ -112,6 +129,7 @@ def strategy_performance_summary(*, path: str | None = None) -> dict[str, Any]:
         "groups": groups,
         "pending_signals": pending,
         "partial_outcomes": partial,
+        "not_executed_signals": not_executed,
         "live_attribution": "ONLY_UNIQUELY_LINKED_TOOBIT_ORDERS",
         "learning_mode": "OBSERVATION_ONLY_NO_AUTOMATIC_LIVE_PARAMETER_PROMOTION",
     }

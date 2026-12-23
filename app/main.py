@@ -3990,7 +3990,9 @@ async def paper_scan_once():
                 )
                 for position_symbol, position_candles in zip(missing_position_symbols, position_candle_results):
                     if not isinstance(position_candles, Exception) and len(position_candles) >= 31:
-                        market_returns_by_symbol[position_symbol] = close_returns(position_candles)
+                        position_quality = candle_sequence_quality(position_candles, 900_000, now_ms)
+                        if position_quality.get("status") == "ok":
+                            market_returns_by_symbol[position_symbol] = close_returns(position_candles)
             before_filter_count = len(selector_candidates)
             selector_candidates = exclude_candidates_with_open_positions(
                 selector_candidates, existing_live_positions

@@ -56,6 +56,7 @@ class MultiAgentReadOnlyRouteTests(unittest.TestCase):
                 "status": "complete",
                 "wallet_balance_usdt": 1000.0,
                 "available_margin_usdt": 900.0,
+                "order_margin_usdt": 0.0,
                 "positions": [],
             }
 

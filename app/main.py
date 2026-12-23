@@ -987,7 +987,13 @@ async def toobit_multi_agent_research_readonly(
     available_margin = portfolio.get("available_margin_usdt")
     # Open risk is only known to be zero when there are no live positions.
     # With any open position, risk-to-protection is deliberately unknown and blocks.
-    open_risk = 0.0 if positions == [] else None
+    try:
+        order_margin = float(portfolio.get("order_margin_usdt"))
+        if not math.isfinite(order_margin) or order_margin < 0:
+            order_margin = None
+    except (TypeError, ValueError, OverflowError):
+        order_margin = None
+    open_risk = 0.0 if positions == [] and order_margin == 0.0 and portfolio.get("status") == "complete" else None
     risk_base = wallet_balance
     account = {
         "equity_usdt": risk_base,
@@ -1027,6 +1033,8 @@ async def toobit_multi_agent_research_readonly(
         "open_interest_delta_available": oi_delta is not None,
         "portfolio_status": portfolio.get("status"),
         "portfolio_position_count": len(positions) if positions is not None else None,
+        "portfolio_complete": portfolio.get("status") == "complete",
+        "open_orders_margin_usdt": order_margin,
         "risk_policy_configured": (
             account["max_open_risk_pct"] is not None
             and account["per_trade_risk_pct"] is not None

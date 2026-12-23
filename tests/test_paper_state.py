@@ -1277,7 +1277,7 @@ class LiveExecutionRouteInventoryTests(unittest.TestCase):
             for route in main.app.routes
             if hasattr(route, "methods") and "POST" in (route.methods or set())
         }
-        self.assertEqual(post_routes, {"/api/paper/pause", "/api/paper/resume", "/api/private/live/kill-switch/stop", "/api/private/live/kill-switch/start", "/api/private/toobit/order", "/api/private/toobit/order/{client_order_id}/sync-protection", "/api/private/toobit/kill-switch/stop", "/api/private/toobit/position/{symbol}/{position_side}/flash-close", "/api/private/toobit/protect-existing-from-stored-intents", "/api/private/toobit/protect-uncovered-from-atr", "/api/private/storage/volume-check", "/api/private/storage/restart-marker"})
+        self.assertEqual(post_routes, {"/api/paper/pause", "/api/paper/resume", "/api/private/live/kill-switch/stop", "/api/private/live/kill-switch/start", "/api/private/toobit/order", "/api/private/toobit/order/{client_order_id}/sync-protection", "/api/private/toobit/kill-switch/stop", "/api/private/toobit/position/{symbol}/{position_side}/flash-close", "/api/private/toobit/protect-existing-from-stored-intents", "/api/private/toobit/protect-uncovered-from-atr", "/api/private/toobit/reverse/intents/{intent_id}/approve", "/api/private/storage/volume-check", "/api/private/storage/restart-marker"})
 
     def test_only_authenticated_toobit_order_submission_route_is_registered(self):
         registered = [

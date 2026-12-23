@@ -3543,7 +3543,7 @@ async def paper_scan_once():
             scan_errors.append({"symbol":symbol,"error":"STALE_CLOSED_CANDLE","age_ms":candle_age_ms})
             continue
         successful_symbols+=1
-        candidate_candles_by_symbol[symbol] = candles
+        candidate_candles_by_symbol[toobit_futures_symbol(symbol)] = candles
         market_candidates.append((symbol, price))
         closes=[c["close"] for c in candles]; fast=ema(closes[-60:],9); slow=ema(closes[-60:],21); momentum=rsi(closes,14)
         side="LONG" if fast>slow and closes[-1]>fast and momentum>=55 else ("SHORT" if fast<slow and closes[-1]<fast and momentum<=45 else None)
@@ -3837,18 +3837,20 @@ async def paper_scan_once():
                 try:
                     research_symbol = candidate_signal["symbol"]
                     research_market_context = candidate.get("market_context") or {}
-                    research_candles = candidate_candles_by_symbol.get(candidate_symbol, [])
+                    research_candles = candidate_candles_by_symbol.get(research_symbol, [])
                     advisory = await _build_live_multi_agent_advisory(
                         research_symbol, research_candles,
                         research_market_context, live_research_account,
                     )
                     candidate["multi_agent_research"] = advisory
-                    logger.info(
+                    print(
                         "LIVE_MULTI_AGENT_ADVISORY symbol=%s direction=%s risk_status=%s "
-                        "risk_concerns=%s main_authority=SAMER execution_authority=NONE",
-                        research_symbol, advisory.get("decision"),
-                        (advisory.get("risk_recommendation") or {}).get("status"),
-                        len((advisory.get("risk_recommendation") or {}).get("concerns") or []),
+                        "risk_concerns=%s main_authority=SAMER execution_authority=NONE" % (
+                            research_symbol, advisory.get("decision"),
+                            (advisory.get("risk_recommendation") or {}).get("status"),
+                            len((advisory.get("risk_recommendation") or {}).get("concerns") or []),
+                        ),
+                        flush=True,
                     )
                 except Exception as research_exc:
                     # Research is advisory only. Its outage cannot silently become

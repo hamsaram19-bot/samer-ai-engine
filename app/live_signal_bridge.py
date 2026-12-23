@@ -726,6 +726,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             equity=equity,
             existing_open_risk=existing_open_risk,
             candidate_risk_per_unit=net_loss_per_underlying,
+            correlation_risk_multiplier=signal.get("correlation_risk_multiplier", "1"),
         )
     except AdaptiveRiskError as exc:
         raise LiveSignalPreflightError(f"adaptive_risk_state_unverified:{str(exc)[:100]}") from None
@@ -909,6 +910,8 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             "peak_drawdown_pct": format(adaptive_risk.peak_drawdown_pct, "f"),
             "aggregate_open_risk_pct": format(adaptive_risk.aggregate_risk_pct, "f"),
             "adaptive_size_multiplier": format(adaptive_risk.size_multiplier, "f"),
+            "correlation_risk_multiplier": format(adaptive_risk.correlation_risk_multiplier, "f"),
+            "correlation_risk": signal.get("correlation_risk"),
             "risk_reason": adaptive_risk.reason,
             "max_leverage": format(policy.max_leverage, "f"),
             "max_single_position_notional_pct": None,

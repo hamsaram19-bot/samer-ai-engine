@@ -197,12 +197,12 @@ def market_agent(snapshot: Mapping[str, Any]) -> dict[str, Any]:
         return _agent("market", "BLOCKED", "NEUTRAL", 0.0, evidence, [str(exc)])
 
 
-def risk_agent(snapshot: Mapping[str, Any]) -> dict[str, Any]:
+def risk_agent(snapshot: Mapping[str, Any], now_ms: int) -> dict[str, Any]:
     """Produce advisory risk levels and a conservative notional estimate, never authority."""
     evidence: list[dict[str, Any]] = []
     try:
         market = snapshot.get("market")
-        candles = _validated_candles(snapshot, "15m", int(snapshot["generated_at_ms"]), 2)
+        candles = _validated_candles(snapshot, "15m", now_ms, 2)
         if not isinstance(market, Mapping):
             raise ResearchInputError("missing_market_snapshot")
         account = snapshot.get("account")
@@ -280,7 +280,7 @@ def evaluate_multi_agent_research(snapshot: Mapping[str, Any], *, now_ms: int) -
         trend_agent(snapshot, now_ms),
         technical_agent(snapshot, now_ms),
         market_agent(snapshot),
-        risk_agent(snapshot),
+        risk_agent(snapshot, now_ms),
     ]
     by_name = {item["agent"]: item for item in agents}
     # Risk is advisory; it does not veto directional research. Independent execution

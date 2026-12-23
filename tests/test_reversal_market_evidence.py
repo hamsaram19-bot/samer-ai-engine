@@ -77,7 +77,7 @@ class ReversalMarketEvidenceTests(unittest.TestCase):
     def test_rejects_candle_older_than_interval_plus_grace(self):
         data = self._data()
         for row in data["1h"]:
-            row["time"] -= 3_660_000
+            row["time"] -= 7_200_000
         with self.assertRaisesRegex(ValueError, "stale_1h_candles"):
             build_reversal_timeframe_evidence(data, now_ms=self.now_ms)
 

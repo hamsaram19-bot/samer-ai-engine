@@ -108,7 +108,9 @@ def _meta_db(path: str, *, busy_timeout_seconds: float = 10) -> None:
                 pre_entry_opposite_position_contracts TEXT,
                 pre_entry_snapshot_at TEXT,
                 initial_net_risk_estimate_usdt TEXT,
-                initial_order_quantity TEXT
+                initial_order_quantity TEXT,
+                symbol TEXT, strategy_event_id TEXT, strategy_id TEXT,
+                strategy_version TEXT, market_regime TEXT, setup_score TEXT
             )
         """)
         columns = {row[1] for row in db.execute("PRAGMA table_info(samer_live_order_protection)")}
@@ -124,12 +126,20 @@ def _meta_db(path: str, *, busy_timeout_seconds: float = 10) -> None:
             "amendment_replacement_client_order_id",
             "pre_entry_position_contracts", "pre_entry_opposite_position_contracts",
             "pre_entry_snapshot_at", "initial_net_risk_estimate_usdt",
-            "initial_order_quantity",
+            "initial_order_quantity", "symbol", "strategy_event_id", "strategy_id",
+            "strategy_version", "market_regime", "setup_score",
         ):
             if column not in columns:
                 db.execute(
                     f"ALTER TABLE samer_live_order_protection ADD COLUMN {column} TEXT"
                 )
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS samer_strategy_live_attribution (
+                exchange_position_id TEXT PRIMARY KEY, client_order_id TEXT NOT NULL,
+                strategy_event_id TEXT NOT NULL, attribution_status TEXT NOT NULL,
+                realized_pnl_usdt TEXT, matched_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            )
+        """)
         db.execute("""
             CREATE TABLE IF NOT EXISTS samer_closed_trade_history (
                 exchange_position_id TEXT PRIMARY KEY,
@@ -189,7 +199,10 @@ def _save_meta(path: str, cid: str, position_side: str, stop_price: str, trigger
                pre_entry_opposite_position_contracts: str | None = None,
                pre_entry_snapshot_at: str | None = None,
                initial_net_risk_estimate_usdt: str | None = None,
-               initial_order_quantity: str | None = None) -> None:
+               initial_order_quantity: str | None = None,
+               symbol: str | None = None, strategy_event_id: str | None = None,
+               strategy_id: str | None = None, strategy_version: str | None = None,
+               market_regime: str | None = None, setup_score: str | None = None) -> None:
     _meta_db(path)
     with closing(sqlite3.connect(path, timeout=10)) as db:
         db.execute(
@@ -198,20 +211,23 @@ def _save_meta(path: str, cid: str, position_side: str, stop_price: str, trigger
                 take_profit_price, tp_trigger_by, created_at,
                 pre_entry_position_contracts, pre_entry_opposite_position_contracts,
                 pre_entry_snapshot_at, initial_net_risk_estimate_usdt,
-                initial_order_quantity)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                initial_order_quantity, symbol, strategy_event_id, strategy_id,
+                strategy_version, market_regime, setup_score)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (cid, position_side, stop_price, trigger_by, close_side,
              take_profit_price, tp_trigger_by, datetime.now(timezone.utc).isoformat(),
              pre_entry_position_contracts, pre_entry_opposite_position_contracts,
              pre_entry_snapshot_at, initial_net_risk_estimate_usdt,
-             initial_order_quantity),
+             initial_order_quantity, symbol, strategy_event_id, strategy_id,
+             strategy_version, market_regime, setup_score),
         )
         existing = db.execute(
             """SELECT position_side, stop_price, trigger_by, close_side,
                       take_profit_price, tp_trigger_by,
                       pre_entry_position_contracts, pre_entry_opposite_position_contracts,
                       pre_entry_snapshot_at, initial_net_risk_estimate_usdt,
-                      initial_order_quantity
+                      initial_order_quantity, symbol, strategy_event_id, strategy_id,
+                      strategy_version, market_regime, setup_score
                FROM samer_live_order_protection WHERE client_order_id=?""",
             (cid,),
         ).fetchone()
@@ -220,7 +236,8 @@ def _save_meta(path: str, cid: str, position_side: str, stop_price: str, trigger
             take_profit_price, tp_trigger_by,
             pre_entry_position_contracts, pre_entry_opposite_position_contracts,
             pre_entry_snapshot_at, initial_net_risk_estimate_usdt,
-            initial_order_quantity,
+            initial_order_quantity, symbol, strategy_event_id, strategy_id,
+            strategy_version, market_regime, setup_score,
         )
         if existing is None or tuple(existing) != expected:
             raise HTTPException(status_code=409, detail="client_order_id_protection_conflict")
@@ -2673,6 +2690,65 @@ def _persist_report_history(
                     json.dumps(flow, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str),
                     recorded_at, recorded_at,
                 ))
+            # Attribute a live Toobit close only when one unique SAMER order
+            # matches symbol, side, and the exchange-reported open time near the
+            # authenticated pre-entry snapshot. Ambiguous/manual trades stay unlinked.
+            attribution_now = datetime.now(timezone.utc)
+            attribution_end_ms = int(attribution_now.timestamp() * 1000) + 5000
+            for row in history_rows:
+                open_ms = _history_open_time(row, attribution_end_ms)
+                if open_ms is None:
+                    continue
+                symbol = str(row.get("symbol") or "").strip().upper()
+                side = str(row.get("side") or "").strip().upper()
+                candidates = db.execute(
+                    """SELECT client_order_id,strategy_event_id,pre_entry_snapshot_at
+                       FROM samer_live_order_protection
+                       WHERE symbol=? AND position_side=? AND strategy_event_id IS NOT NULL""",
+                    (symbol, side),
+                ).fetchall()
+                matched = []
+                for client_order_id, event_id, snapshot_at in candidates:
+                    try:
+                        snapshot_ms = int(datetime.fromisoformat(snapshot_at).timestamp() * 1000)
+                    except (TypeError, ValueError, OverflowError):
+                        continue
+                    if 0 <= open_ms - snapshot_ms <= 300000:
+                        matched.append((client_order_id, event_id))
+                if len(matched) != 1:
+                    continue
+                client_order_id, event_id = matched[0]
+                try:
+                    pnl = Decimal(str(row.get("realizedPnL")))
+                except Exception:
+                    continue
+                if not pnl.is_finite():
+                    continue
+                status = "CLOSED" if str(row.get("status") or "").upper() == "CLOSED" else "PARTIAL"
+                position_id = str(row.get("id") or "").strip()
+                if not position_id:
+                    continue
+                db.execute(
+                    """INSERT INTO samer_strategy_live_attribution
+                       (exchange_position_id,client_order_id,strategy_event_id,attribution_status,
+                        realized_pnl_usdt,matched_at,updated_at)
+                       VALUES(?,?,?,?,?,?,?)
+                       ON CONFLICT(exchange_position_id) DO UPDATE SET
+                       attribution_status=excluded.attribution_status,
+                       realized_pnl_usdt=excluded.realized_pnl_usdt,updated_at=excluded.updated_at""",
+                    (position_id, client_order_id, event_id, status, str(pnl),
+                     attribution_now.isoformat(), attribution_now.isoformat()),
+                )
+                try:
+                    db.execute(
+                        """UPDATE samer_strategy_journal SET event_type='OUTCOME',
+                           outcome_net_pnl=?,outcome_status=?,outcome_at=?
+                           WHERE event_id=? AND event_type IN ('SIGNAL','OUTCOME')""",
+                        (float(pnl), status, attribution_now.isoformat(), event_id),
+                    )
+                except sqlite3.OperationalError:
+                    # Strategy journaling may not have been enabled at order time.
+                    pass
             # Unknown funding and close reason remain NULL, never zero or guessed.
             for row in history_rows:
                 db.execute("""
@@ -3624,6 +3700,12 @@ async def submit_toobit_live_order(
                 pre_entry_snapshot_at=pre_entry_snapshot_at,
                 initial_net_risk_estimate_usdt=str(sized["estimated_net_loss_usdt"]),
                 initial_order_quantity=prepared.quantity,
+                symbol=prepared.symbol,
+                strategy_event_id=str(signal.get("strategy_event_id") or "") or None,
+                strategy_id=str(signal.get("strategy_id") or "") or None,
+                strategy_version=str(signal.get("strategy_version") or "") or None,
+                market_regime=str(signal.get("market_regime") or "") or None,
+                setup_score=str(signal.get("setup_score")) if signal.get("setup_score") is not None else None,
             )
             body = {
                 "category": "USDT", "symbol": prepared.symbol, "side": prepared.side,

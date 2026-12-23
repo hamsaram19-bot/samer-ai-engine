@@ -561,3 +561,5 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - This is not yet integrated with the reverse coordinator, signed order lookup, startup recovery or Toobit transport. It is not production-operational and must not be used to submit orders.
 - Runbook updated to clearly record the implementation boundary and remaining integration tasks.
 - PR #223 remains draft, unmerged and undeployed; all execution flags remain off; account mode remains UNKNOWN; no exchange mutation.
+
+- Follow-up: added read-only `get_order_by_client_order_id()` for Toobit V2 regular orders using documented `GET /api/v2/futures/order?origClientOrderId=...&category=USDT`; added MockTransport signature/path/response tests. This is a reconciliation primitive only; it is not connected to a live submission path. Commits 48abc7fe8bea70bf9cff30185a36dfd9039eab09 and 48eb166eb8e4bab479d6482a36b3b560d6bfc236. Official API reference: https://api-docs.toobit.com/api/usdt-m-api-v2.html

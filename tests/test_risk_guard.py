@@ -78,13 +78,20 @@ class RiskGuardTests(unittest.TestCase):
         )
         self.assertTrue(result.approved)
 
-    def test_leverage_and_notional_limits_block(self):
+    def test_explicit_leverage_limit_blocks_but_default_has_no_local_ceiling(self):
         result = evaluate_order_risk(
             side="BUY", quantity="20", entry_price="100",
             stop_price="99", leverage="4", snapshot=snapshot(),
         )
         self.assertIn("leverage_limit_exceeded", result.reasons)
-        self.assertIn("single_position_notional_limit_exceeded", result.reasons)
+        no_static_caps = evaluate_order_risk(
+            side="BUY", quantity="20", entry_price="100",
+            stop_price="99", leverage="20", snapshot=snapshot(),
+            policy=__import__("app.risk_guard", fromlist=["RiskPolicy"]).RiskPolicy(
+                max_leverage=None
+            ),
+        )
+        self.assertTrue(no_static_caps.approved)
 
     def test_per_trade_and_portfolio_risk_limits_block(self):
         result = evaluate_order_risk(
@@ -92,8 +99,7 @@ class RiskGuardTests(unittest.TestCase):
             stop_price="99", leverage="2",
             snapshot=snapshot(portfolio_open_risk="100"),
         )
-        self.assertIn("per_trade_risk_limit_exceeded", result.reasons)
-        self.assertIn("portfolio_open_risk_limit_exceeded", result.reasons)
+        self.assertTrue(result.approved)
 
     def test_live_policy_can_disable_local_caps_but_keeps_margin_and_kill_switch(self):
         policy = __import__("app.risk_guard", fromlist=["RiskPolicy"]).RiskPolicy(

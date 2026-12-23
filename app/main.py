@@ -3371,6 +3371,50 @@ def apply_paper_funding(position, funding_rows, now_ms=None):
     return total_cashflow
 
 
+async def _build_live_multi_agent_advisory(
+    futures_symbol: str,
+    candles_15m: list[dict[str, Any]],
+    market_context: dict[str, Any],
+    account_snapshot: dict[str, Any],
+) -> dict[str, Any]:
+    """Build read-only multi-agent evidence for the live coordinator.
+
+    The result is advisory input only. It never changes candidate direction,
+    sizing, preflight approval, or exchange execution authority.
+    """
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    candle_5m, candle_1h, depth_payload = await asyncio.gather(
+        fetch_closed_futures_mark_price_candles(futures_symbol, "5m", limit=100),
+        fetch_closed_futures_mark_price_candles(futures_symbol, "1h", limit=100),
+        optional_toobit_get(f"/quote/v1/depth?symbol={futures_symbol}&limit=20"),
+        return_exceptions=True,
+    )
+    candles = {
+        "5m": candle_5m if isinstance(candle_5m, list) else [],
+        "15m": candles_15m if isinstance(candles_15m, list) else [],
+        "1h": candle_1h if isinstance(candle_1h, list) else [],
+    }
+    spread_bps, imbalance = orderbook_metrics(depth_payload, now_ms=now_ms)
+    oi_trend = market_context.get("oi_trend") or {}
+    snapshot = {
+        "generated_at_ms": now_ms,
+        "symbol": futures_symbol,
+        "market": {
+            "candles": candles,
+            "funding_rate": market_context.get("funding_rate"),
+            "spread_bps": spread_bps,
+            "orderbook_imbalance": imbalance,
+            "open_interest_change_pct": oi_trend.get("oi_change_pct"),
+        },
+        "account": account_snapshot,
+    }
+    result = evaluate_multi_agent_research(snapshot, now_ms=now_ms)
+    result["integration_scope"] = "LIVE_COORDINATOR_ADVISORY_INPUT"
+    result["main_engine_final_authority"] = True
+    result["risk_agent_execution_authority"] = "NONE"
+    return result
+
+
 async def paper_scan_once():
     today=datetime.now(timezone.utc).date().isoformat()
     live_execution_enabled = _live_strategy_execution_enabled()
@@ -3465,6 +3509,7 @@ async def paper_scan_once():
     successful_symbols=0
     pending_entries=[]
     market_candidates=[]
+    candidate_candles_by_symbol: dict[str, list[dict[str, Any]]] = {}
     now_ms=int(datetime.now(timezone.utc).timestamp()*1000)
     for (_,symbol,price),candles in zip(candidates,results):
         if isinstance(candles,Exception):
@@ -3498,6 +3543,7 @@ async def paper_scan_once():
             scan_errors.append({"symbol":symbol,"error":"STALE_CLOSED_CANDLE","age_ms":candle_age_ms})
             continue
         successful_symbols+=1
+        candidate_candles_by_symbol[symbol] = candles
         market_candidates.append((symbol, price))
         closes=[c["close"] for c in candles]; fast=ema(closes[-60:],9); slow=ema(closes[-60:],21); momentum=rsi(closes,14)
         side="LONG" if fast>slow and closes[-1]>fast and momentum>=55 else ("SHORT" if fast<slow and closes[-1]<fast and momentum<=45 else None)
@@ -3628,6 +3674,44 @@ async def paper_scan_once():
     live_position_snapshot_error = None
     if live_execution_enabled:
         selector_candidates = []
+        live_research_account: dict[str, Any] = {}
+        internal_token = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
+        if internal_token_is_configured(internal_token):
+            try:
+                research_portfolio = await read_live_portfolio_analytics(
+                    response=Response(), authorization=f"Bearer {internal_token}"
+                )
+                research_positions = research_portfolio.get("positions")
+                if not isinstance(research_positions, list):
+                    research_positions = None
+                research_wallet = research_portfolio.get("wallet_balance_usdt")
+                research_margin = research_portfolio.get("available_margin_usdt")
+                try:
+                    research_order_margin = float(research_portfolio.get("order_margin_usdt"))
+                    if not math.isfinite(research_order_margin) or research_order_margin < 0:
+                        research_order_margin = None
+                except (TypeError, ValueError, OverflowError):
+                    research_order_margin = None
+                research_open_risk = (
+                    0.0 if research_positions == [] and research_order_margin == 0.0
+                    and research_portfolio.get("status") == "complete" else None
+                )
+                live_research_account = {
+                    "equity_usdt": research_wallet,
+                    "available_margin_usdt": research_margin,
+                    "open_risk_usdt": research_open_risk,
+                    "max_open_risk_pct": configured_risk_fraction(
+                        os.getenv("SAMER_RESEARCH_MAX_OPEN_RISK_PCT")
+                    ),
+                    "per_trade_risk_pct": configured_risk_fraction(
+                        os.getenv("SAMER_RESEARCH_PER_TRADE_RISK_PCT")
+                    ),
+                }
+            except Exception as exc:
+                logger.warning(
+                    "LIVE_MULTI_AGENT_ACCOUNT_ADVISORY_UNAVAILABLE error=%s",
+                    type(exc).__name__,
+                )
         for candidate_symbol, candidate_side, candidate_price, candidate_atr in pending_entries:
             market_context = contexts.get(candidate_symbol)
             if market_context is None:
@@ -3749,7 +3833,38 @@ async def paper_scan_once():
             candidate_signal = candidate["signal"]
             try:
                 await refresh_live_candidate_funding(candidate_signal)
+                advisory = None
+                try:
+                    research_symbol = candidate_signal["symbol"]
+                    research_market_context = candidate.get("market_context") or {}
+                    research_candles = candidate_candles_by_symbol.get(candidate_symbol, [])
+                    advisory = await _build_live_multi_agent_advisory(
+                        research_symbol, research_candles,
+                        research_market_context, live_research_account,
+                    )
+                    candidate["multi_agent_research"] = advisory
+                    logger.info(
+                        "LIVE_MULTI_AGENT_ADVISORY symbol=%s direction=%s risk_status=%s "
+                        "risk_concerns=%s main_authority=SAMER execution_authority=NONE",
+                        research_symbol, advisory.get("decision"),
+                        (advisory.get("risk_recommendation") or {}).get("status"),
+                        len((advisory.get("risk_recommendation") or {}).get("concerns") or []),
+                    )
+                except Exception as research_exc:
+                    # Research is advisory only. Its outage cannot silently become
+                    # an order veto or bypass any existing independent preflight.
+                    candidate["multi_agent_research"] = {
+                        "status": "UNAVAILABLE",
+                        "reason": type(research_exc).__name__,
+                        "advisory_only": True,
+                        "execution_authority": "NONE",
+                    }
+                    logger.warning(
+                        "LIVE_MULTI_AGENT_ADVISORY_UNAVAILABLE symbol=%s error=%s",
+                        candidate_signal["symbol"], type(research_exc).__name__,
+                    )
                 sizing = await prepare_live_signal(candidate_signal)
+                sizing["multi_agent_research_advisory"] = candidate.get("multi_agent_research")
             except LiveSignalPreflightError as exc:
                 reason = str(exc)[:120]
                 live_preflight_rejections[reason] = live_preflight_rejections.get(reason, 0) + 1

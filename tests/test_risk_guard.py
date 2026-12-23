@@ -101,6 +101,13 @@ class RiskGuardTests(unittest.TestCase):
             side="BUY", quantity="60", entry_price="100",
             stop_price="99", leverage="2",
             snapshot=snapshot(portfolio_open_risk="100", available_margin="5000"),
+            policy=__import__("app.risk_guard", fromlist=["RiskPolicy"]).RiskPolicy(
+                per_trade_risk_pct=None,
+                portfolio_open_risk_pct=None,
+                daily_loss_limit_pct=None,
+                max_leverage=None,
+                max_single_position_notional_pct=None,
+            ),
         )
         self.assertTrue(result.approved)
 

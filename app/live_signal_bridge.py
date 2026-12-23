@@ -684,6 +684,8 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             kill_switch_state_verified=kill_verified,
             kill_switch_active=kill_active,
         )
+    except LiveSignalPreflightError:
+        raise
     except (LiveRiskSnapshotError, PositionSnapshotError, KillSwitchUnavailable) as exc:
         raise LiveSignalPreflightError(
             f"live_risk_snapshot_unverified:{str(exc)[:120]}"

@@ -16,7 +16,7 @@ import uuid
 import xml.etree.ElementTree as ET
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException, Query, Response
+from fastapi import Body, FastAPI, Header, HTTPException, Query, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from app import persistence
@@ -58,7 +58,7 @@ from app.adaptive_position_data import run_read_only_adaptive_position_audit
 from app.reversal_market_evidence import build_reversal_timeframe_evidence
 from app.toobit_position_mode import assess_toobit_position_mode
 from app.reverse_coordinator import coordinate_reverse_candidates
-from app.reverse_execution_ledger import SQLiteReverseExecutionLedger
+from app.reverse_execution_ledger import ReverseExecutionLifecycleError, SQLiteReverseExecutionLedger
 from app.reverse_lifecycle import reverse_recovery_background_worker
 from app.adaptive_profit_protection_worker import run_adaptive_profit_protection_cycle
 from app.staged_profit_ledger import SQLiteStagedProfitLedger
@@ -4367,17 +4367,47 @@ REVERSE_RECOVERY_TASK: asyncio.Task | None = None
 async def toobit_reverse_unresolved_intents(
     response: Response, authorization: str | None = Header(default=None),
 ):
-    """Operator view of unresolved reversals. Read-only: there is no release route."""
+    """Authenticated operator view; exposes the exact per-intent approval phrase."""
     _require_internal_admin(authorization)
     response.headers["Cache-Control"] = "no-store"
+    ledger = SQLiteReverseExecutionLedger(_db_path())
     fields = (
         "intent_id", "symbol", "old_side", "new_side", "quantity", "state",
         "exchange_order_id", "stop_price", "take_profit_price", "trigger_by",
-        "last_reason", "created_at", "updated_at",
+        "last_reason", "created_at", "updated_at", "execution_authorized",
+        "execution_approval_expires_at",
     )
-    records = SQLiteReverseExecutionLedger(_db_path()).list_blocking()
+    records = ledger.list_blocking()
     return {
-        "intents": [{name: record[name] for name in fields} for record in records],
+        "intents": [
+            {**{name: record[name] for name in fields},
+             "approval_phrase": ledger.approval_phrase(record["intent_id"])
+             if record["state"] == "INTENT_RECORDED" else None}
+            for record in records
+        ],
+        "exchange_mutations": 0,
+    }
+
+
+@app.post("/api/private/toobit/reverse/intents/{intent_id}/approve")
+async def approve_toobit_reverse_intent(
+    intent_id: str,
+    confirmation: str = Body(..., embed=True),
+    authorization: str | None = Header(default=None),
+):
+    """Persist a single five-minute approval for this exact intent; does not trade."""
+    _require_internal_admin(authorization)
+    if not re.fullmatch(r"rev-[a-f0-9]{32}", intent_id):
+        raise HTTPException(status_code=400, detail="Invalid reverse intent id")
+    ledger = SQLiteReverseExecutionLedger(_db_path())
+    try:
+        record = ledger.approve_execution(intent_id, confirmation=confirmation)
+    except ReverseExecutionLifecycleError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {
+        "intent_id": intent_id,
+        "execution_authorized": bool(record.get("execution_authorized")),
+        "approval_expires_at": record.get("execution_approval_expires_at"),
         "exchange_mutations": 0,
     }
 

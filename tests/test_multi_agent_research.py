@@ -11,7 +11,7 @@ def candles(interval, slope=1.0, count=40):
     base = NOW - count * interval
     rows = []
     for i in range(count):
-        close = 100 + slope * i + 1.5 * math.sin(i * math.pi / 2)
+        close = 100 + slope * i + 1.5 * math.sin(i * math.pi / 2 + math.pi / 4)
         rows.append({
             "time": base + i * interval,
             "open": close - 0.2 * slope,
@@ -107,8 +107,7 @@ class MultiAgentResearchTests(unittest.TestCase):
 
     def test_forming_candle_fails_closed(self):
         data = snapshot()
-        data["market"]["candles"]["5m"][-1]["time"] = NOW
-        result = evaluate_multi_agent_research(data, now_ms=NOW)
+        result = evaluate_multi_agent_research(data, now_ms=NOW - 1)
         self.assertEqual(result["decision"], "NO_TRADE")
         self.assertIn("trend:forming_candle", result["blockers"])
 

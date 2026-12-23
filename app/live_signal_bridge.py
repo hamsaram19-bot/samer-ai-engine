@@ -437,7 +437,7 @@ def _build_exchange_minimum_advice(
             per_trade_risk_budget_usdt=per_trade_budget,
             existing_open_risk_usdt=existing_open_risk,
             portfolio_open_risk_limit_pct=portfolio_open_risk_pct,
-            minimum_net_reward_risk_ratio=MIN_NET_REWARD_RISK_RATIO,
+            minimum_net_reward_risk_ratio=None,
             notional_usdt=notional,
             single_position_notional_limit_usdt=equity * single_position_notional_pct,
         )

@@ -11,6 +11,8 @@ import hmac
 import os
 import re
 import sqlite3
+import json
+import time
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -90,8 +92,8 @@ def _db_path() -> str:
     return path
 
 
-def _meta_db(path: str) -> None:
-    with closing(sqlite3.connect(path, timeout=10)) as db:
+def _meta_db(path: str, *, busy_timeout_seconds: float = 10) -> None:
+    with closing(sqlite3.connect(path, timeout=busy_timeout_seconds)) as db:
         db.execute("""
             CREATE TABLE IF NOT EXISTS samer_live_order_protection (
                 client_order_id TEXT PRIMARY KEY,
@@ -128,6 +130,34 @@ def _meta_db(path: str) -> None:
                 db.execute(
                     f"ALTER TABLE samer_live_order_protection ADD COLUMN {column} TEXT"
                 )
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS samer_closed_trade_history (
+                exchange_position_id TEXT PRIMARY KEY,
+                symbol TEXT NOT NULL, side TEXT NOT NULL, status TEXT NOT NULL,
+                open_time TEXT, close_time INTEGER NOT NULL,
+                open_avg_price TEXT, close_avg_price TEXT,
+                position_quantity TEXT, closed_quantity TEXT, leverage TEXT,
+                realized_pnl_usdt TEXT NOT NULL,
+                realized_pnl_without_fee_usdt TEXT,
+                open_fee_usdt TEXT, close_fee_usdt TEXT,
+                funding_cost_usdt TEXT, close_reason TEXT,
+                source_payload_json TEXT NOT NULL,
+                first_recorded_at TEXT NOT NULL, last_seen_at TEXT NOT NULL
+            )
+        """)
+        db.execute("CREATE INDEX IF NOT EXISTS samer_closed_trade_history_close_time_idx ON samer_closed_trade_history(close_time)")
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS samer_funding_flow_ledger (
+                exchange_flow_id TEXT PRIMARY KEY,
+                symbol TEXT NOT NULL, asset TEXT NOT NULL,
+                flow_type TEXT NOT NULL, created_ms INTEGER NOT NULL,
+                change_usdt TEXT NOT NULL,
+                attribution_status TEXT NOT NULL,
+                source_payload_json TEXT NOT NULL,
+                first_recorded_at TEXT NOT NULL, last_seen_at TEXT NOT NULL
+            )
+        """)
+        db.execute("CREATE INDEX IF NOT EXISTS samer_funding_flow_symbol_time_idx ON samer_funding_flow_ledger(symbol, created_ms)")
         db.commit()
 
 
@@ -2239,57 +2269,284 @@ def _history_unrealized_pnl(row: dict[str, Any]) -> Decimal:
 
 
 def _summarize_history_positions(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Realized PnL includes partial-close records; unrealized partial PnL stays separate."""
+    """Summarize exchange-reported PnL without inventing missing fee values."""
     closed = [row for row in rows if str(row.get("status", "")).upper() == "CLOSED"]
     net_values: list[Decimal] = []
     gross_values: list[Decimal] = []
     fee_values: list[Decimal] = []
+    fee_complete = True
+    gross_complete = True
     partial_unrealized_values: list[Decimal] = []
     for row in rows:
         net = _history_decimal(row.get("realizedPnL"), "realizedPnL")
-        open_fee = _history_decimal(row.get("openFee"), "openFee")
-        close_fee = _history_decimal(row.get("closeFee"), "closeFee")
-        fees = open_fee + close_fee
+        open_raw, close_raw = row.get("openFee"), row.get("closeFee")
+        open_fee = None if open_raw in (None, "") else _history_decimal(open_raw, "openFee")
+        close_fee = None if close_raw in (None, "") else _history_decimal(close_raw, "closeFee")
+        if open_fee is None or close_fee is None:
+            fee_complete = False
+        else:
+            fee_values.append(open_fee + close_fee)
         gross_raw = row.get("realizedPnlWithoutFee")
-        gross = (
-            _history_decimal(gross_raw, "realizedPnlWithoutFee")
-            if gross_raw not in (None, "")
-            else net + fees
-        )
+        if gross_raw not in (None, ""):
+            gross_values.append(_history_decimal(gross_raw, "realizedPnlWithoutFee"))
+        elif open_fee is not None and close_fee is not None:
+            gross_values.append(net + open_fee + close_fee)
+        else:
+            gross_complete = False
         net_values.append(net)
-        gross_values.append(gross)
-        fee_values.append(fees)
         if str(row.get("status", "")).upper() == "PARTIAL_CLOSE":
             partial_unrealized_values.append(_history_unrealized_pnl(row))
-
-    closed_net = [
-        _history_decimal(row.get("realizedPnL"), "realizedPnL")
-        for row in closed
-    ]
+    closed_net = [_history_decimal(row.get("realizedPnL"), "realizedPnL") for row in closed]
     wins = sum(1 for value in closed_net if value > 0)
     losses = sum(1 for value in closed_net if value < 0)
     total_realized_net = sum(net_values, Decimal("0"))
     partial_unrealized = sum(partial_unrealized_values, Decimal("0"))
-    gross_profit = sum((max(value, Decimal("0")) for value in gross_values), Decimal("0"))
-    gross_loss = abs(sum((min(value, Decimal("0")) for value in gross_values), Decimal("0")))
-    fees = sum(fee_values, Decimal("0"))
+    gross_profit = sum((max(value, Decimal("0")) for value in gross_values), Decimal("0")) if gross_complete else None
+    gross_loss = abs(sum((min(value, Decimal("0")) for value in gross_values), Decimal("0"))) if gross_complete else None
+    fees = sum(fee_values, Decimal("0")) if fee_complete else None
     return {
         "closed_count": len(closed),
         "partial_close_count": len(rows) - len(closed),
         "win_count": wins,
         "loss_count": losses,
         "breakeven_count": len(closed) - wins - losses,
-        "win_rate_pct": (
-            (Decimal(wins) * 100 / Decimal(len(closed))).quantize(Decimal("0.01"))
-            if closed else None
-        ),
+        "win_rate_pct": ((Decimal(wins) * 100 / Decimal(len(closed))).quantize(Decimal("0.01")) if closed else None),
         "gross_profit": gross_profit,
         "gross_loss": gross_loss,
+        "gross_pnl_complete": gross_complete,
         "realized_net_pnl": total_realized_net,
         "partial_unrealized_pnl": partial_unrealized,
         "realized_plus_partial_unrealized_pnl": total_realized_net + partial_unrealized,
         "reported_open_and_close_fees": fees,
+        "fee_data_complete": fee_complete,
+        "fee_missing_rows": sum(1 for row in rows if row.get("openFee") in (None, "") or row.get("closeFee") in (None, "")),
     }
+
+_DAY_MS = 24 * 60 * 60 * 1000
+FUNDING_HISTORY_MAX_AGE_MS = 90 * _DAY_MS
+FUNDING_WINDOW_MS = 89 * _DAY_MS
+FUNDING_WINDOW_OVERLAP_MS = 60 * 60 * 1000
+FUNDING_MAX_FETCH_OPERATIONS = 200
+FUNDING_FETCH_DEADLINE_SECONDS = 25.0
+REPORT_SQLITE_BUSY_TIMEOUT_SECONDS = 3.0
+
+
+class ReportPersistenceConflict(ValueError):
+    """An exchange flow ID was reused with conflicting immutable data."""
+
+
+class _BudgetedFundingClient:
+    """Count every balance-flow page request made for one report."""
+
+    def __init__(self, client: ToobitV2OrderClient, max_operations: int) -> None:
+        self._client = client
+        self._remaining = max_operations
+        self.exhausted = False
+
+    async def get_futures_balance_flow(self, **kwargs: Any) -> dict[str, Any]:
+        if self._remaining <= 0:
+            self.exhausted = True
+            raise ToobitV2OrderError("funding_fetch_operation_cap_reached")
+        self._remaining -= 1
+        return await self._client.get_futures_balance_flow(**kwargs)
+
+
+def _history_open_time(row: dict[str, Any], end_ms: int) -> int | None:
+    """Return a plausible millisecond open time, or None when it is unreliable."""
+    text_value = str(row.get("openTime")).strip()
+    if not re.fullmatch(r"[0-9]{13}", text_value):
+        return None
+    value = int(text_value)
+    return value if value <= end_ms else None
+
+
+def _funding_position_open_times(
+    history_rows: list[dict[str, Any]], open_positions: tuple, end_ms: int,
+) -> list[int | None]:
+    """Open time of each history row and open position; None means unknown.
+
+    The positions endpoint carries no open time, so an open position is only
+    dated by a PARTIAL_CLOSE history row for the same symbol and side.
+    """
+    times = [_history_open_time(row, end_ms) for row in history_rows]
+    for position in open_positions:
+        identity = (str(position.symbol).upper(), str(getattr(position, "side", "")).upper())
+        matches = [
+            _history_open_time(row, end_ms) for row in history_rows
+            if str(row.get("status", "")).upper() == "PARTIAL_CLOSE"
+            and (str(row.get("symbol", "")).upper(), str(row.get("side", "")).upper()) == identity
+        ]
+        times.append(min(matches) if matches and None not in matches else None)
+    return times
+
+
+async def _collect_funding_flows(
+    client: ToobitV2OrderClient, *, symbols: list[str], start_ms: int, end_ms: int,
+) -> tuple[list[dict[str, Any]], list[str], bool]:
+    """Fetch overlapping windows under an operation cap and a total deadline.
+
+    Returns the de-duplicated observed flows and the reasons, if any, why the
+    observation is incomplete. A flow ID with conflicting payloads is dropped.
+    """
+    budgeted = _BudgetedFundingClient(client, FUNDING_MAX_FETCH_OPERATIONS)
+    deadline = time.monotonic() + FUNDING_FETCH_DEADLINE_SECONDS
+    flows: dict[int, dict[str, Any]] = {}
+    conflicts: set[int] = set()
+    errors: list[str] = []
+    operations = 0
+    observed_any = False
+    for symbol in symbols:
+        window_start = start_ms
+        while True:
+            window_end = min(end_ms, window_start + FUNDING_WINDOW_MS)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                errors.append("funding_fetch_deadline_reached")
+                return list(flows.values()), errors, observed_any
+            if operations >= FUNDING_MAX_FETCH_OPERATIONS:
+                errors.append("funding_fetch_operation_cap_reached")
+                return list(flows.values()), errors, observed_any
+            operations += 1
+            try:
+                chunk = await asyncio.wait_for(
+                    _fetch_complete_funding_settlements(
+                        budgeted, target_symbol=symbol,
+                        start_time_ms=window_start, end_time_ms=window_end,
+                    ),
+                    timeout=remaining,
+                )
+            except (asyncio.TimeoutError, TimeoutError):
+                errors.append("funding_fetch_deadline_reached")
+                return list(flows.values()), errors, observed_any
+            except (ToobitV2OrderError, ValueError) as exc:
+                if budgeted.exhausted:
+                    errors.append("funding_fetch_operation_cap_reached")
+                    return list(flows.values()), errors, observed_any
+                errors.append(f"{symbol}:{str(exc)[:100]}")
+                break
+            observed_any = True
+            for flow in chunk:
+                flow_id = int(str(flow["id"]))
+                if flow_id in conflicts:
+                    continue
+                previous = flows.get(flow_id)
+                if previous is None:
+                    flows[flow_id] = flow
+                elif previous != flow:
+                    conflicts.add(flow_id)
+                    del flows[flow_id]
+                    errors.append(f"conflicting_duplicate_funding_flow:{flow_id}")
+            if window_end >= end_ms:
+                break
+            window_start = window_end - FUNDING_WINDOW_OVERLAP_MS
+    return list(flows.values()), errors, observed_any
+
+
+def _persist_report_history(
+    history_rows: list[dict[str, Any]], funding_rows: list[dict[str, Any]],
+) -> tuple[bool, str | None]:
+    """Write one report to SQLite atomically. Blocking: call via asyncio.to_thread."""
+    try:
+        db_path = _db_path()
+        _meta_db(db_path, busy_timeout_seconds=REPORT_SQLITE_BUSY_TIMEOUT_SECONDS)
+        recorded_at = datetime.now(timezone.utc).isoformat()
+        with closing(sqlite3.connect(db_path, timeout=REPORT_SQLITE_BUSY_TIMEOUT_SECONDS)) as db, db:
+            for flow in funding_rows:
+                symbol = str(flow.get("symbol") or flow.get("symbolId") or "").strip().upper()
+                flow_id = str(flow["id"])
+                created_ms = int(str(flow["created"]))
+                change_usdt = str(flow["change"])
+                expected_identity = (symbol, "USDT", "FUNDING_SETTLEMENT", created_ms, change_usdt)
+                existing = db.execute(
+                    "SELECT symbol, asset, flow_type, created_ms, change_usdt "
+                    "FROM samer_funding_flow_ledger WHERE exchange_flow_id=?",
+                    (flow_id,),
+                ).fetchone()
+                if existing is not None and tuple(existing) != expected_identity:
+                    raise ReportPersistenceConflict("funding_flow_id_conflict")
+                db.execute("""
+                    INSERT INTO samer_funding_flow_ledger (
+                        exchange_flow_id, symbol, asset, flow_type, created_ms,
+                        change_usdt, attribution_status, source_payload_json,
+                        first_recorded_at, last_seen_at
+                    ) VALUES (?, ?, 'USDT', 'FUNDING_SETTLEMENT', ?,
+                              ?, 'SYMBOL_LEVEL_UNATTRIBUTED', ?, ?, ?)
+                    ON CONFLICT(exchange_flow_id) DO UPDATE SET
+                        symbol=excluded.symbol, asset=excluded.asset,
+                        flow_type=excluded.flow_type, created_ms=excluded.created_ms,
+                        change_usdt=excluded.change_usdt,
+                        source_payload_json=excluded.source_payload_json,
+                        last_seen_at=excluded.last_seen_at
+                """, (
+                    flow_id, symbol, created_ms,
+                    change_usdt,
+                    json.dumps(flow, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str),
+                    recorded_at, recorded_at,
+                ))
+            # Unknown funding and close reason remain NULL, never zero or guessed.
+            for row in history_rows:
+                db.execute("""
+                    INSERT INTO samer_closed_trade_history (
+                        exchange_position_id, symbol, side, status, open_time, close_time,
+                        open_avg_price, close_avg_price, position_quantity, closed_quantity,
+                        leverage, realized_pnl_usdt, realized_pnl_without_fee_usdt,
+                        open_fee_usdt, close_fee_usdt, funding_cost_usdt, close_reason,
+                        source_payload_json, first_recorded_at, last_seen_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)
+                    ON CONFLICT(exchange_position_id) DO UPDATE SET
+                        symbol=excluded.symbol, side=excluded.side,
+                        status=CASE WHEN samer_closed_trade_history.status='CLOSED'
+                                    THEN 'CLOSED' ELSE excluded.status END,
+                        open_time=excluded.open_time,
+                        close_time=CASE WHEN samer_closed_trade_history.status='CLOSED'
+                                        THEN samer_closed_trade_history.close_time ELSE excluded.close_time END,
+                        open_avg_price=excluded.open_avg_price,
+                        close_avg_price=CASE WHEN samer_closed_trade_history.status='CLOSED'
+                                             THEN samer_closed_trade_history.close_avg_price
+                                             ELSE COALESCE(excluded.close_avg_price, samer_closed_trade_history.close_avg_price) END,
+                        position_quantity=excluded.position_quantity,
+                        closed_quantity=CASE WHEN samer_closed_trade_history.status='CLOSED'
+                                             THEN samer_closed_trade_history.closed_quantity
+                                             ELSE COALESCE(excluded.closed_quantity, samer_closed_trade_history.closed_quantity) END,
+                        leverage=excluded.leverage,
+                        realized_pnl_usdt=CASE WHEN samer_closed_trade_history.status='CLOSED'
+                                               THEN samer_closed_trade_history.realized_pnl_usdt
+                                               ELSE excluded.realized_pnl_usdt END,
+                        realized_pnl_without_fee_usdt=COALESCE(
+                            excluded.realized_pnl_without_fee_usdt,
+                            samer_closed_trade_history.realized_pnl_without_fee_usdt),
+                        open_fee_usdt=COALESCE(excluded.open_fee_usdt, samer_closed_trade_history.open_fee_usdt),
+                        close_fee_usdt=COALESCE(excluded.close_fee_usdt, samer_closed_trade_history.close_fee_usdt),
+                        close_reason=NULL,
+                        source_payload_json=CASE
+                            WHEN samer_closed_trade_history.status='CLOSED' AND excluded.status!='CLOSED'
+                            THEN samer_closed_trade_history.source_payload_json
+                            ELSE excluded.source_payload_json END,
+                        last_seen_at=excluded.last_seen_at
+                """, (
+                    str(row["id"]), str(row["symbol"]), str(row["side"]).upper(),
+                    str(row["status"]).upper(), row.get("openTime"), _history_close_time(row),
+                    None if row.get("openAvgPrice") is None else str(row.get("openAvgPrice")),
+                    None if row.get("closeAvgPrice") is None else str(row.get("closeAvgPrice")),
+                    None if row.get("position") is None else str(row.get("position")),
+                    None if row.get("closeTotalQty") is None else str(row.get("closeTotalQty")),
+                    None if row.get("leverage") is None else str(row.get("leverage")),
+                    str(_history_decimal(row.get("realizedPnL"), "realizedPnL")),
+                    None if row.get("realizedPnlWithoutFee") in (None, "") else str(row.get("realizedPnlWithoutFee")),
+                    None if row.get("openFee") in (None, "") else str(_history_decimal(row.get("openFee"), "openFee")),
+                    None if row.get("closeFee") in (None, "") else str(_history_decimal(row.get("closeFee"), "closeFee")),
+                    json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str),
+                    recorded_at, recorded_at,
+                ))
+    except ReportPersistenceConflict:
+        logging.getLogger(__name__).warning("report_persistence_failed:funding_flow_id_conflict")
+        return False, "funding_flow_id_conflict"
+    except Exception as exc:
+        # Never surface paths or SQL; the report itself is still valid.
+        code = "sqlite_error" if isinstance(exc, sqlite3.Error) else "storage_unavailable"
+        logging.getLogger(__name__).warning("report_persistence_failed:%s", type(exc).__name__)
+        return False, f"{code}:{type(exc).__name__}"
+    return True, None
 
 
 def _validate_history_report_query(days: int, limit: int) -> None:
@@ -2312,8 +2569,8 @@ async def read_live_toobit_reports(
     _validate_history_report_query(days, limit)
     key, secret = _credentials()
     now = datetime.now(timezone.utc)
-    start_ms = 0 if days == 0 else int((now.timestamp() - days * 86400) * 1000)
     end_ms = int(now.timestamp() * 1000)
+    start_ms = 0 if days == 0 else end_ms - days * _DAY_MS
     try:
         async with httpx.AsyncClient(
             base_url=BASE_URL, timeout=httpx.Timeout(15.0, connect=5.0)
@@ -2341,6 +2598,67 @@ async def read_live_toobit_reports(
 
     history_rows = _validated_history_rows(list(by_id.values()))
     summary = _summarize_history_positions(history_rows)
+    # Fetch exact-symbol funding settlements separately. These are symbol-level
+    # cash flows; do not assign them to a trade without a complete, uniquely
+    # reconstructed position lifecycle.
+    funding_rows: list[dict[str, Any]] = []
+    funding_errors: list[str] = []
+    funding_observation_available = False
+    # Include symbols from currently open positions as well as closed/partial
+    # history; otherwise funding on a symbol with only an open position is missed.
+    symbols_set = {str(row["symbol"]).strip().upper() for row in history_rows}
+    key, secret = _credentials()
+    open_positions: tuple = ()
+    try:
+        open_positions = tuple(await _positions(key, secret))
+        symbols_set.update(
+            str(position.symbol).strip().upper()
+            for position in open_positions
+            if str(getattr(position, "symbol", "")).strip()
+        )
+    except (HTTPException, PositionSnapshotError, ValueError) as exc:
+        funding_errors.append(f"open_position_symbol_fetch_failed:{str(getattr(exc, 'detail', None) or exc)[:100]}")
+    symbols = sorted(symbols_set)
+    if not symbols:
+        funding_errors.append("funding_symbol_universe_unavailable")
+
+    open_times = _funding_position_open_times(history_rows, open_positions, end_ms)
+    known_open_times = [value for value in open_times if value is not None]
+    earliest_supported_ms = end_ms - FUNDING_HISTORY_MAX_AGE_MS + 60_000
+    if days == 0:
+        requested_start_ms = min(known_open_times) if known_open_times else None
+        if symbols and (requested_start_ms is None or None in open_times):
+            funding_errors.append("funding_start_time_unavailable")
+            # The true start is unknown: observe everything still available.
+            requested_start_ms = min(known_open_times + [earliest_supported_ms])
+    else:
+        requested_start_ms = start_ms
+    funding_window_start_ms = None
+    if requested_start_ms is not None:
+        if requested_start_ms < earliest_supported_ms:
+            funding_errors.append("funding_history_exceeds_90_days")
+        funding_window_start_ms = max(requested_start_ms, earliest_supported_ms)
+    if symbols and funding_window_start_ms is not None:
+        funding_client = ToobitV2OrderClient(key, secret, mutations_enabled=False)
+        try:
+            funding_rows, fetch_errors, funding_observation_available = await _collect_funding_flows(
+                funding_client, symbols=symbols,
+                start_ms=funding_window_start_ms, end_ms=end_ms,
+            )
+            funding_errors.extend(fetch_errors)
+        finally:
+            await funding_client.aclose()
+    funding_fetch_complete = not funding_errors
+    funding_covers_full_lifecycle = (
+        funding_fetch_complete and bool(open_times)
+        and all(value is not None and value >= funding_window_start_ms for value in open_times)
+    )
+    persistence_complete, persistence_error = await asyncio.to_thread(
+        _persist_report_history, history_rows, funding_rows,
+    )
+    funding_total = sum((Decimal(str(row["change"])) for row in funding_rows), Decimal("0"))
+    funding_paid = abs(sum((min(Decimal(str(row["change"])), Decimal("0")) for row in funding_rows), Decimal("0")))
+    funding_received = sum((max(Decimal(str(row["change"])), Decimal("0")) for row in funding_rows), Decimal("0"))
     safe_rows = []
     for row in sorted(history_rows, key=_history_close_time, reverse=True):
         safe_rows.append({
@@ -2358,8 +2676,12 @@ async def read_live_toobit_reports(
             "realized_pnl_usdt": str(_history_decimal(row.get("realizedPnL"), "realizedPnL")),
             "realized_pnl_without_fee_usdt": row.get("realizedPnlWithoutFee"),
             "unrealized_pnl_usdt": str(_history_unrealized_pnl(row)),
-            "open_fee": str(_history_decimal(row.get("openFee"), "openFee")),
-            "close_fee": str(_history_decimal(row.get("closeFee"), "closeFee")),
+            # historyPositions documents no close-reason field.
+            "close_reason": None,
+            "close_reason_status": "NOT_PROVIDED_BY_EXCHANGE",
+            "open_fee": None if row.get("openFee") in (None, "") else str(_history_decimal(row.get("openFee"), "openFee")),
+            "close_fee": None if row.get("closeFee") in (None, "") else str(_history_decimal(row.get("closeFee"), "closeFee")),
+            "fee_status": "EXCHANGE_REPORTED" if row.get("openFee") not in (None, "") and row.get("closeFee") not in (None, "") else "INCOMPLETE_EXCHANGE_DATA",
             "margin_type": row.get("marginType"),
         })
     response.headers["Cache-Control"] = "no-store"
@@ -2379,13 +2701,32 @@ async def read_live_toobit_reports(
         "loss_count": summary["loss_count"],
         "breakeven_count": summary["breakeven_count"],
         "win_rate_pct": str(summary["win_rate_pct"]) if summary["win_rate_pct"] is not None else None,
-        "gross_profit_usdt": str(summary["gross_profit"]),
-        "gross_loss_usdt": str(summary["gross_loss"]),
+        "gross_profit_usdt": str(summary["gross_profit"]) if summary["gross_profit"] is not None else None,
+        "gross_loss_usdt": str(summary["gross_loss"]) if summary["gross_loss"] is not None else None,
         "realized_net_pnl_usdt": str(summary["realized_net_pnl"]),
         "realized_pnl_usdt": str(summary["realized_net_pnl"]),
         "partial_unrealized_pnl_usdt": str(summary["partial_unrealized_pnl"]),
         "realized_plus_partial_unrealized_pnl_usdt": str(summary["realized_plus_partial_unrealized_pnl"]),
-        "reported_open_and_close_fees_usdt": str(summary["reported_open_and_close_fees"]),
+        "reported_open_and_close_fees_usdt": str(summary["reported_open_and_close_fees"]) if summary["reported_open_and_close_fees"] is not None else None,
+        "fee_data_complete": summary["fee_data_complete"],
+        "fee_missing_rows": summary["fee_missing_rows"],
+        "gross_pnl_complete": summary["gross_pnl_complete"],
+        "funding_fetch_complete": funding_fetch_complete,
+        "funding_flow_count": len(funding_rows),
+        "funding_paid_usdt": str(funding_paid) if funding_fetch_complete else None,
+        "funding_received_usdt": str(funding_received) if funding_fetch_complete else None,
+        "funding_net_cashflow_usdt": str(funding_total) if funding_fetch_complete else None,
+        "funding_observed_partial_paid_usdt": str(funding_paid) if funding_observation_available else None,
+        "funding_observed_partial_received_usdt": str(funding_received) if funding_observation_available else None,
+        "funding_observed_partial_net_cashflow_usdt": str(funding_total) if funding_observation_available else None,
+        "funding_observation_available": funding_observation_available,
+        "funding_attribution_status": "SYMBOL_LEVEL_UNATTRIBUTED; not deducted from individual trade PnL",
+        "funding_fetch_errors": funding_errors,
+        "funding_window_start_ms": funding_window_start_ms,
+        "funding_window_end_ms": end_ms,
+        "funding_covers_full_lifecycle": funding_covers_full_lifecycle,
+        "persistence_complete": persistence_complete,
+        "persistence_error": persistence_error,
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "positions": safe_rows,
         "note": "تاریخچهٔ پوزیشن‌های CLOSED و PARTIAL_CLOSE حساب توبیت با تقسیم بازه‌های اشباع‌شده و حذف شناسه‌های تکراری دریافت می‌شود. realizedPnL تحقق‌یافته شامل هر دو وضعیت است؛ unrealizedPnL پوزیشن‌های جزئی جداست و درصد برد فقط از CLOSED محاسبه می‌شود. این گزارش حساب‌گسترده است و معاملات دستی را از معاملات ربات تفکیک نمی‌کند.",

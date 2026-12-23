@@ -36,6 +36,11 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             evidence_fingerprint="test-evidence",
         )
 
+    def approve_reverse_intent(self, intent_id):
+        return self.ledger.approve_execution(
+            intent_id, confirmation=self.ledger.approval_phrase(intent_id)
+        )
+
     def test_adaptive_profit_protection_must_be_enabled_for_live_entries(self):
         with patch.dict("os.environ", {"SAMER_TOOBIT_ADAPTIVE_PROFIT_PROTECTION_ENABLED": "false"}):
             self.assertFalse(adaptive_profit_protection_enabled())
@@ -208,6 +213,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json={"code": 200, "orderId": "123"})
 
         self.create_reverse_intent("reverse-success")
+        self.approve_reverse_intent("reverse-success")
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="https://api.toobit.com") as http:
             client = ToobitV2OrderClient("key", "secret", http_client=http, mutations_enabled=True)
             args = {
@@ -232,6 +238,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             raise httpx.ConnectError("simulated timeout", request=request)
 
         self.create_reverse_intent("reverse-timeout")
+        self.approve_reverse_intent("reverse-timeout")
         transport = httpx.MockTransport(handler)
         async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
             client = ToobitV2OrderClient("key", "secret", http_client=http, mutations_enabled=True)
@@ -254,6 +261,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             seen.append(request)
             return httpx.Response(200, json={"code": 200, "msg": "success"})
         self.create_reverse_intent("reverse-no-id")
+        self.approve_reverse_intent("reverse-no-id")
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="https://api.toobit.com") as http:
             client = ToobitV2OrderClient("key", "secret", http_client=http, mutations_enabled=True)
             with self.assertRaisesRegex(ToobitV2OrderError, "missing_order_id"):

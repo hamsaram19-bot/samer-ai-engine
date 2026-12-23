@@ -159,8 +159,15 @@ class GateTests(CoordinatorTestCase):
                 self.assertEqual(result["status"], "PLANNED_ONLY")
         self.assert_no_writes()
 
-    async def test_kill_switch_pressed_during_the_reads_stops_the_write(self):
-        answers = iter([False, False])
+    async def test_kill_switch_pressed_during_execution_reads_stops_the_write(self):
+        [pending] = await self.coordinate()
+        self.assertEqual(pending["status"], "AWAITING_OPERATOR_APPROVAL")
+        await main.approve_toobit_reverse_intent(
+            pending["intent"]["intent_id"], confirmation=pending["approval_phrase"],
+            authorization=f"Bearer {TOKEN}",
+        )
+        # First gate check and pre-read check pass; the final pre-submit check fails.
+        answers = iter([False, False, True])
         with patch.object(reverse_lifecycle, "live_execution_must_be_blocked",
                           side_effect=lambda: next(answers, True)):
             [result] = await self.coordinate()

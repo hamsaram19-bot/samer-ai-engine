@@ -35,6 +35,7 @@ from app.toobit_live_adapter import (
     persist_staged_protection_metadata,
     _SUBMIT_LOCK,
     _contract_filters,
+    read_live_toobit_reports,
 )
 from app.toobit_atr_protection import (
     router as toobit_atr_protection_router,
@@ -4299,6 +4300,7 @@ async def wait_for_initial_intelligence_refresh(
 
 
 async def paper_worker():
+    last_strategy_outcome_sync = 0.0
     if _live_strategy_execution_enabled():
         # The first live scan waits for a complete news-source attempt. If that
         # attempt times out or providers are unavailable, the normal news gate
@@ -4310,6 +4312,30 @@ async def paper_worker():
         except Exception as exc:
             PAPER["last_error"] = type(exc).__name__
             logger.exception("Paper scan failed: %s", type(exc).__name__)
+        if _live_strategy_execution_enabled():
+            now_mono = asyncio.get_running_loop().time()
+            if now_mono - last_strategy_outcome_sync >= 300:
+                last_strategy_outcome_sync = now_mono
+                try:
+                    token = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
+                    if not internal_token_is_configured(token):
+                        raise RuntimeError("internal_api_token_unavailable")
+                    report = await read_live_toobit_reports(
+                        Response(), days=1, limit=500,
+                        authorization=f"Bearer {token}",
+                    )
+                    logger.info(
+                        "LIVE_STRATEGY_OUTCOME_SYNC positions=%s closed=%s partial=%s fills=%s",
+                        report.get("history_position_count"),
+                        report.get("returned_closed_positions"),
+                        report.get("returned_partial_close_positions"),
+                        report.get("user_trade_fill_count"),
+                    )
+                except Exception as report_exc:
+                    logger.warning(
+                        "LIVE_STRATEGY_OUTCOME_SYNC_UNAVAILABLE error=%s",
+                        type(report_exc).__name__,
+                    )
         if os.getenv("SAMER_TOOBIT_ADAPTIVE_PROFIT_PROTECTION_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}:
             print("ADAPTIVE_PROFIT_PROTECTION_CYCLE_START", flush=True)
             try:

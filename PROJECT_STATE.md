@@ -523,3 +523,4 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - Latest full CI on documentation head `c9bc9107c947af79cbe14a4ce6e1577b19fd6082`: Toobit regression, multi-agent research and supplementary safety watch passed; SAMER automated tests were still running at the time of this note.
 - This is branch-only work. PR #223 remains draft, unmerged and undeployed. Production Railway service remains on `main`; no live Toobit orders, positions, account settings or execution gates were changed.
 - Hard release blocker remains unchanged: Toobit has not provided authoritative One-Way/Hedge mode evidence. Even a per-intent approval cannot override UNKNOWN account mode.
+- Follow-up documentation head `992d63d610849f91d148da3c0a5a682efafb94e7` completed all four workflows successfully: SAMER automated tests 51358831211, Toobit regression 51358831152, multi-agent research 51358831151, supplementary safety watch 51358831184.

@@ -34,6 +34,7 @@ class AdaptiveRiskDecision:
     daily_drawdown_pct: Decimal
     peak_drawdown_pct: Decimal
     aggregate_risk_pct: Decimal
+    correlation_risk_multiplier: Decimal
     reason: str
     policy_version: str = RISK_POLICY_VERSION
 
@@ -48,12 +49,16 @@ def _state_path() -> str:
 
 def evaluate_and_record_adaptive_risk(
     *, equity: Any, existing_open_risk: Any, candidate_risk_per_unit: Any,
+    correlation_risk_multiplier: Any = "1",
     now: datetime | None = None, db_path: str | None = None,
 ) -> AdaptiveRiskDecision:
     """Apply soft scaling and rare account-wide emergency lock; no exchange I/O."""
     eq = _d(equity, "equity")
     open_risk = Decimal(str(existing_open_risk))
     unit_risk = _d(candidate_risk_per_unit, "candidate_risk_per_unit")
+    correlation_multiplier = _d(correlation_risk_multiplier, "correlation_risk_multiplier")
+    if correlation_multiplier > 1:
+        raise AdaptiveRiskError("invalid_correlation_risk_multiplier")
     if not open_risk.is_finite() or open_risk < 0:
         raise AdaptiveRiskError("invalid_existing_open_risk")
     now = now or datetime.now(timezone.utc)
@@ -99,11 +104,11 @@ def evaluate_and_record_adaptive_risk(
                 reason = "NORMAL_ADAPTIVE_RISK"
             aggregate_limit = Decimal("2.0")
             remaining = max(Decimal("0"), eq * aggregate_limit / 100 - open_risk)
-            per_trade_budget = min(eq * Decimal("0.005") * multiplier, remaining)
+            per_trade_budget = min(eq * Decimal("0.005") * multiplier * correlation_multiplier, remaining)
             allowed = per_trade_budget > 0
             if not allowed:
                 reason = "AGGREGATE_OPEN_RISK_BUDGET_EXHAUSTED"
-        budget = min(eq * Decimal("0.005") * multiplier, max(Decimal("0"), eq * Decimal("2.0") / 100 - open_risk)) if allowed else Decimal("0")
+        budget = min(eq * Decimal("0.005") * multiplier * correlation_multiplier, max(Decimal("0"), eq * Decimal("2.0") / 100 - open_risk)) if allowed else Decimal("0")
         db.execute(
             """INSERT INTO samer_adaptive_risk_state(singleton,utc_day,day_start_equity,peak_equity,last_equity,updated_at)
                VALUES(1,?,?,?,?,?) ON CONFLICT(singleton) DO UPDATE SET
@@ -116,5 +121,5 @@ def evaluate_and_record_adaptive_risk(
         allowed=allowed, quantity_risk_budget_usdt=budget,
         size_multiplier=multiplier, daily_drawdown_pct=daily_dd,
         peak_drawdown_pct=peak_dd, aggregate_risk_pct=aggregate_pct,
-        reason=reason,
+        correlation_risk_multiplier=correlation_multiplier, reason=reason,
     )

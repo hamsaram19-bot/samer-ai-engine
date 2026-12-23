@@ -9,7 +9,6 @@ from __future__ import annotations
 from contextlib import closing
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
-import hashlib
 import re
 import sqlite3
 from typing import Any
@@ -137,16 +136,14 @@ class SQLiteStagedReverseLedger:
                         "SELECT * FROM samer_staged_reverse_orders WHERE intent_id=? AND stage='CLOSE'",
                         (intent_id,),
                     ).fetchone()
-                    if close is None or close["state"] not in _TERMINAL_ORDER_STATES:
-                        # Stored state is internal; accepted terminal values are mapped below.
-                        if close is None or close["state"] not in {
-                            "TERMINAL_FILLED", "TERMINAL_PARTIAL", "TERMINAL_FAILED"
-                        }:
-                            raise StagedReverseError("close_stage_not_terminal")
-                    if close["state"] != "TERMINAL_FILLED" or Decimal(close["executed_quantity"] or "0") <= 0:
+                    if close is None or close["state"] != "TERMINAL_FILLED":
                         raise StagedReverseError("close_stage_not_fully_filled")
                     if not close["flat_snapshot_at"] or not close["flat_snapshot_fingerprint"]:
                         raise StagedReverseError("fresh_flat_position_readback_required")
+                    if symbol != close["symbol"] or side != ({"LONG": "SHORT", "SHORT": "LONG"}[close["side"]]):
+                        raise StagedReverseError("open_stage_must_reverse_closed_symbol_and_side")
+                    if qty != Decimal(close["executed_quantity"] or "0"):
+                        raise StagedReverseError("open_quantity_must_match_confirmed_close_fill")
                 db.execute("""
                     INSERT INTO samer_staged_reverse_orders (
                         intent_id,stage,symbol,side,quantity,client_order_id,
@@ -197,6 +194,9 @@ class SQLiteStagedReverseLedger:
         """Record read-only exchange lookup. Ambiguous stages are never resubmitted."""
         stage, status = str(stage).upper(), str(exchange_status).upper()
         executed = _positive(executed_quantity, "executed_quantity", zero=True)
+        exchange_id = str(exchange_order_id).strip()
+        if not exchange_id:
+            raise StagedReverseError("exchange_order_id_required_for_readback")
         if status not in _TERMINAL_ORDER_STATES and status not in {"NEW", "PARTIALLY_FILLED"}:
             raise StagedReverseError("unknown_exchange_order_status")
         record = self.get(intent_id, stage)
@@ -206,6 +206,8 @@ class SQLiteStagedReverseLedger:
             raise StagedReverseError("executed_quantity_exceeds_request")
         if status in {"NEW", "PARTIALLY_FILLED"}:
             target = "ACKNOWLEDGED"
+            if executed == Decimal(record["quantity"]):
+                raise StagedReverseError("fully_executed_order_must_be_terminal")
         elif status == "FILLED":
             target = "TERMINAL_FILLED"
         elif executed > 0:
@@ -218,7 +220,7 @@ class SQLiteStagedReverseLedger:
                 UPDATE samer_staged_reverse_orders
                 SET state=?,exchange_order_id=?,exchange_status=?,executed_quantity=?,updated_at=?
                 WHERE intent_id=? AND stage=? AND state IN ('SUBMITTING','ACKNOWLEDGED','AMBIGUOUS')
-            """, (target, str(exchange_order_id), status, str(executed), now,
+            """, (target, exchange_id, status, str(executed), now,
                   str(intent_id), stage)).rowcount
         if changed != 1:
             raise StagedReverseError("stage_readback_race")

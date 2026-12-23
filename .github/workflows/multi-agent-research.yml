@@ -1,0 +1,28 @@
+name: SAMER multi-agent research tests
+on:
+  pull_request:
+    paths:
+      - "app/multi_agent_research.py"
+      - "tests/test_multi_agent_research.py"
+      - ".github/workflows/multi-agent-research.yml"
+  push:
+    branches: [main]
+    paths:
+      - "app/multi_agent_research.py"
+      - "tests/test_multi_agent_research.py"
+      - ".github/workflows/multi-agent-research.yml"
+permissions:
+  contents: read
+jobs:
+  multi-agent-research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Compile research module
+        run: python -m py_compile app/multi_agent_research.py
+      - name: Run multi-agent research tests
+        run: python -m unittest -v tests.test_multi_agent_research

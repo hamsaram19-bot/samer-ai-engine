@@ -94,6 +94,10 @@ class MultiAgentResearchTests(unittest.TestCase):
         self.assertTrue(any("risk:" in item for item in result["risk_advisories"]))
         self.assertEqual(result["risk_recommendation"]["role"], "ADVISORY_ONLY")
         self.assertEqual(result["risk_recommendation"]["position_size_authority"], "NONE")
+        metrics = [item["metric"] for item in result["risk_recommendation"]["evidence"]]
+        self.assertIn("suggested_stop_distance", metrics)
+        self.assertIn("suggested_take_profit_distance", metrics)
+        self.assertIn("suggested_notional_usdt_before_costs", metrics)
 
     def test_stale_snapshot_rejected(self):
         data = snapshot()
@@ -121,8 +125,9 @@ class MultiAgentResearchTests(unittest.TestCase):
         data["account"]["open_risk_usdt"] = 49
         result = evaluate_multi_agent_research(data, now_ms=NOW)
         self.assertEqual(result["decision"], "LONG")
-        self.assertIn("risk:per_trade_budget_exceeds_portfolio_headroom", result["risk_advisories"])
-        self.assertNotIn("risk:per_trade_budget_exceeds_portfolio_headroom", result["blockers"])
+        self.assertIn("risk:per_trade_budget_capped_by_portfolio_headroom", result["risk_advisories"])
+        self.assertNotIn("risk:per_trade_budget_capped_by_portfolio_headroom", result["blockers"])
+        self.assertEqual(result["risk_recommendation"]["status"], "WARNING")
 
     def test_forming_candle_fails_closed(self):
         data = snapshot()

@@ -94,10 +94,15 @@ class MultiAgentResearchTests(unittest.TestCase):
         self.assertTrue(any("risk:" in item for item in result["risk_advisories"]))
         self.assertEqual(result["risk_recommendation"]["role"], "ADVISORY_ONLY")
         self.assertEqual(result["risk_recommendation"]["position_size_authority"], "NONE")
-        metrics = [item["metric"] for item in result["risk_recommendation"]["evidence"]]
-        self.assertIn("suggested_stop_distance", metrics)
-        self.assertIn("suggested_take_profit_distance", metrics)
-        self.assertIn("suggested_notional_usdt_before_costs", metrics)
+
+    def test_risk_agent_returns_atr_levels_and_cost_excluded_notional_estimate(self):
+        result = evaluate_multi_agent_research(snapshot(), now_ms=NOW)
+        metrics = {item["metric"]: item["value"] for item in result["risk_recommendation"]["evidence"]}
+        self.assertGreater(metrics["suggested_stop_distance"], 0)
+        self.assertAlmostEqual(metrics["suggested_take_profit_distance"], metrics["suggested_stop_distance"] * 2)
+        self.assertGreater(metrics["suggested_notional_usdt_before_costs"], 0)
+        self.assertFalse(result["risk_recommendation"]["costs_included"])
+        self.assertEqual(result["risk_recommendation"]["position_size_authority"], "NONE")
 
     def test_stale_snapshot_rejected(self):
         data = snapshot()

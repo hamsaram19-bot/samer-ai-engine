@@ -158,6 +158,28 @@ def _meta_db(path: str, *, busy_timeout_seconds: float = 10) -> None:
             )
         """)
         db.execute("CREATE INDEX IF NOT EXISTS samer_funding_flow_symbol_time_idx ON samer_funding_flow_ledger(symbol, created_ms)")
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS samer_user_trade_fill_history (
+                trade_id TEXT PRIMARY KEY,
+                order_id TEXT,
+                symbol TEXT NOT NULL,
+                time_ms INTEGER NOT NULL,
+                price TEXT,
+                qty TEXT,
+                commission_asset TEXT,
+                commission TEXT,
+                maker_rebate TEXT,
+                order_type TEXT,
+                is_maker INTEGER,
+                side TEXT NOT NULL,
+                realized_pnl TEXT,
+                ticket_id TEXT,
+                source_payload_json TEXT NOT NULL,
+                first_recorded_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL
+            )
+        """)
+        db.execute("CREATE INDEX IF NOT EXISTS samer_user_trade_fill_symbol_time_idx ON samer_user_trade_fill_history(symbol, time_ms)")
         db.commit()
 
 
@@ -2442,8 +2464,109 @@ async def _collect_funding_flows(
     return list(flows.values()), errors, observed_any
 
 
+USER_TRADES_MAX_FETCH_OPERATIONS = 200
+USER_TRADES_FETCH_DEADLINE_SECONDS = 25.0
+
+
+class _BudgetedUserTradesClient:
+    """Count every userTrades page request made for one report."""
+
+    def __init__(self, client: ToobitV2OrderClient, max_operations: int) -> None:
+        self._client = client
+        self._remaining = max_operations
+        self.exhausted = False
+
+    async def get_user_trades(self, **kwargs: Any) -> dict[str, Any]:
+        if self._remaining <= 0:
+            self.exhausted = True
+            raise ToobitV2OrderError("user_trade_fetch_operation_cap_reached")
+        self._remaining -= 1
+        return await self._client.get_user_trades(**kwargs)
+
+
+def _user_trade_fill_data_complete(row: dict[str, Any]) -> bool:
+    required = (
+        "time", "id", "orderId", "symbol", "price", "qty",
+        "commissionAsset", "commission", "makerRebate", "type",
+        "isMaker", "side", "realizedPnl", "ticketId",
+    )
+    if any(row.get(field) in (None, "") for field in required):
+        return False
+    if not isinstance(row.get("isMaker"), bool):
+        return False
+    if str(row.get("side") or "").upper() not in {
+        "BUY_OPEN", "SELL_OPEN", "BUY_CLOSE", "SELL_CLOSE",
+    }:
+        return False
+    try:
+        values = {
+            field: Decimal(str(row[field]))
+            for field in ("price", "qty", "commission", "makerRebate", "realizedPnl")
+        }
+    except (InvalidOperation, TypeError, ValueError):
+        return False
+    return (
+        all(value.is_finite() for value in values.values())
+        and values["price"] > 0 and values["qty"] > 0
+    )
+
+
+async def _collect_user_trade_fills(
+    client: ToobitV2OrderClient, *, symbols: list[str], start_ms: int, end_ms: int,
+) -> tuple[list[dict[str, Any]], list[str], bool]:
+    """Fetch complete per-fill history for each symbol under one shared budget."""
+    budgeted = _BudgetedUserTradesClient(client, USER_TRADES_MAX_FETCH_OPERATIONS)
+    deadline = time.monotonic() + USER_TRADES_FETCH_DEADLINE_SECONDS
+    fills: dict[int, dict[str, Any]] = {}
+    conflicts: set[int] = set()
+    errors: list[str] = []
+    observed_any = False
+    for symbol in symbols:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            errors.append("user_trade_fetch_deadline_reached")
+            return list(fills.values()), errors, observed_any
+        if budgeted.exhausted:
+            errors.append("user_trade_fetch_operation_cap_reached")
+            return list(fills.values()), errors, observed_any
+        try:
+            rows = await asyncio.wait_for(
+                _fetch_complete_user_trade_history(
+                    budgeted, symbol=symbol, start_time_ms=start_ms,
+                    end_time_ms=end_ms, page_limit=1000, max_pages=100,
+                ),
+                timeout=remaining,
+            )
+        except (asyncio.TimeoutError, TimeoutError):
+            errors.append("user_trade_fetch_deadline_reached")
+            return list(fills.values()), errors, observed_any
+        except (ToobitV2OrderError, ValueError, AttributeError) as exc:
+            if budgeted.exhausted:
+                errors.append("user_trade_fetch_operation_cap_reached")
+                return list(fills.values()), errors, observed_any
+            errors.append(f"{symbol}:{str(exc)[:100]}")
+            continue
+        observed_any = True
+        for row in rows:
+            trade_id = int(str(row["id"]))
+            if trade_id in conflicts:
+                continue
+            previous = fills.get(trade_id)
+            if previous is None:
+                fills[trade_id] = dict(row)
+            elif previous != row:
+                conflicts.add(trade_id)
+                del fills[trade_id]
+                errors.append(f"conflicting_duplicate_user_trade:{trade_id}")
+    return sorted(
+        fills.values(),
+        key=lambda row: (int(str(row["time"])), int(str(row["id"]))),
+    ), errors, observed_any
+
+
 def _persist_report_history(
     history_rows: list[dict[str, Any]], funding_rows: list[dict[str, Any]],
+    trade_fill_rows: list[dict[str, Any]],
 ) -> tuple[bool, str | None]:
     """Write one report to SQLite atomically. Blocking: call via asyncio.to_thread."""
     try:
@@ -2538,9 +2661,66 @@ def _persist_report_history(
                     json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str),
                     recorded_at, recorded_at,
                 ))
-    except ReportPersistenceConflict:
-        logging.getLogger(__name__).warning("report_persistence_failed:funding_flow_id_conflict")
-        return False, "funding_flow_id_conflict"
+            for fill in trade_fill_rows:
+                trade_id = str(fill["id"])
+                symbol = str(fill["symbol"]).strip().upper()
+                time_ms = int(str(fill["time"]))
+                order_id = None if fill.get("orderId") in (None, "") else str(fill.get("orderId"))
+                side = str(fill.get("side") or "").upper()
+                price = None if fill.get("price") in (None, "") else str(fill.get("price"))
+                qty = None if fill.get("qty") in (None, "") else str(fill.get("qty"))
+                commission_asset = None if fill.get("commissionAsset") in (None, "") else str(fill.get("commissionAsset")).upper()
+                commission = None if fill.get("commission") in (None, "") else str(fill.get("commission"))
+                maker_rebate = None if fill.get("makerRebate") in (None, "") else str(fill.get("makerRebate"))
+                order_type = None if fill.get("type") in (None, "") else str(fill.get("type"))
+                is_maker = int(fill["isMaker"]) if isinstance(fill.get("isMaker"), bool) else None
+                realized_pnl = None if fill.get("realizedPnl") in (None, "") else str(fill.get("realizedPnl"))
+                ticket_id = None if fill.get("ticketId") in (None, "") else str(fill.get("ticketId"))
+                existing = db.execute(
+                    "SELECT order_id, symbol, time_ms, price, qty, commission_asset, "
+                    "commission, maker_rebate, order_type, is_maker, side, realized_pnl, ticket_id "
+                    "FROM samer_user_trade_fill_history WHERE trade_id=?",
+                    (trade_id,),
+                ).fetchone()
+                expected = (
+                    order_id, symbol, time_ms, price, qty, commission_asset,
+                    commission, maker_rebate, order_type, is_maker, side, realized_pnl, ticket_id,
+                )
+                if existing is not None:
+                    for old_value, new_value in zip(existing, expected):
+                        if old_value is not None and new_value is not None and old_value != new_value:
+                            raise ReportPersistenceConflict("user_trade_id_conflict")
+                db.execute("""
+                    INSERT INTO samer_user_trade_fill_history (
+                        trade_id, order_id, symbol, time_ms, price, qty,
+                        commission_asset, commission, maker_rebate, order_type,
+                        is_maker, side, realized_pnl, ticket_id, source_payload_json,
+                        first_recorded_at, last_seen_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(trade_id) DO UPDATE SET
+                        order_id=COALESCE(excluded.order_id, samer_user_trade_fill_history.order_id),
+                        price=COALESCE(excluded.price, samer_user_trade_fill_history.price),
+                        qty=COALESCE(excluded.qty, samer_user_trade_fill_history.qty),
+                        commission_asset=COALESCE(excluded.commission_asset, samer_user_trade_fill_history.commission_asset),
+                        commission=COALESCE(excluded.commission, samer_user_trade_fill_history.commission),
+                        maker_rebate=COALESCE(excluded.maker_rebate, samer_user_trade_fill_history.maker_rebate),
+                        order_type=COALESCE(excluded.order_type, samer_user_trade_fill_history.order_type),
+                        is_maker=COALESCE(excluded.is_maker, samer_user_trade_fill_history.is_maker),
+                        realized_pnl=COALESCE(excluded.realized_pnl, samer_user_trade_fill_history.realized_pnl),
+                        ticket_id=COALESCE(excluded.ticket_id, samer_user_trade_fill_history.ticket_id),
+                        source_payload_json=excluded.source_payload_json,
+                        last_seen_at=excluded.last_seen_at
+                """, (
+                    trade_id, order_id, symbol, time_ms, price, qty,
+                    commission_asset, commission, maker_rebate, order_type,
+                    is_maker, side, realized_pnl, ticket_id,
+                    json.dumps(fill, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str),
+                    recorded_at, recorded_at,
+                ))
+    except ReportPersistenceConflict as exc:
+        code = str(exc) if str(exc) in {"funding_flow_id_conflict", "user_trade_id_conflict"} else "report_persistence_conflict"
+        logging.getLogger(__name__).warning("report_persistence_failed:%s", code)
+        return False, code
     except Exception as exc:
         # Never surface paths or SQL; the report itself is still valid.
         code = "sqlite_error" if isinstance(exc, sqlite3.Error) else "storage_unavailable"
@@ -2653,8 +2833,120 @@ async def read_live_toobit_reports(
         funding_fetch_complete and bool(open_times)
         and all(value is not None and value >= funding_window_start_ms for value in open_times)
     )
+    user_trade_rows: list[dict[str, Any]] = []
+    user_trade_errors: list[str] = []
+    user_trade_observation_available = False
+    user_trade_window_start_ms = funding_window_start_ms
+    if any(error.startswith("open_position_symbol_fetch_failed") for error in funding_errors):
+        user_trade_errors.append("open_position_symbol_fetch_failed")
+    if not symbols:
+        user_trade_errors.append("user_trade_symbol_universe_unavailable")
+    elif user_trade_window_start_ms is None:
+        user_trade_errors.append("user_trade_start_time_unavailable")
+    else:
+        if days == 0 and (requested_start_ms is None or None in open_times):
+            user_trade_errors.append("user_trade_start_time_unavailable")
+        if requested_start_ms is None or requested_start_ms < earliest_supported_ms:
+            user_trade_errors.append("user_trade_history_exceeds_90_days")
+        user_trade_client = ToobitV2OrderClient(key, secret, mutations_enabled=False)
+        try:
+            user_trade_rows, fetch_errors, user_trade_observation_available = await _collect_user_trade_fills(
+                user_trade_client, symbols=symbols,
+                start_ms=user_trade_window_start_ms, end_ms=end_ms,
+            )
+            user_trade_errors.extend(fetch_errors)
+        finally:
+            await user_trade_client.aclose()
+    user_trade_fetch_complete = not user_trade_errors
+    user_trade_data_errors = [
+        f"user_trade_fill_data_incomplete:{row.get('id')}"
+        for row in user_trade_rows if not _user_trade_fill_data_complete(row)
+    ]
+    user_trade_data_complete = (
+        user_trade_observation_available and not user_trade_data_errors
+    )
+    user_trade_close_rows = [
+        row for row in user_trade_rows
+        if str(row.get("side") or "").upper() in {"BUY_CLOSE", "SELL_CLOSE"}
+    ]
+    user_trade_open_rows = [
+        row for row in user_trade_rows
+        if str(row.get("side") or "").upper() in {"BUY_OPEN", "SELL_OPEN"}
+    ]
+    user_trade_observed_partial_realized_total = (
+        sum((Decimal(str(row["realizedPnl"])) for row in user_trade_rows), Decimal("0"))
+        if user_trade_observation_available and user_trade_data_complete else None
+    )
+    user_trade_realized_total = (
+        user_trade_observed_partial_realized_total
+        if user_trade_fetch_complete else None
+    )
+    user_trade_fee_data_complete = (
+        user_trade_fetch_complete and user_trade_data_complete and all(
+            str(row.get("commissionAsset") or "").upper() == "USDT"
+            for row in user_trade_rows
+        )
+    )
+    user_trade_observed_partial_commission_total = (
+        sum((
+            Decimal(str(row["commission"])) - Decimal(str(row["makerRebate"]))
+            for row in user_trade_rows
+        ), Decimal("0"))
+        if user_trade_observation_available and user_trade_data_complete and all(
+            str(row.get("commissionAsset") or "").upper() == "USDT"
+            for row in user_trade_rows
+        ) else None
+    )
+    user_trade_commission_total = (
+        user_trade_observed_partial_commission_total
+        if user_trade_fee_data_complete else None
+    )
+    safe_trade_fills = []
+    for row in sorted(
+        user_trade_rows,
+        key=lambda item: int(str(item["id"])),
+        reverse=True,
+    )[:limit]:
+        net_commission = None
+        if (
+            str(row.get("commissionAsset") or "").upper() == "USDT"
+            and row.get("commission") not in (None, "")
+            and row.get("makerRebate") not in (None, "")
+        ):
+            try:
+                net_commission = str(
+                    Decimal(str(row["commission"])) - Decimal(str(row["makerRebate"]))
+                )
+            except (InvalidOperation, TypeError, ValueError):
+                net_commission = None
+        safe_trade_fills.append({
+            "trade_id": str(row["id"]),
+            "order_id": None if row.get("orderId") in (None, "") else str(row.get("orderId")),
+            "symbol": str(row.get("symbol") or "").upper(),
+            "time_ms": int(str(row["time"])),
+            "price": row.get("price"),
+            "quantity_contracts": row.get("qty"),
+            "commission_asset": row.get("commissionAsset"),
+            "commission": row.get("commission"),
+            "maker_rebate": row.get("makerRebate"),
+            "net_commission_usdt": net_commission,
+            "order_type": row.get("type"),
+            "is_maker": row.get("isMaker"),
+            "side": str(row.get("side") or "").upper(),
+            "realized_pnl": row.get("realizedPnl"),
+            "ticket_id": row.get("ticketId"),
+            "close_reason": None,
+            "close_reason_status": "NOT_PROVIDED_BY_EXCHANGE",
+        })
+    user_trade_covers_full_lifecycle = (
+        user_trade_fetch_complete and bool(open_times)
+        and all(
+            value is not None and value >= user_trade_window_start_ms
+            for value in open_times
+        )
+    )
     persistence_complete, persistence_error = await asyncio.to_thread(
-        _persist_report_history, history_rows, funding_rows,
+        _persist_report_history, history_rows, funding_rows, user_trade_rows,
     )
     funding_total = sum((Decimal(str(row["change"])) for row in funding_rows), Decimal("0"))
     funding_paid = abs(sum((min(Decimal(str(row["change"])), Decimal("0")) for row in funding_rows), Decimal("0")))
@@ -2688,9 +2980,9 @@ async def read_live_toobit_reports(
     return {
         "status": "connected",
         "mode": "TOOBIT_ACCOUNT_WIDE_HISTORY_POSITIONS",
-        "source": "Toobit authenticated GET /api/v1/futures/historyPositions",
+        "source": "Toobit authenticated GET /api/v1/futures/historyPositions and GET /api/v1/futures/userTrades",
         "scope": "تمام معاملات حساب توبیت؛ انتساب اختصاصی به ربات از این endpoint قابل اثبات نیست.",
-        "pnl_scope": "سود تحقق‌یافته شامل سوابق CLOSED و PARTIAL_CLOSE است؛ سود تحقق‌نیافته پوزیشن‌های جزئی جداگانه گزارش می‌شود؛ درصد برد فقط از پوزیشن‌های کاملاً CLOSED محاسبه می‌شود. انتقال‌ها و funding جداگانه خارج از این جمع هستند.",
+        "pnl_scope": "سود تحقق‌یافته historyPositions شامل CLOSED و PARTIAL_CLOSE است؛ سود/زیان per-fill از userTrades جداگانه گزارش می‌شود و دوباره به جمع historyPositions اضافه نمی‌شود؛ درصد برد فقط از CLOSED محاسبه می‌شود. Funding نیز جدا و منتسب‌نشده است.",
         "period_days": days,
         "page_limit": limit,
         "records_complete": True,
@@ -2711,6 +3003,40 @@ async def read_live_toobit_reports(
         "fee_data_complete": summary["fee_data_complete"],
         "fee_missing_rows": summary["fee_missing_rows"],
         "gross_pnl_complete": summary["gross_pnl_complete"],
+        "user_trade_fill_fetch_complete": user_trade_fetch_complete,
+        "user_trade_fill_data_complete": user_trade_data_complete,
+        "user_trade_fill_fee_data_complete": user_trade_fee_data_complete,
+        "user_trade_fill_observation_available": user_trade_observation_available,
+        "user_trade_fill_count": len(user_trade_rows),
+        "user_trade_close_fill_count": len(user_trade_close_rows),
+        "user_trade_open_fill_count": len(user_trade_open_rows),
+        "user_trade_fill_records_returned": len(safe_trade_fills),
+        "user_trade_fill_records_complete": (
+            user_trade_fetch_complete and user_trade_data_complete
+            and len(user_trade_rows) <= limit
+        ),
+        "user_trade_realized_pnl_usdt": (
+            str(user_trade_realized_total) if user_trade_realized_total is not None else None
+        ),
+        "user_trade_observed_partial_realized_pnl_usdt": (
+            str(user_trade_observed_partial_realized_total)
+            if user_trade_observed_partial_realized_total is not None else None
+        ),
+        "user_trade_observed_partial_net_commission_usdt": (
+            str(user_trade_observed_partial_commission_total)
+            if user_trade_observed_partial_commission_total is not None else None
+        ),
+        "user_trade_net_commission_usdt": (
+            str(user_trade_commission_total) if user_trade_commission_total is not None else None
+        ),
+        "user_trade_fill_fetch_errors": user_trade_errors,
+        "user_trade_fill_data_errors": user_trade_data_errors,
+        "user_trade_fill_window_start_ms": user_trade_window_start_ms,
+        "user_trade_fill_window_end_ms": end_ms,
+        "user_trade_fills_cover_full_lifecycle": user_trade_covers_full_lifecycle,
+        "user_trade_scope": "ACCOUNT_WIDE; manual and bot fills are not distinguishable from this endpoint",
+        "user_trade_pnl_note": "Per-fill realizedPnl is shown separately and is not added again to the historyPositions realized PnL total.",
+        "user_trade_fills": safe_trade_fills,
         "funding_fetch_complete": funding_fetch_complete,
         "funding_flow_count": len(funding_rows),
         "funding_paid_usdt": str(funding_paid) if funding_fetch_complete else None,
@@ -2729,7 +3055,125 @@ async def read_live_toobit_reports(
         "persistence_error": persistence_error,
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "positions": safe_rows,
-        "note": "تاریخچهٔ پوزیشن‌های CLOSED و PARTIAL_CLOSE حساب توبیت با تقسیم بازه‌های اشباع‌شده و حذف شناسه‌های تکراری دریافت می‌شود. realizedPnL تحقق‌یافته شامل هر دو وضعیت است؛ unrealizedPnL پوزیشن‌های جزئی جداست و درصد برد فقط از CLOSED محاسبه می‌شود. این گزارش حساب‌گسترده است و معاملات دستی را از معاملات ربات تفکیک نمی‌کند.",
+        "note": "تاریخچه پوزیشن‌های CLOSED و PARTIAL_CLOSE و هر Fill ثبت‌شده در userTrades جداگانه ذخیره می‌شود؛ هر Fill با شناسه معامله مستقل است و هر partial close fill جداگانه باقی می‌ماند. realizedPnl per-fill دوباره به جمع historyPositions اضافه نمی‌شود. گزارش حساب‌گسترده است و معاملات دستی را از معاملات ربات تفکیک نمی‌کند؛ close reason در API رسمی ارائه نشده است.",
+    }
+
+
+def _read_persisted_user_trade_fills(
+    *, limit: int, before_trade_id: str | None = None,
+    symbol: str | None = None, side: str | None = None,
+) -> dict[str, Any]:
+    db_path = _db_path()
+    _meta_db(db_path, busy_timeout_seconds=REPORT_SQLITE_BUSY_TIMEOUT_SECONDS)
+    clauses: list[str] = []
+    params: list[Any] = []
+    if before_trade_id is not None:
+        clauses.append("CAST(trade_id AS INTEGER) < CAST(? AS INTEGER)")
+        params.append(before_trade_id)
+    if symbol:
+        clauses.append("symbol=?")
+        params.append(symbol)
+    if side:
+        clauses.append("side=?")
+        params.append(side)
+    where = " WHERE " + " AND ".join(clauses) if clauses else ""
+    with closing(sqlite3.connect(db_path, timeout=REPORT_SQLITE_BUSY_TIMEOUT_SECONDS)) as db:
+        total_where = " WHERE " + " AND ".join(
+            clause for clause in clauses if "CAST(trade_id AS INTEGER)" not in clause
+        ) if symbol or side else ""
+        total_params = ([symbol] if symbol else []) + ([side] if side else [])
+        total = db.execute(
+            "SELECT COUNT(*) FROM samer_user_trade_fill_history" + total_where,
+            total_params,
+        ).fetchone()[0]
+        rows = db.execute(
+            "SELECT trade_id, order_id, symbol, time_ms, price, qty, commission_asset, "
+            "commission, maker_rebate, order_type, is_maker, side, realized_pnl, ticket_id, "
+            "source_payload_json, first_recorded_at, last_seen_at "
+            "FROM samer_user_trade_fill_history" + where
+            + " ORDER BY CAST(trade_id AS INTEGER) DESC LIMIT ?",
+            [*params, limit + 1],
+        ).fetchall()
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    fills = []
+    for row in rows:
+        (
+            trade_id, order_id, row_symbol, time_ms, price, qty, commission_asset,
+            commission, maker_rebate, order_type, is_maker, row_side, realized_pnl,
+            ticket_id, raw_json, first_recorded_at, last_seen_at,
+        ) = row
+        net_commission = None
+        if (
+            str(commission_asset or "").upper() == "USDT"
+            and commission is not None and maker_rebate is not None
+        ):
+            try:
+                net_commission = str(Decimal(str(commission)) - Decimal(str(maker_rebate)))
+            except (InvalidOperation, TypeError, ValueError):
+                net_commission = None
+        try:
+            raw_payload = json.loads(raw_json)
+        except (TypeError, ValueError):
+            raw_payload = None
+        fills.append({
+            "trade_id": trade_id, "order_id": order_id, "symbol": row_symbol,
+            "time_ms": time_ms, "price": price, "quantity_contracts": qty,
+            "commission_asset": commission_asset, "commission": commission,
+            "maker_rebate": maker_rebate, "net_commission_usdt": net_commission,
+            "order_type": order_type, "is_maker": None if is_maker is None else bool(is_maker),
+            "side": row_side, "realized_pnl": realized_pnl, "ticket_id": ticket_id,
+            "close_reason": None, "close_reason_status": "NOT_PROVIDED_BY_EXCHANGE",
+            "source_payload": raw_payload,
+            "first_recorded_at": first_recorded_at, "last_seen_at": last_seen_at,
+        })
+    return {
+        "trade_fills": fills,
+        "total_persisted_count": total,
+        "returned_count": len(fills),
+        "has_more": has_more,
+        "next_before_trade_id": fills[-1]["trade_id"] if has_more and fills else None,
+    }
+
+
+@router.get("/api/private/toobit/trade-fills")
+async def read_persisted_toobit_trade_fills(
+    limit: int = 500,
+    before_trade_id: str | None = None,
+    symbol: str | None = None,
+    side: str | None = None,
+    authorization: str | None = Header(default=None),
+):
+    """Read paginated, already-persisted account-wide Toobit userTrades fills."""
+    _authorize(authorization)
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+        raise HTTPException(status_code=422, detail="limit must be 1..1000")
+    if before_trade_id is not None and (
+        not str(before_trade_id).isdigit() or int(before_trade_id) <= 0
+    ):
+        raise HTTPException(status_code=422, detail="before_trade_id must be a positive numeric ID")
+    normalized_symbol = str(symbol).strip().upper() if symbol else None
+    if normalized_symbol and not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized_symbol):
+        raise HTTPException(status_code=422, detail="invalid symbol")
+    normalized_side = str(side).strip().upper() if side else None
+    if normalized_side and normalized_side not in {"BUY_OPEN", "SELL_OPEN", "BUY_CLOSE", "SELL_CLOSE"}:
+        raise HTTPException(status_code=422, detail="invalid side")
+    try:
+        result = await asyncio.to_thread(
+            _read_persisted_user_trade_fills,
+            limit=limit, before_trade_id=before_trade_id,
+            symbol=normalized_symbol, side=normalized_side,
+        )
+    except Exception as exc:
+        logger.warning("persisted_trade_fill_read_failed:%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Persisted Toobit trade-fill history unavailable") from exc
+    return {
+        "status": "connected",
+        "mode": "PERSISTED_TOOBIT_USER_TRADES",
+        "scope": "Account-wide persisted observations; manual and bot fills are not distinguishable.",
+        "exchange_history_completeness": "Not implied by this endpoint; consult the latest reports response.",
+        "page_limit": limit,
+        **result,
     }
 
 

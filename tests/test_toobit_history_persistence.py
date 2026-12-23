@@ -10,6 +10,8 @@ import app.toobit_live_adapter as adapter
 
 
 class _ReadOnlyFundingClient:
+    fill_time_ms = int(time.time() * 1000) - 10_000
+
     def __init__(self, *args, **kwargs):
         if kwargs.get("mutations_enabled") is not False:
             raise AssertionError("funding client must remain read-only")
@@ -17,8 +19,92 @@ class _ReadOnlyFundingClient:
     async def aclose(self):
         return None
 
+    async def get_user_trades(self, *, symbol, **kwargs):
+        if symbol != "BTC-SWAP-USDT":
+            return {"code": 200, "data": []}
+        fill_time_ms = self.fill_time_ms
+        return {"code": 200, "data": [
+            {
+                "id": "88003", "orderId": "500", "symbol": symbol,
+                "time": str(fill_time_ms), "price": "101", "qty": "1",
+                "commissionAsset": "USDT", "commission": "0.03", "makerRebate": "0",
+                "type": "LIMIT", "isMaker": False, "side": "SELL_CLOSE",
+                "realizedPnl": "0.6", "ticketId": "700",
+            },
+            {
+                "id": "88002", "orderId": "500", "symbol": symbol,
+                "time": str(fill_time_ms - 10_000), "price": "100.5", "qty": "1",
+                "commissionAsset": "USDT", "commission": "0.02", "makerRebate": "0",
+                "type": "LIMIT", "isMaker": False, "side": "SELL_CLOSE",
+                "realizedPnl": "1.2", "ticketId": "700",
+            },
+            {
+                "id": "88001", "orderId": "499", "symbol": symbol,
+                "time": str(fill_time_ms - 180_000), "price": "100", "qty": "2",
+                "commissionAsset": "USDT", "commission": "0.01", "makerRebate": "0",
+                "type": "LIMIT", "isMaker": False, "side": "BUY_OPEN",
+                "realizedPnl": "0", "ticketId": "699",
+            },
+        ]}
+
 
 class ClosedHistoryPersistenceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_conflicting_trade_id_preserves_existing_fill(self):
+        fill = {
+            "id": "90001", "orderId": "500", "symbol": "BTC-SWAP-USDT",
+            "time": str(int(time.time() * 1000) - 1000), "price": "100",
+            "qty": "1", "commissionAsset": "USDT", "commission": "0.01",
+            "makerRebate": "0", "type": "LIMIT", "isMaker": False,
+            "side": "SELL_CLOSE", "realizedPnl": "1", "ticketId": "700",
+        }
+        changed = dict(fill, price="102")
+        with tempfile.TemporaryDirectory() as directory:
+            database = str(Path(directory) / "samer.db")
+            with patch.object(adapter, "_db_path", return_value=database):
+                first = adapter._persist_report_history([], [], [fill])
+                second = adapter._persist_report_history([], [], [changed])
+            with sqlite3.connect(database) as db:
+                stored = db.execute(
+                    "SELECT price FROM samer_user_trade_fill_history WHERE trade_id='90001'"
+                ).fetchone()[0]
+        self.assertEqual(first, (True, None))
+        self.assertEqual(second, (False, "user_trade_id_conflict"))
+        self.assertEqual(stored, "100")
+
+    async def test_persisted_fill_endpoint_pages_by_exclusive_trade_id(self):
+        now_ms = int(time.time() * 1000)
+        fills = []
+        for trade_id, side, pnl in (
+            ("88003", "SELL_CLOSE", "0.6"),
+            ("88002", "SELL_CLOSE", "1.2"),
+            ("88001", "BUY_OPEN", "0"),
+        ):
+            fills.append({
+                "id": trade_id, "orderId": "500", "symbol": "BTC-SWAP-USDT",
+                "time": str(now_ms - (88003 - int(trade_id)) * 10_000),
+                "price": "100", "qty": "1", "commissionAsset": "USDT",
+                "commission": "0.01", "makerRebate": "0", "type": "LIMIT",
+                "isMaker": False, "side": side, "realizedPnl": pnl,
+                "ticketId": "700",
+            })
+        with tempfile.TemporaryDirectory() as directory:
+            database = str(Path(directory) / "samer.db")
+            with patch.object(adapter, "_db_path", return_value=database):
+                self.assertEqual(adapter._persist_report_history([], [], fills), (True, None))
+                with patch.object(adapter, "_authorize"):
+                    first = await adapter.read_persisted_toobit_trade_fills(
+                        limit=2, authorization="test"
+                    )
+                    second = await adapter.read_persisted_toobit_trade_fills(
+                        limit=2, before_trade_id=first["next_before_trade_id"],
+                        authorization="test"
+                    )
+        self.assertEqual([row["trade_id"] for row in first["trade_fills"]], ["88003", "88002"])
+        self.assertTrue(first["has_more"])
+        self.assertEqual(first["total_persisted_count"], 3)
+        self.assertEqual([row["trade_id"] for row in second["trade_fills"]], ["88001"])
+        self.assertFalse(second["has_more"])
+
     async def test_history_and_funding_are_durably_idempotent(self):
         now_ms = int(time.time() * 1000)
         closed = {
@@ -74,6 +160,22 @@ class ClosedHistoryPersistenceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(first["funding_flow_count"], 1)
             self.assertTrue(first["funding_fetch_complete"])
             self.assertEqual(second["funding_flow_count"], 1)
+            self.assertTrue(first["user_trade_fill_fetch_complete"])
+            self.assertTrue(first["user_trade_fill_data_complete"])
+            self.assertTrue(first["user_trade_fill_fee_data_complete"])
+            self.assertEqual(first["user_trade_fill_count"], 3)
+            self.assertEqual(first["user_trade_close_fill_count"], 2)
+            self.assertEqual(first["user_trade_open_fill_count"], 1)
+            self.assertEqual(first["user_trade_realized_pnl_usdt"], "1.8")
+            self.assertEqual(first["user_trade_net_commission_usdt"], "0.06")
+            self.assertEqual(
+                [row["trade_id"] for row in first["user_trade_fills"]],
+                ["88003", "88002", "88001"],
+            )
+            self.assertTrue(all(
+                row["close_reason_status"] == "NOT_PROVIDED_BY_EXCHANGE"
+                for row in first["user_trade_fills"] if row["side"] in {"BUY_CLOSE", "SELL_CLOSE"}
+            ))
 
             with sqlite3.connect(database) as db:
                 history_count = db.execute(
@@ -86,10 +188,16 @@ class ClosedHistoryPersistenceTests(unittest.IsolatedAsyncioTestCase):
                     "SELECT attribution_status FROM samer_funding_flow_ledger "
                     "WHERE exchange_flow_id='99001'"
                 ).fetchone()[0]
+                fill_rows = db.execute(
+                    "SELECT trade_id, side FROM samer_user_trade_fill_history ORDER BY CAST(trade_id AS INTEGER) DESC"
+                ).fetchall()
 
             self.assertEqual(history_count, 2)
             self.assertEqual(funding_count, 1)
             self.assertEqual(funding_status, "SYMBOL_LEVEL_UNATTRIBUTED")
+            self.assertEqual(fill_rows, [
+                ("88003", "SELL_CLOSE"), ("88002", "SELL_CLOSE"), ("88001", "BUY_OPEN")
+            ])
 
 
 if __name__ == "__main__":

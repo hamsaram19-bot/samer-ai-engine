@@ -101,6 +101,7 @@ class LifecycleTestCase(unittest.IsolatedAsyncioTestCase):
         )
         if plan:
             self.ledger.set_protection_plan("r1", stop_price="105", take_profit_price="90")
+        self.ledger.approve_execution("r1", confirmation=self.ledger.approval_phrase("r1"))
         self.ledger.claim_exchange_submission("r1", execution_approved=True)
         if order_id:
             self.ledger.transition("r1", "ACKNOWLEDGED", exchange_order_id=order_id)

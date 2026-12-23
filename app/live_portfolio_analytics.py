@@ -140,8 +140,11 @@ def verified_equity_from_analytics(report: Mapping[str, Any]) -> Decimal:
         if not isinstance(row, Mapping):
             raise PortfolioAnalyticsError("portfolio_position_row_invalid")
         pnl = _d(row.get("unrealized_pnl_usdt"), "position_unrealized_pnl", signed=True)
+        margin_type = str(row.get("margin_type") or "").upper()
+        if margin_type not in {"CROSS", "CROSSED", "ISOLATED"}:
+            raise PortfolioAnalyticsError("position_margin_type_unverified")
         total_unrealized += pnl
-        if str(row.get("margin_type") or "").upper() in {"CROSS", "CROSSED"}:
+        if margin_type in {"CROSS", "CROSSED"}:
             cross_unrealized += pnl
     tolerance = max(Decimal("0.01"), abs(cross_balance) * Decimal("0.01"))
     if abs(cross_unrealized - cross_balance) > tolerance:

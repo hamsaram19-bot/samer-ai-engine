@@ -102,6 +102,26 @@ class CoordinatorTestCase(LifecycleTestCase):
         self.assertEqual(SQLiteReverseExecutionLedger(self.path).list_blocking(), [])
 
 
+    async def approve_and_coordinate(self):
+        [pending] = await self.coordinate()
+        self.assertEqual(pending["status"], "AWAITING_OPERATOR_APPROVAL")
+        self.assertEqual(self.exchange.reversals, [])
+        intent_id = pending["intent"]["intent_id"]
+        with self.assertRaises(HTTPException) as caught:
+            await main.approve_toobit_reverse_intent(
+                intent_id, confirmation="APPROVE", authorization=f"Bearer {TOKEN}"
+            )
+        self.assertEqual(caught.exception.status_code, 409)
+        approved = await main.approve_toobit_reverse_intent(
+            intent_id, confirmation=pending["approval_phrase"],
+            authorization=f"Bearer {TOKEN}",
+        )
+        self.assertTrue(approved["execution_authorized"])
+        self.assertEqual(self.exchange.reversals, [])
+        [result] = await self.coordinate()
+        return result
+
+
 class GateTests(CoordinatorTestCase):
     async def test_coordinator_gate_off_is_a_complete_no_op(self):
         for value in (None, "false", "", "enabled"):
@@ -202,7 +222,7 @@ class GateTests(CoordinatorTestCase):
 
 class ExecutionTests(CoordinatorTestCase):
     async def test_all_gates_open_submits_once_and_verifies_replacement_readback(self):
-        [result] = await self.coordinate()
+        result = await self.approve_and_coordinate()
         self.assertEqual(result["status"], "PROTECTION_VERIFIED")
         self.assertTrue(result["exchange_mutation_performed"])
         self.assertEqual(self.exchange.installs, [("SHORT", "105", "90")])
@@ -212,7 +232,7 @@ class ExecutionTests(CoordinatorTestCase):
 
     async def test_missing_replacement_readback_stays_blocked(self):
         self.exchange.install_effect = "lost"
-        [result] = await self.coordinate()
+        result = await self.approve_and_coordinate()
         self.assertEqual(result["intent"]["last_reason"], "protection_readback_incomplete")
         await self.coordinate()
         self.assertEqual((len(self.exchange.reversals), len(self.exchange.installs)), (1, 1))
@@ -227,7 +247,7 @@ class ExecutionTests(CoordinatorTestCase):
             self.exchange.order.update(status="PARTIALLY_FILLED", executedQty="0.5")
 
         self.exchange.reverse_position_v1 = partial
-        [result] = await self.coordinate()
+        result = await self.approve_and_coordinate()
         self.assertEqual(result["status"], "PROTECTION_PENDING")
         self.assertEqual(result["intent"]["new_position_quantity"], "0.5")
         self.assertEqual(self.exchange.installs, [("SHORT", "105", "90")])
@@ -235,7 +255,7 @@ class ExecutionTests(CoordinatorTestCase):
 
     async def test_ambiguous_timeout_is_never_retried_or_released(self):
         self.exchange.reverse_error = "toobit_reverse_submission_state_unknown:ReadTimeout"
-        [result] = await self.coordinate()
+        result = await self.approve_and_coordinate()
         self.assertEqual(result["status"], "AMBIGUOUS")
         for _ in range(3):
             await self.coordinate()
@@ -263,7 +283,7 @@ class ExecutionTests(CoordinatorTestCase):
             if "/toobit/reverse" in getattr(route, "path", "")
             for method in route.methods
         }
-        self.assertEqual(methods, {"GET"})
+        self.assertEqual(methods, {"GET", "POST"})
 
 
 class MainScanWiringTests(unittest.IsolatedAsyncioTestCase):

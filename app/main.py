@@ -1704,9 +1704,13 @@ async def adaptive_strategy_backtest(
         raise HTTPException(status_code=502, detail="Adaptive backtest candle sequence is stale or incomplete")
     funding_events = []
     funding_status = "UNAVAILABLE"
-    funding_payload = await optional_toobit_get(
-        f"/api/v1/futures/historyFundingRate?symbol={futures_symbol}&limit=1000"
-    )
+    try:
+        funding_payload = await optional_toobit_get(
+            f"/api/v1/futures/historyFundingRate?symbol={futures_symbol}&limit=1000"
+        )
+    except Exception as funding_exc:
+        logger.warning("ADAPTIVE_BACKTEST_FUNDING_UNAVAILABLE symbol=%s error=%s", futures_symbol, type(funding_exc).__name__)
+        funding_payload = None
     raw_funding = funding_payload if isinstance(funding_payload, list) else []
     for row in raw_funding:
         try:

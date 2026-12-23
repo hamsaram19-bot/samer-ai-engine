@@ -123,7 +123,7 @@ async def samer_browser_session_auth(request: Request, call_next):
 
 
 @app.post("/api/auth/session")
-async def create_dashboard_browser_session(payload: dict[str, Any] = Body(...), response: Response = None):
+async def create_dashboard_browser_session(response: Response, payload: dict[str, Any] = Body(...)):
     """Exchange the internal dashboard token for a signed, HttpOnly browser session."""
     configured = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
     supplied = payload.get("token") if isinstance(payload, dict) else None

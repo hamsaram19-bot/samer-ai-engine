@@ -498,3 +498,6 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - Added the funding report elements that static/index.html's script referenced but never had.
 - Verified with mocks only; no live Toobit calls. Independent review and release approval are outstanding.
 - The live scan now calls app/reverse_coordinator.py for gate-approved opposite signals. New gates SAMER_TOOBIT_REVERSE_COORDINATOR_ENABLED and SAMER_TOOBIT_REVERSE_EXECUTION_ENABLED default to false. Position mode remains a hard external blocker.
+- Ordinary live-entry filtering now blocks every candidate for a symbol with any positive open position, including opposite-side candidates; unknown side data also blocks. The dedicated reverse coordinator remains the only permitted transition path and stays default-off.
+- Reversal candle freshness uses the interval-specific closed-candle age plus a 30-second bounded publication grace. Future, incomplete, misaligned, discontinuous, and genuinely stale candles remain rejected.
+- Initial CI on the preceding head exposed two test expectation/fixture issues; both were corrected in follow-up commits. A new full CI run is required for the latest head before release.

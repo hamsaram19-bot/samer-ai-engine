@@ -36,8 +36,8 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
             minimum_oos_trades=1,
         )
         first = result["trades_detail"][0]
-        self.assertGreaterEqual(first["funding_events"], 0)
-        self.assertLessEqual(first["funding_pnl_pct"], 0)
+        self.assertEqual(first["funding_events"], 1)
+        self.assertLess(first["funding_pnl_pct"], 0)
 
     def test_invalid_inputs_fail_closed(self):
         with self.assertRaisesRegex(ValueError, "insufficient_backtest_candles"):

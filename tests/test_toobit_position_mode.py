@@ -39,7 +39,7 @@ class ToobitPositionModeTests(unittest.TestCase):
         self.assertEqual(result["mode"], "HEDGE")
         self.assertEqual(result["status"], "CONFIRMED")
 
-    def test_both_open_sides_for_same_symbol_confirm_hedge(self):
+    def test_both_open_sides_do_not_identify_account_mode(self):
         result = assess_toobit_position_mode(
             [],
             [
@@ -47,8 +47,12 @@ class ToobitPositionModeTests(unittest.TestCase):
                 {"symbol": "BTC-SWAP-USDT", "side": "SHORT"},
             ],
         )
-        self.assertEqual(result["mode"], "HEDGE")
-        self.assertEqual(result["source"], "SIMULTANEOUS_LONG_SHORT_POSITIONS")
+        self.assertEqual(result["mode"], "UNKNOWN")
+        self.assertEqual(result["status"], "UNKNOWN")
+        self.assertEqual(
+            result["reason"],
+            "opposite_sides_do_not_identify_one_way_vs_hedge_mode",
+        )
 
     def test_single_side_position_does_not_prove_one_way(self):
         result = assess_toobit_position_mode(

@@ -1,4 +1,7 @@
+import os
+import tempfile
 import unittest
+from pathlib import Path
 from decimal import Decimal
 from unittest.mock import patch
 
@@ -27,6 +30,17 @@ from app.live_signal_bridge import (
 
 
 class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self._risk_temp = tempfile.TemporaryDirectory()
+        self._risk_env = patch.dict(os.environ, {
+            "SAMER_SQLITE_PATH": str(Path(self._risk_temp.name) / "risk.sqlite")
+        })
+        self._risk_env.start()
+
+    def tearDown(self):
+        self._risk_env.stop()
+        self._risk_temp.cleanup()
+
     def test_credential_cleanup_preserves_valid_key_characters(self):
         self.assertEqual(
             _clean_credential("  tRnfV-123\t\r\n\v\f "),
@@ -251,10 +265,10 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["mode"], "READ_ONLY_LIVE_SIGNAL_PREFLIGHT")
         self.assertEqual(
             result["risk_limits"]["automatic_limits"],
-            "exchange_filters_plus_dynamic_available_margin_sizing",
+            "adaptive_per_trade_and_aggregate_risk_plus_durable_equity_drawdown",
         )
-        self.assertIsNone(result["risk_limits"]["per_trade_risk_pct"])
-        self.assertIsNone(result["risk_limits"]["portfolio_open_risk_pct"])
+        self.assertEqual(result["risk_limits"]["per_trade_risk_pct"], "0.5")
+        self.assertEqual(result["risk_limits"]["portfolio_open_risk_pct"], "2.0")
         self.assertIsNone(result["risk_limits"]["max_single_position_notional_pct"])
         self.assertGreater(Decimal(result["notional_usdt"]), Decimal("1000"))
         self.assertEqual(result["existing_open_risk_usdt"], "0")

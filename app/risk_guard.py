@@ -17,11 +17,13 @@ class RiskRejected(ValueError):
 
 @dataclass(frozen=True)
 class RiskPolicy:
-    per_trade_risk_pct: Decimal | None = None
-    daily_loss_limit_pct: Decimal | None = None
-    portfolio_open_risk_pct: Decimal | None = None
-    max_leverage: Decimal | None = None
-    max_single_position_notional_pct: Decimal | None = None
+    # Conservative defaults remain for callers that do not explicitly opt out.
+    # The live bridge opts out only in its owner-approved dynamic sizing policy.
+    per_trade_risk_pct: Decimal | None = Decimal("0.005")
+    daily_loss_limit_pct: Decimal | None = Decimal("0.02")
+    portfolio_open_risk_pct: Decimal | None = Decimal("0.015")
+    max_leverage: Decimal | None = Decimal("3")
+    max_single_position_notional_pct: Decimal | None = Decimal("0.10")
     max_snapshot_age_seconds: Decimal = Decimal("5")
 
 

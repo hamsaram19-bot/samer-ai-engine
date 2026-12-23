@@ -493,7 +493,8 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 ## 19.13 Reverse-position lifecycle, PR #223 (2026-12-23, not merged or deployed)
 
 - Added startup recovery, reconciliation, partial-open handling, one-shot replacement TP/SL with readback, and per-symbol position-mode verification. See docs/TOOBIT_REVERSE_LIFECYCLE.md.
-- Real reversal execution stays blocked: Toobit exposes no One-Way/Hedge field, and no route or worker submits a reversal.
+- Real reversal execution stays blocked: Toobit exposes no One-Way/Hedge field. No route submits a reversal; only the live scan can, behind default-off gates.
 - SAMER_TOOBIT_REVERSE_LIFECYCLE_ENABLED defaults to false.
 - Added the funding report elements that static/index.html's script referenced but never had.
 - Verified with mocks only; no live Toobit calls. Independent review and release approval are outstanding.
+- The live scan now calls app/reverse_coordinator.py for gate-approved opposite signals. New gates SAMER_TOOBIT_REVERSE_COORDINATOR_ENABLED and SAMER_TOOBIT_REVERSE_EXECUTION_ENABLED default to false. Position mode remains a hard external blocker.

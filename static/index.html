@@ -424,9 +424,31 @@ document.getElementById('savePositionsToken').addEventListener('click',()=>{
 });
 document.getElementById('refreshLivePositions').addEventListener('click',refreshLivePositions);
 document.getElementById('refreshLivePortfolio').addEventListener('click',()=>refreshLivePortfolioWithToken(sessionStorage.getItem('samer_positions_token')||''));
+function renderReportFunding(data){
+ const set=(id,text)=>{document.getElementById(id).textContent=text;};
+ const amount=v=>v===null||v===undefined?'نامشخص':fmt(v);
+ set('reportFundingObservedPaid',amount(data.funding_observed_partial_paid_usdt));
+ set('reportFundingObservedReceived',amount(data.funding_observed_partial_received_usdt));
+ set('reportFundingObservedNet',amount(data.funding_observed_partial_net_cashflow_usdt));
+ set('reportFundingPaid',amount(data.funding_paid_usdt));
+ set('reportFundingReceived',amount(data.funding_received_usdt));
+ set('reportFundingNet',amount(data.funding_net_cashflow_usdt));
+ const when=v=>v?new Date(Number(v)).toLocaleString('fa-IR'):'نامشخص';
+ set('reportFundingWindow','بازه فاندینگ: از '+when(data.funding_window_start_ms)+' تا '+when(data.funding_window_end_ms)+' · تعداد تسویه‌ها: '+fmt(data.funding_flow_count));
+ set('reportDataCompleteness','داده کارمزد: '+(data.fee_data_complete===true?'کامل':'ناقص ('+fmt(data.fee_missing_rows)+' ردیف)')+' · سود/زیان ناخالص: '+(data.gross_pnl_complete===true?'کامل':'ناقص'));
+ const warnings=[];
+ if(data.funding_fetch_complete!==true){
+  warnings.push('هشدار: دریافت فاندینگ ناقص است؛ مبالغ کامل نامشخص‌اند و نبودِ رکورد به معنی صفر نیست.');
+  if((data.funding_fetch_errors||[]).includes('funding_history_exceeds_90_days'))warnings.push('توبیت فقط ۹۰ روز اخیر فاندینگ را ارائه می‌کند؛ فاندینگ قدیمی‌تر در این اعداد نیست.');
+ }
+ if(data.funding_covers_full_lifecycle!==true)warnings.push('هشدار: پوشش فاندینگ برای کل عمر پوزیشن‌ها اثبات نشده است؛ مبالغ ممکن است جزئی باشند.');
+ warnings.push('هشدار: فاندینگ در سطح نماد و منتسب‌نشده است؛ از سود/زیان هیچ معامله‌ای کم نشده است.');
+ if(data.persistence_complete!==true)warnings.push('هشدار: ذخیره‌سازی این گزارش در پایگاه داده کامل نشد.');
+ set('reportFundingWarnings',warnings.join('\n'));
+}
 async function refreshLiveReportsWithToken(token){
  const state=document.getElementById('liveReportsState');
- const clear=()=>{['reportClosedCount','reportFullyClosedCount','reportPartialCloseCount','reportWinRate','reportGrossProfit','reportGrossLoss','reportRealizedPnl','reportPartialUnrealizedPnl','reportCombinedPnl','reportFees'].forEach(id=>document.getElementById(id).textContent='نامشخص');document.getElementById('liveReportRows').innerHTML='<tr><td colspan="9">گزارش تازه دریافت نشد؛ داده قبلی پاک شد.</td></tr>';};
+ const clear=()=>{['reportClosedCount','reportFullyClosedCount','reportPartialCloseCount','reportWinRate','reportGrossProfit','reportGrossLoss','reportRealizedPnl','reportPartialUnrealizedPnl','reportCombinedPnl','reportFees','reportFundingObservedPaid','reportFundingObservedReceived','reportFundingObservedNet','reportFundingPaid','reportFundingReceived','reportFundingNet'].forEach(id=>document.getElementById(id).textContent='نامشخص');document.getElementById('reportFundingWindow').textContent='بازه فاندینگ: نامشخص';document.getElementById('reportDataCompleteness').textContent='کامل بودن کارمزد و سود ناخالص: نامشخص';document.getElementById('reportFundingWarnings').textContent='وضعیت فاندینگ نامشخص است.';document.getElementById('liveReportRows').innerHTML='<tr><td colspan="9">گزارش تازه دریافت نشد؛ داده قبلی پاک شد.</td></tr>';};
  if(!token){state.textContent='ابتدا اتصال امن پوزیشن‌ها را انجام دهید.';clear();return;}
  state.textContent='در حال دریافت تاریخچه پوزیشن‌های بسته و بسته‌شده جزئی از API خصوصی توبیت…';
  try{
@@ -445,6 +467,7 @@ async function refreshLiveReportsWithToken(token){
   document.getElementById('reportPartialUnrealizedPnl').textContent=fmt(data.partial_unrealized_pnl_usdt);
   document.getElementById('reportCombinedPnl').textContent=fmt(data.realized_plus_partial_unrealized_pnl_usdt);
   document.getElementById('reportFees').textContent=fmt(data.reported_open_and_close_fees_usdt);
+  renderReportFunding(data);
   document.getElementById('liveReportRows').innerHTML=data.positions.map(p=>'<tr><td>'+esc(p.symbol)+'</td><td>'+esc(p.side)+'</td><td>'+(p.status==='PARTIAL_CLOSE'?'بسته‌شدن جزئی':'بسته‌شده')+'</td><td>'+fmt(p.open_avg_price)+'</td><td>'+fmt(p.close_avg_price)+'</td><td>'+esc(p.leverage??'—')+'×</td><td>'+fmt(p.realized_pnl_usdt)+'</td><td>'+fmt(p.unrealized_pnl_usdt)+'</td><td>'+(p.close_time?new Date(Number(p.close_time)).toLocaleString('fa-IR'):'—')+'</td></tr>').join('')||'<tr><td colspan="9">در بازه انتخاب‌شده سابقه‌ای از توبیت دریافت نشد.</td></tr>';
   state.textContent='منبع: تاریخچه واقعی Toobit · '+(Number(data.period_days)===0?'کل تاریخچهٔ قابل‌دسترسی':'بازه '+fmt(data.period_days)+' روز')+' · '+(data.checked_at?new Date(data.checked_at).toLocaleString('fa-IR'):'زمان نامشخص')+' · '+data.scope+' · '+(data.pnl_scope||'');
  }catch(error){if(String(error.message).includes('توکن نامعتبر'))sessionStorage.removeItem('samer_positions_token');clear();state.textContent='دریافت گزارش واقعی ناموفق: '+error.message;}

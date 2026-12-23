@@ -70,6 +70,15 @@ def _d(value: Any, field: str, *, allow_negative: bool = False) -> Decimal:
         raise LiveSignalPreflightError(f"invalid_{field}")
     return result
 
+def _available_margin(value: Any) -> Decimal:
+    """Parse Toobit's signed free-margin field without treating debt as malformed data.
+
+    Negative available margin is a valid risk state on leveraged accounts. It is
+    normalized to zero so the existing no-margin gate blocks new entries safely.
+    """
+    parsed = _d(value, "available_balance", allow_negative=True)
+    return max(parsed, Decimal("0"))
+
 
 def _clean_credential(value: str) -> str:
     """Remove ASCII whitespace only; preserve every credential character."""
@@ -566,7 +575,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     balance = usdt[0]
     wallet_balance = _d(balance.get("balance"), "wallet_balance")
     try:
-        available_margin = _d(balance.get("availableBalance"), "available_balance")
+        available_margin = _available_margin(balance.get("availableBalance"))
     except LiveSignalPreflightError:
         # Diagnostic only: never log account amounts or credentials. This distinguishes
         # a missing/renamed field from an invalid numeric value without weakening the gate.

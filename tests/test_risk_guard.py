@@ -93,7 +93,7 @@ class RiskGuardTests(unittest.TestCase):
         )
         self.assertTrue(no_static_caps.approved)
 
-    def test_per_trade_and_portfolio_risk_limits_block(self):
+    def test_per_trade_and_portfolio_caps_are_disabled_when_policy_is_none(self):
         result = evaluate_order_risk(
             side="BUY", quantity="60", entry_price="100",
             stop_price="99", leverage="2",

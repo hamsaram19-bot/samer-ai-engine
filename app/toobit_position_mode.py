@@ -1,7 +1,6 @@
 """Fail-closed inference of Toobit futures account position mode."""
 from __future__ import annotations
 
-from collections import defaultdict
 from collections.abc import Mapping
 from decimal import Decimal
 from typing import Any
@@ -39,10 +38,11 @@ def assess_toobit_position_mode(
     account_leverage_payload: Any,
     position_rows: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Use only explicit mode fields or simultaneous opposite-side live positions.
+    """Use only explicit One-Way/Hedge fields; position rows cannot prove mode.
 
-    CROSS/ISOLATED margin type, leverage, and a single LONG/SHORT position do
-    not establish One-Way vs Hedge. Missing or conflicting evidence stays UNKNOWN.
+    CROSS/ISOLATED margin type, leverage, WHOLE/SEPARATE position handling,
+    and observed position sides do not establish One-Way vs Hedge. Missing or
+    conflicting evidence stays UNKNOWN.
     """
     if isinstance(account_leverage_payload, Mapping):
         rows = account_leverage_payload.get("data", account_leverage_payload.get("result"))
@@ -77,20 +77,17 @@ def assess_toobit_position_mode(
             "reason": "conflicting_explicit_position_mode_fields",
         }
 
-    sides_by_symbol: dict[str, set[str]] = defaultdict(set)
-    for row in position_rows or []:
-        if not isinstance(row, Mapping):
-            continue
-        symbol = str(row.get("symbol") or "").strip().upper()
-        side = str(row.get("side") or "").strip().upper()
-        if symbol and side in {"LONG", "SHORT"}:
-            sides_by_symbol[symbol].add(side)
-    if any(sides == {"LONG", "SHORT"} for sides in sides_by_symbol.values()):
+    observed_sides = {
+        str(row.get("side") or "").strip().upper()
+        for row in position_rows or []
+        if isinstance(row, Mapping)
+    }
+    if {"LONG", "SHORT"} <= observed_sides:
         return {
-            "status": "CONFIRMED",
-            "mode": "HEDGE",
-            "source": "SIMULTANEOUS_LONG_SHORT_POSITIONS",
-            "reason": "same_symbol_has_both_open_position_sides",
+            "status": "UNKNOWN",
+            "mode": "UNKNOWN",
+            "source": "CONFLICTING_OR_NONAUTHORITATIVE_POSITION_ROWS",
+            "reason": "opposite_sides_do_not_identify_one_way_vs_hedge_mode",
         }
     return {
         "status": "UNKNOWN",

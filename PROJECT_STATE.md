@@ -511,3 +511,15 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - Documentation-only commit `48becdc1134a944dd63c2955a1102a6d073a2bcb`; no runtime code changed in this commit. All four required workflows remain green on the latest runtime-code commit above.
 - PR #223 remains open, draft, unmerged and undeployed. Production Railway service remains on `main`, with its existing successful deployment online. No live Toobit orders, positions, account settings, or execution gates were changed.
 - Position mode remains UNKNOWN: the official `accountLeverage` example exposes `symbolId`, `leverage`, and `marginType`, not a documented One-Way/Hedge field. Real reverse execution remains blocked pending authoritative Toobit evidence.
+
+
+## 19.15 Per-intent operator approval hardening (2026-12-23)
+
+- Removed implicit coordinator self-approval. A ready reverse plan now waits in `AWAITING_OPERATOR_APPROVAL`; the coordinator no longer turns an environment gate into approval for a specific trade.
+- Added durable one-time operator approval to the SQLite reversal ledger. Approval is valid for five minutes and bound to the exact symbol, old/new side, contract quantity, replacement SL/TP prices, trigger type and closed-candle evidence fingerprint.
+- Added authenticated `POST /api/private/toobit/reverse/intents/{intent_id}/approve`. The endpoint only records approval; it performs zero exchange mutations. The next live scan must reproduce the same evidence and re-pass current position, margin, protection, account-mode and kill-switch checks before the approval can be consumed once.
+- Unsubmitted intents are superseded when evidence changes; expired unsubmitted intents are cancelled by recovery. Approval cannot release or retry an ambiguous submission.
+- Regression tests cover exact-phrase matching, missing protection-plan rejection, single-use approval, lifecycle expiry/recovery, coordinator approval flow and kill-switch recheck.
+- Latest full CI on documentation head `c9bc9107c947af79cbe14a4ce6e1577b19fd6082`: Toobit regression, multi-agent research and supplementary safety watch passed; SAMER automated tests were still running at the time of this note.
+- This is branch-only work. PR #223 remains draft, unmerged and undeployed. Production Railway service remains on `main`; no live Toobit orders, positions, account settings or execution gates were changed.
+- Hard release blocker remains unchanged: Toobit has not provided authoritative One-Way/Hedge mode evidence. Even a per-intent approval cannot override UNKNOWN account mode.

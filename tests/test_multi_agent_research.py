@@ -85,12 +85,15 @@ class MultiAgentResearchTests(unittest.TestCase):
         self.assertEqual(result["decision"], "LONG")
         self.assertIn("market:open_interest_contracting", result["countercase"])
 
-    def test_missing_risk_data_fails_closed(self):
+    def test_missing_risk_data_is_advisory_and_does_not_veto_direction(self):
         data = snapshot()
         del data["account"]["available_margin_usdt"]
         result = evaluate_multi_agent_research(data, now_ms=NOW)
-        self.assertEqual(result["decision"], "NO_TRADE")
-        self.assertTrue(any("risk:" in item for item in result["blockers"]))
+        self.assertEqual(result["decision"], "LONG")
+        self.assertEqual(result["blockers"], [])
+        self.assertTrue(any("risk:" in item for item in result["risk_advisories"]))
+        self.assertEqual(result["risk_recommendation"]["role"], "ADVISORY_ONLY")
+        self.assertEqual(result["risk_recommendation"]["position_size_authority"], "NONE")
 
     def test_stale_snapshot_rejected(self):
         data = snapshot()
@@ -113,12 +116,13 @@ class MultiAgentResearchTests(unittest.TestCase):
         self.assertEqual(result["decision"], "NO_TRADE")
         self.assertIn("market:spread_exceeds_limit", result["blockers"])
 
-    def test_risk_budget_over_headroom_blocks_decision(self):
+    def test_risk_budget_over_headroom_is_advisory_not_directional_veto(self):
         data = snapshot()
         data["account"]["open_risk_usdt"] = 49
         result = evaluate_multi_agent_research(data, now_ms=NOW)
-        self.assertEqual(result["decision"], "NO_TRADE")
-        self.assertIn("risk:per_trade_budget_exceeds_portfolio_headroom", result["blockers"])
+        self.assertEqual(result["decision"], "LONG")
+        self.assertIn("risk:per_trade_budget_exceeds_portfolio_headroom", result["risk_advisories"])
+        self.assertNotIn("risk:per_trade_budget_exceeds_portfolio_headroom", result["blockers"])
 
     def test_forming_candle_fails_closed(self):
         data = snapshot()

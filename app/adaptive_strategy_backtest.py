@@ -167,6 +167,30 @@ def run_regime_adaptive_backtest(
         strategy_groups.append({"strategy_id": strategy_id, "regime": regime, **stats})
 
     oos_metrics = _metrics(out_of_sample, risk_fraction_pct=risk_fraction_pct, leverage_cap=leverage_cap)
+    walk_forward_folds = []
+    walk_start_index = max(60, int(len(candles) * 0.5))
+    walk_end_index = len(candles)
+    fold_width = max(1, (walk_end_index - walk_start_index) // 5)
+    for fold_index in range(5):
+        start_index = walk_start_index + fold_index * fold_width
+        end_index = walk_end_index if fold_index == 4 else min(walk_end_index, start_index + fold_width)
+        if start_index >= walk_end_index:
+            continue
+        start_time = int(candles[start_index]["time"])
+        end_time = (
+            int(candles[end_index]["time"]) if end_index < walk_end_index
+            else int(candles[-1]["time"]) + 1
+        )
+        fold_trades = [
+            trade for trade in trades
+            if trade["entry_time"] >= start_time and trade["exit_time"] < end_time
+        ]
+        walk_forward_folds.append({
+            "fold": fold_index + 1,
+            "test_start_time_ms": start_time,
+            "test_end_time_ms": end_time,
+            **_metrics(fold_trades, risk_fraction_pct=risk_fraction_pct, leverage_cap=leverage_cap),
+        })
     return {
         "status": "ok" if oos_metrics["trades"] >= minimum_oos_trades else "insufficient_oos_sample",
         "mode": "REGIME_ADAPTIVE_NEXT_BAR_BACKTEST",
@@ -180,6 +204,12 @@ def run_regime_adaptive_backtest(
             "minimum_oos_trades": minimum_oos_trades,
             "sample_status": "SCREENING_ONLY" if oos_metrics["trades"] < minimum_oos_trades else "REQUIRES_WALK_FORWARD_AND_SHADOW_CONFIRMATION",
             "excluded_boundary_trades": len(crossing),
+            "walk_forward": {
+                "method": "five_expanding_history_rolling_test_windows",
+                "folds": walk_forward_folds,
+                "folds_with_trades": sum(1 for fold in walk_forward_folds if fold["trades"] > 0),
+                "automatic_parameter_tuning": False,
+            },
         },
         "strategy_performance": strategy_groups,
         "trades_detail": trades[-200:],

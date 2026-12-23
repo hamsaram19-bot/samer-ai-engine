@@ -103,6 +103,9 @@ class MultiAgentResearchTests(unittest.TestCase):
         self.assertGreater(metrics["suggested_notional_usdt_before_costs"], 0)
         self.assertFalse(result["risk_recommendation"]["costs_included"])
         self.assertEqual(result["risk_recommendation"]["position_size_authority"], "NONE")
+        self.assertGreater(result["risk_recommendation"]["suggested_stop_distance"], 0)
+        self.assertGreater(result["risk_recommendation"]["suggested_take_profit_distance"], 0)
+        self.assertGreater(result["risk_recommendation"]["suggested_notional_usdt_before_costs"], 0)
 
     def test_stale_snapshot_rejected(self):
         data = snapshot()

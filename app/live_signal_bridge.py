@@ -629,14 +629,14 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         # positive exchange-reported value, without mutating those positions.
         validate_existing_position_leverage(positions)
         policy = RiskPolicy(
-            # Hard local caps are applied in addition to Toobit's own filters.
-            # Daily loss remains disabled until a complete, verified UTC-day
-            # realized-PnL source is wired into this preflight.
-            per_trade_risk_pct=Decimal("0.005"),
-            portfolio_open_risk_pct=Decimal("0.015"),
+            # Owner-approved dynamic sizing: use the exchange-accepted leverage
+            # for this symbol, and size from fresh available margin plus exchange
+            # quantity filters. Do not impose static local risk/notional caps.
+            per_trade_risk_pct=None,
+            portfolio_open_risk_pct=None,
             daily_loss_limit_pct=None,
-            max_leverage=Decimal("3"),
-            max_single_position_notional_pct=Decimal("0.10"),
+            max_leverage=configured_leverage,
+            max_single_position_notional_pct=None,
             max_snapshot_age_seconds=MAX_ACCOUNT_SNAPSHOT_FETCH_SECONDS,
         )
         # Never fabricate daily PnL: the daily-loss guard is explicitly disabled.
@@ -719,25 +719,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     net_loss_per_underlying = unit_economics["net_loss_usdt"]
     if net_loss_per_underlying <= 0:
         raise LiveSignalPreflightError("invalid_net_loss_per_underlying")
-    remaining_portfolio_risk = equity * policy.portfolio_open_risk_pct - existing_open_risk
-    if remaining_portfolio_risk <= 0:
-        raise LiveSignalPreflightError("portfolio_open_risk_limit_exceeded")
-    max_underlying_by_trade_risk = (
-        equity * policy.per_trade_risk_pct / net_loss_per_underlying
-    )
-    max_underlying_by_portfolio_risk = (
-        remaining_portfolio_risk / net_loss_per_underlying
-    )
-    max_underlying_by_notional = (
-        equity * policy.max_single_position_notional_pct / entry
-    )
-    quantity_ceiling = min(
-        max_underlying_by_margin,
-        exchange_max_underlying,
-        max_underlying_by_trade_risk,
-        max_underlying_by_portfolio_risk,
-        max_underlying_by_notional,
-    )
+    quantity_ceiling = min(max_underlying_by_margin, exchange_max_underlying)
     underlying_quantity, contract_quantity = _margin_compliant_quantity(
         max_underlying=quantity_ceiling,
         minimum_underlying=minimum_for_filters,
@@ -799,8 +781,6 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     if net_reward_estimate <= 0 or net_loss_estimate <= 0:
         raise LiveSignalPreflightError("expected_net_profit_not_positive_after_all_modeled_costs")
     net_reward_risk_ratio = net_reward_estimate / net_loss_estimate
-    if net_reward_risk_ratio < MIN_NET_REWARD_RISK_RATIO:
-        raise LiveSignalPreflightError("net_reward_risk_ratio_below_minimum_after_costs")
     if required_margin > available_margin:
         raise LiveSignalPreflightError("minimum_exchange_quantity_exceeds_available_margin")
 
@@ -862,7 +842,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         "estimated_net_loss_usdt": format(net_loss_estimate, "f"),
         "estimated_net_reward_usdt": format(net_reward_estimate, "f"),
         "estimated_net_reward_risk_ratio": format(net_reward_risk_ratio, "f"),
-        "minimum_net_reward_risk_ratio": format(MIN_NET_REWARD_RISK_RATIO, "f"),
+        "minimum_net_reward_risk_ratio": None,
         "open_taker_fee_rate": format(open_taker_fee_rate, "f"),
         "close_taker_fee_rate": format(close_taker_fee_rate, "f"),
         "existing_open_risk_usdt": format(existing_open_risk, "f"),
@@ -879,13 +859,13 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         "notional_usdt": format(notional, "f"),
         "required_margin_at_configured_leverage_usdt": format(required_margin, "f"),
         "risk_limits": {
-            "automatic_limits": "exchange_filters_plus_hard_net_cost_aware_samer_caps",
+            "automatic_limits": "exchange_filters_plus_dynamic_available_margin_sizing",
             "per_trade_risk_pct": format(policy.per_trade_risk_pct, "f"),
             "portfolio_open_risk_pct": format(policy.portfolio_open_risk_pct, "f"),
             "daily_loss_limit_pct": "DISABLED_UNTIL_VERIFIED_DAILY_PNL",
             "max_leverage": format(policy.max_leverage, "f"),
             "max_single_position_notional_pct": format(policy.max_single_position_notional_pct, "f"),
-            "quantity_policy": "minimum_exchange_quantity_only_if_within_all_samer_risk_caps",
+            "quantity_policy": "exchange_minimum_only_if_within_verified_available_margin_and_exchange_limits",
             "margin_headroom_reserve_multiple": format(LIVE_MARGIN_HEADROOM_MULTIPLE, "f"),
         },
         "snapshot_age_seconds": format(fetch_duration, "f"),

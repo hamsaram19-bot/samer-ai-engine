@@ -64,7 +64,7 @@ from app.adaptive_shadow_evaluator import record_adaptive_shadow_audit_result
 from app.adaptive_audit_worker import adaptive_readonly_audit_background_worker
 from app.adaptive_shadow_worker import adaptive_shadow_background_worker
 from app.adaptive_strategy_engine import select_regime_aware_strategy
-from app.strategy_learning_journal import record_strategy_signal, record_strategy_outcome, strategy_performance_summary
+from app.strategy_learning_journal import record_strategy_signal, record_strategy_outcome, mark_strategy_signal_status, strategy_performance_summary
 from app.adaptive_paper_management import manage_paper_position
 from app.paper_sample_quality import assess_paper_sample
 from app.live_signal_bridge import LiveSignalPreflightError, prepare_live_signal
@@ -3660,18 +3660,6 @@ async def paper_scan_once():
             # Unverified adaptive inputs therefore fail closed to HOLD.
             continue
         if not side:continue
-        strategy_meta = strategy_metadata_by_symbol.get(symbol)
-        if strategy_meta:
-            try:
-                strategy_meta["journal_persisted"] = record_strategy_signal(
-                    event_id=strategy_meta["event_id"], symbol=toobit_futures_symbol(symbol) or symbol,
-                    side=side, strategy_id=strategy_meta["strategy_id"],
-                    strategy_version=strategy_meta["strategy_version"],
-                    regime=strategy_meta["regime"], setup_score=strategy_meta["setup_score"],
-                    payload={"features": strategy_meta.get("features"), "reasons": strategy_meta.get("reasons")},
-                )
-            except Exception as journal_exc:
-                logger.warning("STRATEGY_SIGNAL_JOURNAL_UNAVAILABLE symbol=%s error=%s", symbol, type(journal_exc).__name__)
         ranges=[]
         for j in range(max(1,len(candles)-14),len(candles)):
             prev=candles[j-1]["close"]; c=candles[j]
@@ -4056,7 +4044,30 @@ async def paper_scan_once():
         if live_execution_enabled:
             futures_symbol = toobit_futures_symbol(symbol)
             internal_token = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
+            journal_saved = False
+            if strategy_meta:
+                try:
+                    journal_saved = record_strategy_signal(
+                        event_id=strategy_meta["event_id"], symbol=futures_symbol or symbol,
+                        side=side, strategy_id=strategy_meta["strategy_id"],
+                        strategy_version=strategy_meta["strategy_version"],
+                        regime=strategy_meta["regime"], setup_score=strategy_meta["setup_score"],
+                        payload={
+                            "execution_mode": "LIVE", "features": strategy_meta.get("features"),
+                            "reasons": strategy_meta.get("reasons"), "market_gate": gate,
+                            "orderbook_imbalance": market_context.get("orderbook_imbalance"),
+                            "funding_rate": market_context.get("funding_rate"),
+                            "oi_trend": oi_trend,
+                            "trade_flow_imbalance": market_context.get("trade_flow_imbalance"),
+                            "news_blocked": (market_context.get("news_risk") or {}).get("blocked"),
+                        },
+                    )
+                    strategy_meta["journal_persisted"] = journal_saved
+                except Exception as journal_exc:
+                    logger.warning("STRATEGY_SIGNAL_JOURNAL_UNAVAILABLE symbol=%s error=%s", symbol, type(journal_exc).__name__)
             if not futures_symbol or not internal_token_is_configured(internal_token):
+                if journal_saved:
+                    mark_strategy_signal_status(event_id=strategy_meta["event_id"], status="NOT_EXECUTED")
                 logger.error("Live strategy order blocked symbol=%s reason=invalid_symbol_or_internal_auth", symbol)
             else:
                 live_intent = {
@@ -4086,6 +4097,8 @@ async def paper_scan_once():
                         Response(), live_intent, f"Bearer {internal_token}"
                     )
                     if not live_result.get("live_order_submitted"):
+                        if journal_saved:
+                            mark_strategy_signal_status(event_id=strategy_meta["event_id"], status="NOT_EXECUTED")
                         logger.warning(
                             "LIVE_ENTRY_NOT_SUBMITTED symbol=%s status=%s reason=%s",
                             futures_symbol, live_result.get("status"),
@@ -4107,12 +4120,16 @@ async def paper_scan_once():
                                 live_result.get("entry_quality_status"),
                             )
                 except HTTPException as exc:
+                    if journal_saved:
+                        mark_strategy_signal_status(event_id=strategy_meta["event_id"], status="NOT_EXECUTED")
                     logger.warning(
                         "Toobit live strategy order blocked symbol=%s client_order_id=%s status=%s reason=%s",
                         futures_symbol, live_intent["newClientOrderId"],
                         exc.status_code, str(exc.detail)[:160],
                     )
                 except Exception as exc:
+                    if journal_saved:
+                        mark_strategy_signal_status(event_id=strategy_meta["event_id"], status="NOT_EXECUTED")
                     logger.exception(
                         "Toobit live strategy order failed symbol=%s error=%s",
                         futures_symbol, type(exc).__name__,
@@ -4137,6 +4154,25 @@ async def paper_scan_once():
                 logger.warning("Toobit live signal preflight blocked symbol=%s reason=%s", symbol, str(exc)[:160])
         if not live_execution_enabled:
             paper_open(symbol,side,price,atr,market_context)
+            if strategy_meta and symbol in PAPER["positions"]:
+                try:
+                    strategy_meta["journal_persisted"] = record_strategy_signal(
+                        event_id=strategy_meta["event_id"], symbol=toobit_futures_symbol(symbol) or symbol,
+                        side=side, strategy_id=strategy_meta["strategy_id"],
+                        strategy_version=strategy_meta["strategy_version"],
+                        regime=strategy_meta["regime"], setup_score=strategy_meta["setup_score"],
+                        payload={
+                            "execution_mode": "PAPER", "features": strategy_meta.get("features"),
+                            "reasons": strategy_meta.get("reasons"), "market_gate": gate,
+                            "orderbook_imbalance": market_context.get("orderbook_imbalance"),
+                            "funding_rate": market_context.get("funding_rate"),
+                            "oi_trend": oi_trend,
+                            "trade_flow_imbalance": market_context.get("trade_flow_imbalance"),
+                            "news_blocked": (market_context.get("news_risk") or {}).get("blocked"),
+                        },
+                    )
+                except Exception as journal_exc:
+                    logger.warning("STRATEGY_SIGNAL_JOURNAL_UNAVAILABLE symbol=%s error=%s", symbol, type(journal_exc).__name__)
     PAPER["signals_considered"] = len(pending_entries)
     PAPER["signals_rejected"] = rejected_signals
     PAPER["confirmation_errors"] = confirmation_errors

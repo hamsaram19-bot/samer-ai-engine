@@ -1,9 +1,11 @@
 import unittest
+from decimal import Decimal
 from types import SimpleNamespace
 
 from app.live_portfolio_analytics import (
     PortfolioAnalyticsError,
     build_live_portfolio_analytics,
+    verified_equity_from_analytics,
 )
 
 
@@ -36,6 +38,30 @@ class LivePortfolioAnalyticsTests(unittest.TestCase):
         self.assertEqual(result["equity_status"], "NOT_EXPOSED_BY_TOOBIT_V1_FUTURES_BALANCE")
         self.assertEqual(result["total_committed_margin_usdt"], "300")
         self.assertIsNone(result["stop_loss_risk_usdt"])
+
+    def test_verified_equity_includes_isolated_unrealized_pnl(self):
+        report = build_live_portfolio_analytics(
+            usdt_balance={"balance": "1000", "availableBalance": "700", "positionMargin": "200", "orderMargin": "0", "crossUnRealizedPnl": "10"},
+            positions=[
+                self._position(pnl="10", margin_type="CROSS"),
+                self._position(symbol="ETH-SWAP-USDT", pnl="-25", margin_type="ISOLATED"),
+            ],
+            contract_multipliers={"BTC-SWAP-USDT": "0.01", "ETH-SWAP-USDT": "0.1"},
+            checked_at="now",
+        )
+        self.assertEqual(verified_equity_from_analytics(report), Decimal("985"))
+
+    def test_verified_equity_rejects_cross_pnl_mismatch_and_partial_report(self):
+        report = {
+            "status": "complete", "wallet_balance_usdt": "1000",
+            "exchange_cross_unrealized_pnl_usdt": "10",
+            "positions": [{"unrealized_pnl_usdt": "-10", "margin_type": "CROSS"}],
+        }
+        with self.assertRaisesRegex(PortfolioAnalyticsError, "cross_unrealized_pnl_mismatch"):
+            verified_equity_from_analytics(report)
+        report["status"] = "partial"
+        with self.assertRaisesRegex(PortfolioAnalyticsError, "portfolio_snapshot_incomplete"):
+            verified_equity_from_analytics(report)
 
     def test_missing_contract_multiplier_marks_partial_not_zero(self):
         result = build_live_portfolio_analytics(

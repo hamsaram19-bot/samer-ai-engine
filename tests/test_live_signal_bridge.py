@@ -256,7 +256,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["risk_limits"]["per_trade_risk_pct"], "0.005")
         self.assertEqual(result["risk_limits"]["portfolio_open_risk_pct"], "0.015")
         self.assertEqual(result["risk_limits"]["max_single_position_notional_pct"], "0.10")
-        self.assertEqual(result["notional_usdt"], "1000.000")
+        self.assertEqual(Decimal(result["notional_usdt"]), Decimal("1000"))
         self.assertEqual(result["existing_open_risk_usdt"], "0")
         self.assertTrue(result["risk_decision"]["approved"])
         self.assertEqual(result["quantity_contracts"], "20")

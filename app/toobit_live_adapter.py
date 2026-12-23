@@ -1324,6 +1324,71 @@ def _select_verified_lifecycle_entry(
     return matches[0]
 
 
+async def _lookup_history_order_by_client_id(
+    trade_client: ToobitV2OrderClient, *, symbol: str, client_order_id: str,
+    pre_entry_snapshot_at: Any, end_time_ms: int,
+) -> dict[str, Any]:
+    """Resolve a missing single-order lookup from complete read-only historyOrders."""
+    snapshot_text = str(pre_entry_snapshot_at or "").strip()
+    try:
+        snapshot_dt = datetime.fromisoformat(snapshot_text.replace("Z", "+00:00"))
+    except ValueError:
+        raise ToobitV2OrderError("history_order_lookup_snapshot_invalid") from None
+    if snapshot_dt.tzinfo is None:
+        raise ToobitV2OrderError("history_order_lookup_snapshot_timezone_missing")
+    start_ms = int(snapshot_dt.timestamp() * 1000)
+    earliest_supported_ms = end_time_ms - 90 * 24 * 60 * 60 * 1000 + 60_000
+    if start_ms < earliest_supported_ms or start_ms > end_time_ms:
+        raise ToobitV2OrderError("history_order_lookup_outside_supported_window")
+    payload = await trade_client.list_history_orders(
+        symbol=symbol, start_time_ms=start_ms, end_time_ms=end_time_ms,
+        page_size=1000, max_pages=20,
+    )
+    rows = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        raise ToobitV2OrderError("history_order_lookup_unexpected_shape")
+    matches = [
+        row for row in rows
+        if isinstance(row, dict)
+        and str(row.get("symbol") or "").upper() == symbol.upper()
+        and str(row.get("clientOrderId") or "").strip() == client_order_id
+    ]
+    if len(matches) != 1:
+        reason = "history_order_client_id_not_found" if not matches else "history_order_client_id_ambiguous"
+        raise ToobitV2OrderError(reason)
+    return {"code": 200, "data": matches[0], "source": "V1_HISTORY_ORDERS_CLIENT_ID_FALLBACK"}
+
+
+async def _read_entry_order_with_history_fallback(
+    trade_client: ToobitV2OrderClient, *, symbol: str, client_order_id: str,
+    exchange_order_id: str | None, pre_entry_snapshot_at: Any, end_time_ms: int,
+) -> dict[str, Any]:
+    try:
+        return await trade_client.get_order(
+            symbol=symbol, orig_client_order_id=client_order_id,
+            exchange_order_id=exchange_order_id,
+        )
+    except ToobitV2OrderError as exc:
+        lookup_error = str(exc)
+        documented_not_found = (
+            "toobit_order_lookup_failed" in lookup_error
+            and ":-2013:" in lookup_error
+            and (":-1130:" in lookup_error or "toobit_v2_order_lookup_empty" in lookup_error)
+        )
+        if not documented_not_found:
+            raise
+        payload = await _lookup_history_order_by_client_id(
+            trade_client, symbol=symbol, client_order_id=client_order_id,
+            pre_entry_snapshot_at=pre_entry_snapshot_at, end_time_ms=end_time_ms,
+        )
+        logger.info(
+            "STAGED_PROFIT_ENTRY_ORDER_HISTORY_RECONCILED symbol=%s "
+            "client_order_id=%s order_id_present=%s",
+            symbol, client_order_id, bool(_order_data(payload).get("orderId")),
+        )
+        return payload
+
+
 async def _build_staged_profit_lifecycle_audit(response: Response) -> dict[str, Any]:
     """Build read-only lifecycle and net-R plans; never submits or mutates an order."""
     path = _db_path()
@@ -1443,10 +1508,12 @@ async def _build_staged_profit_lifecycle_audit(response: Response) -> dict[str, 
                         if not client_id:
                             raise StagedPositionLifecycleError("entry_order_state_not_reconciled")
                         try:
-                            exchange_payload = await trade_client.get_order(
-                                symbol=position.symbol,
-                                orig_client_order_id=client_id,
+                            exchange_payload = await _read_entry_order_with_history_fallback(
+                                trade_client, symbol=position.symbol,
+                                client_order_id=client_id,
                                 exchange_order_id=str(candidate.get("exchange_order_id") or ""),
+                                pre_entry_snapshot_at=candidate.get("pre_entry_snapshot_at"),
+                                end_time_ms=now_ms,
                             )
                             exchange_data = _order_data(exchange_payload)
                             returned_symbol = str(exchange_data.get("symbol") or "").upper()

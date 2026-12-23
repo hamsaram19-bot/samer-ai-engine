@@ -1,0 +1,51 @@
+import unittest
+
+from app.adaptive_strategy_backtest import run_regime_adaptive_backtest
+
+
+def rising_candles(count=220):
+    return [
+        {"time": i * 900000, "open": 100+i*0.4, "high": 100.5+i*0.4,
+         "low": 99.8+i*0.4, "close": 100.3+i*0.4, "volume": 100}
+        for i in range(count)
+    ]
+
+
+class AdaptiveStrategyBacktestTests(unittest.TestCase):
+    def test_next_bar_cost_aware_holdout_and_strategy_groups(self):
+        result = run_regime_adaptive_backtest(
+            rising_candles(), fee_bps_per_side=5, slippage_bps_per_side=2,
+            minimum_oos_trades=1,
+        )
+        self.assertEqual(result["mode"], "REGIME_ADAPTIVE_NEXT_BAR_BACKTEST")
+        self.assertGreater(result["validation"]["in_sample"]["trades"], 0)
+        self.assertGreater(result["validation"]["out_of_sample"]["trades"], 0)
+        self.assertEqual(result["validation"]["sample_status"], "REQUIRES_WALK_FORWARD_AND_SHADOW_CONFIRMATION")
+        self.assertEqual(len(result["validation"]["walk_forward"]["folds"]), 5)
+        self.assertIn("TREND_FOLLOWING", {x["strategy_id"] for x in result["strategy_performance"]})
+        first = result["trades_detail"][0]
+        self.assertGreater(first["entry_time"], first["signal_time"])
+        self.assertGreater(first["fees_pct"], 0)
+        self.assertGreater(first["slippage_pct"], 0)
+        self.assertLess(first["net_return_pct"], first["gross_return_pct"])
+
+    def test_funding_settlements_are_applied_with_side_sign(self):
+        candles = rising_candles()
+        event_time = candles[62]["time"]
+        result = run_regime_adaptive_backtest(
+            candles, funding_events=[{"time": event_time, "rate": 0.001}],
+            minimum_oos_trades=1,
+        )
+        first = result["trades_detail"][0]
+        self.assertEqual(first["funding_events"], 1)
+        self.assertLess(first["funding_pnl_pct"], 0)
+
+    def test_invalid_inputs_fail_closed(self):
+        with self.assertRaisesRegex(ValueError, "insufficient_backtest_candles"):
+            run_regime_adaptive_backtest(rising_candles(50))
+        with self.assertRaisesRegex(ValueError, "invalid_fee_bps_per_side"):
+            run_regime_adaptive_backtest(rising_candles(), fee_bps_per_side=float("nan"))
+
+
+if __name__ == "__main__":
+    unittest.main()

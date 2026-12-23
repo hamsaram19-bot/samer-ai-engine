@@ -29,6 +29,7 @@ from app.live_risk_snapshot import (
 from app.risk_guard import RiskPolicy, RiskSnapshot, RiskRejected, require_risk_approval
 from app.live_kill_switch import DurableLiveKillSwitch, KillSwitchUnavailable
 from app.financial_advisor import build_financial_advice
+from app.adaptive_risk_policy import evaluate_and_record_adaptive_risk, AdaptiveRiskError
 
 
 def _build_financial_advice_safely(**inputs: Any) -> dict[str, Any]:
@@ -629,17 +630,18 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         # positive exchange-reported value, without mutating those positions.
         validate_existing_position_leverage(positions)
         policy = RiskPolicy(
-            # Owner-approved dynamic sizing: use the exchange-accepted leverage
-            # for this symbol, and size from fresh available margin plus exchange
-            # quantity filters. Do not impose static local risk/notional caps.
-            per_trade_risk_pct=None,
-            portfolio_open_risk_pct=None,
+            # Adaptive SAMER limits complement, and never replace, Toobit's
+            # exact contract/leverage/margin filters. Drawdown scaling is applied
+            # separately from the verified account equity high-water ledger.
+            per_trade_risk_pct=Decimal("0.005"),
+            portfolio_open_risk_pct=Decimal("0.02"),
             daily_loss_limit_pct=None,
             max_leverage=configured_leverage,
             max_single_position_notional_pct=None,
             max_snapshot_age_seconds=MAX_ACCOUNT_SNAPSHOT_FETCH_SECONDS,
         )
-        # Never fabricate daily PnL: the daily-loss guard is explicitly disabled.
+        # Daily drawdown is measured from durable equity snapshots, not fabricated
+        # from a missing daily realized-PnL field.
         daily_pnl = Decimal("0")
         kill_state = DurableLiveKillSwitch().status()
         kill_verified = isinstance(kill_state, dict) and isinstance(
@@ -719,7 +721,25 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     net_loss_per_underlying = unit_economics["net_loss_usdt"]
     if net_loss_per_underlying <= 0:
         raise LiveSignalPreflightError("invalid_net_loss_per_underlying")
-    quantity_ceiling = min(max_underlying_by_margin, exchange_max_underlying)
+    try:
+        adaptive_risk = evaluate_and_record_adaptive_risk(
+            equity=equity,
+            existing_open_risk=existing_open_risk,
+            candidate_risk_per_unit=net_loss_per_underlying,
+            correlation_risk_multiplier=signal.get("correlation_risk_multiplier", "1"),
+        )
+    except AdaptiveRiskError as exc:
+        raise LiveSignalPreflightError(f"adaptive_risk_state_unverified:{str(exc)[:100]}") from None
+    if not adaptive_risk.allowed:
+        raise LiveSignalPreflightError(f"adaptive_risk_entry_limited:{adaptive_risk.reason}")
+    max_underlying_by_risk = (
+        adaptive_risk.quantity_risk_budget_usdt / net_loss_per_underlying
+    )
+    if max_underlying_by_risk < minimum_for_filters:
+        raise LiveSignalPreflightError("adaptive_risk_budget_below_exchange_minimum")
+    quantity_ceiling = min(
+        max_underlying_by_margin, exchange_max_underlying, max_underlying_by_risk
+    )
     try:
         underlying_quantity, contract_quantity = _margin_compliant_quantity(
             max_underlying=quantity_ceiling,
@@ -779,9 +799,9 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         available_margin_usdt=available_margin,
         required_margin_usdt=required_margin,
         equity_usdt=equity,
-        per_trade_risk_budget_usdt=None,
+        per_trade_risk_budget_usdt=adaptive_risk.quantity_risk_budget_usdt,
         existing_open_risk_usdt=existing_open_risk,
-        portfolio_open_risk_limit_pct=None,
+        portfolio_open_risk_limit_pct=Decimal("0.02"),
         minimum_net_reward_risk_ratio=None,
     )
     _emit_financial_advice_log(
@@ -876,13 +896,26 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         "notional_usdt": format(notional, "f"),
         "required_margin_at_configured_leverage_usdt": format(required_margin, "f"),
         "risk_limits": {
-            "automatic_limits": "exchange_filters_plus_dynamic_available_margin_sizing",
-            "per_trade_risk_pct": None,
-            "portfolio_open_risk_pct": None,
-            "daily_loss_limit_pct": "DISABLED_UNTIL_VERIFIED_DAILY_PNL",
+            "policy_version": adaptive_risk.policy_version,
+            "automatic_limits": "adaptive_per_trade_and_aggregate_risk_plus_durable_equity_drawdown",
+            "per_trade_risk_pct": "0.5",
+            "portfolio_open_risk_pct": "2.0",
+            "daily_drawdown_soft_reduction_pct": "1.0",
+            "daily_drawdown_half_size_pct": "2.0",
+            "daily_drawdown_emergency_lock_pct": "4.0",
+            "peak_drawdown_soft_reduction_pct": "3.0",
+            "peak_drawdown_half_size_pct": "5.0",
+            "peak_drawdown_emergency_lock_pct": "10.0",
+            "daily_drawdown_pct": format(adaptive_risk.daily_drawdown_pct, "f"),
+            "peak_drawdown_pct": format(adaptive_risk.peak_drawdown_pct, "f"),
+            "aggregate_open_risk_pct": format(adaptive_risk.aggregate_risk_pct, "f"),
+            "adaptive_size_multiplier": format(adaptive_risk.size_multiplier, "f"),
+            "correlation_risk_multiplier": format(adaptive_risk.correlation_risk_multiplier, "f"),
+            "correlation_risk": signal.get("correlation_risk"),
+            "risk_reason": adaptive_risk.reason,
             "max_leverage": format(policy.max_leverage, "f"),
             "max_single_position_notional_pct": None,
-            "quantity_policy": "exchange_minimum_only_if_within_verified_available_margin_and_exchange_limits",
+            "quantity_policy": "minimum_exchange_quantity_only_if_within_adaptive_risk_budget_available_margin_and_exchange_limits",
             "margin_headroom_reserve_multiple": format(LIVE_MARGIN_HEADROOM_MULTIPLE, "f"),
         },
         "snapshot_age_seconds": format(fetch_duration, "f"),

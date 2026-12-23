@@ -35,6 +35,7 @@ from app.toobit_live_adapter import (
     persist_staged_protection_metadata,
     _SUBMIT_LOCK,
     _contract_filters,
+    read_live_toobit_reports,
 )
 from app.toobit_atr_protection import (
     router as toobit_atr_protection_router,
@@ -63,6 +64,10 @@ from app.toobit_v2_order_client import ToobitV2OrderClient
 from app.adaptive_shadow_evaluator import record_adaptive_shadow_audit_result
 from app.adaptive_audit_worker import adaptive_readonly_audit_background_worker
 from app.adaptive_shadow_worker import adaptive_shadow_background_worker
+from app.adaptive_strategy_engine import select_regime_aware_strategy
+from app.adaptive_strategy_backtest import run_regime_adaptive_backtest
+from app.correlation_risk import close_returns, assess_candidate_correlation
+from app.strategy_learning_journal import record_strategy_signal, record_strategy_outcome, mark_strategy_signal_status, strategy_performance_summary
 from app.adaptive_paper_management import manage_paper_position
 from app.paper_sample_quality import assess_paper_sample
 from app.live_signal_bridge import LiveSignalPreflightError, prepare_live_signal
@@ -469,6 +474,20 @@ async def status():
         "news": (INTELLIGENCE_CACHE["news"] or {}).get("status", "INITIALIZING"),
         "whale_monitor": (INTELLIGENCE_CACHE["whales"] or {}).get("status", "INITIALIZING"),
         "intelligence_updated_at": INTELLIGENCE_CACHE["updated_at"],
+        "strategy_engine": {
+            "version": "samer-multi-model-v1",
+            "selection": "REGIME_CONDITIONED",
+            "active_models": ["TREND_FOLLOWING", "MEAN_REVERSION", "BREAKOUT", "MOMENTUM"],
+            "signal_basis": "VALIDATED_CLOSED_CANDLES_ONLY",
+            "setup_score_is_win_probability": False,
+        },
+        "learning": {
+            "journal": "DURABLE_SQLITE",
+            "paper_outcome_capture": True,
+            "live_outcome_sync_seconds": 300 if live_mode_enabled else None,
+            "live_attribution": "UNIQUE_SYMBOL_SIDE_OPEN_TIME_MATCH",
+            "automatic_live_parameter_promotion": False,
+        },
         "risk": ({
             "source": "PAPER_ENGINE_CONFIG",
             "per_trade_pct": PAPER_RISK_PCT,
@@ -476,11 +495,21 @@ async def status():
             "daily_loss_limit_pct": PAPER_DAILY_LOSS_PCT,
             "max_leverage": PAPER_MAX_LEVERAGE,
         } if not live_mode_enabled else {
-            "source": "LIVE_PATH_NOT_CONFIGURED",
-            "per_trade_pct": None,
-            "portfolio_open_risk_cap_pct": None,
-            "daily_loss_limit_pct": None,
-            "max_leverage": None,
+            "source": "LIVE_ADAPTIVE_RISK_POLICY",
+            "policy_version": "samer-adaptive-risk-v1",
+            "per_trade_pct": 0.5,
+            "portfolio_open_risk_cap_pct": 2.0,
+            "daily_drawdown_soft_reduction_pct": 1.0,
+            "daily_drawdown_half_size_pct": 2.0,
+            "daily_drawdown_entry_lock_pct": 4.0,
+            "peak_drawdown_soft_reduction_pct": 3.0,
+            "peak_drawdown_half_size_pct": 5.0,
+            "peak_drawdown_entry_lock_pct": 10.0,
+            "max_leverage": "TOOBIT_ACCOUNT_CONFIGURED_PER_SYMBOL",
+            "sizing_basis": "NET_STOP_RISK_AFTER_FEES_FUNDING_AND_SLIPPAGE",
+            "account_wide_lock_scope": "NEW_ENTRIES_ONLY",
+            "correlation_scaling": "CLOSED_CANDLE_DIRECTIONAL_CORRELATION",
+            "correlation_size_multipliers": [0.75, 0.50, 0.35],
         }),
         "message": "ارسال سفارش واقعی پس از عبور از پیش‌نیازها و دریافت سیگنال معتبر انجام می‌شود." if live_enabled else ("حالت فقط زنده فعال است اما پیش‌نیاز اجرای سفارش مسدود است؛ هیچ معامله آزمایشی اجرا نمی‌شود." if live_mode_enabled else "داده عمومی بازار از Toobit دریافت می‌شود؛ سفارش واقعی غیرفعال است."),
     }
@@ -1658,6 +1687,82 @@ def chronological_holdout_evaluation(trades, candles, split_fraction=0.70, minim
         "excluded_boundary_trades": len(crossing),
         "warning": ("Holdout sample is below the minimum screening threshold; do not infer strategy quality from this small sample. "
                     "Even an adequate sample is historical screening, not proof of future profitability."),
+    }
+
+
+@app.get("/api/analysis/adaptive-backtest/{symbol}")
+async def adaptive_strategy_backtest(
+    symbol: str,
+    interval: str = Query("15m", pattern="^(1m|3m|5m|15m|30m|1h|2h|4h|6h|8h|12h|1d)$"),
+    limit: int = Query(500, ge=80, le=1000),
+    fee_bps_per_side: float = Query(5.0, ge=0, le=100),
+    slippage_bps_per_side: float = Query(2.0, ge=0, le=100),
+):
+    """Cost-aware adaptive strategy backtest with chronological holdout; no exchange mutations."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{3,40}", symbol):
+        raise HTTPException(status_code=400, detail="Invalid futures symbol")
+    futures_symbol = toobit_futures_symbol(symbol)
+    if not futures_symbol:
+        raise HTTPException(status_code=400, detail="Unsupported Toobit USDT-M futures symbol")
+    candles = await fetch_closed_futures_mark_price_candles(
+        futures_symbol, interval, limit=limit
+    )
+    if not isinstance(candles, list) or len(candles) < 80:
+        raise HTTPException(status_code=502, detail="Not enough closed candles for adaptive backtest")
+    interval_ms = {
+        "1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000,
+        "30m": 1_800_000, "1h": 3_600_000, "2h": 7_200_000,
+        "4h": 14_400_000, "6h": 21_600_000, "8h": 28_800_000,
+        "12h": 43_200_000, "1d": 86_400_000,
+    }[interval]
+    quality = candle_sequence_quality(
+        candles, interval_ms, int(datetime.now(timezone.utc).timestamp() * 1000)
+    )
+    if quality.get("status") != "ok":
+        raise HTTPException(status_code=502, detail="Adaptive backtest candle sequence is stale or incomplete")
+    funding_events = []
+    funding_status = "UNAVAILABLE"
+    try:
+        funding_payload = await optional_toobit_get(
+            f"/api/v1/futures/historyFundingRate?symbol={futures_symbol}&limit=1000"
+        )
+    except Exception as funding_exc:
+        logger.warning("ADAPTIVE_BACKTEST_FUNDING_UNAVAILABLE symbol=%s error=%s", futures_symbol, type(funding_exc).__name__)
+        funding_payload = None
+    raw_funding = funding_payload if isinstance(funding_payload, list) else []
+    for row in raw_funding:
+        try:
+            if row.get("symbol") == futures_symbol:
+                stamp, rate = int(row.get("settleTime")), float(row.get("settleRate"))
+                if stamp > 0 and math.isfinite(rate):
+                    funding_events.append({"time": stamp, "rate": rate})
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            continue
+    funding_events.sort(key=lambda item: item["time"])
+    if funding_events:
+        funding_status = "AVAILABLE_PARTIAL_POSSIBLE"
+    try:
+        result = run_regime_adaptive_backtest(
+            candles,
+            fee_bps_per_side=fee_bps_per_side,
+            slippage_bps_per_side=slippage_bps_per_side,
+            funding_events=funding_events,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=f"adaptive_backtest_invalid:{str(exc)[:100]}") from None
+    return {
+        **result,
+        "symbol": futures_symbol,
+        "interval": interval,
+        "candle_quality": quality,
+        "funding": {
+            "status": funding_status,
+            "events_available": len(funding_events),
+            "coverage_completeness": "UNVERIFIED",
+            "method": "observed settlement events applied within each trade window",
+        },
+        "exchange_mutations": 0,
+        "live_order_submission": False,
     }
 
 
@@ -2869,6 +2974,14 @@ def paper_close(symbol,price,reason):
     PAPER["balance"]=round(PAPER["balance"]+gross-fee,8)
     trade={**p,"exit_price":round(fill_price,10),"reference_exit_price":round(price,10),"slippage_bps":PAPER_SLIPPAGE_BPS,"exit_time":datetime.now(timezone.utc).isoformat(),"exit_reason":reason,"gross_pnl":round(gross,6),"exit_fee":round(fee,6),"fees":round(float(p.get("entry_fee",0))+fee,6),"net_pnl":round(gross-float(p.get("entry_fee",0))-fee+float(p.get("funding_pnl",0)),6)}
     PAPER["trades"].insert(0,trade); PAPER["trades"]=PAPER["trades"][:500]
+    strategy_meta = p.get("strategy_metadata") or {}
+    if strategy_meta.get("event_id") and strategy_meta.get("journal_persisted"):
+        try:
+            record_strategy_outcome(
+                event_id=strategy_meta["event_id"], net_pnl=trade["net_pnl"], outcome_status="CLOSED"
+            )
+        except Exception as journal_exc:
+            logger.warning("STRATEGY_OUTCOME_JOURNAL_UNAVAILABLE symbol=%s error=%s", symbol, type(journal_exc).__name__)
     # The event ledger must report the same fully-costed result as the trade record.
     paper_event("closed",f"{symbol} {p['side']} بسته شد: {reason}",symbol=symbol,net_pnl=trade["net_pnl"])
     paper_equity()
@@ -2951,7 +3064,10 @@ def paper_open(symbol,side,entry,atr,market_context=None):
     # the per-trade, aggregate portfolio-risk, or leverage caps by fee leakage.
     trade_risk_pct=PAPER_RISK_PCT/100
     portfolio_risk_pct=PAPER_MAX_PORTFOLIO_RISK_PCT/100
-    trade_risk_budget=equity*trade_risk_pct
+    correlation_multiplier=float((market_context or {}).get("correlation_risk", {}).get("multiplier", 1.0))
+    if not math.isfinite(correlation_multiplier) or not 0 < correlation_multiplier <= 1:
+        return
+    trade_risk_budget=equity*trade_risk_pct*correlation_multiplier
     portfolio_risk_budget=max(0.0,equity*portfolio_risk_pct-used_risk)
     qty_trade=trade_risk_budget/(effective_risk_per_unit+entry_fee_per_unit*trade_risk_pct)
     qty_portfolio=portfolio_risk_budget/(effective_risk_per_unit+entry_fee_per_unit*portfolio_risk_pct)
@@ -2965,7 +3081,7 @@ def paper_open(symbol,side,entry,atr,market_context=None):
     target=entry+2*distance if side=="LONG" else entry-2*distance
     entry_fee=qty*entry_fee_per_unit
     PAPER["balance"]=round(PAPER["balance"]-entry_fee,8)
-    p={"symbol":symbol,"side":side,"entry_price":round(entry,10),"reference_entry_price":round(entry/(1+(PAPER_SLIPPAGE_BPS/10000 if side=="LONG" else -PAPER_SLIPPAGE_BPS/10000)),10),"quantity":round(qty,10),"notional":round(qty*entry,8),"risk_amount":round(qty*effective_risk_per_unit,8),"stop_loss":round(stop,10),"take_profit":round(target,10),"opened_at":datetime.now(timezone.utc).isoformat(),"unrealized_pnl":0.0,"fee_bps":5.0,"entry_fee":round(entry_fee,8),"slippage_bps":PAPER_SLIPPAGE_BPS,"leverage_cap":PAPER_MAX_LEVERAGE,"funding_pnl":0.0,"funding_applied_ids":[],"market_confirmation":market_context or {}}
+    p={"symbol":symbol,"side":side,"entry_price":round(entry,10),"reference_entry_price":round(entry/(1+(PAPER_SLIPPAGE_BPS/10000 if side=="LONG" else -PAPER_SLIPPAGE_BPS/10000)),10),"quantity":round(qty,10),"notional":round(qty*entry,8),"risk_amount":round(qty*effective_risk_per_unit,8),"stop_loss":round(stop,10),"take_profit":round(target,10),"opened_at":datetime.now(timezone.utc).isoformat(),"unrealized_pnl":0.0,"fee_bps":5.0,"entry_fee":round(entry_fee,8),"slippage_bps":PAPER_SLIPPAGE_BPS,"leverage_cap":PAPER_MAX_LEVERAGE,"funding_pnl":0.0,"funding_applied_ids":[],"market_confirmation":market_context or {},"strategy_metadata":(market_context or {}).get("strategy") or {}}
     PAPER["positions"][symbol]=p
     paper_equity()
     paper_event("opened",f"ورود آزمایشی {side} روی {symbol}",symbol=symbol,entry=entry,stop=stop,target=target)
@@ -3557,8 +3673,11 @@ async def paper_scan_once():
     scan_skipped=0
     successful_symbols=0
     pending_entries=[]
+    strategy_metadata_by_symbol={}
     market_candidates=[]
     candidate_candles_by_symbol: dict[str, list[dict[str, Any]]] = {}
+    market_returns_by_symbol: dict[str, list[float]] = {}
+    market_last_candle_time_by_symbol: dict[str, int] = {}
     now_ms=int(datetime.now(timezone.utc).timestamp()*1000)
     for (_,symbol,price),candles in zip(candidates,results):
         if isinstance(candles,Exception):
@@ -3592,10 +3711,22 @@ async def paper_scan_once():
             scan_errors.append({"symbol":symbol,"error":"STALE_CLOSED_CANDLE","age_ms":candle_age_ms})
             continue
         successful_symbols+=1
-        candidate_candles_by_symbol[toobit_futures_symbol(symbol)] = candles
+        canonical_futures_symbol = toobit_futures_symbol(symbol)
+        candidate_candles_by_symbol[canonical_futures_symbol] = candles
+        market_returns_by_symbol[canonical_futures_symbol] = close_returns(candles)
+        market_last_candle_time_by_symbol[canonical_futures_symbol] = int(candles[-1]["time"])
         market_candidates.append((symbol, price))
-        closes=[c["close"] for c in candles]; fast=ema(closes[-60:],9); slow=ema(closes[-60:],21); momentum=rsi(closes,14)
-        side="LONG" if fast>slow and closes[-1]>fast and momentum>=55 else ("SHORT" if fast<slow and closes[-1]<fast and momentum<=45 else None)
+        try:
+            strategy_decision = select_regime_aware_strategy(candles)
+        except (ValueError, TypeError, OverflowError) as strategy_exc:
+            scan_errors.append({"symbol": symbol, "error": "STRATEGY_INPUT_" + type(strategy_exc).__name__})
+            continue
+        side = strategy_decision["side"] if strategy_decision["side"] != "NEUTRAL" else None
+        if side:
+            strategy_metadata_by_symbol[symbol] = {
+                **strategy_decision, "event_id": uuid.uuid4().hex,
+                "journal_persisted": False,
+            }
         current=None if live_execution_enabled else PAPER["positions"].get(symbol)
         if current:
             # Adaptive management is confined to the Paper ledger. It consumes
@@ -3850,16 +3981,58 @@ async def paper_scan_once():
                     "funding_rate": market_context.get("funding_rate"),
                     "funding_observed_at_ms": market_context.get("funding_observed_at_ms"),
                     "signal_time": datetime.now(timezone.utc).isoformat(),
+                    "strategy_id": (strategy_metadata_by_symbol.get(candidate_symbol) or {}).get("strategy_id"),
+                    "strategy_version": (strategy_metadata_by_symbol.get(candidate_symbol) or {}).get("strategy_version"),
+                    "strategy_event_id": (strategy_metadata_by_symbol.get(candidate_symbol) or {}).get("event_id"),
+                    "market_regime": (strategy_metadata_by_symbol.get(candidate_symbol) or {}).get("regime"),
+                    "setup_score": (strategy_metadata_by_symbol.get(candidate_symbol) or {}).get("setup_score"),
                 },
                 "gate": candidate_gate,
                 "market_context": market_context,
             })
         try:
             existing_live_positions = await get_live_open_positions_readonly()
+            open_position_symbols = {
+                str(getattr(position, "symbol", None) or (position.get("symbol") if isinstance(position, dict) else "")).upper()
+                for position in existing_live_positions
+            }
+            missing_position_symbols = sorted(
+                symbol for symbol in open_position_symbols
+                if symbol and symbol not in market_returns_by_symbol
+            )
+            if missing_position_symbols:
+                position_candle_results = await asyncio.gather(
+                    *(fetch_closed_futures_mark_price_candles(symbol, "15m", limit=80)
+                      for symbol in missing_position_symbols),
+                    return_exceptions=True,
+                )
+                for position_symbol, position_candles in zip(missing_position_symbols, position_candle_results):
+                    if not isinstance(position_candles, Exception) and len(position_candles) >= 31:
+                        position_quality = candle_sequence_quality(position_candles, 900_000, now_ms)
+                        if position_quality.get("status") == "ok":
+                            market_returns_by_symbol[position_symbol] = close_returns(position_candles)
+                            market_last_candle_time_by_symbol[position_symbol] = int(position_candles[-1]["time"])
             before_filter_count = len(selector_candidates)
             selector_candidates = exclude_candidates_with_open_positions(
                 selector_candidates, existing_live_positions
             )
+            for candidate in selector_candidates:
+                candidate_signal = candidate.get("signal") or {}
+                candidate_symbol = str(candidate_signal.get("symbol") or "").upper()
+                candidate_side = str(candidate_signal.get("side") or "").upper()
+                correlation = assess_candidate_correlation(
+                    candidate_symbol=candidate_symbol,
+                    candidate_side=candidate_side,
+                    candidate_returns=market_returns_by_symbol.get(candidate_symbol, []),
+                    open_positions=existing_live_positions,
+                    returns_by_symbol=market_returns_by_symbol,
+                    candidate_candle_time=market_last_candle_time_by_symbol.get(candidate_symbol),
+                    candle_time_by_symbol=market_last_candle_time_by_symbol,
+                )
+                candidate_signal["correlation_risk_multiplier"] = correlation["multiplier"]
+                candidate_signal["correlation_risk"] = correlation
+                candidate["signal"] = candidate_signal
+                candidate.setdefault("market_context", {})["correlation_risk"] = correlation
             skipped_existing = before_filter_count - len(selector_candidates)
             live_existing_position_skipped = skipped_existing
             if skipped_existing:
@@ -4005,10 +4178,51 @@ async def paper_scan_once():
         if not gate["eligible"]:
             rejected_signals += 1
             continue
+        strategy_meta = strategy_metadata_by_symbol.get(symbol)
+        if strategy_meta:
+            market_context["strategy"] = strategy_meta
+        if not live_execution_enabled:
+            paper_open_positions = [
+                {"symbol": toobit_futures_symbol(open_symbol) or open_symbol, "side": position.get("side")}
+                for open_symbol, position in PAPER["positions"].items()
+            ]
+            correlation = assess_candidate_correlation(
+                candidate_symbol=toobit_futures_symbol(symbol) or symbol,
+                candidate_side=side,
+                candidate_returns=market_returns_by_symbol.get(toobit_futures_symbol(symbol) or symbol, []),
+                open_positions=paper_open_positions,
+                returns_by_symbol=market_returns_by_symbol,
+                candidate_candle_time=market_last_candle_time_by_symbol.get(toobit_futures_symbol(symbol) or symbol),
+                candle_time_by_symbol=market_last_candle_time_by_symbol,
+            )
+            market_context["correlation_risk"] = correlation
         if live_execution_enabled:
             futures_symbol = toobit_futures_symbol(symbol)
             internal_token = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
+            journal_saved = False
+            if strategy_meta:
+                try:
+                    journal_saved = record_strategy_signal(
+                        event_id=strategy_meta["event_id"], symbol=futures_symbol or symbol,
+                        side=side, strategy_id=strategy_meta["strategy_id"],
+                        strategy_version=strategy_meta["strategy_version"],
+                        regime=strategy_meta["regime"], setup_score=strategy_meta["setup_score"],
+                        payload={
+                            "execution_mode": "LIVE", "features": strategy_meta.get("features"),
+                            "reasons": strategy_meta.get("reasons"), "market_gate": gate,
+                            "orderbook_imbalance": market_context.get("orderbook_imbalance"),
+                            "funding_rate": market_context.get("funding_rate"),
+                            "oi_trend": oi_trend,
+                            "trade_flow_imbalance": market_context.get("trade_flow_imbalance"),
+                            "news_blocked": (market_context.get("news_risk") or {}).get("blocked"),
+                        },
+                    )
+                    strategy_meta["journal_persisted"] = journal_saved
+                except Exception as journal_exc:
+                    logger.warning("STRATEGY_SIGNAL_JOURNAL_UNAVAILABLE symbol=%s error=%s", symbol, type(journal_exc).__name__)
             if not futures_symbol or not internal_token_is_configured(internal_token):
+                if journal_saved:
+                    mark_strategy_signal_status(event_id=strategy_meta["event_id"], status="NOT_EXECUTED")
                 logger.error("Live strategy order blocked symbol=%s reason=invalid_symbol_or_internal_auth", symbol)
             else:
                 live_intent = {
@@ -4026,6 +4240,13 @@ async def paper_scan_once():
                         "funding_rate": market_context.get("funding_rate"),
                         "funding_observed_at_ms": market_context.get("funding_observed_at_ms"),
                         "signal_time": datetime.now(timezone.utc).isoformat(),
+                        "strategy_id": (strategy_metadata_by_symbol.get(symbol) or {}).get("strategy_id"),
+                        "strategy_version": (strategy_metadata_by_symbol.get(symbol) or {}).get("strategy_version"),
+                        "strategy_event_id": (strategy_metadata_by_symbol.get(symbol) or {}).get("event_id"),
+                        "market_regime": (strategy_metadata_by_symbol.get(symbol) or {}).get("regime"),
+                        "setup_score": (strategy_metadata_by_symbol.get(symbol) or {}).get("setup_score"),
+                        "correlation_risk_multiplier": (market_context.get("correlation_risk") or {}).get("multiplier", 1.0),
+                        "correlation_risk": market_context.get("correlation_risk"),
                     },
                 }
                 try:
@@ -4033,6 +4254,8 @@ async def paper_scan_once():
                         Response(), live_intent, f"Bearer {internal_token}"
                     )
                     if not live_result.get("live_order_submitted"):
+                        if journal_saved:
+                            mark_strategy_signal_status(event_id=strategy_meta["event_id"], status="NOT_EXECUTED")
                         logger.warning(
                             "LIVE_ENTRY_NOT_SUBMITTED symbol=%s status=%s reason=%s",
                             futures_symbol, live_result.get("status"),
@@ -4054,12 +4277,16 @@ async def paper_scan_once():
                                 live_result.get("entry_quality_status"),
                             )
                 except HTTPException as exc:
+                    if journal_saved:
+                        mark_strategy_signal_status(event_id=strategy_meta["event_id"], status="NOT_EXECUTED")
                     logger.warning(
                         "Toobit live strategy order blocked symbol=%s client_order_id=%s status=%s reason=%s",
                         futures_symbol, live_intent["newClientOrderId"],
                         exc.status_code, str(exc.detail)[:160],
                     )
                 except Exception as exc:
+                    if journal_saved:
+                        mark_strategy_signal_status(event_id=strategy_meta["event_id"], status="NOT_EXECUTED")
                     logger.exception(
                         "Toobit live strategy order failed symbol=%s error=%s",
                         futures_symbol, type(exc).__name__,
@@ -4084,6 +4311,25 @@ async def paper_scan_once():
                 logger.warning("Toobit live signal preflight blocked symbol=%s reason=%s", symbol, str(exc)[:160])
         if not live_execution_enabled:
             paper_open(symbol,side,price,atr,market_context)
+            if strategy_meta and symbol in PAPER["positions"]:
+                try:
+                    strategy_meta["journal_persisted"] = record_strategy_signal(
+                        event_id=strategy_meta["event_id"], symbol=toobit_futures_symbol(symbol) or symbol,
+                        side=side, strategy_id=strategy_meta["strategy_id"],
+                        strategy_version=strategy_meta["strategy_version"],
+                        regime=strategy_meta["regime"], setup_score=strategy_meta["setup_score"],
+                        payload={
+                            "execution_mode": "PAPER", "features": strategy_meta.get("features"),
+                            "reasons": strategy_meta.get("reasons"), "market_gate": gate,
+                            "orderbook_imbalance": market_context.get("orderbook_imbalance"),
+                            "funding_rate": market_context.get("funding_rate"),
+                            "oi_trend": oi_trend,
+                            "trade_flow_imbalance": market_context.get("trade_flow_imbalance"),
+                            "news_blocked": (market_context.get("news_risk") or {}).get("blocked"),
+                        },
+                    )
+                except Exception as journal_exc:
+                    logger.warning("STRATEGY_SIGNAL_JOURNAL_UNAVAILABLE symbol=%s error=%s", symbol, type(journal_exc).__name__)
     PAPER["signals_considered"] = len(pending_entries)
     PAPER["signals_rejected"] = rejected_signals
     PAPER["confirmation_errors"] = confirmation_errors
@@ -4133,6 +4379,7 @@ async def wait_for_initial_intelligence_refresh(
 
 
 async def paper_worker():
+    last_strategy_outcome_sync = 0.0
     if _live_strategy_execution_enabled():
         # The first live scan waits for a complete news-source attempt. If that
         # attempt times out or providers are unavailable, the normal news gate
@@ -4144,6 +4391,30 @@ async def paper_worker():
         except Exception as exc:
             PAPER["last_error"] = type(exc).__name__
             logger.exception("Paper scan failed: %s", type(exc).__name__)
+        if _live_strategy_execution_enabled():
+            now_mono = asyncio.get_running_loop().time()
+            if now_mono - last_strategy_outcome_sync >= 300:
+                last_strategy_outcome_sync = now_mono
+                try:
+                    token = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
+                    if not internal_token_is_configured(token):
+                        raise RuntimeError("internal_api_token_unavailable")
+                    report = await read_live_toobit_reports(
+                        Response(), days=1, limit=500,
+                        authorization=f"Bearer {token}",
+                    )
+                    logger.info(
+                        "LIVE_STRATEGY_OUTCOME_SYNC positions=%s closed=%s partial=%s fills=%s",
+                        report.get("history_position_count"),
+                        report.get("returned_closed_positions"),
+                        report.get("returned_partial_close_positions"),
+                        report.get("user_trade_fill_count"),
+                    )
+                except Exception as report_exc:
+                    logger.warning(
+                        "LIVE_STRATEGY_OUTCOME_SYNC_UNAVAILABLE error=%s",
+                        type(report_exc).__name__,
+                    )
         if os.getenv("SAMER_TOOBIT_ADAPTIVE_PROFIT_PROTECTION_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}:
             print("ADAPTIVE_PROFIT_PROTECTION_CYCLE_START", flush=True)
             try:
@@ -4348,6 +4619,15 @@ def _require_internal_admin(authorization: str | None) -> None:
     configured = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
     if not valid_internal_bearer(configured, authorization):
         raise HTTPException(status_code=401, detail="Unauthorized")
+
+@app.get("/api/private/strategy-performance")
+async def private_strategy_performance(authorization: str | None = Header(default=None)):
+    """Authenticated, aggregate strategy outcomes; no credentials or account secrets."""
+    _require_internal_admin(authorization)
+    try:
+        return strategy_performance_summary()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"strategy_journal_unavailable:{type(exc).__name__}") from None
 
 
 @app.get("/api/private/storage/paper-state-check")

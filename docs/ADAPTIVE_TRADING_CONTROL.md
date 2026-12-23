@@ -1,0 +1,51 @@
+# SAMER adaptive strategy, learning, and risk controls
+
+## Strategy selection
+
+The scanner selects among four independent models using validated, chronological, closed 15-minute candles:
+
+- `TREND_FOLLOWING`: EMA spread, normalized slope, and aligned short/medium-horizon momentum.
+- `MEAN_REVERSION`: range regime, band displacement, and RSI exhaustion.
+- `BREAKOUT`: closed-candle range break with volume confirmation.
+- `MOMENTUM`: aligned short/medium-horizon returns in transitional regimes.
+
+High-volatility regimes require stronger breakout volume confirmation. No signal is emitted when a regime/model combination has no qualifying setup. The setup score is not a calibrated win probability.
+
+## Validation
+
+`GET /api/analysis/adaptive-backtest/{symbol}` runs the adaptive selector against closed historical candles. It fills at the next candle open, resolves same-candle stop/target ambiguity in favor of the stop, and models taker fees, adverse slippage, observed funding settlements, a 0.5% equity risk budget, and a conservative 3x leverage cap. It returns a chronological 70/30 holdout plus five expanding-history rolling test windows. Funding coverage is explicitly marked unverified when the exchange history does not prove completeness. Historical results are screening evidence, not proof of profitability.
+
+## Learning and outcome attribution
+
+Strategy signals are recorded only after the market confirmation gate and after a paper position is opened or a live entry is being submitted. Paper closes record fully-costed net PnL. Live entry metadata is persisted with the acknowledged order; Toobit position history is reconciled every 300 seconds while live mode is enabled.
+
+A live outcome is attributed only when there is exactly one acknowledged SAMER entry matching the exchange-reported symbol, side, and open time within the 5-minute pre-entry snapshot window. Ambiguous/manual exchange positions remain unattributed rather than being guessed. Closed outcomes are grouped by strategy, regime, symbol, and side, with win rate, net PnL, expectancy, and profit factor. Samples below 30 closes are labelled screening-only. Partial outcomes are kept separate. Automatic live parameter promotion is disabled.
+
+Authenticated report: `GET /api/private/strategy-performance`.
+
+## Adaptive risk policy
+
+These are SAMER application controls, not Toobit account-wide restrictions:
+
+| Control | Policy |
+|---|---:|
+| Maximum planned risk per entry | 0.5% of account equity |
+| Aggregate verified open stop-risk | 2.0% of account equity |
+| Daily drawdown >= 1% | reduce planned size 25% |
+| Daily drawdown >= 2% | reduce planned size 50% |
+| Daily drawdown >= 4% | stop new SAMER entries |
+| Peak-to-trough drawdown >= 3% | reduce planned size 25% |
+| Peak-to-trough drawdown >= 5% | reduce planned size 50% |
+| Peak-to-trough drawdown >= 10% | stop new SAMER entries |
+| Correlated directional exposure | scale size to 75%, 50%, or 35% |
+
+The correlation check uses aligned closed-candle returns for open positions. Missing correlation data applies a conservative 25% size reduction; it does not veto the whole scanner. A symbol is skipped individually when its Toobit minimum quantity would exceed its remaining risk budget. The severe drawdown lock only prevents new SAMER entries; it does not disable Toobit, change account leverage, cancel orders, or close existing positions.
+
+Toobit contract precision, minimum/maximum quantity, per-symbol leverage configuration, fresh account snapshots, available margin, estimated fees/funding/slippage, exchange-confirmed TP/SL, and the 1.20x margin-headroom reserve remain independent hard checks. The adaptive equity high-water and daily-start state is stored in the durable SQLite database at `SAMER_SQLITE_PATH` (Railway default `/data/samer.db`). If durable risk state cannot be verified, live preflight fails closed.
+
+## Operating boundaries
+
+- No live order is submitted by unit tests or the historical backtest.
+- No strategy score is represented as a probability of profit.
+- No automatic strategy parameter changes are promoted to live execution.
+- Risk controls size or reject an individual SAMER candidate; they do not impose an exchange-wide trading restriction.

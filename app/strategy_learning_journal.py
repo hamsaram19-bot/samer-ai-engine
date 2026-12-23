@@ -25,9 +25,12 @@ def _connect(path: str | None = None):
         side TEXT, strategy_id TEXT NOT NULL, strategy_version TEXT NOT NULL,
         regime TEXT, setup_score REAL, observed_at TEXT NOT NULL,
         outcome_net_pnl REAL, outcome_status TEXT NOT NULL,
-        payload_json TEXT NOT NULL
+        outcome_at TEXT, payload_json TEXT NOT NULL
     )""")
-    db.execute("CREATE INDEX IF NOT EXISTS samer_strategy_journal_group_idx ON samer_strategy_journal(strategy_id,regime,event_type)")
+    columns = {row[1] for row in db.execute("PRAGMA table_info(samer_strategy_journal)")}
+    if "outcome_at" not in columns:
+        db.execute("ALTER TABLE samer_strategy_journal ADD COLUMN outcome_at TEXT")
+    db.execute("CREATE INDEX IF NOT EXISTS samer_strategy_journal_group_idx ON samer_strategy_journal(strategy_id,regime,symbol,side,event_type)")
     return db
 
 
@@ -64,8 +67,9 @@ def record_strategy_outcome(
     with _connect(path) as db:
         cur = db.execute(
             """UPDATE samer_strategy_journal SET event_type='OUTCOME',
-               outcome_net_pnl=?,outcome_status=? WHERE event_id=? AND event_type='SIGNAL'""",
-            (pnl, outcome_status, event_id),
+               outcome_net_pnl=?,outcome_status=?,outcome_at=?
+               WHERE event_id=? AND event_type IN ('SIGNAL','OUTCOME')""",
+            (pnl, outcome_status, datetime.now(timezone.utc).isoformat(), event_id),
         )
         return cur.rowcount == 1
 
@@ -73,21 +77,41 @@ def record_strategy_outcome(
 def strategy_performance_summary(*, path: str | None = None) -> dict[str, Any]:
     with _connect(path) as db:
         rows = db.execute(
-            """SELECT strategy_id,regime,COUNT(*),SUM(CASE WHEN outcome_net_pnl>0 THEN 1 ELSE 0 END),
-               SUM(outcome_net_pnl),AVG(outcome_net_pnl)
-               FROM samer_strategy_journal WHERE event_type='OUTCOME'
-               GROUP BY strategy_id,regime ORDER BY strategy_id,regime"""
+            """SELECT strategy_id,regime,symbol,side,COUNT(*),
+               SUM(CASE WHEN outcome_net_pnl>0 THEN 1 ELSE 0 END),
+               SUM(outcome_net_pnl),
+               AVG(outcome_net_pnl),
+               SUM(CASE WHEN outcome_net_pnl>0 THEN outcome_net_pnl ELSE 0 END),
+               SUM(CASE WHEN outcome_net_pnl<0 THEN -outcome_net_pnl ELSE 0 END)
+               FROM samer_strategy_journal
+               WHERE event_type='OUTCOME' AND outcome_status='CLOSED'
+               GROUP BY strategy_id,regime,symbol,side
+               ORDER BY strategy_id,regime,symbol,side"""
         ).fetchall()
         pending = db.execute(
             "SELECT COUNT(*) FROM samer_strategy_journal WHERE event_type='SIGNAL' AND outcome_status='PENDING'"
         ).fetchone()[0]
+        partial = db.execute(
+            "SELECT COUNT(*) FROM samer_strategy_journal WHERE event_type='OUTCOME' AND outcome_status='PARTIAL'"
+        ).fetchone()[0]
+    groups = []
+    for row in rows:
+        trades, wins = row[4], row[5]
+        gross_profit = row[8] or 0
+        gross_loss = row[9] or 0
+        groups.append({
+            "strategy_id": row[0], "regime": row[1], "symbol": row[2], "side": row[3],
+            "closed_trades": trades, "wins": wins,
+            "win_rate_pct": round(wins / trades * 100, 2) if trades else None,
+            "net_pnl": row[6], "expectancy_net_pnl": row[7],
+            "profit_factor": round(gross_profit / gross_loss, 4) if gross_loss else None,
+            "sample_status": "SCREENING_ONLY" if trades < 30 else "LARGER_SAMPLE_REQUIRES_OOS_VALIDATION",
+        })
     return {
         "mode": "REALIZED_OUTCOME_JOURNAL",
-        "groups": [{
-            "strategy_id": r[0], "regime": r[1], "closed_trades": r[2],
-            "wins": r[3], "win_rate_pct": round(r[3] / r[2] * 100, 2) if r[2] else None,
-            "net_pnl": r[4], "average_net_pnl": r[5],
-        } for r in rows],
+        "groups": groups,
         "pending_signals": pending,
+        "partial_outcomes": partial,
+        "live_attribution": "ONLY_UNIQUELY_LINKED_TOOBIT_ORDERS",
         "learning_mode": "OBSERVATION_ONLY_NO_AUTOMATIC_LIVE_PARAMETER_PROMOTION",
     }

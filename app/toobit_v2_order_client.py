@@ -1661,6 +1661,27 @@ class ToobitV2OrderClient:
             ) from None
         return self._decode(response)
 
+    async def get_order_by_client_order_id(
+        self, *, orig_client_order_id: str,
+    ) -> dict[str, Any]:
+        """Read one V2 regular order by its unique origClientOrderId."""
+        client_id = str(orig_client_order_id)
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", client_id):
+            raise ValueError("invalid_client_order_id")
+        query = self._signed_query({
+            "origClientOrderId": client_id,
+            "category": "USDT",
+        })
+        try:
+            response = await self._http.get(
+                f"{ORDER_PATH}?{query}", headers=self._headers(),
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_v2_order_by_client_id_lookup_unknown:{type(exc).__name__}"
+            ) from None
+        return self._decode(response)
+
     async def create_order(self, body: Mapping[str, Any]) -> dict[str, Any]:
         if not self._mutations_enabled:
             raise LiveMutationDisabled("live_order_submission_disabled")

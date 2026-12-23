@@ -245,11 +245,14 @@ class ToobitV2OrderClient:
         endpoint_supported_for_account_mode: bool,
         planner_status: str,
         execution_approved: bool,
+        ledger: Any,
+        intent_id: str,
     ) -> dict[str, Any]:
-        """Submit one Toobit one-click reverse; never retry an ambiguous write.
+        """Submit exactly once, consuming a durable ledger claim before network I/O.
 
-        The caller must persist a unique operation intent and reconcile the
-        resulting fills/position/protection before any further mutation.
+        Any transport, HTTP, or response-shape uncertainty is persisted as
+        AMBIGUOUS. The caller must reconcile positions and protection read-only;
+        this method never retries and never treats the reverse response as a fill.
         """
         if not self._mutations_enabled:
             raise LiveMutationDisabled("live_reverse_position_disabled")
@@ -275,6 +278,24 @@ class ToobitV2OrderClient:
             raise ValueError("invalid_reverse_quantity") from None
         if not qty.is_finite() or qty <= 0:
             raise ValueError("invalid_reverse_quantity")
+        if ledger is None or not isinstance(intent_id, str) or not intent_id.strip():
+            raise LiveMutationDisabled("durable_reverse_intent_required")
+        intent = ledger.get(intent_id)
+        expected_new_side = "SHORT" if normalized_side == "LONG" else "LONG"
+        if not intent or (
+            intent.get("symbol") != normalized_symbol
+            or intent.get("old_side") != normalized_side
+            or intent.get("new_side") != expected_new_side
+            or Decimal(str(intent.get("quantity", "0"))) != qty
+            or intent.get("account_mode") != "ONE_WAY"
+            or intent.get("state") != "INTENT_RECORDED"
+            or intent.get("attempt_count") != 0
+        ):
+            raise LiveMutationDisabled("durable_reverse_intent_mismatch_or_already_claimed")
+
+        # Commit the atomic one-shot claim before the exchange can receive a
+        # request. A restart or concurrent caller cannot submit this intent again.
+        ledger.claim_exchange_submission(intent_id, execution_approved=True)
         query = self._signed_query({
             "symbol": normalized_symbol,
             "side": normalized_side,
@@ -286,13 +307,26 @@ class ToobitV2OrderClient:
                 f"/api/v1/futures/reversePosition?{query}",
                 headers=self._headers(),
             )
+            payload = self._decode(response)
+            data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+            order_id = str(data.get("orderId") or "").strip() if isinstance(data, dict) else ""
+            if not order_id or not re.fullmatch(r"[0-9]{1,32}", order_id):
+                ledger.mark_ambiguous(intent_id, reason="reverse_response_missing_valid_order_id")
+                raise ToobitV2OrderError("toobit_reverse_submission_state_unknown:missing_order_id")
+            ledger.transition(
+                intent_id, "ACKNOWLEDGED", exchange_order_id=order_id,
+                detail={"exchange_acknowledged": True},
+            )
+            return payload
         except httpx.RequestError as exc:
-            # The exchange may have closed the old side before the reverse
-            # entry failed. Do not retry; caller must reconcile both sides.
+            ledger.mark_ambiguous(intent_id, reason=f"transport:{type(exc).__name__}")
             raise ToobitV2OrderError(
                 f"toobit_reverse_submission_state_unknown:{type(exc).__name__}"
             ) from None
-        return self._decode(response)
+        except ToobitV2OrderError:
+            if ledger.get(intent_id).get("state") == "SUBMITTING":
+                ledger.mark_ambiguous(intent_id, reason="exchange_response_uncertain")
+            raise
 
     async def get_order(
         self, *, symbol: str, orig_client_order_id: str,

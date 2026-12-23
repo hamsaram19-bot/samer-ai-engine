@@ -281,8 +281,10 @@ class ToobitV2OrderClient:
         if ledger is None or not isinstance(intent_id, str) or not intent_id.strip():
             raise LiveMutationDisabled("durable_reverse_intent_required")
         intent = ledger.get(intent_id)
+        if not intent:
+            raise LiveMutationDisabled("durable_reverse_intent_required")
         expected_new_side = "SHORT" if normalized_side == "LONG" else "LONG"
-        if not intent or (
+        if (
             intent.get("symbol") != normalized_symbol
             or intent.get("old_side") != normalized_side
             or intent.get("new_side") != expected_new_side

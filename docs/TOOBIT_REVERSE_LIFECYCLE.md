@@ -208,8 +208,9 @@ opposite-side open stage, exact close-fill/open-quantity matching, and exact
 quantity plus distinct stop/TP IDs before the ledger reports completion.
 
 This is a **ledger foundation only**. It is not yet wired into the production
-coordinator, order transport, startup recovery worker, or Toobit order
-reconciliation. It must not be interpreted as an enabled staged reversal.
+coordinator or startup recovery worker. The new V2 order lookup and existing V1
+close lookup are transport primitives only; no staged order is submitted by
+the coordinator yet. It must not be interpreted as an enabled staged reversal.
 Before any live use, integration must add signed client-ID order lookup for
 both stages, fresh position/order/protection readbacks, restart recovery,
 partial-close handling, protection installation and effective-order

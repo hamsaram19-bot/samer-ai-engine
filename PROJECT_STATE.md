@@ -552,4 +552,4 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 ### 19.19 Require explicit mode field; positions cannot infer Hedge (2026-12-23)
 - Follow-up safety review found the same inference risk in simultaneous LONG+SHORT rows: the newly live Separate Isolated mode creates independent positions, and Toobit does not document that opposite-side rows are equivalent to Hedge mode. The parser previously inferred HEDGE from both sides; that inference is now removed.
 - `assess_toobit_position_mode` now accepts only explicit One-Way/Hedge mode fields. Margin type, WHOLE/SEPARATE, one-sided positions, and simultaneous opposite-side positions all remain UNKNOWN. Added regression test and updated runbook.
-- Code commit 303c46ff0c8f6a980a93a2b4537b26db0ba96504; test commit 293bb9c82871a892095d61501bd00e55debb1d56; docs b940fd7bf23952108d1512e6c71505b7eae352f5. Latest-head CI pending.
+- Code commit 303c46ff0c8f6a980a93a2b4537b26db0ba96504; test commit 293bb9c82871a892095d61501bd00e55debb1d56; docs b940fd7bf23952108d1512e6c71505b7eae352f5. All four workflows passed on PR head fb5e705bd1680820219e6352793e2e66958e2502.

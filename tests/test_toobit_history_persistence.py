@@ -237,6 +237,7 @@ class ClosedHistoryPersistenceTests(unittest.IsolatedAsyncioTestCase):
                 strategy_id="TREND_FOLLOWING", strategy_version="v1",
                 market_regime="TRENDING", setup_score="0.8",
             )
+            adapter._mark_strategy_entry_submitted(database, "client-order-1")
             with patch.object(adapter, "_db_path", return_value=database):
                 persisted = adapter._persist_report_history([closed], [], [])
             summary = strategy_performance_summary(path=database)

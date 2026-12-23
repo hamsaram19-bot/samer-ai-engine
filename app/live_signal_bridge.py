@@ -720,14 +720,31 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     if net_loss_per_underlying <= 0:
         raise LiveSignalPreflightError("invalid_net_loss_per_underlying")
     quantity_ceiling = min(max_underlying_by_margin, exchange_max_underlying)
-    underlying_quantity, contract_quantity = _margin_compliant_quantity(
-        max_underlying=quantity_ceiling,
-        minimum_underlying=minimum_for_filters,
-        exchange_max_underlying=exchange_max_underlying,
-        underlying_step=underlying_step,
-        contract_multiplier=multiplier,
-        contract_precision=precision,
-    )
+    try:
+        underlying_quantity, contract_quantity = _margin_compliant_quantity(
+            max_underlying=quantity_ceiling,
+            minimum_underlying=minimum_for_filters,
+            exchange_max_underlying=exchange_max_underlying,
+            underlying_step=underlying_step,
+            contract_multiplier=multiplier,
+            contract_precision=precision,
+        )
+    except LiveSignalPreflightError as exc:
+        # Emit only derived diagnostics. Never log account balances, margin,
+        # position sizes, API credentials, or raw authenticated payloads.
+        if str(exc) == "available_margin_below_exchange_minimum":
+            print(
+                "TOOBIT_MARGIN_SIZING_REJECT "
+                f"symbol={symbol} "
+                f"margin_ceiling_reaches_exchange_minimum={quantity_ceiling >= minimum_for_filters} "
+                f"margin_ceiling_reaches_step={_floor_step(quantity_ceiling, underlying_step) >= minimum_for_filters} "
+                f"contract_grid_can_represent_minimum="
+                f"{(_ceil_step(_ceil_step(minimum_for_filters, underlying_step) / multiplier, precision) * multiplier) >= minimum_for_filters} "
+                f"exchange_max_reaches_minimum={exchange_max_underlying >= minimum_for_filters} "
+                "reason=available_margin_below_exchange_minimum",
+                flush=True,
+            )
+        raise
     notional = underlying_quantity * entry
     risk_amount = underlying_quantity * distance
     final_economics = _net_trade_cost_estimates(

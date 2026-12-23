@@ -51,7 +51,7 @@ def snapshot(slope=1.0):
 class MultiAgentResearchTests(unittest.TestCase):
     def test_aligned_evidence_returns_advisory_long(self):
         result = evaluate_multi_agent_research(snapshot(), now_ms=NOW)
-        self.assertEqual(result["decision"], "LONG")
+        self.assertEqual(result["decision"], "LONG", result)
         self.assertEqual(result["decision_reason"], "independent_evidence_aligned")
         self.assertEqual(len(result["agents"]), 4)
         self.assertEqual(result["execution_authority"], "NONE")
@@ -60,7 +60,7 @@ class MultiAgentResearchTests(unittest.TestCase):
 
     def test_aligned_downtrend_returns_advisory_short(self):
         result = evaluate_multi_agent_research(snapshot(-1.0), now_ms=NOW)
-        self.assertEqual(result["decision"], "SHORT")
+        self.assertEqual(result["decision"], "SHORT", result)
 
     def test_market_disagreement_forces_no_trade(self):
         data = snapshot()

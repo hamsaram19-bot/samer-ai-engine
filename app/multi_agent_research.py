@@ -313,6 +313,24 @@ def evaluate_multi_agent_research(snapshot: Mapping[str, Any], *, now_ms: int) -
         if item["direction"] not in ("NEUTRAL", decision):
             countercase.append(f'{item["agent"]}:direction_disagrees')
     risk_metrics = {item["metric"]: item["value"] for item in by_name["risk"]["evidence"]}
+    entry_reference = risk_metrics.get("entry_reference_price")
+    stop_distance = risk_metrics.get("suggested_stop_distance")
+    target_distance = risk_metrics.get("suggested_take_profit_distance")
+    stop_loss_price = None
+    take_profit_price = None
+    if (decision in ("LONG", "SHORT") and isinstance(entry_reference, (int, float))
+            and isinstance(stop_distance, (int, float))
+            and isinstance(target_distance, (int, float))
+            and entry_reference > 0 and stop_distance > 0 and target_distance > 0):
+        if decision == "LONG":
+            stop_loss_price = round(entry_reference - stop_distance, 8)
+            take_profit_price = round(entry_reference + target_distance, 8)
+        else:
+            stop_loss_price = round(entry_reference + stop_distance, 8)
+            take_profit_price = round(entry_reference - target_distance, 8)
+        if stop_loss_price <= 0 or take_profit_price <= 0:
+            stop_loss_price = None
+            take_profit_price = None
     return {
         "engine": "SAMER_MULTI_AGENT_RESEARCH",
         "version": VERSION,
@@ -334,9 +352,16 @@ def evaluate_multi_agent_research(snapshot: Mapping[str, Any], *, now_ms: int) -
             "position_size_authority": "NONE",
             "recommendation_authority": "ADVISORY_ONLY",
             "costs_included": False,
-            "reference_entry_price": risk_metrics.get("entry_reference_price"),
-            "suggested_stop_distance": risk_metrics.get("suggested_stop_distance"),
-            "suggested_take_profit_distance": risk_metrics.get("suggested_take_profit_distance"),
+            "reference_entry_price": entry_reference,
+            "suggested_stop_distance": stop_distance,
+            "suggested_take_profit_distance": target_distance,
+            "suggested_stop_loss_price": stop_loss_price,
+            "suggested_take_profit_price": take_profit_price,
+            "price_levels_status": "ADVISORY_ONLY" if stop_loss_price is not None else "UNAVAILABLE_WITHOUT_DIRECTION_OR_VALID_RISK_INPUTS",
+            "estimated_fees_usdt": None,
+            "estimated_funding_usdt": None,
+            "estimated_slippage_usdt": None,
+            "cost_estimates_status": "NOT_AVAILABLE_NO_VERIFIED_FEE_FUNDING_SLIPPAGE_INPUTS",
             "suggested_risk_budget_usdt": risk_metrics.get("per_trade_risk_budget_usdt"),
             "suggested_notional_usdt_before_costs": risk_metrics.get("suggested_notional_usdt_before_costs"),
             "notional_estimate_assumption": "1x margin cap; excludes fees, funding, slippage, leverage and contract filters",

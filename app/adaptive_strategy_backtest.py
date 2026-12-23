@@ -1,0 +1,197 @@
+"""Cost-aware, next-bar-fill backtest for the regime-adaptive strategy selector."""
+from __future__ import annotations
+
+import math
+from collections import defaultdict
+from statistics import mean
+from typing import Any
+
+from app.adaptive_strategy_engine import select_regime_aware_strategy
+
+
+def _metrics(trades: list[dict[str, Any]], *, risk_fraction_pct: float, leverage_cap: float) -> dict[str, Any]:
+    equity = peak = 1.0
+    max_drawdown = 0.0
+    returns = []
+    wins = losses = 0
+    gross_profit = gross_loss = 0.0
+    for trade in trades:
+        stop_distance_pct = abs(trade["entry_price"] - trade["stop_price"]) / trade["entry_price"] * 100
+        cost_risk_pct = trade["fees_pct"] + trade["slippage_pct"] + max(0.0, -trade["funding_pnl_pct"])
+        effective_risk_pct = max(1e-9, stop_distance_pct + cost_risk_pct)
+        notional_multiple = min(leverage_cap, risk_fraction_pct / effective_risk_pct * 100)
+        account_return_pct = trade["net_return_pct"] * notional_multiple
+        equity *= max(0.0, 1.0 + account_return_pct / 100)
+        peak = max(peak, equity)
+        if peak > 0:
+            max_drawdown = max(max_drawdown, (peak - equity) / peak * 100)
+        returns.append(account_return_pct)
+        if account_return_pct > 0:
+            wins += 1
+            gross_profit += account_return_pct
+        else:
+            losses += 1
+            gross_loss += abs(account_return_pct)
+    return {
+        "trades": len(trades),
+        "wins": wins,
+        "losses": losses,
+        "win_rate_pct": round(wins / len(trades) * 100, 2) if trades else None,
+        "net_return_pct": round((equity - 1) * 100, 4),
+        "expectancy_per_trade_pct_equity": round(mean(returns), 5) if returns else None,
+        "profit_factor": round(gross_profit / gross_loss, 4) if gross_loss else None,
+        "max_drawdown_pct": round(max_drawdown, 4),
+        "position_sizing": {
+            "risk_budget_pct_equity": risk_fraction_pct,
+            "leverage_cap": leverage_cap,
+            "method": "risk_budget_divided_by_stop_distance_plus_costs",
+        },
+    }
+
+
+def run_regime_adaptive_backtest(
+    candles: list[dict[str, Any]], *,
+    fee_bps_per_side: float = 5.0,
+    slippage_bps_per_side: float = 2.0,
+    funding_events: list[dict[str, Any]] | None = None,
+    max_holding_candles: int = 20,
+    risk_fraction_pct: float = 0.5,
+    leverage_cap: float = 3.0,
+    oos_split_fraction: float = 0.7,
+    minimum_oos_trades: int = 20,
+) -> dict[str, Any]:
+    """Use only closed signal bars; fill at next open and conservatively resolve intrabar ties."""
+    if not isinstance(candles, list) or len(candles) < 80:
+        raise ValueError("insufficient_backtest_candles")
+    for value, name, minimum, maximum in (
+        (fee_bps_per_side, "fee_bps_per_side", 0.0, 100.0),
+        (slippage_bps_per_side, "slippage_bps_per_side", 0.0, 100.0),
+        (risk_fraction_pct, "risk_fraction_pct", 0.01, 2.0),
+        (leverage_cap, "leverage_cap", 1.0, 20.0),
+        (oos_split_fraction, "oos_split_fraction", 0.5, 0.9),
+    ):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not minimum <= value <= maximum:
+            raise ValueError(f"invalid_{name}")
+    if isinstance(max_holding_candles, bool) or not isinstance(max_holding_candles, int) or not 1 <= max_holding_candles <= 200:
+        raise ValueError("invalid_max_holding_candles")
+    if isinstance(minimum_oos_trades, bool) or not isinstance(minimum_oos_trades, int) or minimum_oos_trades < 1:
+        raise ValueError("invalid_minimum_oos_trades")
+
+    events = funding_events or []
+    normalized_events = []
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        try:
+            stamp, rate = int(event["time"]), float(event["rate"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        if stamp > 0 and math.isfinite(rate):
+            normalized_events.append((stamp, rate))
+    normalized_events.sort()
+
+    fee_rate = fee_bps_per_side / 10000.0
+    slippage_rate = slippage_bps_per_side / 10000.0
+    trades = []
+    i = 59
+    while i < len(candles) - 1:
+        decision = select_regime_aware_strategy(candles[:i + 1])
+        side = decision["side"]
+        if side not in {"LONG", "SHORT"}:
+            i += 1
+            continue
+        entry_index = i + 1
+        entry_reference = float(candles[entry_index]["open"])
+        if not math.isfinite(entry_reference) or entry_reference <= 0:
+            i += 1
+            continue
+        distance = max(float(decision["atr"]) * 1.5, entry_reference * 0.001)
+        stop = entry_reference - distance if side == "LONG" else entry_reference + distance
+        target = entry_reference + distance * 2 if side == "LONG" else entry_reference - distance * 2
+        exit_index = min(entry_index + max_holding_candles, len(candles) - 1)
+        exit_reference = float(candles[exit_index]["close"])
+        exit_reason = "MAX_HOLD"
+        for j in range(entry_index, exit_index + 1):
+            bar = candles[j]
+            hit_stop = bar["low"] <= stop if side == "LONG" else bar["high"] >= stop
+            hit_target = bar["high"] >= target if side == "LONG" else bar["low"] <= target
+            if hit_stop:
+                exit_index, exit_reference, exit_reason = j, stop, "STOP_LOSS"
+                break
+            if hit_target:
+                exit_index, exit_reference, exit_reason = j, target, "TAKE_PROFIT"
+                break
+
+        entry_fill = entry_reference * (1 + slippage_rate if side == "LONG" else 1 - slippage_rate)
+        exit_fill = exit_reference * (1 - slippage_rate if side == "LONG" else 1 + slippage_rate)
+        direction = 1.0 if side == "LONG" else -1.0
+        gross_pct = (exit_fill / entry_fill - 1.0) * direction * 100
+        fees_pct = fee_rate * (entry_fill + exit_fill) / entry_fill * 100
+        applicable = [rate for stamp, rate in normalized_events if candles[entry_index]["time"] < stamp <= candles[exit_index]["time"]]
+        funding_pnl_pct = sum((-rate if side == "LONG" else rate) * 100 for rate in applicable)
+        net_pct = gross_pct - fees_pct + funding_pnl_pct
+        trades.append({
+            "strategy_id": decision["strategy_id"],
+            "strategy_version": decision["strategy_version"],
+            "regime": decision["regime"],
+            "side": side,
+            "signal_time": candles[i]["time"],
+            "entry_time": candles[entry_index]["time"],
+            "exit_time": candles[exit_index]["time"],
+            "entry_price": round(entry_fill, 10),
+            "exit_price": round(exit_fill, 10),
+            "stop_price": round(stop, 10),
+            "target_price": round(target, 10),
+            "exit_reason": exit_reason,
+            "gross_return_pct": round(gross_pct, 5),
+            "fees_pct": round(fees_pct, 5),
+            "slippage_pct": round(2 * slippage_rate * 100, 5),
+            "funding_pnl_pct": round(funding_pnl_pct, 5),
+            "net_return_pct": round(net_pct, 5),
+            "funding_events": len(applicable),
+        })
+        i = exit_index + 1
+
+    split_index = max(1, min(len(candles) - 1, int(len(candles) * oos_split_fraction)))
+    split_time = int(candles[split_index]["time"])
+    in_sample = [t for t in trades if t["exit_time"] < split_time]
+    out_of_sample = [t for t in trades if t["entry_time"] >= split_time]
+    crossing = [t for t in trades if t not in in_sample and t not in out_of_sample]
+
+    grouped: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for trade in trades:
+        grouped[(trade["strategy_id"], trade["regime"])].append(trade)
+    strategy_groups = []
+    for (strategy_id, regime), items in sorted(grouped.items()):
+        stats = _metrics(items, risk_fraction_pct=risk_fraction_pct, leverage_cap=leverage_cap)
+        strategy_groups.append({"strategy_id": strategy_id, "regime": regime, **stats})
+
+    oos_metrics = _metrics(out_of_sample, risk_fraction_pct=risk_fraction_pct, leverage_cap=leverage_cap)
+    return {
+        "status": "ok" if oos_metrics["trades"] >= minimum_oos_trades else "insufficient_oos_sample",
+        "mode": "REGIME_ADAPTIVE_NEXT_BAR_BACKTEST",
+        "strategy_version": "samer-multi-model-v1",
+        "candles_used": len(candles),
+        "split_time_ms": split_time,
+        "validation": {
+            "method": "chronological_holdout",
+            "in_sample": _metrics(in_sample, risk_fraction_pct=risk_fraction_pct, leverage_cap=leverage_cap),
+            "out_of_sample": oos_metrics,
+            "minimum_oos_trades": minimum_oos_trades,
+            "sample_status": "SCREENING_ONLY" if oos_metrics["trades"] < minimum_oos_trades else "REQUIRES_WALK_FORWARD_AND_SHADOW_CONFIRMATION",
+            "excluded_boundary_trades": len(crossing),
+        },
+        "strategy_performance": strategy_groups,
+        "trades_detail": trades[-200:],
+        "assumptions": {
+            "signal_bar": "validated_closed_candle_only",
+            "entry": "next_candle_open",
+            "intrabar_ambiguity": "stop_loss_first",
+            "fees": "adverse_taker_fee_both_sides",
+            "slippage": "adverse_entry_and_exit",
+            "funding": "observed_settlement_events_only; missing history is not fabricated",
+            "position_sizing": "0.5_percent_equity_risk_budget; 3x leverage cap",
+            "automatic_live_parameter_promotion": False,
+        },
+        "warning": "Historical simulation is not proof of future profitability. Validate with walk-forward, out-of-sample, and shadow results before promoting strategy changes.",
+    }

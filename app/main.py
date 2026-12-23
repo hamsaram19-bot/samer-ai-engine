@@ -43,6 +43,11 @@ from app.toobit_atr_protection import (
     _begin_protection_intent,
     _finish_protection_intent,
 )
+from app.multi_agent_research import evaluate_multi_agent_research
+from app.multi_agent_research_adapter import (
+    configured_risk_fraction, funding_rate_value, open_interest_delta, orderbook_metrics,
+)
+from app.toobit_live_adapter import read_live_portfolio_analytics
 from app.adaptive_market_data import (
     build_adaptive_market_snapshot,
     toobit_public_quote_symbol,
@@ -931,6 +936,113 @@ async def fetch_closed_futures_mark_price_candles(symbol: str, interval: str, li
         )
         raise HTTPException(status_code=502, detail="Invalid Toobit futures mark-price candles") from exc
     return candles
+
+
+@app.get("/api/private/toobit/multi-agent-research/{symbol}")
+async def toobit_multi_agent_research_readonly(
+    symbol: str,
+    authorization: str | None = Header(default=None),
+):
+    """Run deterministic research against fresh Toobit data; never mutate the exchange."""
+    _require_internal_admin(authorization)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{3,40}", symbol):
+        raise HTTPException(status_code=400, detail="Invalid futures symbol")
+    futures_symbol = toobit_futures_symbol(symbol)
+    if not futures_symbol:
+        raise HTTPException(status_code=400, detail="Unsupported Toobit USDT-M futures symbol")
+
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    market_jobs = await asyncio.gather(
+        fetch_closed_futures_mark_price_candles(futures_symbol, "5m", limit=100),
+        fetch_closed_futures_mark_price_candles(futures_symbol, "15m", limit=100),
+        fetch_closed_futures_mark_price_candles(futures_symbol, "1h", limit=100),
+        optional_toobit_get(f"/api/v1/futures/fundingRate?symbol={futures_symbol}"),
+        optional_toobit_get(f"/quote/v1/depth?symbol={futures_symbol}&limit=20"),
+        optional_toobit_get(f"/quote/v1/openInterest?symbol={futures_symbol}"),
+        return_exceptions=True,
+    )
+    candle_5m, candle_15m, candle_1h, funding_payload, depth_payload, oi_payload = market_jobs
+    candles = {
+        "5m": candle_5m if isinstance(candle_5m, list) else [],
+        "15m": candle_15m if isinstance(candle_15m, list) else [],
+        "1h": candle_1h if isinstance(candle_1h, list) else [],
+    }
+    funding = funding_rate_value(funding_payload, futures_symbol)
+    spread_bps, imbalance = orderbook_metrics(depth_payload, now_ms=now_ms)
+    oi_value = parse_open_interest_value(oi_payload, futures_symbol)
+    oi_delta = None
+    if oi_value is not None and candles["15m"]:
+        oi_sample = update_oi_history(
+            futures_symbol, oi_value, candles["15m"][-1]["close"], now_ms=now_ms
+        )
+        oi_delta = open_interest_delta(oi_sample)
+
+    portfolio = await read_live_portfolio_analytics(
+        response=Response(), authorization=authorization
+    )
+    positions = portfolio.get("positions")
+    if not isinstance(positions, list):
+        positions = None
+    wallet_balance = portfolio.get("wallet_balance_usdt")
+    available_margin = portfolio.get("available_margin_usdt")
+    # Open risk is only known to be zero when there are no live positions.
+    # With any open position, risk-to-protection is deliberately unknown and blocks.
+    open_risk = 0.0 if positions == [] else None
+    risk_base = wallet_balance
+    account = {
+        "equity_usdt": risk_base,
+        "available_margin_usdt": available_margin,
+        "open_risk_usdt": open_risk,
+        "max_open_risk_pct": configured_risk_fraction(
+            os.getenv("SAMER_RESEARCH_MAX_OPEN_RISK_PCT")
+        ),
+        "per_trade_risk_pct": configured_risk_fraction(
+            os.getenv("SAMER_RESEARCH_PER_TRADE_RISK_PCT")
+        ),
+    }
+    snapshot = {
+        "generated_at_ms": now_ms,
+        "symbol": futures_symbol,
+        "market": {
+            "candles": candles,
+            "funding_rate": funding,
+            "spread_bps": spread_bps,
+            "orderbook_imbalance": imbalance,
+            "open_interest_change_pct": oi_delta,
+        },
+        "account": account,
+    }
+    result = evaluate_multi_agent_research(snapshot, now_ms=now_ms)
+    result["data_sources"] = {
+        "candles": "Toobit public mark-price closed candles (5m/15m/1h)",
+        "funding": "Toobit public futures fundingRate",
+        "orderbook": "Toobit public depth; top 10 levels",
+        "open_interest": "Toobit public openInterest; measured delta over 5–15 minutes",
+        "account": "Toobit authenticated read-only futures balance and positions",
+    }
+    result["data_quality"] = {
+        "candle_counts": {key: len(value) for key, value in candles.items()},
+        "funding_available": funding is not None,
+        "orderbook_available": spread_bps is not None and imbalance is not None,
+        "open_interest_delta_available": oi_delta is not None,
+        "portfolio_status": portfolio.get("status"),
+        "portfolio_position_count": len(positions) if positions is not None else None,
+        "risk_policy_configured": (
+            account["max_open_risk_pct"] is not None
+            and account["per_trade_risk_pct"] is not None
+        ),
+        "risk_equity_basis": "TOOBIT_WALLET_BALANCE_PROXY",
+    }
+    result["account_risk_note"] = (
+        "Wallet balance is used as a conservative capital proxy, not exchange-reported equity. "
+        "Existing positions or missing risk-policy configuration force NO_TRADE."
+    )
+    result["checked_at"] = datetime.now(timezone.utc).isoformat()
+    result["endpoint_mode"] = "AUTHENTICATED_READ_ONLY"
+    result["exchange_mutations"] = 0
+    result["live_order_submission"] = False
+    result["reverse_entries_allowed"] = False
+    return result
 
 
 @app.get("/api/private/toobit/adaptive-audit")

@@ -2885,45 +2885,59 @@ async def read_live_toobit_reports(
         if requested_start_ms < earliest_supported_ms:
             funding_errors.append("funding_history_exceeds_90_days")
         funding_window_start_ms = max(requested_start_ms, earliest_supported_ms)
-    if symbols and funding_window_start_ms is not None:
+    user_trade_window_start_ms = funding_window_start_ms
+
+    async def fetch_funding_report() -> tuple[list[dict[str, Any]], list[str], bool]:
+        if not symbols or funding_window_start_ms is None:
+            return [], list(funding_errors), False
         funding_client = ToobitV2OrderClient(key, secret, mutations_enabled=False)
         try:
-            funding_rows, fetch_errors, funding_observation_available = await _collect_funding_flows(
+            return await _collect_funding_flows(
                 funding_client, symbols=symbols,
                 start_ms=funding_window_start_ms, end_ms=end_ms,
             )
-            funding_errors.extend(fetch_errors)
         finally:
             await funding_client.aclose()
+
+    async def fetch_user_trade_report() -> tuple[list[dict[str, Any]], list[str], bool]:
+        errors: list[str] = []
+        if any(error.startswith("open_position_symbol_fetch_failed") for error in funding_errors):
+            errors.append("open_position_symbol_fetch_failed")
+        if not symbols:
+            errors.append("user_trade_symbol_universe_unavailable")
+            return [], errors, False
+        if user_trade_window_start_ms is None:
+            errors.append("user_trade_start_time_unavailable")
+            return [], errors, False
+        if days == 0 and (requested_start_ms is None or None in open_times):
+            errors.append("user_trade_start_time_unavailable")
+        if requested_start_ms is None or requested_start_ms < earliest_supported_ms:
+            errors.append("user_trade_history_exceeds_90_days")
+        user_trade_client = ToobitV2OrderClient(key, secret, mutations_enabled=False)
+        try:
+            rows, fetch_errors, observed = await _collect_user_trade_fills(
+                user_trade_client, symbols=symbols,
+                start_ms=user_trade_window_start_ms, end_ms=end_ms,
+            )
+            errors.extend(fetch_errors)
+            return rows, errors, observed
+        finally:
+            await user_trade_client.aclose()
+
+    # Funding and per-fill history are independent Toobit read-only requests.
+    # Run them concurrently so their separate bounded deadlines overlap rather
+    # than serially adding up to roughly 50 seconds and triggering browser/edge
+    # cancellations. Each collector retains its own operation cap and deadline.
+    (
+        (funding_rows, funding_fetch_errors, funding_observation_available),
+        (user_trade_rows, user_trade_errors, user_trade_observation_available),
+    ) = await asyncio.gather(fetch_funding_report(), fetch_user_trade_report())
+    funding_errors.extend(funding_fetch_errors)
     funding_fetch_complete = not funding_errors
     funding_covers_full_lifecycle = (
         funding_fetch_complete and bool(open_times)
         and all(value is not None and value >= funding_window_start_ms for value in open_times)
     )
-    user_trade_rows: list[dict[str, Any]] = []
-    user_trade_errors: list[str] = []
-    user_trade_observation_available = False
-    user_trade_window_start_ms = funding_window_start_ms
-    if any(error.startswith("open_position_symbol_fetch_failed") for error in funding_errors):
-        user_trade_errors.append("open_position_symbol_fetch_failed")
-    if not symbols:
-        user_trade_errors.append("user_trade_symbol_universe_unavailable")
-    elif user_trade_window_start_ms is None:
-        user_trade_errors.append("user_trade_start_time_unavailable")
-    else:
-        if days == 0 and (requested_start_ms is None or None in open_times):
-            user_trade_errors.append("user_trade_start_time_unavailable")
-        if requested_start_ms is None or requested_start_ms < earliest_supported_ms:
-            user_trade_errors.append("user_trade_history_exceeds_90_days")
-        user_trade_client = ToobitV2OrderClient(key, secret, mutations_enabled=False)
-        try:
-            user_trade_rows, fetch_errors, user_trade_observation_available = await _collect_user_trade_fills(
-                user_trade_client, symbols=symbols,
-                start_ms=user_trade_window_start_ms, end_ms=end_ms,
-            )
-            user_trade_errors.extend(fetch_errors)
-        finally:
-            await user_trade_client.aclose()
     user_trade_fetch_complete = not user_trade_errors
     user_trade_data_errors = [
         f"user_trade_fill_data_incomplete:{row.get('id')}"

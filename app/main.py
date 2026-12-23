@@ -2869,6 +2869,14 @@ def paper_close(symbol,price,reason):
     PAPER["balance"]=round(PAPER["balance"]+gross-fee,8)
     trade={**p,"exit_price":round(fill_price,10),"reference_exit_price":round(price,10),"slippage_bps":PAPER_SLIPPAGE_BPS,"exit_time":datetime.now(timezone.utc).isoformat(),"exit_reason":reason,"gross_pnl":round(gross,6),"exit_fee":round(fee,6),"fees":round(float(p.get("entry_fee",0))+fee,6),"net_pnl":round(gross-float(p.get("entry_fee",0))-fee+float(p.get("funding_pnl",0)),6)}
     PAPER["trades"].insert(0,trade); PAPER["trades"]=PAPER["trades"][:500]
+    strategy_meta = p.get("strategy_metadata") or {}
+    if strategy_meta.get("event_id") and strategy_meta.get("journal_persisted"):
+        try:
+            record_strategy_outcome(
+                event_id=strategy_meta["event_id"], net_pnl=trade["net_pnl"], outcome_status="CLOSED"
+            )
+        except Exception as journal_exc:
+            logger.warning("STRATEGY_OUTCOME_JOURNAL_UNAVAILABLE symbol=%s error=%s", symbol, type(journal_exc).__name__)
     # The event ledger must report the same fully-costed result as the trade record.
     paper_event("closed",f"{symbol} {p['side']} بسته شد: {reason}",symbol=symbol,net_pnl=trade["net_pnl"])
     paper_equity()
@@ -2965,7 +2973,7 @@ def paper_open(symbol,side,entry,atr,market_context=None):
     target=entry+2*distance if side=="LONG" else entry-2*distance
     entry_fee=qty*entry_fee_per_unit
     PAPER["balance"]=round(PAPER["balance"]-entry_fee,8)
-    p={"symbol":symbol,"side":side,"entry_price":round(entry,10),"reference_entry_price":round(entry/(1+(PAPER_SLIPPAGE_BPS/10000 if side=="LONG" else -PAPER_SLIPPAGE_BPS/10000)),10),"quantity":round(qty,10),"notional":round(qty*entry,8),"risk_amount":round(qty*effective_risk_per_unit,8),"stop_loss":round(stop,10),"take_profit":round(target,10),"opened_at":datetime.now(timezone.utc).isoformat(),"unrealized_pnl":0.0,"fee_bps":5.0,"entry_fee":round(entry_fee,8),"slippage_bps":PAPER_SLIPPAGE_BPS,"leverage_cap":PAPER_MAX_LEVERAGE,"funding_pnl":0.0,"funding_applied_ids":[],"market_confirmation":market_context or {}}
+    p={"symbol":symbol,"side":side,"entry_price":round(entry,10),"reference_entry_price":round(entry/(1+(PAPER_SLIPPAGE_BPS/10000 if side=="LONG" else -PAPER_SLIPPAGE_BPS/10000)),10),"quantity":round(qty,10),"notional":round(qty*entry,8),"risk_amount":round(qty*effective_risk_per_unit,8),"stop_loss":round(stop,10),"take_profit":round(target,10),"opened_at":datetime.now(timezone.utc).isoformat(),"unrealized_pnl":0.0,"fee_bps":5.0,"entry_fee":round(entry_fee,8),"slippage_bps":PAPER_SLIPPAGE_BPS,"leverage_cap":PAPER_MAX_LEVERAGE,"funding_pnl":0.0,"funding_applied_ids":[],"market_confirmation":market_context or {},"strategy_metadata":(market_context or {}).get("strategy") or {}}
     PAPER["positions"][symbol]=p
     paper_equity()
     paper_event("opened",f"ورود آزمایشی {side} روی {symbol}",symbol=symbol,entry=entry,stop=stop,target=target)
@@ -3594,8 +3602,13 @@ async def paper_scan_once():
         successful_symbols+=1
         candidate_candles_by_symbol[toobit_futures_symbol(symbol)] = candles
         market_candidates.append((symbol, price))
-        closes=[c["close"] for c in candles]; fast=ema(closes[-60:],9); slow=ema(closes[-60:],21); momentum=rsi(closes,14)
-        side="LONG" if fast>slow and closes[-1]>fast and momentum>=55 else ("SHORT" if fast<slow and closes[-1]<fast and momentum<=45 else None)
+        strategy_decision = select_regime_aware_strategy(candles)
+        side = strategy_decision["side"] if strategy_decision["side"] != "NEUTRAL" else None
+        if side:
+            strategy_metadata_by_symbol[symbol] = {
+                **strategy_decision, "event_id": uuid.uuid4().hex,
+                "journal_persisted": False,
+            }
         current=None if live_execution_enabled else PAPER["positions"].get(symbol)
         if current:
             # Adaptive management is confined to the Paper ledger. It consumes
@@ -3632,6 +3645,18 @@ async def paper_scan_once():
             # Unverified adaptive inputs therefore fail closed to HOLD.
             continue
         if not side:continue
+        strategy_meta = strategy_metadata_by_symbol.get(symbol)
+        if strategy_meta:
+            try:
+                strategy_meta["journal_persisted"] = record_strategy_signal(
+                    event_id=strategy_meta["event_id"], symbol=toobit_futures_symbol(symbol) or symbol,
+                    side=side, strategy_id=strategy_meta["strategy_id"],
+                    strategy_version=strategy_meta["strategy_version"],
+                    regime=strategy_meta["regime"], setup_score=strategy_meta["setup_score"],
+                    payload={"features": strategy_meta.get("features"), "reasons": strategy_meta.get("reasons")},
+                )
+            except Exception as journal_exc:
+                logger.warning("STRATEGY_SIGNAL_JOURNAL_UNAVAILABLE symbol=%s error=%s", symbol, type(journal_exc).__name__)
         ranges=[]
         for j in range(max(1,len(candles)-14),len(candles)):
             prev=candles[j-1]["close"]; c=candles[j]
@@ -3850,6 +3875,11 @@ async def paper_scan_once():
                     "funding_rate": market_context.get("funding_rate"),
                     "funding_observed_at_ms": market_context.get("funding_observed_at_ms"),
                     "signal_time": datetime.now(timezone.utc).isoformat(),
+                    "strategy_id": (strategy_metadata_by_symbol.get(candidate_symbol) or {}).get("strategy_id"),
+                    "strategy_version": (strategy_metadata_by_symbol.get(candidate_symbol) or {}).get("strategy_version"),
+                    "strategy_event_id": (strategy_metadata_by_symbol.get(candidate_symbol) or {}).get("event_id"),
+                    "market_regime": (strategy_metadata_by_symbol.get(candidate_symbol) or {}).get("regime"),
+                    "setup_score": (strategy_metadata_by_symbol.get(candidate_symbol) or {}).get("setup_score"),
                 },
                 "gate": candidate_gate,
                 "market_context": market_context,
@@ -4005,6 +4035,9 @@ async def paper_scan_once():
         if not gate["eligible"]:
             rejected_signals += 1
             continue
+        strategy_meta = strategy_metadata_by_symbol.get(symbol)
+        if strategy_meta:
+            market_context["strategy"] = strategy_meta
         if live_execution_enabled:
             futures_symbol = toobit_futures_symbol(symbol)
             internal_token = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
@@ -4026,6 +4059,11 @@ async def paper_scan_once():
                         "funding_rate": market_context.get("funding_rate"),
                         "funding_observed_at_ms": market_context.get("funding_observed_at_ms"),
                         "signal_time": datetime.now(timezone.utc).isoformat(),
+                        "strategy_id": (strategy_metadata_by_symbol.get(symbol) or {}).get("strategy_id"),
+                        "strategy_version": (strategy_metadata_by_symbol.get(symbol) or {}).get("strategy_version"),
+                        "strategy_event_id": (strategy_metadata_by_symbol.get(symbol) or {}).get("event_id"),
+                        "market_regime": (strategy_metadata_by_symbol.get(symbol) or {}).get("regime"),
+                        "setup_score": (strategy_metadata_by_symbol.get(symbol) or {}).get("setup_score"),
                     },
                 }
                 try:
@@ -4348,6 +4386,15 @@ def _require_internal_admin(authorization: str | None) -> None:
     configured = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
     if not valid_internal_bearer(configured, authorization):
         raise HTTPException(status_code=401, detail="Unauthorized")
+
+@app.get("/api/private/strategy-performance")
+async def private_strategy_performance(authorization: str | None = Header(default=None)):
+    """Authenticated, aggregate strategy outcomes; no credentials or account secrets."""
+    _require_internal_admin(authorization)
+    try:
+        return strategy_performance_summary()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"strategy_journal_unavailable:{type(exc).__name__}") from None
 
 
 @app.get("/api/private/storage/paper-state-check")

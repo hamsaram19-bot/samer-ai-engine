@@ -540,3 +540,9 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - The staged approach can reduce unknown-order identity risk but creates a flat-position interval and cannot guarantee the opposite opening order will fill. It still requires verified account mode, crash-safe per-stage atomic claims, partial-fill/recovery handling, and extensive tests.
 - Separate isolated margin is now officially live for standard Futures; the account's own mode remains unobservable from the published `accountLeverage` example, so the existing UNKNOWN gate remains mandatory.
 - Runbook research commits: 7278c3251bca093d7cf293a647070dbdca7a4cd8 and 2a2816233f8399dc7d8701722e208cd1fc852df8. Branch-only, unmerged, undeployed; no exchange mutation.
+
+### 19.18 Critical correction: WHOLE/SEPARATE are not One-Way/Hedge (2026-12-23)
+- A closer read of Toobit's official error-code definitions (-3152 SEPARATE_POSITION_WITH_WRONG_MODE; -3153 WHOLE_POSITION_WITH_WRONG_MODE) shows they distinguish separate vs whole position handling. The docs do not state these are synonyms for One-Way vs Hedge. The previous parser mapping of WHOLE -> ONE_WAY and SEPARATE -> HEDGE was therefore unsupported and unsafe.
+- Corrected `app/toobit_position_mode.py`: WHOLE and SEPARATE are no longer accepted as One-Way/Hedge evidence. Added regression test requiring both values to remain UNKNOWN. Updated the runbook accordingly.
+- This correction supersedes the earlier 19.16 enum-normalization note. Account mode remains UNKNOWN pending an explicit documented One-Way/Hedge field or written Toobit confirmation.
+- Code commit c1e765fc4402d5de9ef35f7d08cc34a3834fba14; regression test commit 87b5815592292368ee331f91a79da6ecee594ccf; runbook correction 9a2ce30ccae73e0dcb8bd4199b90073e22092039. Latest code requires CI verification. No exchange/account mutation.

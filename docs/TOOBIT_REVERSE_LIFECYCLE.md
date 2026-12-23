@@ -117,7 +117,26 @@ advisor output never authorizes it.
 
 `GET /api/private/toobit/reverse/intents` with
 `Authorization: Bearer $SAMER_INTERNAL_API_TOKEN` lists every intent that still
-blocks a symbol. It reads the local ledger only and changes nothing.
+blocks a symbol. It reads the local ledger only and changes nothing. For a
+ready, unsubmitted intent it also returns the exact `approval_phrase`, bound
+to symbol, old/new side, contract quantity and closed-candle evidence fingerprint.
+
+To approve one specific reversal, after independently reviewing that intent:
+
+1. Send `POST /api/private/toobit/reverse/intents/{intent_id}/approve` with the
+   same internal bearer and JSON body `{"confirmation":"<exact approval_phrase>"}`.
+2. The endpoint stores a one-time approval valid for five minutes. It does not
+   call Toobit, submit an order, change a position, or open/close anything.
+3. A later live scan must still reproduce the exact evidence fingerprint and
+   pass fresh position, open-order, margin, protection, account-mode and kill
+   switch checks. Only then can the durable approval be consumed once.
+4. If the evidence changes, the unsubmitted plan is superseded and its approval
+   is invalidated. If approval expires, startup recovery cancels the unsubmitted
+   intent. A consumed or ambiguous approval can never be reused.
+
+The approval endpoint is not a release route and cannot clear an ambiguous
+intent. Account mode UNKNOWN remains a hard block, so this approval flow alone
+cannot enable a real reversal.
 
 For an intent with no exchange order ID:
 

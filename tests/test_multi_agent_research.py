@@ -107,6 +107,30 @@ class MultiAgentResearchTests(unittest.TestCase):
         self.assertGreater(result["risk_recommendation"]["suggested_take_profit_distance"], 0)
         self.assertGreater(result["risk_recommendation"]["suggested_notional_usdt_before_costs"], 0)
 
+    def test_risk_recommendation_exposes_directional_advisory_prices_and_cost_gaps(self):
+        long_result = evaluate_multi_agent_research(snapshot(), now_ms=NOW)
+        long_risk = long_result["risk_recommendation"]
+        self.assertEqual(long_risk["price_levels_status"], "ADVISORY_ONLY")
+        self.assertLess(long_risk["suggested_stop_loss_price"], long_risk["reference_entry_price"])
+        self.assertGreater(long_risk["suggested_take_profit_price"], long_risk["reference_entry_price"])
+        self.assertEqual(long_risk["cost_estimates_status"],
+                         "NOT_AVAILABLE_NO_VERIFIED_FEE_FUNDING_SLIPPAGE_INPUTS")
+        self.assertIsNone(long_risk["estimated_fees_usdt"])
+        self.assertIsNone(long_risk["estimated_funding_usdt"])
+        self.assertIsNone(long_risk["estimated_slippage_usdt"])
+
+        short_result = evaluate_multi_agent_research(snapshot(-1.0), now_ms=NOW)
+        short_risk = short_result["risk_recommendation"]
+        self.assertGreater(short_risk["suggested_stop_loss_price"], short_risk["reference_entry_price"])
+        self.assertLess(short_risk["suggested_take_profit_price"], short_risk["reference_entry_price"])
+
+        no_trade_data = snapshot()
+        no_trade_data["market"]["orderbook_imbalance"] = -0.8
+        no_trade = evaluate_multi_agent_research(no_trade_data, now_ms=NOW)
+        self.assertEqual(no_trade["decision"], "NO_TRADE")
+        self.assertIsNone(no_trade["risk_recommendation"]["suggested_stop_loss_price"])
+        self.assertIsNone(no_trade["risk_recommendation"]["suggested_take_profit_price"])
+
     def test_stale_snapshot_rejected(self):
         data = snapshot()
         data["generated_at_ms"] = NOW - 60_001

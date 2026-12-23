@@ -16,12 +16,13 @@ import uuid
 import xml.etree.ElementTree as ET
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException, Query, Response
+from fastapi import FastAPI, Body, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from app import persistence
 from app.position_sync import PositionSnapshotError, parse_futures_positions
 from app.internal_auth import internal_token_is_configured, valid_internal_bearer
+from app.browser_session import SESSION_COOKIE_NAME, SESSION_TTL_SECONDS, issue_session_cookie_value, verify_session_cookie_value
 from app.live_kill_switch import DurableLiveKillSwitch, KillSwitchUnavailable, live_kill_switch_available, live_execution_must_be_blocked
 from app.toobit_v2_readonly import router as toobit_v2_readonly_router
 from app.toobit_contracts_readonly import router as toobit_contracts_readonly_router
@@ -105,6 +106,54 @@ async def _extend_toobit_public_cooldown(delay: float) -> None:
 
 
 app = FastAPI(title="SAMER OODA PRO", version="0.3.0", description="Mobile-first market intelligence and paper trading platform")
+
+@app.middleware("http")
+async def samer_browser_session_auth(request: Request, call_next):
+    """Translate a verified HttpOnly browser session into the existing internal bearer auth."""
+    path = request.url.path
+    if path.startswith("/api/private/"):
+        configured = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
+        cookie_value = request.cookies.get(SESSION_COOKIE_NAME)
+        if internal_token_is_configured(configured) and verify_session_cookie_value(configured, cookie_value):
+            headers = list(request.scope.get("headers", []))
+            headers = [(key, value) for key, value in headers if key.lower() != b"authorization"]
+            headers.append((b"authorization", f"Bearer {configured}".encode("ascii")))
+            request.scope["headers"] = headers
+    return await call_next(request)
+
+
+@app.post("/api/auth/session")
+async def create_dashboard_browser_session(payload: dict[str, Any] = Body(...), response: Response = None):
+    """Exchange the internal dashboard token for a signed, HttpOnly browser session."""
+    configured = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
+    supplied = payload.get("token") if isinstance(payload, dict) else None
+    if not internal_token_is_configured(configured) or not valid_internal_bearer(configured, f"Bearer {supplied}" if isinstance(supplied, str) else None):
+        raise HTTPException(status_code=401, detail="Invalid dashboard credentials")
+    value = issue_session_cookie_value(configured)
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME, value=value, max_age=SESSION_TTL_SECONDS,
+        httponly=True, secure=True, samesite="strict", path="/",
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return {"authenticated": True, "expires_in": SESSION_TTL_SECONDS}
+
+
+@app.get("/api/auth/session")
+async def dashboard_browser_session_status(request: Request, response: Response):
+    configured = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
+    authenticated = internal_token_is_configured(configured) and verify_session_cookie_value(
+        configured, request.cookies.get(SESSION_COOKIE_NAME)
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return {"authenticated": bool(authenticated)}
+
+
+@app.delete("/api/auth/session")
+async def delete_dashboard_browser_session(response: Response):
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/", httponly=True, secure=True, samesite="strict")
+    response.headers["Cache-Control"] = "no-store"
+    return {"authenticated": False}
+
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 app.include_router(toobit_v2_readonly_router)
 app.include_router(toobit_contracts_readonly_router)

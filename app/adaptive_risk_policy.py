@@ -73,11 +73,12 @@ def evaluate_and_record_adaptive_risk(
         row = db.execute(
             "SELECT utc_day,day_start_equity,peak_equity,last_equity FROM samer_adaptive_risk_state WHERE singleton=1"
         ).fetchone()
-        if row is None or row[0] != day:
+        if row is None:
             day_start = peak = eq
         else:
-            day_start, peak = _d(row[1], "stored_day_start"), _d(row[2], "stored_peak")
-            peak = max(peak, eq)
+            stored_day_start, stored_peak = _d(row[1], "stored_day_start"), _d(row[2], "stored_peak")
+            day_start = eq if row[0] != day else stored_day_start
+            peak = max(stored_peak, eq)
         daily_dd = max(Decimal("0"), (day_start - eq) / day_start * 100)
         peak_dd = max(Decimal("0"), (peak - eq) / peak * 100)
         aggregate_pct = open_risk / eq * 100
@@ -102,7 +103,7 @@ def evaluate_and_record_adaptive_risk(
             allowed = per_trade_budget > 0
             if not allowed:
                 reason = "AGGREGATE_OPEN_RISK_BUDGET_EXHAUSTED"
-        budget = min(eq * Decimal("0.005") * multiplier, max(Decimal("0"), eq * Decimal("0.02") / 100 - open_risk)) if allowed else Decimal("0")
+        budget = min(eq * Decimal("0.005") * multiplier, max(Decimal("0"), eq * Decimal("2.0") / 100 - open_risk)) if allowed else Decimal("0")
         db.execute(
             """INSERT INTO samer_adaptive_risk_state(singleton,utc_day,day_start_equity,peak_equity,last_equity,updated_at)
                VALUES(1,?,?,?,?,?) ON CONFLICT(singleton) DO UPDATE SET

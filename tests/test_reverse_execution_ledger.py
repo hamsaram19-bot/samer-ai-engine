@@ -60,6 +60,8 @@ class ReverseExecutionLedgerTests(unittest.TestCase):
                 "PRAGMA table_info(samer_reverse_execution_intents)"
             )}
         self.assertIn("protected_quantity", columns)
+        self.assertIn("execution_approved_at", columns)
+        self.assertIn("execution_approval_consumed_at", columns)
 
     def test_conflicting_id_and_unknown_mode_fail_closed(self):
         self.create()

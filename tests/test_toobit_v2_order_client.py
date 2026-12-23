@@ -37,6 +37,11 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
         )
 
     def approve_reverse_intent(self, intent_id):
+        record = self.ledger.get(intent_id)
+        if not record.get("stop_price"):
+            self.ledger.set_protection_plan(
+                intent_id, stop_price="105", take_profit_price="90", trigger_by="MARK_PRICE"
+            )
         return self.ledger.approve_execution(
             intent_id, confirmation=self.ledger.approval_phrase(intent_id)
         )

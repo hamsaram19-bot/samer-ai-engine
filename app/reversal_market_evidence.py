@@ -5,7 +5,10 @@ import math
 from typing import Any
 
 _INTERVALS = {"5m": 300_000, "15m": 900_000, "1h": 3_600_000}
-_MAX_AGE_SECONDS = {"5m": 45.0, "15m": 120.0, "1h": 300.0}
+# A closed candle can be almost one full interval old when the next
+# higher-timeframe candle has not closed yet. Allow one interval plus a
+# small bounded publication grace; reject anything older.
+_PUBLICATION_GRACE_MS = 30_000
 
 
 def _number(value: Any, field: str) -> float:
@@ -111,7 +114,9 @@ def build_reversal_timeframe_evidence(
         if times[-1] + interval_ms > now_ms:
             raise ValueError(f"unclosed_{interval}_candle")
         age_seconds = (now_ms - (times[-1] + interval_ms)) / 1000.0
-        if age_seconds < 0 or age_seconds > _MAX_AGE_SECONDS[interval]:
+        max_age_ms = interval_ms + _PUBLICATION_GRACE_MS
+        age_ms = now_ms - (times[-1] + interval_ms)
+        if age_ms < 0 or age_ms > max_age_ms:
             raise ValueError(f"stale_{interval}_candles")
         closes = [row["_close"] for row in normalized]
         volumes = [row["_volume"] for row in normalized]

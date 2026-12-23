@@ -135,8 +135,9 @@ To approve one specific reversal, after independently reviewing that intent:
    intent. A consumed or ambiguous approval can never be reused.
 
 The approval endpoint is not a release route and cannot clear an ambiguous
-intent. Account mode UNKNOWN remains a hard block, so this approval flow alone
-cannot enable a real reversal.
+intent. Approval is rejected until the exact replacement TP and SL plan is
+durably stored. Account mode UNKNOWN remains a hard block, so this approval
+flow alone cannot enable a real reversal.
 
 For an intent with no exchange order ID:
 

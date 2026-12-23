@@ -157,10 +157,13 @@ class SQLiteReverseExecutionLedger:
             except (TypeError, ValueError):
                 authorized = False
         result["execution_authorized"] = authorized
-        result["execution_approval_expires_at"] = (
-            (datetime.fromisoformat(approved_at) + timedelta(seconds=300)).isoformat()
-            if approved_at else None
-        )
+        expires_at = None
+        if approved_at:
+            try:
+                expires_at = (datetime.fromisoformat(approved_at) + timedelta(seconds=300)).isoformat()
+            except (TypeError, ValueError):
+                expires_at = None
+        result["execution_approval_expires_at"] = expires_at
         return result
 
     def create_intent(

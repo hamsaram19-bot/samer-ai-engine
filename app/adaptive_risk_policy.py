@@ -9,7 +9,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-RISK_POLICY_VERSION = "samer-adaptive-risk-v1"
+RISK_POLICY_VERSION = "samer-adaptive-risk-v2"
 
 
 class AdaptiveRiskError(RuntimeError):
@@ -34,6 +34,8 @@ class AdaptiveRiskDecision:
     daily_drawdown_pct: Decimal
     peak_drawdown_pct: Decimal
     aggregate_risk_pct: Decimal
+    aggregate_size_multiplier: Decimal
+    drawdown_size_multiplier: Decimal
     correlation_risk_multiplier: Decimal
     reason: str
     policy_version: str = RISK_POLICY_VERSION
@@ -88,27 +90,52 @@ def evaluate_and_record_adaptive_risk(
         peak_dd = max(Decimal("0"), (peak - eq) / peak * 100)
         aggregate_pct = open_risk / eq * 100
 
-        # Hard emergency lock is intentionally reserved for severe account-level
-        # drawdown; lesser stress scales risk rather than disabling the scanner.
-        if daily_dd >= Decimal("4.0") or peak_dd >= Decimal("10.0"):
-            allowed, multiplier, reason = False, Decimal("0"), "ACCOUNT_DRAWDOWN_EMERGENCY_LOCK"
+        # The 2% portfolio figure is a soft target. Size scales down as
+        # aggregate stop-risk rises; only severe drawdown or 5% aggregate risk
+        # activates an emergency lock on new SAMER entries.
+        daily_emergency = daily_dd >= Decimal("8.0")
+        peak_emergency = peak_dd >= Decimal("15.0")
+        aggregate_emergency = aggregate_pct >= Decimal("5.0")
+        if daily_emergency or peak_emergency or aggregate_emergency:
+            allowed = False
+            drawdown_multiplier = Decimal("0")
+            aggregate_multiplier = Decimal("0")
+            multiplier = Decimal("0")
+            if aggregate_emergency:
+                reason = "AGGREGATE_OPEN_RISK_EMERGENCY_LOCK"
+            else:
+                reason = "ACCOUNT_DRAWDOWN_EMERGENCY_LOCK"
+            budget = Decimal("0")
         else:
-            multiplier = Decimal("1")
-            if daily_dd >= Decimal("2.0") or peak_dd >= Decimal("5.0"):
-                multiplier = Decimal("0.50")
-                reason = "DRAWDOWN_SIZE_REDUCED_50_PERCENT"
+            drawdown_multiplier = Decimal("1")
+            if daily_dd >= Decimal("4.0") or peak_dd >= Decimal("8.0"):
+                drawdown_multiplier = Decimal("0.25")
+            elif daily_dd >= Decimal("2.0") or peak_dd >= Decimal("5.0"):
+                drawdown_multiplier = Decimal("0.50")
             elif daily_dd >= Decimal("1.0") or peak_dd >= Decimal("3.0"):
-                multiplier = Decimal("0.75")
-                reason = "DRAWDOWN_SIZE_REDUCED_25_PERCENT"
+                drawdown_multiplier = Decimal("0.75")
+
+            aggregate_multiplier = Decimal("1")
+            if aggregate_pct >= Decimal("4.0"):
+                aggregate_multiplier = Decimal("0.10")
+            elif aggregate_pct >= Decimal("3.0"):
+                aggregate_multiplier = Decimal("0.25")
+            elif aggregate_pct >= Decimal("2.0"):
+                aggregate_multiplier = Decimal("0.50")
+            elif aggregate_pct >= Decimal("1.0"):
+                aggregate_multiplier = Decimal("0.75")
+
+            multiplier = min(drawdown_multiplier, aggregate_multiplier)
+            per_trade_budget = eq * Decimal("0.005") * multiplier * correlation_multiplier
+            emergency_headroom = max(Decimal("0"), eq * Decimal("5.0") / 100 - open_risk)
+            budget = min(per_trade_budget, emergency_headroom)
+            allowed = budget > 0
+            if aggregate_multiplier < drawdown_multiplier:
+                reason = "AGGREGATE_OPEN_RISK_SIZE_SCALED"
+            elif drawdown_multiplier < 1:
+                reason = "DRAWDOWN_SIZE_SCALED"
             else:
                 reason = "NORMAL_ADAPTIVE_RISK"
-            aggregate_limit = Decimal("2.0")
-            remaining = max(Decimal("0"), eq * aggregate_limit / 100 - open_risk)
-            per_trade_budget = min(eq * Decimal("0.005") * multiplier * correlation_multiplier, remaining)
-            allowed = per_trade_budget > 0
-            if not allowed:
-                reason = "AGGREGATE_OPEN_RISK_BUDGET_EXHAUSTED"
-        budget = min(eq * Decimal("0.005") * multiplier * correlation_multiplier, max(Decimal("0"), eq * Decimal("2.0") / 100 - open_risk)) if allowed else Decimal("0")
         db.execute(
             """INSERT INTO samer_adaptive_risk_state(singleton,utc_day,day_start_equity,peak_equity,last_equity,updated_at)
                VALUES(1,?,?,?,?,?) ON CONFLICT(singleton) DO UPDATE SET
@@ -121,5 +148,7 @@ def evaluate_and_record_adaptive_risk(
         allowed=allowed, quantity_risk_budget_usdt=budget,
         size_multiplier=multiplier, daily_drawdown_pct=daily_dd,
         peak_drawdown_pct=peak_dd, aggregate_risk_pct=aggregate_pct,
+        aggregate_size_multiplier=aggregate_multiplier,
+        drawdown_size_multiplier=drawdown_multiplier,
         correlation_risk_multiplier=correlation_multiplier, reason=reason,
     )

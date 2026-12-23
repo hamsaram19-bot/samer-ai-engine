@@ -199,17 +199,44 @@ async def _coordinate_one(
     if not valid_internal_bearer(os.getenv("SAMER_INTERNAL_API_TOKEN", ""), authorization):
         return blocked("internal_authorization_required")
 
-    # One intent per symbol, side and 15m candle, so repeated scans cannot stack.
-    intent_id = "rev-" + hashlib.sha256(
-        f"{symbol}|{old_side}|{now_ms // 900_000}".encode()
-    ).hexdigest()[:32]
+    # Bind approval to this exact closed-candle evidence snapshot, not merely
+    # to a symbol or a broad environment switch.
     fingerprint = hashlib.sha256(
         json.dumps(evidence["reversal_timeframes"], sort_keys=True, default=str).encode()
     ).hexdigest()
+    intent_id = "rev-" + hashlib.sha256(
+        f"{symbol}|{old_side}|{now_ms // 900_000}|{fingerprint}".encode()
+    ).hexdigest()[:32]
+    ledger = SQLiteReverseExecutionLedger(_db_path())
+    ledger.cancel_stale_unsubmitted_for_symbol(symbol, keep_intent_id=intent_id)
+    try:
+        intent = ledger.create_intent(
+            intent_id=intent_id, symbol=symbol, old_side=old_side, new_side=new_side,
+            quantity=plan["quantity_contracts"], account_mode="ONE_WAY",
+            evidence_fingerprint=fingerprint,
+        )
+        if intent["created"]:
+            ledger.set_protection_plan(
+                intent_id, stop_price=inputs["stop_price"],
+                take_profit_price=inputs["take_profit_price"], trigger_by="MARK_PRICE",
+            )
+        intent = ledger.get(intent_id) or intent
+    except Exception as exc:
+        return blocked(f"reverse_intent_record_failed:{type(exc).__name__}")
+
+    if not intent.get("execution_authorized"):
+        return {
+            "status": "AWAITING_OPERATOR_APPROVAL",
+            "reason": "per_intent_operator_approval_required",
+            "intent": intent,
+            "approval_phrase": ledger.approval_phrase(intent_id),
+            "exchange_mutation_performed": False,
+        }
+
     writer = client_factory(True)
     try:
         return await execute_reverse_position(
-            ledger=SQLiteReverseExecutionLedger(_db_path()), client=writer,
+            ledger=ledger, client=writer,
             intent_id=intent_id, evidence_fingerprint=fingerprint,
             execution_approved=True, **inputs,
         )

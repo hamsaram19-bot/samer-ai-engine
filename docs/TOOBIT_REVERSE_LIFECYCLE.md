@@ -195,3 +195,23 @@ is not sufficient proof because a manual or other client order could coincide,
 and an empty history does not prove that a late order cannot still appear.
 There is no release action. Keep the symbol blocked until a reviewed
 reconciliation process proves the outcome. Nothing releases it automatically.
+
+
+## Staged-ledger implementation checkpoint (2026-12-23)
+
+A standalone SQLite foundation now exists in `app/staged_reverse_execution_ledger.py`,
+with mock-only tests in `tests/test_staged_reverse_execution_ledger.py`. It
+implements immutable per-stage request identity, unique client order IDs,
+atomic one-shot submission claims, ambiguous-outcome reconciliation without
+resubmission, terminal-fill gating, fresh flat-position evidence before an
+opposite-side open stage, exact close-fill/open-quantity matching, and exact
+quantity plus distinct stop/TP IDs before the ledger reports completion.
+
+This is a **ledger foundation only**. It is not yet wired into the production
+coordinator, order transport, startup recovery worker, or Toobit order
+reconciliation. It must not be interpreted as an enabled staged reversal.
+Before any live use, integration must add signed client-ID order lookup for
+both stages, fresh position/order/protection readbacks, restart recovery,
+partial-close handling, protection installation and effective-order
+verification, per-symbol serialization, and full mock regression coverage.
+All execution flags remain disabled and account mode remains UNKNOWN.

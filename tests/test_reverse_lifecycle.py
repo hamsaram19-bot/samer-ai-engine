@@ -225,6 +225,7 @@ class ReconcileTests(LifecycleTestCase):
             intent_id="r1", symbol=SYMBOL, old_side="LONG", new_side="SHORT",
             quantity="2", account_mode="ONE_WAY", evidence_fingerprint="f",
         )
+        self.ledger.set_protection_plan("r1", stop_price="105", take_profit_price="90")
         self.ledger.approve_execution("r1", confirmation=self.ledger.approval_phrase("r1"))
         with patch.object(reverse_lifecycle, "STALE_INTENT_SECONDS", -1):
             record = await self.reconcile()

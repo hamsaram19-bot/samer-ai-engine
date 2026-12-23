@@ -1,0 +1,93 @@
+"""Durable, versioned strategy signal and realized-outcome journal."""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+
+def _path() -> str:
+    value = os.getenv("SAMER_SQLITE_PATH", "/data/samer.db")
+    if value == ":memory:":
+        raise RuntimeError("durable_strategy_journal_required")
+    Path(value).parent.mkdir(parents=True, exist_ok=True)
+    return value
+
+
+def _connect(path: str | None = None):
+    db = sqlite3.connect(path or _path(), timeout=10)
+    db.execute("PRAGMA busy_timeout=10000")
+    db.execute("""CREATE TABLE IF NOT EXISTS samer_strategy_journal (
+        event_id TEXT PRIMARY KEY, event_type TEXT NOT NULL, symbol TEXT NOT NULL,
+        side TEXT, strategy_id TEXT NOT NULL, strategy_version TEXT NOT NULL,
+        regime TEXT, setup_score REAL, observed_at TEXT NOT NULL,
+        outcome_net_pnl REAL, outcome_status TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+    )""")
+    db.execute("CREATE INDEX IF NOT EXISTS samer_strategy_journal_group_idx ON samer_strategy_journal(strategy_id,regime,event_type)")
+    return db
+
+
+def record_strategy_signal(
+    *, event_id: str, symbol: str, side: str, strategy_id: str,
+    strategy_version: str, regime: str, setup_score: float,
+    payload: dict[str, Any] | None = None, path: str | None = None,
+) -> bool:
+    if not all(isinstance(x, str) and x.strip() for x in (event_id, symbol, side, strategy_id, strategy_version, regime)):
+        raise ValueError("invalid_strategy_signal_identity")
+    score = float(setup_score)
+    if not 0 <= score <= 1:
+        raise ValueError("invalid_strategy_setup_score")
+    encoded = json.dumps(payload or {}, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    with _connect(path) as db:
+        cur = db.execute(
+            """INSERT OR IGNORE INTO samer_strategy_journal
+               (event_id,event_type,symbol,side,strategy_id,strategy_version,regime,setup_score,
+                observed_at,outcome_status,payload_json)
+               VALUES(?,?,?,?,?,?,?,?,?,'PENDING',?)""",
+            (event_id, "SIGNAL", symbol, side, strategy_id, strategy_version, regime, score,
+             datetime.now(timezone.utc).isoformat(), encoded),
+        )
+        return cur.rowcount == 1
+
+
+def record_strategy_outcome(
+    *, event_id: str, net_pnl: float, outcome_status: str = "CLOSED",
+    path: str | None = None,
+) -> bool:
+    pnl = float(net_pnl)
+    if not __import__("math").isfinite(pnl) or outcome_status not in {"CLOSED", "PARTIAL", "CANCELED"}:
+        raise ValueError("invalid_strategy_outcome")
+    with _connect(path) as db:
+        cur = db.execute(
+            """UPDATE samer_strategy_journal SET event_type='OUTCOME',
+               outcome_net_pnl=?,outcome_status=? WHERE event_id=? AND event_type='SIGNAL'""",
+            (pnl, outcome_status, event_id),
+        )
+        return cur.rowcount == 1
+
+
+def strategy_performance_summary(*, path: str | None = None) -> dict[str, Any]:
+    with _connect(path) as db:
+        rows = db.execute(
+            """SELECT strategy_id,regime,COUNT(*),SUM(CASE WHEN outcome_net_pnl>0 THEN 1 ELSE 0 END),
+               SUM(outcome_net_pnl),AVG(outcome_net_pnl)
+               FROM samer_strategy_journal WHERE event_type='OUTCOME'
+               GROUP BY strategy_id,regime ORDER BY strategy_id,regime"""
+        ).fetchall()
+        pending = db.execute(
+            "SELECT COUNT(*) FROM samer_strategy_journal WHERE event_type='SIGNAL' AND outcome_status='PENDING'"
+        ).fetchone()[0]
+    return {
+        "mode": "REALIZED_OUTCOME_JOURNAL",
+        "groups": [{
+            "strategy_id": r[0], "regime": r[1], "closed_trades": r[2],
+            "wins": r[3], "win_rate_pct": round(r[3] / r[2] * 100, 2) if r[2] else None,
+            "net_pnl": r[4], "average_net_pnl": r[5],
+        } for r in rows],
+        "pending_signals": pending,
+        "learning_mode": "OBSERVATION_ONLY_NO_AUTOMATIC_LIVE_PARAMETER_PROMOTION",
+    }

@@ -2,14 +2,24 @@ name: SAMER multi-agent research tests
 on:
   pull_request:
     paths:
+      - "app/main.py"
       - "app/multi_agent_research.py"
+      - "app/multi_agent_research_adapter.py"
       - "tests/test_multi_agent_research.py"
+      - "tests/test_multi_agent_research_adapter.py"
+      - "static/index.html"
+      - "docs/MULTI_AGENT_RESEARCH.md"
       - ".github/workflows/multi-agent-research.yml"
   push:
     branches: [main]
     paths:
+      - "app/main.py"
       - "app/multi_agent_research.py"
+      - "app/multi_agent_research_adapter.py"
       - "tests/test_multi_agent_research.py"
+      - "tests/test_multi_agent_research_adapter.py"
+      - "static/index.html"
+      - "docs/MULTI_AGENT_RESEARCH.md"
       - ".github/workflows/multi-agent-research.yml"
 permissions:
   contents: read
@@ -22,7 +32,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - name: Compile research module
-        run: python -m py_compile app/multi_agent_research.py
+      - name: Compile API and research modules
+        run: python -m py_compile app/main.py app/multi_agent_research.py app/multi_agent_research_adapter.py
       - name: Run multi-agent research tests
-        run: python -m unittest -v tests.test_multi_agent_research
+        run: python -m unittest -v tests.test_multi_agent_research tests.test_multi_agent_research_adapter

@@ -1,26 +1,38 @@
 # SAMER Multi-Agent Research Layer
 
-This module implements the first isolated research component inspired by TradingAgents.
-It is intentionally deterministic and read-only; it does not call an LLM or exchange API.
+The TradingAgents-inspired research layer now has an authenticated read-only Toobit adapter and a dashboard panel.
 
 ## Agents
-- Trend: closed-candle EMA trend across 5m, 15m and 1h.
-- Technical: 15m EMA, RSI(14), and relative volume confirmation.
-- Market: funding, spread, order-book imbalance, and open-interest change.
-- Risk: equity, available margin, portfolio open-risk ceiling, and per-trade risk budget.
-- Coordinator: requires independent alignment, records disagreement/countercase, and fails closed.
+- Trend: 5m/15m/1h fully closed Toobit mark-price candles.
+- Technical: 15m EMA, RSI(14), and relative-volume confirmation.
+- Market: funding, spread, order-book imbalance, and a measured open-interest delta.
+- Risk: live wallet-balance proxy, available margin, open-risk visibility, and explicit risk-policy fractions.
+- Coordinator: evidence alignment, disagreement/countercase, and fail-closed NO_TRADE.
 
-## Contract
-Call `evaluate_multi_agent_research(snapshot, now_ms=...)` with a single immutable snapshot:
-- `generated_at_ms`, `symbol`
-- `market.candles.{5m,15m,1h}`: chronological, aligned, contiguous, fully closed OHLCV bars
-- `market.funding_rate`, `spread_bps`, `orderbook_imbalance`, `open_interest_change_pct`
-- `account.equity_usdt`, `available_margin_usdt`, `open_risk_usdt`, `max_open_risk_pct`, `per_trade_risk_pct`
+## Operational endpoint
+GET /api/private/toobit/multi-agent-research/{symbol}
 
-Missing, stale, malformed, forming, or conflicting evidence produces `NO_TRADE`.
-The output includes each agent's evidence, blockers, and countercase. Scores are
-heuristic evidence scores, not win probabilities. `execution_authority` is always
-`NONE`; existing SAMER risk and execution gates remain authoritative.
+Requires Authorization: Bearer followed by the SAMER_INTERNAL_API_TOKEN. The endpoint:
+- Fetches 5m, 15m and 1h closed mark-price candles from Toobit.
+- Fetches public funding, depth and open-interest data.
+- Accepts OI change only when two timestamped samples are 5–15 minutes apart.
+- Fetches the authenticated read-only portfolio snapshot.
+- Returns every agent's evidence, data-quality status, blockers and countercase.
+- Never calls an order endpoint, modifies a position, or grants execution authority.
 
-This first phase is an isolated module and tests only. It is not wired into the live
-signal bridge or production route and does not change Railway configuration.
+## Risk policy and fail-closed behavior
+The live research policy is intentionally separate from Paper settings. Configure both environment variables as fractions:
+- SAMER_RESEARCH_PER_TRADE_RISK_PCT (for example 0.0025 means 0.25%).
+- SAMER_RESEARCH_MAX_OPEN_RISK_PCT (for example 0.01 means 1%).
+
+No defaults are invented. If either is missing or invalid, the risk agent blocks and the coordinator returns NO_TRADE. If any live position is open, stop-distance risk remains unknown until verified protection linkage is available, so the risk agent also blocks. The wallet balance is explicitly identified as a conservative capital proxy, not exchange-reported equity.
+
+## Dashboard
+The multi-agent panel uses the same session-only internal token as the existing live positions panel. It refreshes on demand, when the selected symbol changes, and every 60 seconds while connected. It clears old results on any failed request.
+
+## Safety
+- Advisory-only; execution_authority=NONE.
+- No LLM-generated order path, exchange mutation, order submission, cancellation, close, or reversal.
+- Missing/stale/malformed data and risk-policy gaps fail closed.
+- Evidence scores are heuristic, not calibrated win probabilities.
+- Existing SAMER risk, protection, execution, and kill-switch gates remain authoritative.

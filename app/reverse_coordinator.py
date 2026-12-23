@@ -224,6 +224,13 @@ async def _coordinate_one(
     except Exception as exc:
         return blocked(f"reverse_intent_record_failed:{type(exc).__name__}")
 
+    if intent.get("state") != "INTENT_RECORDED":
+        return {
+            "status": intent.get("state", "BLOCKED"),
+            "reason": intent.get("last_reason") or "reverse_intent_already_submitted_or_terminal",
+            "intent": intent,
+            "exchange_mutation_performed": False,
+        }
     if not intent.get("execution_authorized"):
         return {
             "status": "AWAITING_OPERATOR_APPROVAL",

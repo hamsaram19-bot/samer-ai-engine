@@ -3677,6 +3677,7 @@ async def paper_scan_once():
     market_candidates=[]
     candidate_candles_by_symbol: dict[str, list[dict[str, Any]]] = {}
     market_returns_by_symbol: dict[str, list[float]] = {}
+    market_last_candle_time_by_symbol: dict[str, int] = {}
     now_ms=int(datetime.now(timezone.utc).timestamp()*1000)
     for (_,symbol,price),candles in zip(candidates,results):
         if isinstance(candles,Exception):
@@ -3713,6 +3714,7 @@ async def paper_scan_once():
         canonical_futures_symbol = toobit_futures_symbol(symbol)
         candidate_candles_by_symbol[canonical_futures_symbol] = candles
         market_returns_by_symbol[canonical_futures_symbol] = close_returns(candles)
+        market_last_candle_time_by_symbol[canonical_futures_symbol] = int(candles[-1]["time"])
         market_candidates.append((symbol, price))
         try:
             strategy_decision = select_regime_aware_strategy(candles)
@@ -4009,6 +4011,7 @@ async def paper_scan_once():
                         position_quality = candle_sequence_quality(position_candles, 900_000, now_ms)
                         if position_quality.get("status") == "ok":
                             market_returns_by_symbol[position_symbol] = close_returns(position_candles)
+                            market_last_candle_time_by_symbol[position_symbol] = int(position_candles[-1]["time"])
             before_filter_count = len(selector_candidates)
             selector_candidates = exclude_candidates_with_open_positions(
                 selector_candidates, existing_live_positions
@@ -4023,6 +4026,8 @@ async def paper_scan_once():
                     candidate_returns=market_returns_by_symbol.get(candidate_symbol, []),
                     open_positions=existing_live_positions,
                     returns_by_symbol=market_returns_by_symbol,
+                    candidate_candle_time=market_last_candle_time_by_symbol.get(candidate_symbol),
+                    candle_time_by_symbol=market_last_candle_time_by_symbol,
                 )
                 candidate_signal["correlation_risk_multiplier"] = correlation["multiplier"]
                 candidate_signal["correlation_risk"] = correlation
@@ -4187,6 +4192,8 @@ async def paper_scan_once():
                 candidate_returns=market_returns_by_symbol.get(toobit_futures_symbol(symbol) or symbol, []),
                 open_positions=paper_open_positions,
                 returns_by_symbol=market_returns_by_symbol,
+                candidate_candle_time=market_last_candle_time_by_symbol.get(toobit_futures_symbol(symbol) or symbol),
+                candle_time_by_symbol=market_last_candle_time_by_symbol,
             )
             market_context["correlation_risk"] = correlation
         if live_execution_enabled:

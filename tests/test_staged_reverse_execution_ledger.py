@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -116,6 +117,11 @@ class StagedReverseLedgerTests(unittest.TestCase):
                 "intent-1", "CLOSE", exchange_order_id="101",
                 exchange_status="MAYBE", executed_quantity="0",
             )
+        with self.assertRaisesRegex(StagedReverseError, "filled_status_quantity_mismatch"):
+            self.ledger.record_order_readback(
+                "intent-1", "CLOSE", exchange_order_id="101",
+                exchange_status="FILLED", executed_quantity="1",
+            )
         with self.assertRaisesRegex(StagedReverseError, "exchange_order_id_required_for_readback"):
             self.ledger.record_order_readback(
                 "intent-1", "CLOSE", exchange_order_id="",
@@ -145,6 +151,20 @@ class StagedReverseLedgerTests(unittest.TestCase):
                 "intent-1", position_quantity="0", available_quantity="0",
                 observed_at=(now + timedelta(seconds=30)).isoformat(), snapshot_fingerprint="fp",
             )
+
+    def test_open_claim_rechecks_flat_snapshot_freshness(self):
+        self.close_filled_and_flat()
+        self.create_open()
+        stale = (datetime.now(timezone.utc) - timedelta(seconds=20)).isoformat()
+        with sqlite3.connect(self.path) as db:
+            db.execute(
+                "UPDATE samer_staged_reverse_orders SET flat_snapshot_at=? "
+                "WHERE intent_id='intent-1' AND stage='CLOSE'",
+                (stale,),
+            )
+        with self.assertRaisesRegex(StagedReverseError, "flat_snapshot_not_fresh"):
+            self.ledger.claim_submission("intent-1", "OPEN")
+        self.assertEqual(self.ledger.get("intent-1", "OPEN")["state"], "PREPARED")
 
     def test_complete_requires_open_fill_and_exact_unique_protection(self):
         self.close_filled_and_flat()

@@ -39,6 +39,9 @@ class _Client:
     async def aclose(self):
         return None
 
+    async def get_user_trades(self, **kwargs):
+        return {"code": 200, "data": []}
+
 
 class _ReportCase(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -263,6 +266,9 @@ class ReportPersistenceHardeningTests(_ReportCase):
         self.assertIsNone(result["funding_observed_partial_paid_usdt"])
         self.assertIsNone(result["funding_observed_partial_received_usdt"])
         self.assertIsNone(result["funding_observed_partial_net_cashflow_usdt"])
+        self.assertFalse(result["user_trade_fill_observation_available"])
+        self.assertFalse(result["user_trade_fill_fetch_complete"])
+        self.assertEqual(result["user_trade_fill_count"], 0)
 
     async def test_locked_database_is_bounded_and_report_still_returns(self):
         adapter._meta_db(self.database)

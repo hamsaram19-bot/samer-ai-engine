@@ -36,6 +36,19 @@ class CorrelationRiskTests(unittest.TestCase):
         self.assertEqual(result["multiplier"], 0.75)
         self.assertEqual(result["status"], "PARTIAL")
 
+    def test_misaligned_candle_windows_are_treated_as_missing(self):
+        returns = [0.001 * (1 if i % 2 else -1) + i * 0.00001 for i in range(30)]
+        result = assess_candidate_correlation(
+            candidate_symbol="ETH-SWAP-USDT", candidate_side="LONG",
+            candidate_returns=returns,
+            open_positions=[{"symbol": "BTC-SWAP-USDT", "side": "LONG"}],
+            returns_by_symbol={"BTC-SWAP-USDT": returns},
+            candidate_candle_time=900000,
+            candle_time_by_symbol={"BTC-SWAP-USDT": 0},
+        )
+        self.assertEqual(result["multiplier"], 0.75)
+        self.assertEqual(result["status"], "PARTIAL")
+
     def test_close_returns_uses_only_recent_closed_values(self):
         candles = [{"close": 100 + i, "time": i} for i in range(40)]
         values = close_returns(candles)

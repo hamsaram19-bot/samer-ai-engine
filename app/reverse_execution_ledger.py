@@ -377,6 +377,25 @@ class SQLiteReverseExecutionLedger:
                 (intent_id,),
             )
 
+    def cancel_stale_unsubmitted_for_symbol(self, symbol: str, *, keep_intent_id: str) -> int:
+        """Supersede only unsubmitted plans when fresh market evidence changes."""
+        normalized = str(symbol).strip().upper()
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                changed = db.execute(
+                    "UPDATE samer_reverse_execution_intents "
+                    "SET state='CANCELLED', blocking=0, last_reason='superseded_by_new_market_evidence', "
+                    "updated_at=? WHERE symbol=? AND intent_id<>? "
+                    "AND state='INTENT_RECORDED' AND attempt_count=0 AND blocking=1",
+                    (self._now(), normalized, keep_intent_id),
+                ).rowcount
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+        return int(changed)
+
     def approval_phrase(self, intent_id: str) -> str:
         """Return the exact per-intent phrase an operator must confirm."""
         record = self.get(intent_id)

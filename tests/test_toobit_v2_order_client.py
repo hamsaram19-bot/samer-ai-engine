@@ -168,6 +168,8 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                     await client.reverse_position_v1(
                         **{**base, **changes, "intent_id": intent_id}
                     )
+                # Only one unresolved reversal per symbol may exist.
+                self.ledger.transition(intent_id, "CANCELLED")
         self.assertEqual(seen, [])
 
     async def test_reverse_position_requires_matching_durable_intent_before_io(self):

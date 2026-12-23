@@ -1535,6 +1535,22 @@ class ToobitV2OrderClient:
             ) from None
         return self._decode(response)
 
+    async def get_order_by_exchange_id(self, *, exchange_order_id: str) -> dict[str, Any]:
+        """Read one order by exchange orderId (e.g. the reversePosition opening order)."""
+        order_id = str(exchange_order_id)
+        if not re.fullmatch(r"[0-9]{1,32}", order_id):
+            raise ValueError("invalid_exchange_order_id")
+        query = self._signed_query({"orderId": order_id, "category": "USDT"})
+        try:
+            response = await self._http.get(
+                f"/api/v1/futures/order?{query}", headers=self._headers(),
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_order_by_id_lookup_unknown:{type(exc).__name__}"
+            ) from None
+        return self._decode(response)
+
     async def get_close_order_v1(
         self, *, symbol: str, orig_client_order_id: str,
     ) -> dict[str, Any]:

@@ -28,6 +28,7 @@ from app.live_execution import (
 )
 from app.live_signal_bridge import prepare_live_signal, LiveSignalPreflightError
 from app.order_ledger import SQLiteOrderLedger
+from app.reverse_execution_ledger import SQLiteReverseExecutionLedger
 from app.staged_profit_ledger import SQLiteStagedProfitLedger
 from app.staged_profit_position_lifecycle import (
     StagedPositionLifecycleError, resolve_staged_position_lifecycle,
@@ -3568,6 +3569,8 @@ async def submit_toobit_live_order(
             raise
 
     async with _SUBMIT_LOCK:
+        if SQLiteReverseExecutionLedger(path).has_blocking_intent(symbol):
+            raise HTTPException(status_code=409, detail="unresolved_reverse_intent_on_symbol; reconcile first")
         # Timestamp the beginning of the authenticated position snapshot, not
         # its completion: trade-history replay must include every event that
         # could have occurred while the exchange response was in flight.

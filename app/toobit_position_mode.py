@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping
+from decimal import Decimal
 from typing import Any
 
 _MODE_FIELDS = (
@@ -95,3 +96,39 @@ def assess_toobit_position_mode(
         "source": "TOOBIT_API_DOES_NOT_EXPOSE_EXPLICIT_MODE",
         "reason": "margin_type_and_single_side_positions_are_not_position_mode",
     }
+
+
+async def verify_toobit_position_mode(client: Any, symbol: str) -> dict[str, Any]:
+    """Authoritative per-symbol mode from fresh signed reads; else UNKNOWN.
+
+    Requires exactly one accountLeverage row for the symbol carrying an explicit
+    mode field. Toobit's published response has none today, so this stays
+    UNKNOWN until the exchange exposes one.
+    """
+    def unknown(reason: str) -> dict[str, Any]:
+        return {"status": "UNKNOWN", "mode": "UNKNOWN",
+                "source": "TOOBIT_SIGNED_READ", "reason": reason}
+
+    target = str(symbol or "").strip().upper()
+    try:
+        rows = await client.get_account_leverage()
+        positions = []
+        for side in ("LONG", "SHORT"):
+            payload = await client.get_positions(symbol=target, side=side)
+            for row in payload["data"]:
+                if Decimal(str(row.get("position"))) > 0:
+                    positions.append(row)
+    except Exception as exc:
+        return unknown(f"position_mode_read_failed:{type(exc).__name__}")
+    matching = [
+        row for row in rows
+        if str(row.get("symbolId") or "").strip().upper() == target
+    ]
+    if len(matching) != 1:
+        return unknown("symbol_position_mode_row_missing_or_ambiguous")
+    result = assess_toobit_position_mode(matching, positions)
+    if result["mode"] == "ONE_WAY" and {
+        str(row.get("side", "")).upper() for row in positions
+    } >= {"LONG", "SHORT"}:
+        return unknown("one_way_field_conflicts_with_open_positions")
+    return result

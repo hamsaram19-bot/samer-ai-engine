@@ -100,6 +100,29 @@ class SQLiteReverseExecutionLedger:
                 db.execute(
                     "ALTER TABLE samer_reverse_execution_intents ADD COLUMN protected_quantity TEXT"
                 )
+            for column, ddl in (
+                ("stop_price", "TEXT"),
+                ("take_profit_price", "TEXT"),
+                ("trigger_by", "TEXT"),
+                ("protection_attempted_at", "TEXT"),
+                ("last_reason", "TEXT"),
+                ("blocking", "INTEGER NOT NULL DEFAULT 1"),
+            ):
+                if column not in columns:
+                    db.execute(
+                        f"ALTER TABLE samer_reverse_execution_intents ADD COLUMN {column} {ddl}"
+                    )
+            if "blocking" not in columns:
+                db.execute("""
+                    UPDATE samer_reverse_execution_intents SET blocking=0
+                    WHERE state IN ('CANCELLED','PROTECTION_VERIFIED')
+                       OR (state='FAILED_CLOSED' AND attempt_count=0)
+                """)
+            # At most one unresolved reversal per symbol, enforced by SQLite.
+            db.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS samer_reverse_one_blocking_symbol_idx
+                ON samer_reverse_execution_intents(symbol) WHERE blocking=1
+            """)
             db.execute("""
                 CREATE INDEX IF NOT EXISTS samer_reverse_state_updated_idx
                 ON samer_reverse_execution_intents(state, updated_at)
@@ -160,6 +183,11 @@ class SQLiteReverseExecutionLedger:
                     db.commit()
                     record["created"] = False
                     return record
+                if db.execute(
+                    "SELECT 1 FROM samer_reverse_execution_intents WHERE symbol=? AND blocking=1",
+                    (symbol,),
+                ).fetchone():
+                    raise ReverseExecutionLifecycleError("symbol_has_unresolved_reverse_intent")
                 db.execute("""
                     INSERT INTO samer_reverse_execution_intents
                     (intent_id,symbol,old_side,new_side,quantity,account_mode,
@@ -260,16 +288,70 @@ class SQLiteReverseExecutionLedger:
                         protection_stop_id=COALESCE(?,protection_stop_id),
                         protection_take_profit_id=COALESCE(?,protection_take_profit_id),
                         protected_quantity=COALESCE(?,protected_quantity),
-                        detail_json=?, updated_at=?
+                        detail_json=?, updated_at=?, blocking=?
                     WHERE intent_id=?
                 """, (target, attempt_count, exchange_order_id, old_qty, new_qty,
                       stop_id, tp_id, protected_qty, json.dumps(existing_detail, sort_keys=True, allow_nan=False),
-                      self._now(), intent_id))
+                      self._now(),
+                      0 if target in {"CANCELLED", "PROTECTION_VERIFIED"}
+                      or (target == "FAILED_CLOSED" and attempt_count == 0) else 1,
+                      intent_id))
                 db.commit()
             except Exception:
                 db.rollback()
                 raise
         return self.get(intent_id) or {}
+
+    def has_blocking_intent(self, symbol: str) -> bool:
+        with closing(self._connect()) as db:
+            return db.execute(
+                "SELECT 1 FROM samer_reverse_execution_intents WHERE symbol=? AND blocking=1",
+                (str(symbol).strip().upper(),),
+            ).fetchone() is not None
+
+    def set_protection_plan(
+        self, intent_id: str, *, stop_price: Any, take_profit_price: Any,
+        trigger_by: str = "MARK_PRICE",
+    ) -> None:
+        """Persist the replacement TP/SL before submission; immutable afterwards."""
+        stop = str(_decimal(stop_price, "stop_price"))
+        target = str(_decimal(take_profit_price, "take_profit_price"))
+        if trigger_by not in {"MARK_PRICE", "CONTRACT_PRICE"}:
+            raise ValueError("invalid_trigger_by")
+        with closing(self._connect()) as db:
+            changed = db.execute("""
+                UPDATE samer_reverse_execution_intents
+                SET stop_price=?, take_profit_price=?, trigger_by=?, updated_at=?
+                WHERE intent_id=? AND state='INTENT_RECORDED' AND stop_price IS NULL
+            """, (stop, target, trigger_by, self._now(), intent_id)).rowcount
+        if changed != 1:
+            raise ReverseExecutionLifecycleError("protection_plan_not_recorded")
+
+    def claim_protection_install(self, intent_id: str) -> bool:
+        """Consume the sole TP/SL write claim; False means never write again."""
+        with closing(self._connect()) as db:
+            return db.execute("""
+                UPDATE samer_reverse_execution_intents
+                SET protection_attempted_at=?, updated_at=?
+                WHERE intent_id=? AND state='PROTECTION_PENDING'
+                  AND protection_attempted_at IS NULL
+            """, (self._now(), self._now(), intent_id)).rowcount == 1
+
+    def note(self, intent_id: str, reason: str) -> None:
+        with closing(self._connect()) as db:
+            db.execute(
+                "UPDATE samer_reverse_execution_intents SET last_reason=?, updated_at=? WHERE intent_id=?",
+                (str(reason)[:160], self._now(), intent_id),
+            )
+
+    def release_flat_failure(self, intent_id: str) -> None:
+        """Unblock a failed reversal only after both sides were proven flat."""
+        with closing(self._connect()) as db:
+            db.execute(
+                "UPDATE samer_reverse_execution_intents SET blocking=0 "
+                "WHERE intent_id=? AND state='FAILED_CLOSED'",
+                (intent_id,),
+            )
 
     def claim_exchange_submission(
         self, intent_id: str, *, execution_approved: bool = False,

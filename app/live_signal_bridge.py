@@ -461,6 +461,31 @@ def _build_exchange_minimum_advice(
         )
         return {}
 
+def _verified_account_equity(
+    wallet_balance: Decimal,
+    cross_unrealized: Decimal | None,
+    positions: tuple[Any, ...],
+) -> Decimal:
+    """Build equity from wallet balance plus each open position's reported uPnL."""
+    if any(not getattr(position, "unrealized_pnl_reported", False) for position in positions):
+        raise LiveSignalPreflightError("position_unrealized_pnl_unreported")
+    position_unrealized = sum(
+        (position.unrealized_pnl for position in positions), Decimal("0")
+    )
+    cross_position_unrealized = sum(
+        (position.unrealized_pnl for position in positions
+         if position.margin_type in {"CROSS", "CROSSED"}), Decimal("0")
+    )
+    if cross_unrealized is not None:
+        mismatch_tolerance = max(Decimal("0.01"), abs(cross_unrealized) * Decimal("0.01"))
+        if abs(cross_position_unrealized - cross_unrealized) > mismatch_tolerance:
+            raise LiveSignalPreflightError("cross_unrealized_pnl_snapshot_mismatch")
+    equity = wallet_balance + position_unrealized
+    if equity <= 0:
+        raise LiveSignalPreflightError("non_positive_futures_equity")
+    return equity
+
+
 async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     """Read fresh Toobit account settings and size within margin and exchange rules.
 
@@ -618,22 +643,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     try:
         position_rows = _rows(positions_payload, "futures_positions")
         positions = parse_futures_positions(position_rows)
-        if any(not position.unrealized_pnl_reported for position in positions):
-            raise LiveSignalPreflightError("position_unrealized_pnl_unreported")
-        position_unrealized = sum(
-            (position.unrealized_pnl for position in positions), Decimal("0")
-        )
-        cross_position_unrealized = sum(
-            (position.unrealized_pnl for position in positions
-             if position.margin_type in {"CROSS", "CROSSED"}), Decimal("0")
-        )
-        if cross_unrealized is not None:
-            mismatch_tolerance = max(Decimal("0.01"), abs(cross_unrealized) * Decimal("0.01"))
-            if abs(cross_position_unrealized - cross_unrealized) > mismatch_tolerance:
-                raise LiveSignalPreflightError("cross_unrealized_pnl_snapshot_mismatch")
-        equity = wallet_balance + position_unrealized
-        if equity <= 0:
-            raise LiveSignalPreflightError("non_positive_futures_equity")
+        equity = _verified_account_equity(wallet_balance, cross_unrealized, positions)
         require_no_open_regular_orders(open_orders_payload)
         existing_open_risk = calculate_verified_open_risk(
             positions=positions,

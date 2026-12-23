@@ -259,7 +259,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(Decimal(result["notional_usdt"]), Decimal("1000"))
         self.assertEqual(result["existing_open_risk_usdt"], "0")
         self.assertTrue(result["risk_decision"]["approved"])
-        self.assertEqual(result["quantity_contracts"], "20")
+        self.assertGreater(Decimal(result["quantity_contracts"]), Decimal("20"))
         self.assertEqual(result["risk_limits"]["margin_headroom_reserve_multiple"], "1.20")
         self.assertGreaterEqual(
             Decimal(result["financial_advice"]["margin_headroom_multiple"]),

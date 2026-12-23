@@ -19,8 +19,8 @@ def bars_breakout():
             "time": i * 900000, "open": base, "high": base + 0.1,
             "low": base - 0.1, "close": base, "volume": 100,
         })
-    rows[-1].update({"open": 100.0, "high": 102.2, "low": 99.9,
-                     "close": 102.0, "volume": 250})
+    rows[-1].update({"open": 100.0, "high": 100.2, "low": 99.95,
+                     "close": 100.15, "volume": 250})
     return rows
 
 

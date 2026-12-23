@@ -21,6 +21,7 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
         self.assertGreater(result["validation"]["in_sample"]["trades"], 0)
         self.assertGreater(result["validation"]["out_of_sample"]["trades"], 0)
         self.assertEqual(result["validation"]["sample_status"], "REQUIRES_WALK_FORWARD_AND_SHADOW_CONFIRMATION")
+        self.assertEqual(len(result["validation"]["walk_forward"]["folds"]), 5)
         self.assertIn("TREND_FOLLOWING", {x["strategy_id"] for x in result["strategy_performance"]})
         first = result["trades_detail"][0]
         self.assertGreater(first["entry_time"], first["signal_time"])

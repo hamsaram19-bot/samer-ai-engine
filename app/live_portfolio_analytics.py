@@ -124,3 +124,29 @@ def build_live_portfolio_analytics(
             "This endpoint is read-only and does not change risk settings, leverage, orders, or positions."
         ],
     }
+
+def verified_equity_from_analytics(report: Mapping[str, Any]) -> Decimal:
+    """Verify wallet plus all position uPnL; reconcile cross PnL before risk snapshots."""
+    if not isinstance(report, Mapping) or report.get("status") != "complete":
+        raise PortfolioAnalyticsError("portfolio_snapshot_incomplete")
+    wallet = _d(report.get("wallet_balance_usdt"), "wallet_balance")
+    cross_balance = _d(report.get("exchange_cross_unrealized_pnl_usdt"), "cross_unrealized_pnl", signed=True)
+    rows = report.get("positions")
+    if not isinstance(rows, list):
+        raise PortfolioAnalyticsError("portfolio_position_rows_invalid")
+    total_unrealized = Decimal("0")
+    cross_unrealized = Decimal("0")
+    for row in rows:
+        if not isinstance(row, Mapping):
+            raise PortfolioAnalyticsError("portfolio_position_row_invalid")
+        pnl = _d(row.get("unrealized_pnl_usdt"), "position_unrealized_pnl", signed=True)
+        total_unrealized += pnl
+        if str(row.get("margin_type") or "").upper() in {"CROSS", "CROSSED"}:
+            cross_unrealized += pnl
+    tolerance = max(Decimal("0.01"), abs(cross_balance) * Decimal("0.01"))
+    if abs(cross_unrealized - cross_balance) > tolerance:
+        raise PortfolioAnalyticsError("cross_unrealized_pnl_mismatch")
+    equity = wallet + total_unrealized
+    if equity <= 0:
+        raise PortfolioAnalyticsError("non_positive_verified_equity")
+    return equity

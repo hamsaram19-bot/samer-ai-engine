@@ -19,7 +19,7 @@ def _metrics(trades: list[dict[str, Any]], *, risk_fraction_pct: float, leverage
         stop_distance_pct = abs(trade["entry_price"] - trade["stop_price"]) / trade["entry_price"] * 100
         cost_risk_pct = trade["fees_pct"] + trade["slippage_pct"] + max(0.0, -trade["funding_pnl_pct"])
         effective_risk_pct = max(1e-9, stop_distance_pct + cost_risk_pct)
-        notional_multiple = min(leverage_cap, risk_fraction_pct / effective_risk_pct * 100)
+        notional_multiple = min(leverage_cap, risk_fraction_pct / effective_risk_pct)
         account_return_pct = trade["net_return_pct"] * notional_multiple
         equity *= max(0.0, 1.0 + account_return_pct / 100)
         peak = max(peak, equity)

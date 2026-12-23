@@ -474,6 +474,20 @@ async def status():
         "news": (INTELLIGENCE_CACHE["news"] or {}).get("status", "INITIALIZING"),
         "whale_monitor": (INTELLIGENCE_CACHE["whales"] or {}).get("status", "INITIALIZING"),
         "intelligence_updated_at": INTELLIGENCE_CACHE["updated_at"],
+        "strategy_engine": {
+            "version": "samer-multi-model-v1",
+            "selection": "REGIME_CONDITIONED",
+            "active_models": ["TREND_FOLLOWING", "MEAN_REVERSION", "BREAKOUT", "MOMENTUM"],
+            "signal_basis": "VALIDATED_CLOSED_CANDLES_ONLY",
+            "setup_score_is_win_probability": False,
+        },
+        "learning": {
+            "journal": "DURABLE_SQLITE",
+            "paper_outcome_capture": True,
+            "live_outcome_sync_seconds": 300 if live_mode_enabled else None,
+            "live_attribution": "UNIQUE_SYMBOL_SIDE_OPEN_TIME_MATCH",
+            "automatic_live_parameter_promotion": False,
+        },
         "risk": ({
             "source": "PAPER_ENGINE_CONFIG",
             "per_trade_pct": PAPER_RISK_PCT,
@@ -494,6 +508,8 @@ async def status():
             "max_leverage": "TOOBIT_ACCOUNT_CONFIGURED_PER_SYMBOL",
             "sizing_basis": "NET_STOP_RISK_AFTER_FEES_FUNDING_AND_SLIPPAGE",
             "account_wide_lock_scope": "NEW_ENTRIES_ONLY",
+            "correlation_scaling": "CLOSED_CANDLE_DIRECTIONAL_CORRELATION",
+            "correlation_size_multipliers": [0.75, 0.50, 0.35],
         }),
         "message": "ارسال سفارش واقعی پس از عبور از پیش‌نیازها و دریافت سیگنال معتبر انجام می‌شود." if live_enabled else ("حالت فقط زنده فعال است اما پیش‌نیاز اجرای سفارش مسدود است؛ هیچ معامله آزمایشی اجرا نمی‌شود." if live_mode_enabled else "داده عمومی بازار از Toobit دریافت می‌شود؛ سفارش واقعی غیرفعال است."),
     }

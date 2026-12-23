@@ -3843,12 +3843,14 @@ async def paper_scan_once():
                         research_market_context, live_research_account,
                     )
                     candidate["multi_agent_research"] = advisory
-                    logger.info(
+                    print(
                         "LIVE_MULTI_AGENT_ADVISORY symbol=%s direction=%s risk_status=%s "
-                        "risk_concerns=%s main_authority=SAMER execution_authority=NONE",
-                        research_symbol, advisory.get("decision"),
-                        (advisory.get("risk_recommendation") or {}).get("status"),
-                        len((advisory.get("risk_recommendation") or {}).get("concerns") or []),
+                        "risk_concerns=%s main_authority=SAMER execution_authority=NONE" % (
+                            research_symbol, advisory.get("decision"),
+                            (advisory.get("risk_recommendation") or {}).get("status"),
+                            len((advisory.get("risk_recommendation") or {}).get("concerns") or []),
+                        ),
+                        flush=True,
                     )
                 except Exception as research_exc:
                     # Research is advisory only. Its outage cannot silently become

@@ -163,6 +163,23 @@ class SQLiteStagedReverseLedger:
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
+                if stage == "OPEN":
+                    close = db.execute(
+                        "SELECT state,flat_snapshot_at,flat_snapshot_fingerprint "
+                        "FROM samer_staged_reverse_orders WHERE intent_id=? AND stage='CLOSE'",
+                        (str(intent_id),),
+                    ).fetchone()
+                    if close is None or close["state"] != "TERMINAL_FILLED":
+                        raise StagedReverseError("close_stage_not_fully_filled")
+                    if not close["flat_snapshot_at"] or not close["flat_snapshot_fingerprint"]:
+                        raise StagedReverseError("fresh_flat_position_readback_required")
+                    try:
+                        observed = datetime.fromisoformat(close["flat_snapshot_at"])
+                        age = (datetime.now(timezone.utc) - observed).total_seconds()
+                    except (TypeError, ValueError):
+                        raise StagedReverseError("invalid_flat_snapshot_time") from None
+                    if observed.tzinfo is None or not 0 <= age <= 5:
+                        raise StagedReverseError("flat_snapshot_not_fresh")
                 changed = db.execute("""
                     UPDATE samer_staged_reverse_orders
                     SET state='SUBMITTING', attempt_count=1, updated_at=?
@@ -209,6 +226,8 @@ class SQLiteStagedReverseLedger:
             if executed == Decimal(record["quantity"]):
                 raise StagedReverseError("fully_executed_order_must_be_terminal")
         elif status == "FILLED":
+            if executed != Decimal(record["quantity"]):
+                raise StagedReverseError("filled_status_quantity_mismatch")
             target = "TERMINAL_FILLED"
         elif executed > 0:
             target = "TERMINAL_PARTIAL"

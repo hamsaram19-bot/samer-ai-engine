@@ -253,12 +253,16 @@ def evaluate_multi_agent_research(snapshot: Mapping[str, Any], *, now_ms: int) -
         risk_agent(snapshot),
     ]
     by_name = {item["agent"]: item for item in agents}
+    # Risk is advisory; it does not veto directional research. Independent execution
+    # safety gates remain authoritative and are not changed by this research layer.
     blockers = [f'{item["agent"]}:{reason}' for item in agents
-                if item["status"] == "BLOCKED" for reason in item["concerns"]]
+                if item["agent"] != "risk" and item["status"] == "BLOCKED"
+                for reason in item["concerns"]]
+    risk_advisories = [f'risk:{reason}' for reason in by_name["risk"]["concerns"]]
     directional = [by_name[name]["direction"] for name in ("trend", "technical", "market")
                    if by_name[name]["status"] == "OK" and by_name[name]["direction"] != "NEUTRAL"]
-    if blockers or by_name["risk"]["status"] != "OK":
-        decision, reason = "NO_TRADE", "required_agent_blocked"
+    if blockers:
+        decision, reason = "NO_TRADE", "required_market_agent_blocked"
     elif (by_name["trend"]["status"] == "OK" and
           by_name["technical"]["status"] == "OK" and
           by_name["market"]["status"] == "OK" and
@@ -290,6 +294,14 @@ def evaluate_multi_agent_research(snapshot: Mapping[str, Any], *, now_ms: int) -
         "countercase": sorted(set(countercase)),
         "conflicts": sorted(set(conflicts)),
         "blockers": blockers,
+        "risk_advisories": risk_advisories,
+        "risk_recommendation": {
+            "status": by_name["risk"]["status"],
+            "evidence": by_name["risk"]["evidence"],
+            "concerns": by_name["risk"]["concerns"],
+            "role": "ADVISORY_ONLY",
+            "position_size_authority": "NONE",
+        },
         "advisory_only": True,
         "execution_authority": "NONE",
         "live_order_submitted": False,

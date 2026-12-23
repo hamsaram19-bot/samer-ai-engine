@@ -1,0 +1,42 @@
+name: SAMER multi-agent research tests
+on:
+  pull_request:
+    paths:
+      - "app/main.py"
+      - "app/multi_agent_research.py"
+      - "app/multi_agent_research_adapter.py"
+      - "tests/test_multi_agent_research.py"
+      - "tests/test_multi_agent_research_adapter.py"
+      - "tests/test_multi_agent_research_route.py"
+      - "tests/test_multi_agent_research_route.py"
+      - "static/index.html"
+      - "docs/MULTI_AGENT_RESEARCH.md"
+      - ".github/workflows/multi-agent-research.yml"
+  push:
+    branches: [main]
+    paths:
+      - "app/main.py"
+      - "app/multi_agent_research.py"
+      - "app/multi_agent_research_adapter.py"
+      - "tests/test_multi_agent_research.py"
+      - "tests/test_multi_agent_research_adapter.py"
+      - "static/index.html"
+      - "docs/MULTI_AGENT_RESEARCH.md"
+      - ".github/workflows/multi-agent-research.yml"
+permissions:
+  contents: read
+jobs:
+  multi-agent-research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install API dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Compile API and research modules
+        run: python -m py_compile app/main.py app/multi_agent_research.py app/multi_agent_research_adapter.py
+      - name: Run multi-agent research tests
+        run: python -m unittest -v tests.test_multi_agent_research tests.test_multi_agent_research_adapter tests.test_multi_agent_research_route

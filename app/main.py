@@ -43,6 +43,11 @@ from app.toobit_atr_protection import (
     _begin_protection_intent,
     _finish_protection_intent,
 )
+from app.multi_agent_research import evaluate_multi_agent_research
+from app.multi_agent_research_adapter import (
+    configured_risk_fraction, funding_rate_value, open_interest_delta, orderbook_metrics,
+)
+from app.toobit_live_adapter import read_live_portfolio_analytics
 from app.adaptive_market_data import (
     build_adaptive_market_snapshot,
     toobit_public_quote_symbol,
@@ -933,6 +938,122 @@ async def fetch_closed_futures_mark_price_candles(symbol: str, interval: str, li
         )
         raise HTTPException(status_code=502, detail="Invalid Toobit futures mark-price candles") from exc
     return candles
+
+
+@app.get("/api/private/toobit/multi-agent-research/{symbol}")
+async def toobit_multi_agent_research_readonly(
+    symbol: str,
+    authorization: str | None = Header(default=None),
+):
+    """Run deterministic research against fresh Toobit data; never mutate the exchange."""
+    _require_internal_admin(authorization)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{3,40}", symbol):
+        raise HTTPException(status_code=400, detail="Invalid futures symbol")
+    futures_symbol = toobit_futures_symbol(symbol)
+    if not futures_symbol:
+        raise HTTPException(status_code=400, detail="Unsupported Toobit USDT-M futures symbol")
+
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    market_jobs = await asyncio.gather(
+        fetch_closed_futures_mark_price_candles(futures_symbol, "5m", limit=100),
+        fetch_closed_futures_mark_price_candles(futures_symbol, "15m", limit=100),
+        fetch_closed_futures_mark_price_candles(futures_symbol, "1h", limit=100),
+        optional_toobit_get(f"/api/v1/futures/fundingRate?symbol={futures_symbol}"),
+        optional_toobit_get(f"/quote/v1/depth?symbol={futures_symbol}&limit=20"),
+        optional_toobit_get(f"/quote/v1/openInterest?symbol={futures_symbol}"),
+        return_exceptions=True,
+    )
+    candle_5m, candle_15m, candle_1h, funding_payload, depth_payload, oi_payload = market_jobs
+    candles = {
+        "5m": candle_5m if isinstance(candle_5m, list) else [],
+        "15m": candle_15m if isinstance(candle_15m, list) else [],
+        "1h": candle_1h if isinstance(candle_1h, list) else [],
+    }
+    funding = funding_rate_value(funding_payload, futures_symbol)
+    spread_bps, imbalance = orderbook_metrics(depth_payload, now_ms=now_ms)
+    oi_value = parse_open_interest_value(oi_payload, futures_symbol)
+    oi_delta = None
+    if oi_value is not None and candles["15m"]:
+        oi_sample = update_oi_history(
+            futures_symbol, oi_value, candles["15m"][-1]["close"], now_ms=now_ms
+        )
+        oi_delta = open_interest_delta(oi_sample)
+
+    portfolio = await read_live_portfolio_analytics(
+        response=Response(), authorization=authorization
+    )
+    positions = portfolio.get("positions")
+    if not isinstance(positions, list):
+        positions = None
+    wallet_balance = portfolio.get("wallet_balance_usdt")
+    available_margin = portfolio.get("available_margin_usdt")
+    # Open risk is only known to be zero when there are no live positions.
+    # With any open position, risk-to-protection is deliberately unknown and blocks.
+    try:
+        order_margin = float(portfolio.get("order_margin_usdt"))
+        if not math.isfinite(order_margin) or order_margin < 0:
+            order_margin = None
+    except (TypeError, ValueError, OverflowError):
+        order_margin = None
+    open_risk = 0.0 if positions == [] and order_margin == 0.0 and portfolio.get("status") == "complete" else None
+    risk_base = wallet_balance
+    account = {
+        "equity_usdt": risk_base,
+        "available_margin_usdt": available_margin,
+        "open_risk_usdt": open_risk,
+        "max_open_risk_pct": configured_risk_fraction(
+            os.getenv("SAMER_RESEARCH_MAX_OPEN_RISK_PCT")
+        ),
+        "per_trade_risk_pct": configured_risk_fraction(
+            os.getenv("SAMER_RESEARCH_PER_TRADE_RISK_PCT")
+        ),
+    }
+    snapshot = {
+        "generated_at_ms": now_ms,
+        "symbol": futures_symbol,
+        "market": {
+            "candles": candles,
+            "funding_rate": funding,
+            "spread_bps": spread_bps,
+            "orderbook_imbalance": imbalance,
+            "open_interest_change_pct": oi_delta,
+        },
+        "account": account,
+    }
+    result = evaluate_multi_agent_research(snapshot, now_ms=now_ms)
+    result["data_sources"] = {
+        "candles": "Toobit public mark-price closed candles (5m/15m/1h)",
+        "funding": "Toobit public futures fundingRate",
+        "orderbook": "Toobit public depth; top 10 levels",
+        "open_interest": "Toobit public openInterest; measured delta over 5–15 minutes",
+        "account": "Toobit authenticated read-only futures balance and positions",
+    }
+    result["data_quality"] = {
+        "candle_counts": {key: len(value) for key, value in candles.items()},
+        "funding_available": funding is not None,
+        "orderbook_available": spread_bps is not None and imbalance is not None,
+        "open_interest_delta_available": oi_delta is not None,
+        "portfolio_status": portfolio.get("status"),
+        "portfolio_position_count": len(positions) if positions is not None else None,
+        "portfolio_complete": portfolio.get("status") == "complete",
+        "open_orders_margin_usdt": order_margin,
+        "risk_policy_configured": (
+            account["max_open_risk_pct"] is not None
+            and account["per_trade_risk_pct"] is not None
+        ),
+        "risk_equity_basis": "TOOBIT_WALLET_BALANCE_PROXY",
+    }
+    result["account_risk_note"] = (
+        "Wallet balance is used as a conservative capital proxy, not exchange-reported equity. "
+        "Risk-policy or account-data gaps are advisory warnings in research and do not authorize execution. "
+        "Any future execution must independently pass exchange, margin, position, protection, and kill-switch gates."
+    )
+    result["checked_at"] = datetime.now(timezone.utc).isoformat()
+    result["endpoint_mode"] = "AUTHENTICATED_READ_ONLY"
+    result["exchange_mutations"] = 0
+    result["live_order_submission"] = False
+    result["reverse_entries_allowed"] = False
+    return result
 
 
 @app.get("/api/private/toobit/adaptive-audit")
@@ -3347,6 +3468,50 @@ def apply_paper_funding(position, funding_rows, now_ms=None):
     return total_cashflow
 
 
+async def _build_live_multi_agent_advisory(
+    futures_symbol: str,
+    candles_15m: list[dict[str, Any]],
+    market_context: dict[str, Any],
+    account_snapshot: dict[str, Any],
+) -> dict[str, Any]:
+    """Build read-only multi-agent evidence for the live coordinator.
+
+    The result is advisory input only. It never changes candidate direction,
+    sizing, preflight approval, or exchange execution authority.
+    """
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    candle_5m, candle_1h, depth_payload = await asyncio.gather(
+        fetch_closed_futures_mark_price_candles(futures_symbol, "5m", limit=100),
+        fetch_closed_futures_mark_price_candles(futures_symbol, "1h", limit=100),
+        optional_toobit_get(f"/quote/v1/depth?symbol={futures_symbol}&limit=20"),
+        return_exceptions=True,
+    )
+    candles = {
+        "5m": candle_5m if isinstance(candle_5m, list) else [],
+        "15m": candles_15m if isinstance(candles_15m, list) else [],
+        "1h": candle_1h if isinstance(candle_1h, list) else [],
+    }
+    spread_bps, imbalance = orderbook_metrics(depth_payload, now_ms=now_ms)
+    oi_trend = market_context.get("oi_trend") or {}
+    snapshot = {
+        "generated_at_ms": now_ms,
+        "symbol": futures_symbol,
+        "market": {
+            "candles": candles,
+            "funding_rate": market_context.get("funding_rate"),
+            "spread_bps": spread_bps,
+            "orderbook_imbalance": imbalance,
+            "open_interest_change_pct": oi_trend.get("oi_change_pct"),
+        },
+        "account": account_snapshot,
+    }
+    result = evaluate_multi_agent_research(snapshot, now_ms=now_ms)
+    result["integration_scope"] = "LIVE_COORDINATOR_ADVISORY_INPUT"
+    result["main_engine_final_authority"] = True
+    result["risk_agent_execution_authority"] = "NONE"
+    return result
+
+
 async def paper_scan_once():
     today=datetime.now(timezone.utc).date().isoformat()
     live_execution_enabled = _live_strategy_execution_enabled()
@@ -3441,6 +3606,7 @@ async def paper_scan_once():
     successful_symbols=0
     pending_entries=[]
     market_candidates=[]
+    candidate_candles_by_symbol: dict[str, list[dict[str, Any]]] = {}
     now_ms=int(datetime.now(timezone.utc).timestamp()*1000)
     for (_,symbol,price),candles in zip(candidates,results):
         if isinstance(candles,Exception):
@@ -3474,6 +3640,7 @@ async def paper_scan_once():
             scan_errors.append({"symbol":symbol,"error":"STALE_CLOSED_CANDLE","age_ms":candle_age_ms})
             continue
         successful_symbols+=1
+        candidate_candles_by_symbol[toobit_futures_symbol(symbol)] = candles
         market_candidates.append((symbol, price))
         closes=[c["close"] for c in candles]; fast=ema(closes[-60:],9); slow=ema(closes[-60:],21); momentum=rsi(closes,14)
         side="LONG" if fast>slow and closes[-1]>fast and momentum>=55 else ("SHORT" if fast<slow and closes[-1]<fast and momentum<=45 else None)
@@ -3604,6 +3771,44 @@ async def paper_scan_once():
     live_position_snapshot_error = None
     if live_execution_enabled:
         selector_candidates = []
+        live_research_account: dict[str, Any] = {}
+        internal_token = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
+        if internal_token_is_configured(internal_token):
+            try:
+                research_portfolio = await read_live_portfolio_analytics(
+                    response=Response(), authorization=f"Bearer {internal_token}"
+                )
+                research_positions = research_portfolio.get("positions")
+                if not isinstance(research_positions, list):
+                    research_positions = None
+                research_wallet = research_portfolio.get("wallet_balance_usdt")
+                research_margin = research_portfolio.get("available_margin_usdt")
+                try:
+                    research_order_margin = float(research_portfolio.get("order_margin_usdt"))
+                    if not math.isfinite(research_order_margin) or research_order_margin < 0:
+                        research_order_margin = None
+                except (TypeError, ValueError, OverflowError):
+                    research_order_margin = None
+                research_open_risk = (
+                    0.0 if research_positions == [] and research_order_margin == 0.0
+                    and research_portfolio.get("status") == "complete" else None
+                )
+                live_research_account = {
+                    "equity_usdt": research_wallet,
+                    "available_margin_usdt": research_margin,
+                    "open_risk_usdt": research_open_risk,
+                    "max_open_risk_pct": configured_risk_fraction(
+                        os.getenv("SAMER_RESEARCH_MAX_OPEN_RISK_PCT")
+                    ),
+                    "per_trade_risk_pct": configured_risk_fraction(
+                        os.getenv("SAMER_RESEARCH_PER_TRADE_RISK_PCT")
+                    ),
+                }
+            except Exception as exc:
+                logger.warning(
+                    "LIVE_MULTI_AGENT_ACCOUNT_ADVISORY_UNAVAILABLE error=%s",
+                    type(exc).__name__,
+                )
         for candidate_symbol, candidate_side, candidate_price, candidate_atr in pending_entries:
             market_context = contexts.get(candidate_symbol)
             if market_context is None:
@@ -3725,7 +3930,40 @@ async def paper_scan_once():
             candidate_signal = candidate["signal"]
             try:
                 await refresh_live_candidate_funding(candidate_signal)
+                advisory = None
+                try:
+                    research_symbol = candidate_signal["symbol"]
+                    research_market_context = candidate.get("market_context") or {}
+                    research_candles = candidate_candles_by_symbol.get(research_symbol, [])
+                    advisory = await _build_live_multi_agent_advisory(
+                        research_symbol, research_candles,
+                        research_market_context, live_research_account,
+                    )
+                    candidate["multi_agent_research"] = advisory
+                    print(
+                        "LIVE_MULTI_AGENT_ADVISORY symbol=%s direction=%s risk_status=%s "
+                        "risk_concerns=%s main_authority=SAMER execution_authority=NONE" % (
+                            research_symbol, advisory.get("decision"),
+                            (advisory.get("risk_recommendation") or {}).get("status"),
+                            len((advisory.get("risk_recommendation") or {}).get("concerns") or []),
+                        ),
+                        flush=True,
+                    )
+                except Exception as research_exc:
+                    # Research is advisory only. Its outage cannot silently become
+                    # an order veto or bypass any existing independent preflight.
+                    candidate["multi_agent_research"] = {
+                        "status": "UNAVAILABLE",
+                        "reason": type(research_exc).__name__,
+                        "advisory_only": True,
+                        "execution_authority": "NONE",
+                    }
+                    logger.warning(
+                        "LIVE_MULTI_AGENT_ADVISORY_UNAVAILABLE symbol=%s error=%s",
+                        candidate_signal["symbol"], type(research_exc).__name__,
+                    )
                 sizing = await prepare_live_signal(candidate_signal)
+                sizing["multi_agent_research_advisory"] = candidate.get("multi_agent_research")
             except LiveSignalPreflightError as exc:
                 reason = str(exc)[:120]
                 live_preflight_rejections[reason] = live_preflight_rejections.get(reason, 0) + 1

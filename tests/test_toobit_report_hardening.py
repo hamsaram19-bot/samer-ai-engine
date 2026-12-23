@@ -1,0 +1,285 @@
+import asyncio
+import sqlite3
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import app.toobit_live_adapter as adapter
+
+DAY_MS = 24 * 60 * 60 * 1000
+
+
+def _position_row(**overrides):
+    now_ms = int(time.time() * 1000)
+    row = {
+        "id": "p-1", "symbol": "BTC-SWAP-USDT", "side": "LONG", "status": "CLOSED",
+        "openTime": now_ms - 3_600_000, "closeTime": now_ms - 60_000,
+        "realizedPnL": "1.8", "realizedPnlWithoutFee": "2",
+        "openFee": "0.1", "closeFee": "0.1",
+    }
+    row.update(overrides)
+    return row
+
+
+def _flow(flow_id="7", change="-0.03", created=None):
+    return {
+        "id": flow_id, "symbol": "BTC-SWAP-USDT", "coin": "USDT",
+        "flowType": "FUNDING_SETTLEMENT", "change": change,
+        "created": str(created or int(time.time() * 1000) - 120_000),
+    }
+
+
+class _Client:
+    def __init__(self, *args, **kwargs):
+        pass
+
+    async def aclose(self):
+        return None
+
+    async def get_user_trades(self, **kwargs):
+        return {"code": 200, "data": []}
+
+
+class _ReportCase(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.database = str(Path(directory.name) / "samer.db")
+
+    async def report(self, rows, *, days=1, positions=(), fetch=None):
+        with (
+            patch.object(adapter, "_authorize"),
+            patch.object(adapter, "_credentials", return_value=("key", "secret")),
+            patch.object(adapter, "_db_path", return_value=self.database),
+            patch.object(adapter, "_fetch_history_positions_range", new=AsyncMock(return_value=rows)),
+            patch.object(adapter, "_positions", new=AsyncMock(return_value=list(positions))),
+            patch.object(adapter, "ToobitV2OrderClient", _Client),
+            patch.object(adapter, "_fetch_complete_funding_settlements",
+                         new=fetch or AsyncMock(return_value=[])),
+        ):
+            return await adapter.read_live_toobit_reports(
+                adapter.Response(), days=days, limit=500, authorization="test"
+            )
+
+    def stored(self, query):
+        with sqlite3.connect(self.database) as db:
+            return db.execute(query).fetchone()
+
+
+class FundingCompletenessTests(_ReportCase):
+    async def test_start_older_than_90_days_is_incomplete_not_zero(self):
+        fetch = AsyncMock(return_value=[])
+        old = _position_row(openTime=int(time.time() * 1000) - 120 * DAY_MS)
+        result = await self.report([old], days=0, fetch=fetch)
+        self.assertFalse(result["funding_fetch_complete"])
+        self.assertIn("funding_history_exceeds_90_days", result["funding_fetch_errors"])
+        self.assertIsNone(result["funding_net_cashflow_usdt"])
+        self.assertFalse(result["funding_covers_full_lifecycle"])
+        self.assertEqual(
+            result["funding_window_end_ms"] - result["funding_window_start_ms"],
+            90 * DAY_MS - 60_000,
+        )
+        spans = [
+            (call.kwargs["start_time_ms"], call.kwargs["end_time_ms"])
+            for call in fetch.await_args_list
+        ]
+        self.assertEqual(len(spans), 2)
+        self.assertLess(spans[1][0], spans[0][1])
+        self.assertEqual(spans[1][1], result["funding_window_end_ms"])
+        self.assertTrue(all(end - start <= 90 * DAY_MS for start, end in spans))
+
+    async def test_all_history_open_position_without_start_is_incomplete(self):
+        position = SimpleNamespace(symbol="ETH-SWAP-USDT", side="SHORT")
+        result = await self.report([_position_row()], days=0, positions=[position])
+        self.assertFalse(result["funding_fetch_complete"])
+        self.assertIn("funding_start_time_unavailable", result["funding_fetch_errors"])
+
+    async def test_lifecycle_coverage_is_true_only_when_every_open_time_is_inside(self):
+        self.assertTrue((await self.report([_position_row()]))["funding_covers_full_lifecycle"])
+        early = _position_row(openTime=int(time.time() * 1000) - 2 * DAY_MS)
+        result = await self.report([early])
+        self.assertTrue(result["funding_fetch_complete"])
+        self.assertFalse(result["funding_covers_full_lifecycle"])
+
+    async def test_overlap_duplicates_are_counted_once(self):
+        fetch = AsyncMock(return_value=[_flow()])
+        result = await self.report([_position_row()], days=90, fetch=fetch)
+        self.assertEqual(fetch.await_count, 2)
+        self.assertEqual(result["funding_flow_count"], 1)
+        self.assertIsNone(result["funding_net_cashflow_usdt"])
+        self.assertEqual(result["funding_observed_partial_net_cashflow_usdt"], "-0.03")
+        self.assertFalse(result["funding_fetch_complete"])
+
+    async def test_conflicting_duplicate_is_rejected(self):
+        first = _flow()
+        fetch = AsyncMock(side_effect=[[first], [dict(first, change="-9")]])
+        result = await self.report([_position_row()], days=90, fetch=fetch)
+        self.assertFalse(result["funding_fetch_complete"])
+        self.assertEqual(result["funding_flow_count"], 0)
+        self.assertIn("conflicting_duplicate_funding_flow:7", result["funding_fetch_errors"])
+
+    async def test_operation_cap_marks_incomplete(self):
+        with patch.object(adapter, "FUNDING_MAX_FETCH_OPERATIONS", 1):
+            result = await self.report([_position_row()], days=90)
+        self.assertFalse(result["funding_fetch_complete"])
+        self.assertIn("funding_fetch_operation_cap_reached", result["funding_fetch_errors"])
+
+    async def test_page_requests_count_against_operation_cap(self):
+        class Endless:
+            calls = 0
+
+            async def get_futures_balance_flow(self, **kwargs):
+                self.calls += 1
+                row_id = 100 - self.calls
+                return {"data": [_flow(str(row_id), created=kwargs["end_time_ms"])]}
+
+        async def one_row_pages(client, **kwargs):
+            return await adapter._fetch_complete_futures_balance_flow(
+                client, symbol=kwargs["target_symbol"], page_limit=1,
+                start_time_ms=kwargs["start_time_ms"], end_time_ms=kwargs["end_time_ms"],
+            )
+
+        client = Endless()
+        now_ms = int(time.time() * 1000)
+        with (
+            patch.object(adapter, "FUNDING_MAX_FETCH_OPERATIONS", 3),
+            patch.object(adapter, "_fetch_complete_funding_settlements", new=one_row_pages),
+        ):
+            _, errors, observed = await adapter._collect_funding_flows(
+                client, symbols=["BTC-SWAP-USDT"], start_ms=now_ms - DAY_MS, end_ms=now_ms
+            )
+        self.assertEqual(client.calls, 3)
+        self.assertFalse(observed)
+        self.assertEqual(errors, ["funding_fetch_operation_cap_reached"])
+
+
+    async def test_days_90_boundary_is_incomplete_with_margin(self):
+        result = await self.report([_position_row()], days=90, fetch=AsyncMock(return_value=[]))
+        self.assertFalse(result["funding_fetch_complete"])
+        self.assertIn("funding_history_exceeds_90_days", result["funding_fetch_errors"])
+        self.assertIsNone(result["funding_net_cashflow_usdt"])
+        self.assertEqual(
+            result["funding_window_end_ms"] - result["funding_window_start_ms"],
+            90 * DAY_MS - 60_000,
+        )
+
+    async def test_conflicting_id_stays_excluded_after_third_matching_occurrence(self):
+        first = _flow()
+        conflicting = dict(first, change="-9")
+        fetch = AsyncMock(side_effect=[[first], [conflicting], [first]])
+        now_ms = int(time.time() * 1000)
+        with (
+            patch.object(adapter, "FUNDING_WINDOW_MS", 30 * DAY_MS),
+            patch.object(adapter, "FUNDING_WINDOW_OVERLAP_MS", 60 * 60 * 1000),
+            patch.object(adapter, "_fetch_complete_funding_settlements", new=fetch),
+        ):
+            rows, errors, observed = await adapter._collect_funding_flows(
+                _Client(), symbols=["BTC-SWAP-USDT"],
+                start_ms=now_ms - 80 * DAY_MS, end_ms=now_ms,
+            )
+        self.assertEqual(fetch.await_count, 3)
+        self.assertEqual(rows, [])
+        self.assertTrue(observed)
+        self.assertEqual(errors, ["conflicting_duplicate_funding_flow:7"])
+
+    async def test_total_deadline_marks_incomplete(self):
+        async def slow(client, **kwargs):
+            await asyncio.sleep(1)
+            return []
+
+        with patch.object(adapter, "FUNDING_FETCH_DEADLINE_SECONDS", 0.01):
+            result = await self.report([_position_row()], fetch=slow)
+        self.assertFalse(result["funding_fetch_complete"])
+        self.assertIn("funding_fetch_deadline_reached", result["funding_fetch_errors"])
+
+
+class ReportPersistenceHardeningTests(_ReportCase):
+    async def test_missing_fees_do_not_erase_known_values_and_reason_is_null(self):
+        row = _position_row(closeReason="guessed")
+        await self.report([row])
+        later = {
+            key: value for key, value in row.items()
+            if key not in ("openFee", "closeFee", "realizedPnlWithoutFee")
+        }
+        result = await self.report([later])
+        self.assertEqual(
+            self.stored(
+                "SELECT open_fee_usdt, close_fee_usdt, realized_pnl_without_fee_usdt, "
+                "close_reason FROM samer_closed_trade_history"
+            ),
+            ("0.1", "0.1", "2", None),
+        )
+        self.assertIsNone(result["positions"][0]["close_reason"])
+        self.assertEqual(result["positions"][0]["close_reason_status"], "NOT_PROVIDED_BY_EXCHANGE")
+        self.assertTrue(result["persistence_complete"])
+
+    async def test_failed_write_rolls_back_funding_and_history_together(self):
+        adapter._meta_db(self.database)
+        with sqlite3.connect(self.database) as db:
+            db.execute(
+                "CREATE TRIGGER fail_history BEFORE INSERT ON samer_closed_trade_history "
+                "BEGIN SELECT RAISE(ABORT, 'private detail'); END"
+            )
+        result = await self.report([_position_row()], fetch=AsyncMock(return_value=[_flow()]))
+        self.assertFalse(result["persistence_complete"])
+        self.assertEqual(result["persistence_error"], "sqlite_error:IntegrityError")
+        self.assertEqual(result["returned_history_positions"], 1)
+        self.assertEqual(self.stored("SELECT COUNT(*) FROM samer_funding_flow_ledger"), (0,))
+
+
+    async def test_conflicting_reused_funding_id_preserves_old_row_and_rolls_back(self):
+        now_ms = int(time.time() * 1000)
+        first = _flow(created=now_ms - 120_000)
+        await self.report([_position_row()], fetch=AsyncMock(return_value=[first]))
+        later = _flow(change="-9", created=now_ms - 120_000)
+        second_position = _position_row(id="p-2")
+        result = await self.report([second_position], fetch=AsyncMock(return_value=[later]))
+        self.assertFalse(result["persistence_complete"])
+        self.assertEqual(result["persistence_error"], "funding_flow_id_conflict")
+        self.assertEqual(
+            self.stored("SELECT change_usdt FROM samer_funding_flow_ledger WHERE exchange_flow_id='7'"),
+            ("-0.03",),
+        )
+        self.assertEqual(self.stored("SELECT COUNT(*) FROM samer_closed_trade_history"), (1,))
+
+    async def test_closed_position_snapshot_cannot_be_downgraded_to_partial(self):
+        original = _position_row(closeTotalQty="2", closeAvgPrice="101")
+        await self.report([original])
+        partial = dict(
+            original, status="PARTIAL_CLOSE", closeTotalQty="0.5",
+            closeAvgPrice="100.5", realizedPnL="0.5", unrealizedPnL="0.2",
+            closeTime=int(time.time() * 1000) - 30_000,
+        )
+        await self.report([partial])
+        stored = self.stored(
+            "SELECT status, closed_quantity, close_avg_price, realized_pnl_usdt "
+            "FROM samer_closed_trade_history WHERE exchange_position_id='p-1'"
+        )
+        self.assertEqual(stored, ("CLOSED", "2", "101", "1.8"))
+
+    async def test_empty_symbol_universe_has_no_observed_zero(self):
+        result = await self.report([], days=1, positions=[])
+        self.assertFalse(result["funding_observation_available"])
+        self.assertIsNone(result["funding_observed_partial_paid_usdt"])
+        self.assertIsNone(result["funding_observed_partial_received_usdt"])
+        self.assertIsNone(result["funding_observed_partial_net_cashflow_usdt"])
+        self.assertFalse(result["user_trade_fill_observation_available"])
+        self.assertFalse(result["user_trade_fill_fetch_complete"])
+        self.assertEqual(result["user_trade_fill_count"], 0)
+
+    async def test_locked_database_is_bounded_and_report_still_returns(self):
+        adapter._meta_db(self.database)
+        locker = sqlite3.connect(self.database)
+        self.addCleanup(locker.close)
+        locker.execute("BEGIN EXCLUSIVE")
+        with patch.object(adapter, "REPORT_SQLITE_BUSY_TIMEOUT_SECONDS", 0.05):
+            result = await self.report([_position_row()])
+        self.assertFalse(result["persistence_complete"])
+        self.assertEqual(result["persistence_error"], "sqlite_error:OperationalError")
+
+
+if __name__ == "__main__":
+    unittest.main()

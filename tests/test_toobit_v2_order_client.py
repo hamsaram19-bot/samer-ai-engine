@@ -2,8 +2,8 @@ import hashlib
 import hmac
 import json
 import re
-import tempfile
 # Read-only API contract tests for the paginated open-algo snapshot.
+import tempfile
 import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs
@@ -62,6 +62,58 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                     symbol="BTC-SWAP-USDT", position_side="LONG",
                     quantity="1", new_client_order_id="samer-close-1",
                 )
+
+    async def test_history_orders_paginates_by_exclusive_order_id(self):
+        requests = []
+        anchor = {
+            "orderId": "300", "clientOrderId": "cid-3", "symbol": "BTC-SWAP-USDT",
+            "time": "1700000000900", "status": "FILLED", "executedQty": "1",
+        }
+        pages = [
+            [dict(anchor)],
+            [
+                dict(anchor),
+                {"orderId": "200", "clientOrderId": "cid-2", "symbol": "BTC-SWAP-USDT",
+                 "time": "1700000000800", "status": "CANCELED", "executedQty": "0"},
+            ],
+            [
+                {"orderId": "100", "clientOrderId": "cid-1", "symbol": "BTC-SWAP-USDT",
+                 "time": "1700000000700", "status": "FILLED", "executedQty": "2"},
+            ],
+        ]
+
+        def handler(request):
+            requests.append(request)
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(request.url.path, "/api/v1/futures/historyOrders")
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
+            self.assertEqual(query["startTime"], ["1700000000000"])
+            self.assertEqual(query["endTime"], ["1700000001000"])
+            self.assertEqual(query["category"], ["USDT"])
+            self.assertIn("timestamp", query)
+            if len(requests) == 1:
+                self.assertEqual(query["limit"], ["1"])
+                self.assertNotIn("orderId", query)
+            elif len(requests) == 2:
+                self.assertEqual(query["limit"], ["2"])
+                self.assertEqual(query["orderId"], ["301"])
+            else:
+                self.assertEqual(query["limit"], ["2"])
+                self.assertEqual(query["orderId"], ["200"])
+            return httpx.Response(200, json={"code": 200, "data": pages[len(requests) - 1]})
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client.list_history_orders(
+                symbol="BTC-SWAP-USDT", start_time_ms=1700000000000,
+                end_time_ms=1700000001000, page_size=2, max_pages=3,
+            )
+        self.assertEqual([row["orderId"] for row in result["data"]], ["300", "200", "100"])
+        self.assertEqual(result["source"], "V1_HISTORY_ORDERS_PAGED")
+        self.assertEqual(len(requests), 3)
+
 
     async def test_account_leverage_is_read_only_and_preserves_mode_fields(self):
         def handler(request):
@@ -277,7 +329,9 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             query = parse_qs(request.url.query.decode("ascii"))
             self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
             self.assertEqual(query["side"], ["SELL_CLOSE"])
-            self.assertNotIn("type", query)
+            # Toobit V1 market execution is represented by type=LIMIT
+            # together with priceType=MARKET on this endpoint.
+            self.assertEqual(query["type"], ["LIMIT"])
             self.assertEqual(query["quantity"], ["1.25"])
             self.assertEqual(query["priceType"], ["MARKET"])
             self.assertEqual(query["newClientOrderId"], ["samer-close-1"])

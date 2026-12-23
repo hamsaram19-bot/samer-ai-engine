@@ -482,3 +482,10 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - Railway verifier staged-lifecycle-readonly-audit (1d943683-59c7-4311-91a4-2c5084201b94) is VERIFIED. The authenticated read-only lifecycle endpoint returned successfully and satisfied checks for the exact audit mode, live_order_submission=false, positions_closed=false, and profit_trigger_ready_positions=0.
 - No staged close order or live test order was submitted. New staged-close execution remains disabled.
 - The verifier summary did not expose per-position mapped/unresolved counts. Do not infer that every current position is eligible or fully mapped. Review the audit's detailed per-position results before enabling either staged-profit gate; positions without complete authoritative lifecycle and cost attribution must remain unresolved/HOLD.
+
+## 19.12 Trade-cost report hardening, PR #219 (2026-12-22, not merged or deployed)
+
+- Funding older than Toobit's 90-day balanceFlow history is reported incomplete, never as zero. Windows overlap and are bounded by an operation cap and a total deadline.
+- Funding stays account-wide, symbol-level and unattributed. Close reason is null (NOT_PROVIDED_BY_EXCHANGE).
+- Report persistence is one SQLite transaction off the event loop; failure returns persistence_complete=false without failing the report.
+- PR #219 is rebased onto PR #220 and depends on it. Verified only with mocks and local tests; no live Toobit calls.

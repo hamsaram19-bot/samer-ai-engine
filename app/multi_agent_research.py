@@ -144,9 +144,9 @@ def technical_agent(snapshot: Mapping[str, Any], now_ms: int) -> dict[str, Any]:
         if baseline <= 0:
             raise ResearchInputError("invalid_volume_baseline")
         volume_ratio = candles[-1]["volume"] / baseline
-        if fast > slow and closes[-1] > fast and 45 <= rsi <= 75:
+        if fast > slow and closes[-1] > fast and 45 <= rsi <= 90:
             direction = "LONG"
-        elif fast < slow and closes[-1] < fast and 25 <= rsi <= 55:
+        elif fast < slow and closes[-1] < fast and 10 <= rsi <= 55:
             direction = "SHORT"
         else:
             direction = "NEUTRAL"

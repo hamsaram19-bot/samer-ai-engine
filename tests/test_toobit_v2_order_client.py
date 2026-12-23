@@ -1648,5 +1648,46 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                 await client.list_open_orders_all()
 
 
+    async def test_v2_regular_order_lookup_uses_client_id_and_signed_category(self):
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(request.url.path, "/api/v2/futures/order")
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertEqual(query["origClientOrderId"], ["reverse-open-1"])
+            self.assertEqual(query["category"], ["USDT"])
+            self.assertIn("timestamp", query)
+            self.assertIn("recvWindow", query)
+            signature = query.pop("signature")[0]
+            raw_query = request.url.query.decode("ascii").split("&signature=")[0]
+            expected = hmac.new(b"secret", raw_query.encode("utf-8"), hashlib.sha256).hexdigest()
+            self.assertEqual(signature, expected)
+            return httpx.Response(200, json={"code": 200, "data": {
+                "orderId": "123456789", "clientOrderId": "reverse-open-1",
+                "symbol": "BTC-SWAP-USDT", "side": "SELL",
+                "positionSide": "SHORT", "status": "FILLED", "executedQty": "2",
+            }})
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client.get_order_by_client_order_id(
+                orig_client_order_id="reverse-open-1",
+            )
+        self.assertEqual(result["data"]["orderId"], "123456789")
+        self.assertEqual(len(seen), 1)
+
+    async def test_v2_regular_order_lookup_rejects_invalid_client_id_without_network(self):
+        transport = httpx.MockTransport(
+            lambda request: (_ for _ in ()).throw(AssertionError("network must not be used"))
+        )
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            with self.assertRaisesRegex(ValueError, "invalid_client_order_id"):
+                await client.get_order_by_client_order_id(orig_client_order_id="bad id")
+
+
 if __name__ == "__main__":
     unittest.main()

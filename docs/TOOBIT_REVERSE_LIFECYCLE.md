@@ -30,6 +30,10 @@ answer from Toobit support, followed by a reviewed code change.
 The live scan in `app/main.py` passes its candidates to
 `coordinate_reverse_candidates`. These already passed the market-confirmation
 gate. Only a signal opposite to an open position on the same symbol is handled.
+The ordinary live-entry selector blocks every candidate for a symbol with any
+positive open position, regardless of candidate direction; unknown position-side
+snapshots also block that symbol. Only the dedicated, separately gated reverse
+coordinator can transition an open position to the opposite side.
 
 1. Coordinator gate and internal authorization. If either fails, nothing is read.
 2. Closed-candle reversal evidence must be `CONFIRMED` in the signal's direction.
@@ -52,14 +56,27 @@ is dropped from the same scan's normal entries.
 | `SAMER_TOOBIT_ADAPTIVE_PROFIT_PROTECTION_ENABLED` | Required to execute |
 | `SAMER_LIVE_TRADING_ENABLED`, release gates, kill switch | Required to execute |
 
-Known limits:
+Market-evidence freshness:
 
-- Evidence age is measured from candle close (5m: 45 s, 15m: 120 s, 1h: 300 s),
-  so all three are fresh only in about the first 45 seconds of each hour. With a
-  60-second scan, reversals will rarely be evaluated. Changing the limits needs
-  an owner decision.
-- The coordinator does not change normal entries. With a LONG open, the normal
-  path can still submit a SHORT entry, because it only skips the same side.
+- Closed-candle age is measured from candle close, not candle open. Each
+  timeframe is allowed its own interval plus a bounded 30-second publication
+  grace (5m: 5m30s; 15m: 15m30s; 1h: 1h30m). Future-dated, incomplete,
+  discontinuous or older-than-window observations are rejected.
+- This permits normal evaluation throughout the candle interval instead of
+  requiring all timeframes to align during a narrow window at the top of an hour.
+- Regression tests cover near-hour-boundary acceptance and stale 1h rejection.
+
+Remaining operational limits:
+
+- This branch has automated regression coverage, but has not been merged or
+  deployed to production. Production remains on `main`.
+- Account position mode remains UNKNOWN until Toobit provides an authoritative
+  documented field or written confirmation. Reverse execution therefore stays
+  blocked even if the market signal is otherwise confirmed.
+- The normal entry selector blocks both same-side and opposite-side candidates
+  for any symbol with a positive open position. Unknown-side snapshots fail
+  closed. The dedicated reverse coordinator is the only permitted transition
+  path, and it remains off by default.
 
 ## Components
 
@@ -112,7 +129,12 @@ For an intent with no exchange order ID:
    still bracket the mark price.
 4. Record what you found. Do not edit the database.
 
-There is no release action. Toobit's reverse request has no client order ID, so
-a lost response cannot be tied to an order, and an empty history does not prove
-that a late order cannot still appear. Releasing such a symbol needs a reviewed
-code change. Nothing releases it automatically.
+The documented `POST /api/v1/futures/reversePosition` response contains the
+opening `orderId`, but the request has no caller-supplied client order ID.
+The history-orders endpoint can return candidate orders, but without an
+exchange-issued order ID from the lost response there is no deterministic
+correlation to this intent. A matching symbol, side, quantity and time window
+is not sufficient proof because a manual or other client order could coincide,
+and an empty history does not prove that a late order cannot still appear.
+There is no release action. Keep the symbol blocked until a reviewed
+reconciliation process proves the outcome. Nothing releases it automatically.

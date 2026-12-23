@@ -100,7 +100,7 @@ class RiskGuardTests(unittest.TestCase):
         result = evaluate_order_risk(
             side="BUY", quantity="60", entry_price="100",
             stop_price="99", leverage="2",
-            snapshot=snapshot(portfolio_open_risk="100"),
+            snapshot=snapshot(portfolio_open_risk="100", available_margin="5000"),
         )
         self.assertTrue(result.approved)
 

@@ -57,8 +57,28 @@ class ReversalMarketEvidenceTests(unittest.TestCase):
     def test_rejects_stale_latest_closed_candle(self):
         data = self._data()
         for row in data["5m"]:
-            row["time"] -= 300_000
+            row["time"] -= 600_000
         with self.assertRaisesRegex(ValueError, "stale_5m_candles"):
+            build_reversal_timeframe_evidence(data, now_ms=self.now_ms)
+
+    def test_accepts_all_timeframes_near_the_end_of_an_hour(self):
+        now_ms = 60 * 3_600_000 + 3_590_000
+        data = {
+            "5m": candles(300_000, now_ms),
+            "15m": candles(900_000, now_ms),
+            "1h": candles(3_600_000, now_ms),
+        }
+        result = build_reversal_timeframe_evidence(data, now_ms=now_ms)
+        self.assertEqual(set(result), {"5m", "15m", "1h"})
+        self.assertGreater(result["5m"]["age_seconds"], 240)
+        self.assertGreater(result["15m"]["age_seconds"], 840)
+        self.assertGreater(result["1h"]["age_seconds"], 3_500)
+
+    def test_rejects_candle_older_than_interval_plus_grace(self):
+        data = self._data()
+        for row in data["1h"]:
+            row["time"] -= 3_660_000
+        with self.assertRaisesRegex(ValueError, "stale_1h_candles"):
             build_reversal_timeframe_evidence(data, now_ms=self.now_ms)
 
     def test_rejects_inconsistent_ohlc(self):

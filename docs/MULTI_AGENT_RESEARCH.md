@@ -20,12 +20,12 @@ Requires Authorization: Bearer followed by the SAMER_INTERNAL_API_TOKEN. The end
 - Returns every agent's evidence, data-quality status, blockers and countercase.
 - Never calls an order endpoint, modifies a position, or grants execution authority.
 
-## Risk policy and fail-closed behavior
-The live research policy is intentionally separate from Paper settings. Configure both environment variables as fractions:
+## Risk policy and advisory behavior
+The live research policy is intentionally separate from Paper settings. Configure both environment variables as fractions when a quantitative recommendation is desired:
 - SAMER_RESEARCH_PER_TRADE_RISK_PCT (for example 0.0025 means 0.25%).
 - SAMER_RESEARCH_MAX_OPEN_RISK_PCT (for example 0.01 means 1%).
 
-No defaults are invented. If either is missing or invalid, the risk agent blocks and the coordinator returns NO_TRADE. If any live position is open, stop-distance risk remains unknown until verified protection linkage is available, so the risk agent also blocks. The wallet balance is explicitly identified as a conservative capital proxy, not exchange-reported equity.
+No defaults are invented. If either value or account risk evidence is missing, the Risk agent reports an advisory warning and omits unsupported sizing recommendations; it does not veto the directional research result. If any live position is open and stop-distance risk cannot be verified, that uncertainty is surfaced in the risk advice. The wallet balance is explicitly identified as a conservative capital proxy, not exchange-reported equity. The SAMER coordinator owns the research decision. The independent execution adapter's exchange, margin, protection, and kill-switch safety gates remain authoritative and cannot be overridden by the Risk agent or coordinator.
 
 ## Dashboard
 The multi-agent panel uses the same session-only internal token as the existing live positions panel. It refreshes on demand, when the selected symbol changes, and every 60 seconds while connected. It clears old results on any failed request.

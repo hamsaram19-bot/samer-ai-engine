@@ -20,6 +20,36 @@ No documented read-only endpoint currently returns the account's position mode. 
 
 `marginType` is cross or isolated margin and must not be used as position mode. Toobit's current separate-isolated guide says separate positions are supported for standard Futures, Lite Futures and Futures Demo; it excludes USDC Futures and Lead Trading. Thus separate mode is a live compatibility concern, not merely a historical demo rollout. The parser recognizes explicit `positionType=WHOLE` as ONE_WAY and `positionType=SEPARATE` as HEDGE, consistent with error-code labels -3153/-3152, but the public `accountLeverage` example does not include `positionType`. Mode therefore stays `UNKNOWN` unless an authoritative account response or written support confirmation supplies it. Do not infer it from missing fields, single-sided positions or sample data.
 
+## Deterministic two-stage alternative under investigation
+
+The current one-click `reversePosition` route has no caller-supplied client
+order ID. The official API also documents ordinary futures orders with
+`newClientOrderId`, and `GET /api/v1/futures/order` can query by
+`origClientOrderId`. The repository already has a V1 market-close adapter
+(`create_close_order_v1`) with a caller ID and matching readback
+(`get_close_order_v1`), plus an opening adapter that requires
+`newClientOrderId` and an order lookup by that ID.
+
+This makes a separately staged close-then-open workflow technically feasible
+to investigate:
+1. Persist and atomically claim a unique close-stage client ID.
+2. Submit exactly one market close; after any uncertain response, reconcile
+   only by that client ID and fresh position reads. Never retry.
+3. Do not start the open stage until the close order is terminal and the old
+   position is independently verified flat.
+4. Persist and atomically claim a distinct open-stage client ID.
+5. Submit exactly one opposite-side market open with attached TP/SL where the
+   API accepts them; reconcile by client ID and verify full fill/position and
+   both protection legs before release.
+
+This alternative is **not implemented or enabled**. It needs a durable
+per-stage ledger with crash-safe atomic claims, explicit close/open states,
+partial-fill handling, restart recovery, and regression tests. It also creates
+a deliberate flat-position interval between close and open, and margin/market
+conditions can still prevent the opening order. The existing one-click route
+therefore remains blocked; do not treat client-ID support on ordinary orders
+as permission to bypass the position-mode gate or as proof of a safe reversal.
+
 ## Coordinator flow
 
 The live scan in `app/main.py` passes its candidates to

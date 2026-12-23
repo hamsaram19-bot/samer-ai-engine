@@ -548,3 +548,8 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - Code commit c1e765fc4402d5de9ef35f7d08cc34a3834fba14; regression test commit 87b5815592292368ee331f91a79da6ecee594ccf; runbook correction 9a2ce30ccae73e0dcb8bd4199b90073e22092039. Latest code requires CI verification. No exchange/account mutation.
 
 - Additional V2 docs check: opening orders accept `newClientOrderId` and order queries accept `origClientOrderId`; attached TP/SL orders receive separate IDs and are not linked to the opening order in its response. Toobit warns concurrent openings on the same symbol/direction may make TP/SL-to-entry mapping ambiguous. The staged design now explicitly requires serialized opening and unique protection readback. Source: https://api-docs.toobit.com/api/usdt-m-api-v2.html
+
+### 19.19 Require explicit mode field; positions cannot infer Hedge (2026-12-23)
+- Follow-up safety review found the same inference risk in simultaneous LONG+SHORT rows: the newly live Separate Isolated mode creates independent positions, and Toobit does not document that opposite-side rows are equivalent to Hedge mode. The parser previously inferred HEDGE from both sides; that inference is now removed.
+- `assess_toobit_position_mode` now accepts only explicit One-Way/Hedge mode fields. Margin type, WHOLE/SEPARATE, one-sided positions, and simultaneous opposite-side positions all remain UNKNOWN. Added regression test and updated runbook.
+- Code commit 303c46ff0c8f6a980a93a2b4537b26db0ba96504; test commit 293bb9c82871a892095d61501bd00e55debb1d56; docs b940fd7bf23952108d1512e6c71505b7eae352f5. Latest-head CI pending.

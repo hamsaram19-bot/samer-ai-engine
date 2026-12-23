@@ -629,17 +629,17 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         # positive exchange-reported value, without mutating those positions.
         validate_existing_position_leverage(positions)
         policy = RiskPolicy(
-            # Owner-approved: no locally imposed per-trade, portfolio,
-            # daily-loss or notional caps. Exchange leverage, available margin,
-            # verified account state and protected-exit requirements remain.
-            per_trade_risk_pct=None,
-            portfolio_open_risk_pct=None,
+            # Hard local caps are applied in addition to Toobit's own filters.
+            # Daily loss remains disabled until a complete, verified UTC-day
+            # realized-PnL source is wired into this preflight.
+            per_trade_risk_pct=Decimal("0.005"),
+            portfolio_open_risk_pct=Decimal("0.015"),
             daily_loss_limit_pct=None,
-            max_leverage=configured_leverage,
-            max_single_position_notional_pct=None,
+            max_leverage=Decimal("3"),
+            max_single_position_notional_pct=Decimal("0.10"),
             max_snapshot_age_seconds=MAX_ACCOUNT_SNAPSHOT_FETCH_SECONDS,
         )
-        # Daily-loss entry lock is disabled; this field remains for snapshot compatibility.
+        # Never fabricate daily PnL: the daily-loss guard is explicitly disabled.
         daily_pnl = Decimal("0")
         kill_state = DurableLiveKillSwitch().status()
         kill_verified = isinstance(kill_state, dict) and isinstance(
@@ -707,7 +707,37 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         / (margin_cost_per_underlying * LIVE_MARGIN_HEADROOM_MULTIPLE)
     )
     exchange_max_underlying = _d(spec.get("max_qty_underlying"), "max_qty_underlying")
-    quantity_ceiling = min(max_underlying_by_margin, exchange_max_underlying)
+    # First size to the strictest independent SAMER cap. The exchange minimum
+    # is never used to upscale beyond this ceiling: if Toobit's minimum does
+    # not fit, reject this symbol and continue scanning other candidates.
+    unit_economics = _net_trade_cost_estimates(
+        side=side, entry=entry, stop=stop, target=target, quantity=Decimal("1"),
+        open_fee_rate=open_taker_fee_rate, close_fee_rate=close_taker_fee_rate,
+        funding_rate=funding_rate, funding_periods=funding_periods,
+        slippage_rate=slippage_rate,
+    )
+    net_loss_per_underlying = unit_economics["net_loss_usdt"]
+    if net_loss_per_underlying <= 0:
+        raise LiveSignalPreflightError("invalid_net_loss_per_underlying")
+    remaining_portfolio_risk = equity * policy.portfolio_open_risk_pct - existing_open_risk
+    if remaining_portfolio_risk <= 0:
+        raise LiveSignalPreflightError("portfolio_open_risk_limit_exceeded")
+    max_underlying_by_trade_risk = (
+        equity * policy.per_trade_risk_pct / net_loss_per_underlying
+    )
+    max_underlying_by_portfolio_risk = (
+        remaining_portfolio_risk / net_loss_per_underlying
+    )
+    max_underlying_by_notional = (
+        equity * policy.max_single_position_notional_pct / entry
+    )
+    quantity_ceiling = min(
+        max_underlying_by_margin,
+        exchange_max_underlying,
+        max_underlying_by_trade_risk,
+        max_underlying_by_portfolio_risk,
+        max_underlying_by_notional,
+    )
     underlying_quantity, contract_quantity = _margin_compliant_quantity(
         max_underlying=quantity_ceiling,
         minimum_underlying=minimum_for_filters,
@@ -769,6 +799,8 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     if net_reward_estimate <= 0 or net_loss_estimate <= 0:
         raise LiveSignalPreflightError("expected_net_profit_not_positive_after_all_modeled_costs")
     net_reward_risk_ratio = net_reward_estimate / net_loss_estimate
+    if net_reward_risk_ratio < MIN_NET_REWARD_RISK_RATIO:
+        raise LiveSignalPreflightError("net_reward_risk_ratio_below_minimum_after_costs")
     if required_margin > available_margin:
         raise LiveSignalPreflightError("minimum_exchange_quantity_exceeds_available_margin")
 
@@ -830,7 +862,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         "estimated_net_loss_usdt": format(net_loss_estimate, "f"),
         "estimated_net_reward_usdt": format(net_reward_estimate, "f"),
         "estimated_net_reward_risk_ratio": format(net_reward_risk_ratio, "f"),
-        "minimum_net_reward_risk_ratio": "ADVISORY_ONLY",
+        "minimum_net_reward_risk_ratio": format(MIN_NET_REWARD_RISK_RATIO, "f"),
         "open_taker_fee_rate": format(open_taker_fee_rate, "f"),
         "close_taker_fee_rate": format(close_taker_fee_rate, "f"),
         "existing_open_risk_usdt": format(existing_open_risk, "f"),
@@ -847,13 +879,13 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         "notional_usdt": format(notional, "f"),
         "required_margin_at_configured_leverage_usdt": format(required_margin, "f"),
         "risk_limits": {
-            "automatic_limits": "exchange_validity_margin_and_profit_protection_only",
-            "per_trade_risk_pct": "DISABLED",
-            "portfolio_open_risk_pct": "DISABLED",
-            "daily_loss_limit_pct": "DISABLED",
+            "automatic_limits": "exchange_filters_plus_hard_net_cost_aware_samer_caps",
+            "per_trade_risk_pct": format(policy.per_trade_risk_pct, "f"),
+            "portfolio_open_risk_pct": format(policy.portfolio_open_risk_pct, "f"),
+            "daily_loss_limit_pct": "DISABLED_UNTIL_VERIFIED_DAILY_PNL",
             "max_leverage": format(policy.max_leverage, "f"),
-            "max_single_position_notional_pct": "DISABLED",
-            "quantity_policy": "available_margin_with_1_20x_headroom_and_exchange_filters",
+            "max_single_position_notional_pct": format(policy.max_single_position_notional_pct, "f"),
+            "quantity_policy": "minimum_exchange_quantity_only_if_within_all_samer_risk_caps",
             "margin_headroom_reserve_multiple": format(LIVE_MARGIN_HEADROOM_MULTIPLE, "f"),
         },
         "snapshot_age_seconds": format(fetch_duration, "f"),

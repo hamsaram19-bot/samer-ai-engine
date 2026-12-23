@@ -80,6 +80,14 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                     unrealized_pnl_reported=False,
                 ),),
             )
+        with self.assertRaisesRegex(LiveSignalPreflightError, "position_margin_type_unverified"):
+            _verified_account_equity(
+                Decimal("10000"), Decimal("0"),
+                (SimpleNamespace(
+                    margin_type="UNKNOWN", unrealized_pnl=Decimal("0"),
+                    unrealized_pnl_reported=True,
+                ),),
+            )
 
     def test_credential_cleanup_preserves_valid_key_characters(self):
         self.assertEqual(

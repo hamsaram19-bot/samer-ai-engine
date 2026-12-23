@@ -20,17 +20,17 @@ class ToobitPositionModeTests(unittest.TestCase):
         self.assertEqual(result["mode"], "ONE_WAY")
         self.assertEqual(result["status"], "CONFIRMED")
 
-    def test_documented_whole_and_separate_position_types_are_normalized(self):
+    def test_whole_and_separate_position_types_do_not_infer_hedge_or_one_way(self):
         whole = assess_toobit_position_mode([
             {"symbolId": "BTC-SWAP-USDT", "positionType": "WHOLE"}
         ])
         separate = assess_toobit_position_mode([
             {"symbolId": "BTC-SWAP-USDT", "positionType": "SEPARATE"}
         ])
-        self.assertEqual(whole["mode"], "ONE_WAY")
-        self.assertEqual(whole["status"], "CONFIRMED")
-        self.assertEqual(separate["mode"], "HEDGE")
-        self.assertEqual(separate["status"], "CONFIRMED")
+        self.assertEqual(whole["mode"], "UNKNOWN")
+        self.assertEqual(whole["status"], "UNKNOWN")
+        self.assertEqual(separate["mode"], "UNKNOWN")
+        self.assertEqual(separate["status"], "UNKNOWN")
 
     def test_boolean_dual_side_field_is_confirmed_hedge(self):
         result = assess_toobit_position_mode([

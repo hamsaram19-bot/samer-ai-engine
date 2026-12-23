@@ -133,6 +133,9 @@ def _meta_db(path: str, *, busy_timeout_seconds: float = 10) -> None:
                 db.execute(
                     f"ALTER TABLE samer_live_order_protection ADD COLUMN {column} TEXT"
                 )
+        columns = {row[1] for row in db.execute("PRAGMA table_info(samer_live_order_protection)")}
+        if "strategy_entry_submitted" not in columns:
+            db.execute("ALTER TABLE samer_live_order_protection ADD COLUMN strategy_entry_submitted INTEGER NOT NULL DEFAULT 0")
         db.execute("""
             CREATE TABLE IF NOT EXISTS samer_strategy_live_attribution (
                 exchange_position_id TEXT PRIMARY KEY, client_order_id TEXT NOT NULL,
@@ -241,6 +244,17 @@ def _save_meta(path: str, cid: str, position_side: str, stop_price: str, trigger
         )
         if existing is None or tuple(existing) != expected:
             raise HTTPException(status_code=409, detail="client_order_id_protection_conflict")
+        db.commit()
+
+
+def _mark_strategy_entry_submitted(path: str, cid: str) -> None:
+    """Allow outcome attribution only after Toobit acknowledged the entry submission."""
+    _meta_db(path)
+    with closing(sqlite3.connect(path, timeout=10)) as db:
+        db.execute(
+            "UPDATE samer_live_order_protection SET strategy_entry_submitted=1 WHERE client_order_id=? AND strategy_event_id IS NOT NULL",
+            (cid,),
+        )
         db.commit()
 
 
@@ -2704,7 +2718,8 @@ def _persist_report_history(
                 candidates = db.execute(
                     """SELECT client_order_id,strategy_event_id,pre_entry_snapshot_at
                        FROM samer_live_order_protection
-                       WHERE symbol=? AND position_side=? AND strategy_event_id IS NOT NULL""",
+                       WHERE symbol=? AND position_side=? AND strategy_event_id IS NOT NULL
+                         AND strategy_entry_submitted=1""",
                     (symbol, side),
                 ).fetchall()
                 matched = []
@@ -3722,6 +3737,7 @@ async def submit_toobit_live_order(
             try:
                 submitted = await client.create_order(body)
                 data = _order_data(submitted)
+                _mark_strategy_entry_submitted(path, cid)
             except ToobitV2OrderError as submit_exc:
                 # Toobit -1131 is an explicit business rejection, not an
                 # ambiguous transport result: persist terminal REJECTED.

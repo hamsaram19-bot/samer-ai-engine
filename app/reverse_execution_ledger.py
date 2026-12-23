@@ -404,10 +404,14 @@ class SQLiteReverseExecutionLedger:
         record = self.get(intent_id)
         if record is None:
             raise ReverseExecutionLifecycleError("unknown_reverse_intent")
+        if not (record.get("stop_price") and record.get("take_profit_price") and record.get("trigger_by")):
+            raise ReverseExecutionLifecycleError("reverse_protection_plan_required_before_approval")
         return (
             f"APPROVE REVERSE {record['symbol']} "
             f"{record['old_side']}->{record['new_side']} "
-            f"QTY={record['quantity']} EVIDENCE={record['evidence_fingerprint']}"
+            f"QTY={record['quantity']} "
+            f"STOP={record['stop_price']} TP={record['take_profit_price']} "
+            f"TRIGGER={record['trigger_by']} EVIDENCE={record['evidence_fingerprint']}"
         )
 
     def approve_execution(self, intent_id: str, *, confirmation: str) -> dict[str, Any]:

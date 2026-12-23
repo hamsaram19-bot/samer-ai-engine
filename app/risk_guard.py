@@ -17,11 +17,11 @@ class RiskRejected(ValueError):
 
 @dataclass(frozen=True)
 class RiskPolicy:
-    per_trade_risk_pct: Decimal | None = Decimal("0.005")
-    daily_loss_limit_pct: Decimal | None = Decimal("0.02")
-    portfolio_open_risk_pct: Decimal | None = Decimal("0.015")
-    max_leverage: Decimal = Decimal("3")
-    max_single_position_notional_pct: Decimal | None = Decimal("0.10")
+    per_trade_risk_pct: Decimal | None = None
+    daily_loss_limit_pct: Decimal | None = None
+    portfolio_open_risk_pct: Decimal | None = None
+    max_leverage: Decimal | None = None
+    max_single_position_notional_pct: Decimal | None = None
     max_snapshot_age_seconds: Decimal = Decimal("5")
 
 
@@ -98,7 +98,7 @@ def evaluate_order_risk(
         reasons.append("kill_switch_active")
     if age > policy.max_snapshot_age_seconds:
         reasons.append("account_snapshot_stale")
-    if lev > policy.max_leverage:
+    if policy.max_leverage is not None and lev > policy.max_leverage:
         reasons.append("leverage_limit_exceeded")
 
     # Toobit order quantity and position snapshots are contracts. Convert to

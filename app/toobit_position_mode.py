@@ -15,9 +15,10 @@ _BOOLEAN_HEDGE_FIELDS = {
     "dualSidePosition", "dual_side_position", "hedgeMode", "hedge_mode",
     "isHedgeMode", "is_hedge_mode",
 }
-_ONE_WAY_VALUES = {"ONEWAY", "ONE_WAY", "SINGLE", "SINGLE_SIDE", "SINGLE_POSITION", "WHOLE", "WHOLE_POSITION"}
-_HEDGE_VALUES = {"HEDGE", "HEDGE_MODE", "DUAL", "DUAL_SIDE", "DUAL_SIDE_POSITION", "BOTH_SIDES", "SEPARATE", "SEPARATE_POSITION"}
-# Toobit error codes -3152/-3153 distinguish SEPARATE and WHOLE position modes.
+_ONE_WAY_VALUES = {"ONEWAY", "ONE_WAY", "SINGLE", "SINGLE_SIDE", "SINGLE_POSITION"}
+_HEDGE_VALUES = {"HEDGE", "HEDGE_MODE", "DUAL", "DUAL_SIDE", "DUAL_SIDE_POSITION", "BOTH_SIDES"}
+# Toobit error codes -3152/-3153 distinguish SEPARATE and WHOLE position modes;
+# these are not documented equivalents of One-Way and Hedge, so do not map them.
 
 
 def _mode_from_field(key: str, value: Any) -> str | None:

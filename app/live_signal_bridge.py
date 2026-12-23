@@ -469,6 +469,11 @@ def _verified_account_equity(
     """Build equity from wallet balance plus each open position's reported uPnL."""
     if any(not getattr(position, "unrealized_pnl_reported", False) for position in positions):
         raise LiveSignalPreflightError("position_unrealized_pnl_unreported")
+    if any(
+        str(getattr(position, "margin_type", "")).upper() not in {"CROSS", "CROSSED", "ISOLATED"}
+        for position in positions
+    ):
+        raise LiveSignalPreflightError("position_margin_type_unverified")
     position_unrealized = sum(
         (position.unrealized_pnl for position in positions), Decimal("0")
     )

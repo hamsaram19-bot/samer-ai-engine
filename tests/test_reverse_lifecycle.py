@@ -236,6 +236,13 @@ class ExecuteTests(LifecycleTestCase):
         ]
 
     async def execute(self, *, gates=True, **changes):
+        if changes.get("execution_approved", True) is True and self.ledger.get("r1") is None:
+            self.ledger.create_intent(
+                intent_id="r1", symbol=SYMBOL, old_side="LONG", new_side="SHORT",
+                quantity="2", account_mode="ONE_WAY", evidence_fingerprint="f",
+            )
+            self.ledger.set_protection_plan("r1", stop_price="105", take_profit_price="90")
+            self.ledger.approve_execution("r1", confirmation=self.ledger.approval_phrase("r1"))
         arguments = dict(
             ledger=self.ledger, client=self.exchange, intent_id="r1",
             evidence_fingerprint="f", symbol=SYMBOL, position_side="LONG",

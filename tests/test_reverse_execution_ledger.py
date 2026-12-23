@@ -25,6 +25,11 @@ class ReverseExecutionLedgerTests(unittest.TestCase):
         args.update(kw)
         return self.ledger.create_intent(**args)
 
+    def approve(self, intent_id="intent-1"):
+        return self.ledger.approve_execution(
+            intent_id, confirmation=self.ledger.approval_phrase(intent_id)
+        )
+
     def test_create_is_idempotent_and_durable(self):
         first = self.create()
         again = self.create()
@@ -68,9 +73,15 @@ class ReverseExecutionLedgerTests(unittest.TestCase):
         with self.assertRaisesRegex(ReverseExecutionLifecycleError, "explicit_execution_approval_required"):
             self.ledger.claim_exchange_submission("intent-1")
         self.assertEqual(self.ledger.get("intent-1")["attempt_count"], 0)
+        with self.assertRaisesRegex(ReverseExecutionLifecycleError, "fresh_per_intent_operator_approval_required"):
+            self.ledger.claim_exchange_submission("intent-1", execution_approved=True)
+        self.approve()
+        self.assertTrue(self.ledger.get("intent-1")["execution_authorized"])
+        self.ledger.claim_exchange_submission("intent-1", execution_approved=True)
 
     def test_only_one_submission_claim(self):
         self.create()
+        self.approve()
         self.ledger.claim_exchange_submission("intent-1", execution_approved=True)
         with self.assertRaises(ReverseExecutionLifecycleError):
             self.ledger.claim_exchange_submission("intent-1", execution_approved=True)
@@ -78,6 +89,7 @@ class ReverseExecutionLedgerTests(unittest.TestCase):
 
     def test_ambiguous_outcome_never_retries(self):
         self.create()
+        self.approve()
         self.ledger.claim_exchange_submission("intent-1", execution_approved=True)
         self.ledger.mark_ambiguous("intent-1", reason="request_timeout")
         self.ledger.transition("intent-1", "RECONCILING")
@@ -86,6 +98,7 @@ class ReverseExecutionLedgerTests(unittest.TestCase):
 
     def test_restart_recovery_lists_all_nonterminal_intents(self):
         self.create()
+        self.approve()
         self.ledger.claim_exchange_submission("intent-1", execution_approved=True)
         restarted = SQLiteReverseExecutionLedger(self.db)
         pending = restarted.list_recovery_candidates()
@@ -93,6 +106,7 @@ class ReverseExecutionLedgerTests(unittest.TestCase):
 
     def test_protection_cannot_be_verified_without_readback(self):
         self.create()
+        self.approve()
         self.ledger.claim_exchange_submission("intent-1", execution_approved=True)
         self.ledger.transition("intent-1", "ACKNOWLEDGED")
         self.ledger.transition("intent-1", "RECONCILING")
@@ -117,11 +131,23 @@ class ReverseExecutionLedgerTests(unittest.TestCase):
 
     def test_protection_cannot_be_started_before_position_reconciliation(self):
         self.create()
+        self.approve()
         self.ledger.claim_exchange_submission("intent-1", execution_approved=True)
         self.ledger.transition("intent-1", "ACKNOWLEDGED")
         self.ledger.transition("intent-1", "RECONCILING")
         with self.assertRaises(ReverseExecutionLifecycleError):
             self.ledger.transition("intent-1", "PROTECTION_PENDING")
+
+    def test_approval_phrase_is_intent_specific_and_single_use(self):
+        self.create()
+        phrase = self.ledger.approval_phrase("intent-1")
+        self.assertIn("BTC-SWAP-USDT LONG->SHORT QTY=2", phrase)
+        with self.assertRaisesRegex(ReverseExecutionLifecycleError, "explicit_intent_confirmation_mismatch"):
+            self.ledger.approve_execution("intent-1", confirmation="APPROVE")
+        approved = self.ledger.approve_execution("intent-1", confirmation=phrase)
+        self.assertTrue(approved["execution_authorized"])
+        with self.assertRaisesRegex(ReverseExecutionLifecycleError, "reverse_intent_already_approved"):
+            self.ledger.approve_execution("intent-1", confirmation=phrase)
 
     def test_terminal_state_cannot_transition(self):
         self.create()

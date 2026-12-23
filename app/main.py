@@ -63,6 +63,8 @@ from app.toobit_v2_order_client import ToobitV2OrderClient
 from app.adaptive_shadow_evaluator import record_adaptive_shadow_audit_result
 from app.adaptive_audit_worker import adaptive_readonly_audit_background_worker
 from app.adaptive_shadow_worker import adaptive_shadow_background_worker
+from app.adaptive_strategy_engine import select_regime_aware_strategy
+from app.strategy_learning_journal import record_strategy_signal, record_strategy_outcome, strategy_performance_summary
 from app.adaptive_paper_management import manage_paper_position
 from app.paper_sample_quality import assess_paper_sample
 from app.live_signal_bridge import LiveSignalPreflightError, prepare_live_signal
@@ -3565,6 +3567,7 @@ async def paper_scan_once():
     scan_skipped=0
     successful_symbols=0
     pending_entries=[]
+    strategy_metadata_by_symbol={}
     market_candidates=[]
     candidate_candles_by_symbol: dict[str, list[dict[str, Any]]] = {}
     now_ms=int(datetime.now(timezone.utc).timestamp()*1000)

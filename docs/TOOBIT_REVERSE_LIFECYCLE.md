@@ -6,24 +6,19 @@ cannot be verified. No HTTP route submits a reversal.
 
 ## Hard external blocker: position mode
 
-Checked on 2026-12-23 against https://api-docs.toobit.com (English and Chinese).
-No read-only endpoint or field reports One-Way or Hedge mode.
+Checked on 2026-12-23 against https://api-docs.toobit.com and Toobit's current separate-isolated guide.
+No documented read-only endpoint currently returns the account's position mode. The error-code catalogue distinguishes WHOLE and SEPARATE modes (-3153 and -3152), but error codes are not a mode query.
 
 | Source | What it returns |
 | --- | --- |
 | `GET /api/v1/futures/accountLeverage` | `symbolId`, `leverage`, `marginType`. The heading mentions position mode, but no response field carries it. |
-| `GET /api/v1/futures/positions` | `side` LONG/SHORT, sizes, prices, `marginType`. No mode. |
+| `GET /api/v1/futures/positions` | `side` LONG/SHORT, sizes, prices, `marginType`. No mode field in the published schema. |
 | WebSocket `outboundContractPositionInfo` | Side, sizes, prices, margin type. No mode. |
 | WebSocket `outboundContractAccountInfo` | `T`, `W`, `D`, `B`. No mode. |
 | `GET /api/v2/user/query-api`, `GET /api/v1/futures/balance` | Permissions; balances. No mode. |
 | Official `toobit-trade-mcp` 1.0.8 and CLI | No mode tool beyond `accountLeverage`. |
 
-`marginType` is cross or isolated margin. The WebSocket `planExecutionReport`
-note on `openOrderId`, and error codes -3151 to -3153, mention split and merged
-position modes. That is not One-Way or Hedge, and no endpoint reads it either.
-Mode stays `UNKNOWN`. Do not infer it from missing fields, single-sided
-positions or sample data. Unblocking needs a documented field or a written
-answer from Toobit support, followed by a reviewed code change.
+`marginType` is cross or isolated margin and must not be used as position mode. Toobit's current separate-isolated guide says separate positions are supported for standard Futures, Lite Futures and Futures Demo; it excludes USDC Futures and Lead Trading. Thus separate mode is a live compatibility concern, not merely a historical demo rollout. The parser recognizes explicit `positionType=WHOLE` as ONE_WAY and `positionType=SEPARATE` as HEDGE, consistent with error-code labels -3153/-3152, but the public `accountLeverage` example does not include `positionType`. Mode therefore stays `UNKNOWN` unless an authoritative account response or written support confirmation supplies it. Do not infer it from missing fields, single-sided positions or sample data.
 
 ## Coordinator flow
 

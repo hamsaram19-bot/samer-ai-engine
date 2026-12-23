@@ -66,6 +66,7 @@ from app.adaptive_audit_worker import adaptive_readonly_audit_background_worker
 from app.adaptive_shadow_worker import adaptive_shadow_background_worker
 from app.adaptive_strategy_engine import select_regime_aware_strategy
 from app.adaptive_strategy_backtest import run_regime_adaptive_backtest
+from app.correlation_risk import close_returns, assess_candidate_correlation
 from app.strategy_learning_journal import record_strategy_signal, record_strategy_outcome, mark_strategy_signal_status, strategy_performance_summary
 from app.adaptive_paper_management import manage_paper_position
 from app.paper_sample_quality import assess_paper_sample
@@ -3047,7 +3048,10 @@ def paper_open(symbol,side,entry,atr,market_context=None):
     # the per-trade, aggregate portfolio-risk, or leverage caps by fee leakage.
     trade_risk_pct=PAPER_RISK_PCT/100
     portfolio_risk_pct=PAPER_MAX_PORTFOLIO_RISK_PCT/100
-    trade_risk_budget=equity*trade_risk_pct
+    correlation_multiplier=float((market_context or {}).get("correlation_risk", {}).get("multiplier", 1.0))
+    if not math.isfinite(correlation_multiplier) or not 0 < correlation_multiplier <= 1:
+        return
+    trade_risk_budget=equity*trade_risk_pct*correlation_multiplier
     portfolio_risk_budget=max(0.0,equity*portfolio_risk_pct-used_risk)
     qty_trade=trade_risk_budget/(effective_risk_per_unit+entry_fee_per_unit*trade_risk_pct)
     qty_portfolio=portfolio_risk_budget/(effective_risk_per_unit+entry_fee_per_unit*portfolio_risk_pct)
@@ -3656,6 +3660,7 @@ async def paper_scan_once():
     strategy_metadata_by_symbol={}
     market_candidates=[]
     candidate_candles_by_symbol: dict[str, list[dict[str, Any]]] = {}
+    market_returns_by_symbol: dict[str, list[float]] = {}
     now_ms=int(datetime.now(timezone.utc).timestamp()*1000)
     for (_,symbol,price),candles in zip(candidates,results):
         if isinstance(candles,Exception):
@@ -3689,7 +3694,9 @@ async def paper_scan_once():
             scan_errors.append({"symbol":symbol,"error":"STALE_CLOSED_CANDLE","age_ms":candle_age_ms})
             continue
         successful_symbols+=1
-        candidate_candles_by_symbol[toobit_futures_symbol(symbol)] = candles
+        canonical_futures_symbol = toobit_futures_symbol(symbol)
+        candidate_candles_by_symbol[canonical_futures_symbol] = candles
+        market_returns_by_symbol[canonical_futures_symbol] = close_returns(candles)
         market_candidates.append((symbol, price))
         try:
             strategy_decision = select_regime_aware_strategy(candles)
@@ -3967,10 +3974,42 @@ async def paper_scan_once():
             })
         try:
             existing_live_positions = await get_live_open_positions_readonly()
+            open_position_symbols = {
+                str(getattr(position, "symbol", None) or (position.get("symbol") if isinstance(position, dict) else "")).upper()
+                for position in existing_live_positions
+            }
+            missing_position_symbols = sorted(
+                symbol for symbol in open_position_symbols
+                if symbol and symbol not in market_returns_by_symbol
+            )
+            if missing_position_symbols:
+                position_candle_results = await asyncio.gather(
+                    *(fetch_closed_futures_mark_price_candles(symbol, "15m", limit=80)
+                      for symbol in missing_position_symbols),
+                    return_exceptions=True,
+                )
+                for position_symbol, position_candles in zip(missing_position_symbols, position_candle_results):
+                    if not isinstance(position_candles, Exception) and len(position_candles) >= 31:
+                        market_returns_by_symbol[position_symbol] = close_returns(position_candles)
             before_filter_count = len(selector_candidates)
             selector_candidates = exclude_candidates_with_open_positions(
                 selector_candidates, existing_live_positions
             )
+            for candidate in selector_candidates:
+                candidate_signal = candidate.get("signal") or {}
+                candidate_symbol = str(candidate_signal.get("symbol") or "").upper()
+                candidate_side = str(candidate_signal.get("side") or "").upper()
+                correlation = assess_candidate_correlation(
+                    candidate_symbol=candidate_symbol,
+                    candidate_side=candidate_side,
+                    candidate_returns=market_returns_by_symbol.get(candidate_symbol, []),
+                    open_positions=existing_live_positions,
+                    returns_by_symbol=market_returns_by_symbol,
+                )
+                candidate_signal["correlation_risk_multiplier"] = correlation["multiplier"]
+                candidate_signal["correlation_risk"] = correlation
+                candidate["signal"] = candidate_signal
+                candidate.setdefault("market_context", {})["correlation_risk"] = correlation
             skipped_existing = before_filter_count - len(selector_candidates)
             live_existing_position_skipped = skipped_existing
             if skipped_existing:
@@ -4119,6 +4158,19 @@ async def paper_scan_once():
         strategy_meta = strategy_metadata_by_symbol.get(symbol)
         if strategy_meta:
             market_context["strategy"] = strategy_meta
+        if not live_execution_enabled:
+            paper_open_positions = [
+                {"symbol": toobit_futures_symbol(open_symbol) or open_symbol, "side": position.get("side")}
+                for open_symbol, position in PAPER["positions"].items()
+            ]
+            correlation = assess_candidate_correlation(
+                candidate_symbol=toobit_futures_symbol(symbol) or symbol,
+                candidate_side=side,
+                candidate_returns=market_returns_by_symbol.get(toobit_futures_symbol(symbol) or symbol, []),
+                open_positions=paper_open_positions,
+                returns_by_symbol=market_returns_by_symbol,
+            )
+            market_context["correlation_risk"] = correlation
         if live_execution_enabled:
             futures_symbol = toobit_futures_symbol(symbol)
             internal_token = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
@@ -4168,6 +4220,8 @@ async def paper_scan_once():
                         "strategy_event_id": (strategy_metadata_by_symbol.get(symbol) or {}).get("event_id"),
                         "market_regime": (strategy_metadata_by_symbol.get(symbol) or {}).get("regime"),
                         "setup_score": (strategy_metadata_by_symbol.get(symbol) or {}).get("setup_score"),
+                        "correlation_risk_multiplier": (market_context.get("correlation_risk") or {}).get("multiplier", 1.0),
+                        "correlation_risk": market_context.get("correlation_risk"),
                     },
                 }
                 try:

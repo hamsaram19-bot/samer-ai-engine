@@ -8,6 +8,7 @@ from app.live_signal_bridge import (
     LiveSignalPreflightError,
     _clean_credential,
     _d,
+    _available_margin,
     _floor_step,
     _ceil_step,
     _minimum_compliant_quantity,
@@ -145,6 +146,15 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
             _d("NaN", "value")
         with self.assertRaises(LiveSignalPreflightError):
             _d(True, "value")
+
+    def test_negative_available_margin_is_valid_but_never_spendable(self):
+        self.assertEqual(_available_margin("-12.50"), Decimal("0"))
+        self.assertEqual(_available_margin("0"), Decimal("0"))
+        self.assertEqual(_available_margin("25.75"), Decimal("25.75"))
+
+    def test_malformed_available_margin_still_fails_closed(self):
+        with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_available_balance"):
+            _available_margin("not-a-number")
 
     async def test_invalid_signal_fails_before_credentials_or_network(self):
         with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_futures_symbol"):

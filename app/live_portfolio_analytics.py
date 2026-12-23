@@ -48,6 +48,10 @@ def build_live_portfolio_analytics(
         mark = _d(getattr(position, "mark_price", None), "mark_price")
         leverage = _d(getattr(position, "leverage", None), "leverage")
         pnl = _d(getattr(position, "unrealized_pnl", None), "unrealized_pnl", signed=True)
+        margin_type = str(getattr(position, "margin_type", "")).upper()
+        if not getattr(position, "unrealized_pnl_reported", False) or margin_type not in {"CROSS", "CROSSED", "ISOLATED"}:
+            unknown.append(symbol)
+            continue
         multiplier_raw = contract_multipliers.get(symbol)
         if multiplier_raw is None:
             unknown.append(symbol)

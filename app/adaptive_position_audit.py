@@ -60,9 +60,22 @@ def audit_adaptive_positions(
                 now_ms=market.get("now_ms"),
             )
             trend = derive_closed_candle_trend(market.get("candles"), market.get("atr"))
-            opposite_trend = trend["trend"] == ("SHORT" if side == "LONG" else "LONG")
+            decision = build_adaptive_position_decision(
+                side=side,
+                entry_price=position.get("average_price"),
+                mark_price=position.get("mark_price"),
+                atr=market.get("atr"),
+                current_stop_loss=position.get("stop_loss"),
+                current_take_profit=position.get("take_profit"),
+                confirmed_trend=trend["trend"],
+                closed_candle_confirmations=trend["closed_candle_confirmations"],
+                trend_strength=trend["trend_strength"],
+                market_data_fresh=True,
+            )
             reversal_quality = None
-            if opposite_trend:
+            # Only a close candidate needs reversal evidence; weaker opposite
+            # trends must keep the ordinary protective-stop management.
+            if decision["action"] == "CLOSE_AND_REEVALUATE":
                 # A single 15m stream is insufficient to nominate a reversal.
                 # Require independently supplied, fresh 5m/15m/1h closed-candle evidence.
                 reversal_timeframes = market.get("reversal_timeframes")
@@ -97,18 +110,6 @@ def audit_adaptive_positions(
                         "allow_reverse_entry": False,
                     })
                     continue
-            decision = build_adaptive_position_decision(
-                side=side,
-                entry_price=position.get("average_price"),
-                mark_price=position.get("mark_price"),
-                atr=market.get("atr"),
-                current_stop_loss=position.get("stop_loss"),
-                current_take_profit=position.get("take_profit"),
-                confirmed_trend=trend["trend"],
-                closed_candle_confirmations=trend["closed_candle_confirmations"],
-                trend_strength=trend["trend_strength"],
-                market_data_fresh=True,
-            )
             results.append({
                 "symbol": symbol,
                 "side": side,

@@ -56,6 +56,7 @@ from app.adaptive_market_data import (
 from app.adaptive_position_data import run_read_only_adaptive_position_audit
 from app.reversal_market_evidence import build_reversal_timeframe_evidence
 from app.toobit_position_mode import assess_toobit_position_mode
+from app.reverse_lifecycle import reverse_recovery_background_worker
 from app.adaptive_profit_protection_worker import run_adaptive_profit_protection_cycle
 from app.staged_profit_ledger import SQLiteStagedProfitLedger
 from app.staged_profit_flags import should_run_staged_profit_executor
@@ -1072,68 +1073,78 @@ async def toobit_adaptive_position_audit_readonly(
         mark_candles = await fetch_closed_futures_mark_price_candles(
             contract_symbol, "15m", limit=100
         )
-        timeframe_candles = {}
-        for interval in ("5m", "15m", "1h"):
-            timeframe_candles[interval] = await fetch_closed_candles(
-                contract_symbol, interval, limit=60
+
+        async def read_reversal_evidence() -> dict[str, Any]:
+            timeframe_candles = {}
+            for interval in ("5m", "15m", "1h"):
+                timeframe_candles[interval] = await fetch_closed_candles(
+                    contract_symbol, interval, limit=60
+                )
+            now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+            reversal_timeframes = build_reversal_timeframe_evidence(
+                timeframe_candles, now_ms=now_ms
             )
-        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-        reversal_timeframes = build_reversal_timeframe_evidence(
-            timeframe_candles, now_ms=now_ms
-        )
 
-        # A reversal cannot be confirmed without a fresh, valid futures spread
-        # and a current funding observation. Missing data fails closed upstream.
-        book_data = await toobit_get(
-            f"/quote/v1/contract/ticker/bookTicker?symbol={contract_symbol}"
-        )
-        book_rows = book_data if isinstance(book_data, list) else [book_data] if isinstance(book_data, dict) else []
-        book = next(
-            (row for row in book_rows
-             if isinstance(row, dict) and str(row.get("s", "")).upper() == contract_symbol),
-            None,
-        )
-        if book is None:
-            raise ValueError("reversal_book_ticker_unavailable")
-        bid, ask = float(book.get("b")), float(book.get("a"))
-        book_time = int(book.get("t") or 0)
-        book_age_ms = now_ms - book_time
-        if (
-            not all(math.isfinite(value) for value in (bid, ask))
-            or bid <= 0 or ask < bid
-            or book_time <= 0 or not -5_000 <= book_age_ms <= 30_000
-        ):
-            raise ValueError("reversal_book_ticker_invalid_or_stale")
-        midpoint = (bid + ask) / 2.0
-        spread_pct = ((ask - bid) / midpoint) * 100.0
+            # A reversal cannot be confirmed without a fresh, valid futures spread
+            # and a current funding observation. Missing data fails closed upstream.
+            book_data = await toobit_get(
+                f"/quote/v1/contract/ticker/bookTicker?symbol={contract_symbol}"
+            )
+            book_rows = book_data if isinstance(book_data, list) else [book_data] if isinstance(book_data, dict) else []
+            book = next(
+                (row for row in book_rows
+                 if isinstance(row, dict) and str(row.get("s", "")).upper() == contract_symbol),
+                None,
+            )
+            if book is None:
+                raise ValueError("reversal_book_ticker_unavailable")
+            bid, ask = float(book.get("b")), float(book.get("a"))
+            book_time = int(book.get("t") or 0)
+            book_age_ms = now_ms - book_time
+            if (
+                not all(math.isfinite(value) for value in (bid, ask))
+                or bid <= 0 or ask < bid
+                or book_time <= 0 or not -5_000 <= book_age_ms <= 30_000
+            ):
+                raise ValueError("reversal_book_ticker_invalid_or_stale")
+            midpoint = (bid + ask) / 2.0
+            spread_pct = ((ask - bid) / midpoint) * 100.0
 
-        funding_data = await toobit_get(
-            f"/api/v1/futures/fundingRate?symbol={contract_symbol}"
-        )
-        funding_rows = funding_data if isinstance(funding_data, list) else [funding_data] if isinstance(funding_data, dict) else []
-        funding_row = next(
-            (row for row in funding_rows
-             if isinstance(row, dict) and str(row.get("symbol", "")).upper() == contract_symbol),
-            None,
-        )
-        if funding_row is None or funding_row.get("rate") is None:
-            raise ValueError("reversal_funding_rate_unavailable")
-        funding_rate_pct = float(funding_row["rate"]) * 100.0
-        if not math.isfinite(funding_rate_pct):
-            raise ValueError("reversal_funding_rate_invalid")
+            funding_data = await toobit_get(
+                f"/api/v1/futures/fundingRate?symbol={contract_symbol}"
+            )
+            funding_rows = funding_data if isinstance(funding_data, list) else [funding_data] if isinstance(funding_data, dict) else []
+            funding_row = next(
+                (row for row in funding_rows
+                 if isinstance(row, dict) and str(row.get("symbol", "")).upper() == contract_symbol),
+                None,
+            )
+            if funding_row is None or funding_row.get("rate") is None:
+                raise ValueError("reversal_funding_rate_unavailable")
+            funding_rate_pct = float(funding_row["rate"]) * 100.0
+            if not math.isfinite(funding_rate_pct):
+                raise ValueError("reversal_funding_rate_invalid")
+            return {
+                "reversal_timeframes": reversal_timeframes,
+                "spread_pct": spread_pct,
+                "funding_rate_pct": funding_rate_pct,
+                "reversal_market_source": "TOOBIT_USDT_M_CONTRACT_OHLCV",
+                "reversal_book_observed_at_ms": book_time,
+                "reversal_funding_observed_at_ms": now_ms,
+            }
 
+        # Missing reversal evidence only disables reversal candidates; it must
+        # never remove the mark-price snapshot used for protective-stop updates.
+        try:
+            reversal_evidence = await read_reversal_evidence()
+        except Exception as exc:
+            logger.warning("Reversal evidence unavailable symbol=%s error=%s", symbol, type(exc).__name__)
+            reversal_evidence = {}
         market_snapshot = build_adaptive_market_snapshot(
-            mark_candles, interval_ms=900_000, now_ms=now_ms, atr_period=14
+            mark_candles, interval_ms=900_000,
+            now_ms=int(datetime.now(timezone.utc).timestamp() * 1000), atr_period=14
         )
-        return {
-            **market_snapshot,
-            "reversal_timeframes": reversal_timeframes,
-            "spread_pct": spread_pct,
-            "funding_rate_pct": funding_rate_pct,
-            "reversal_market_source": "TOOBIT_USDT_M_CONTRACT_OHLCV",
-            "reversal_book_observed_at_ms": book_time,
-            "reversal_funding_observed_at_ms": now_ms,
-        }
+        return {**market_snapshot, **reversal_evidence}
 
     result = await run_read_only_adaptive_position_audit(
         positions_reader=get_live_open_positions_readonly,
@@ -4326,6 +4337,28 @@ async def paper_worker():
                     type(exc).__name__,
                 )
         await asyncio.sleep(60)
+
+REVERSE_RECOVERY_TASK: asyncio.Task | None = None
+
+
+@app.on_event("startup")
+async def start_reverse_recovery_worker():
+    global REVERSE_RECOVERY_TASK
+    if REVERSE_RECOVERY_TASK is None or REVERSE_RECOVERY_TASK.done():
+        REVERSE_RECOVERY_TASK = asyncio.create_task(reverse_recovery_background_worker())
+
+
+@app.on_event("shutdown")
+async def stop_reverse_recovery_worker():
+    global REVERSE_RECOVERY_TASK
+    if REVERSE_RECOVERY_TASK is not None:
+        REVERSE_RECOVERY_TASK.cancel()
+        try:
+            await REVERSE_RECOVERY_TASK
+        except asyncio.CancelledError:
+            pass
+        REVERSE_RECOVERY_TASK = None
+
 
 @app.on_event("startup")
 async def start_paper_worker():

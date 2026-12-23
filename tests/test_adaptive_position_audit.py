@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from app.adaptive_position_audit import audit_adaptive_positions
 
@@ -69,6 +70,18 @@ class AdaptivePositionAuditTests(unittest.TestCase):
         self.assertEqual(result["close_and_reevaluate_candidates"], 0)
         self.assertEqual(result["results"][0]["reason"], "multi_timeframe_reversal_evidence_unavailable")
         self.assertEqual(result["exchange_mutations"], 0)
+
+    def test_weak_opposite_trend_still_tightens_protection_without_reversal_evidence(self):
+        weak = {"trend": "SHORT", "closed_candle_confirmations": 1, "trend_strength": 0.3}
+        with patch("app.adaptive_position_audit.derive_closed_candle_trend", return_value=weak):
+            result = audit_adaptive_positions(
+                [protected_position(symbol="BTCUSDT", side="LONG", average_price="100",
+                  mark_price="104", stop_loss="99", take_profit="110")],
+                {"BTCUSDT": {"candles": rising_candles(), "atr": "1",
+                             "interval_ms": 900000, "now_ms": 40 * 900000 + 1000}},
+            )
+        self.assertEqual(result["update_protection_candidates"], 1)
+        self.assertEqual(result["close_and_reevaluate_candidates"], 0)
 
     def test_missing_market_data_fails_closed(self):
         result = audit_adaptive_positions(

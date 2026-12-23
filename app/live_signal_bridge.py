@@ -800,7 +800,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         equity_usdt=equity,
         per_trade_risk_budget_usdt=adaptive_risk.quantity_risk_budget_usdt,
         existing_open_risk_usdt=existing_open_risk,
-        portfolio_open_risk_limit_pct=Decimal("2.0"),
+        portfolio_open_risk_limit_pct=Decimal("0.02"),
         minimum_net_reward_risk_ratio=None,
     )
     _emit_financial_advice_log(

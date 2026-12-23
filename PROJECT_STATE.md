@@ -496,8 +496,18 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - Real reversal execution stays blocked: Toobit exposes no One-Way/Hedge field. No route submits a reversal; only the live scan can, behind default-off gates.
 - SAMER_TOOBIT_REVERSE_LIFECYCLE_ENABLED defaults to false.
 - Added the funding report elements that static/index.html's script referenced but never had.
-- Verified with mocks only; no live Toobit calls. Independent review and release approval are outstanding.
+- Verified with mocks only; no live Toobit calls. The user has said a separate independent reviewer is not required; hard safety blockers and an explicit production release decision still apply.
 - The live scan now calls app/reverse_coordinator.py for gate-approved opposite signals. New gates SAMER_TOOBIT_REVERSE_COORDINATOR_ENABLED and SAMER_TOOBIT_REVERSE_EXECUTION_ENABLED default to false. Position mode remains a hard external blocker.
 - Ordinary live-entry filtering now blocks every candidate for a symbol with any positive open position, including opposite-side candidates; unknown side data also blocks. The dedicated reverse coordinator remains the only permitted transition path and stays default-off.
 - Reversal candle freshness uses the interval-specific closed-candle age plus a 30-second bounded publication grace. Future, incomplete, misaligned, discontinuous, and genuinely stale candles remain rejected.
-- Initial CI on the preceding head exposed two test expectation/fixture issues; both were corrected in follow-up commits. A new full CI run is required for the latest head before release.
+- Initial CI on the preceding head exposed two test expectation/fixture issues; both were corrected. All four required workflows passed on code head `497b3e6a07c8b1ddc3064ffaba8a85dc5f5a8dc8`: automated tests, Toobit regression, multi-agent research, and supplementary safety watch.
+
+
+## 19.14 Reverse-position runbook correction (2026-12-23)
+
+- Updated `docs/TOOBIT_REVERSE_LIFECYCLE.md` to remove obsolete statements about 45s/120s/300s fixed candle freshness and opposite-side ordinary entries.
+- Runbook now documents timeframe interval + 30-second publication grace, future/incomplete/stale candle rejection, and fail-closed ordinary-entry blocking for any symbol with an open position.
+- Clarified that Toobit `reversePosition` returns an opening `orderId` when acknowledged but accepts no caller-supplied client order ID; if the response is lost, history matching is not deterministic enough to release the symbol.
+- Documentation-only commit `48becdc1134a944dd63c2955a1102a6d073a2bcb`; no runtime code changed in this commit. All four required workflows remain green on the latest runtime-code commit above.
+- PR #223 remains open, draft, unmerged and undeployed. Production Railway service remains on `main`, with its existing successful deployment online. No live Toobit orders, positions, account settings, or execution gates were changed.
+- Position mode remains UNKNOWN: the official `accountLeverage` example exposes `symbolId`, `leverage`, and `marginType`, not a documented One-Way/Hedge field. Real reverse execution remains blocked pending authoritative Toobit evidence.

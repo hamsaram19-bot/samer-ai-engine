@@ -15,6 +15,7 @@ class LivePortfolioAnalyticsTests(unittest.TestCase):
         return SimpleNamespace(
             symbol=symbol, side=side, contracts=contracts, mark_price=mark,
             leverage=leverage, unrealized_pnl=pnl, margin_type=margin_type,
+            unrealized_pnl_reported=True,
         )
 
     def test_computes_long_short_gross_net_and_margin(self):

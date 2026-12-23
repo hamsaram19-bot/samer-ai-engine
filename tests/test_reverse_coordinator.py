@@ -322,8 +322,9 @@ class MainScanWiringTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(open_positions, positions)
                 self.assertEqual(kwargs["authorization"], f"Bearer {TOKEN}")
                 self.assertIs(kwargs["evidence_reader"], main.read_reversal_evidence)
-                # A symbol the coordinator wrote to is not also entered normally.
-                self.assertEqual(entries, [] if written else [SYMBOL])
+                # Any open position blocks ordinary entries in both directions;
+                # the dedicated coordinator is the only permitted transition path.
+                self.assertEqual(entries, [])
 
     def test_coordinator_is_the_only_executor_caller(self):
         callers = [

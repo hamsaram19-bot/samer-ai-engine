@@ -309,6 +309,15 @@ class SQLiteReverseExecutionLedger:
                 (str(symbol).strip().upper(),),
             ).fetchone() is not None
 
+    def list_blocking(self) -> list[dict[str, Any]]:
+        """Every intent that still blocks its symbol, for the operator view."""
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                "SELECT * FROM samer_reverse_execution_intents WHERE blocking=1 "
+                "ORDER BY created_at ASC"
+            ).fetchall()
+        return [self._row(row) for row in rows]
+
     def set_protection_plan(
         self, intent_id: str, *, stop_price: Any, take_profit_price: Any,
         trigger_by: str = "MARK_PRICE",

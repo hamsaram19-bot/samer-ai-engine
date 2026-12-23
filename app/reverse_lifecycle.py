@@ -1,8 +1,8 @@
 """Recovery, reconciliation and replacement protection for Toobit reversals.
 
 Exchange writes are limited to two single-shot operations, each preceded by a
-durable claim: the reversal itself (``execute_reverse_position``, callable only
-by the SAMER coordinator with explicit approval; no HTTP route exposes it) and
+durable claim: the reversal itself (``execute_reverse_position``, called only
+by ``app.reverse_coordinator`` with explicit approval; no HTTP route exposes it) and
 one replacement TP/SL install. Everything else is a signed read. Any missing or
 contradictory evidence leaves the intent unresolved, which blocks new entries
 and further reversals on that symbol.
@@ -260,6 +260,59 @@ async def reconcile_intent(
     return stop_with(reason)
 
 
+async def plan_reverse_position(
+    client: Any, *, symbol: str, position_side: str, quantity: Any,
+    stop_price: Any, take_profit_price: Any, confirmed_trend: str,
+    closed_candle_confirmations: int, trend_strength: Any, market_data_fresh: bool,
+    staged_profit_state: str, margin_preflight_passed: bool,
+) -> dict[str, Any]:
+    """Run the planner on fresh signed reads. Read-only; authorizes nothing."""
+    def blocked(reason: str) -> dict[str, Any]:
+        return {"status": "BLOCKED", "reason": reason, "symbol": symbol,
+                "position_side": position_side, "exchange_mutation_performed": False,
+                "execution_authorized": False}
+
+    side = position_side
+    new_side = "SHORT" if side == "LONG" else "LONG"
+    try:
+        mode = await verify_toobit_position_mode(client, symbol)
+        contracts, available, mark = await _position(client, symbol, side)
+        opposite, _, _ = await _position(client, symbol, new_side)
+        if opposite != 0 or contracts <= 0 or contracts != Decimal(str(quantity)):
+            return blocked("position_snapshot_mismatch")
+        orders = (await client.list_open_orders(symbol=symbol))["data"]
+        if not isinstance(orders, list):
+            return blocked("open_orders_unverified")
+        # Each existing leg must be active and cover the whole position.
+        old_legs = {
+            str(row.get("stopOrderType", "")).upper()
+            for row in await _algo_rows(client, symbol, side)
+            if str(row.get("status", "")).upper() == "ORDER_NEW"
+            and Decimal(str(row.get("origQty"))) in (Decimal(0), contracts)
+        }
+    except (ToobitV2OrderError, ArithmeticError, ValueError, KeyError, TypeError) as exc:
+        return blocked(f"exchange_read_failed:{type(exc).__name__}")
+
+    plan = build_toobit_reverse_position_plan(
+        symbol=symbol, position_side=side, contracts=contracts,
+        available_contracts=available, account_position_mode=mode["mode"],
+        confirmed_trend=confirmed_trend,
+        closed_candle_confirmations=closed_candle_confirmations,
+        trend_strength=trend_strength, market_data_fresh=market_data_fresh,
+        position_snapshot_fresh=True,
+        protection_verified={"STOP_LOSS", "TAKE_PROFIT"} <= old_legs,
+        open_orders_count=len(orders), staged_profit_state=staged_profit_state,
+        margin_preflight_passed=margin_preflight_passed,
+        replacement_protection_plan_verified=_prices_bracket_mark(
+            new_side, stop_price, take_profit_price, mark
+        ),
+        endpoint_supported_for_account_mode=True,
+    )
+    if mode["mode"] != "ONE_WAY":
+        return blocked(f"position_mode_not_verified:{mode['reason']}")
+    return plan
+
+
 async def execute_reverse_position(
     *,
     ledger: SQLiteReverseExecutionLedger,
@@ -301,44 +354,21 @@ async def execute_reverse_position(
         if existing and existing["state"] != "INTENT_RECORDED":
             return {"status": existing["state"], "intent": existing,
                     "exchange_mutation_performed": False}
-        try:
-            mode = await verify_toobit_position_mode(client, symbol)
-            if mode["mode"] != "ONE_WAY":
-                return blocked(f"position_mode_not_verified:{mode['reason']}")
-            contracts, available, mark = await _position(client, symbol, side)
-            opposite, _, _ = await _position(client, symbol, new_side)
-            if opposite != 0 or contracts <= 0 or contracts != Decimal(str(quantity)):
-                return blocked("position_snapshot_mismatch")
-            orders = (await client.list_open_orders(symbol=symbol))["data"]
-            if not isinstance(orders, list):
-                return blocked("open_orders_unverified")
-            # Each existing leg must be active and cover the whole position.
-            old_legs = {
-                str(row.get("stopOrderType", "")).upper()
-                for row in await _algo_rows(client, symbol, side)
-                if str(row.get("status", "")).upper() == "ORDER_NEW"
-                and Decimal(str(row.get("origQty"))) in (Decimal(0), contracts)
-            }
-        except (ToobitV2OrderError, ArithmeticError, ValueError, KeyError, TypeError) as exc:
-            return blocked(f"exchange_read_failed:{type(exc).__name__}")
-
-        plan = build_toobit_reverse_position_plan(
-            symbol=symbol, position_side=side, contracts=contracts,
-            available_contracts=available, account_position_mode=mode["mode"],
+        plan = await plan_reverse_position(
+            client, symbol=symbol, position_side=side, quantity=quantity,
+            stop_price=stop_price, take_profit_price=take_profit_price,
             confirmed_trend=confirmed_trend,
             closed_candle_confirmations=closed_candle_confirmations,
             trend_strength=trend_strength, market_data_fresh=market_data_fresh,
-            position_snapshot_fresh=True,
-            protection_verified={"STOP_LOSS", "TAKE_PROFIT"} <= old_legs,
-            open_orders_count=len(orders), staged_profit_state=staged_profit_state,
+            staged_profit_state=staged_profit_state,
             margin_preflight_passed=margin_preflight_passed,
-            replacement_protection_plan_verified=_prices_bracket_mark(
-                new_side, stop_price, take_profit_price, mark
-            ),
-            endpoint_supported_for_account_mode=True,
         )
         if plan["status"] != "READY_FOR_SEPARATE_EXECUTION_APPROVAL":
             return blocked(plan["reason"])
+        # The kill switch may have been pressed while the reads were in flight.
+        if not reverse_mutations_allowed():
+            return blocked("reverse_safety_gates_closed")
+        contracts = Decimal(plan["quantity_contracts"])
         try:
             record = ledger.create_intent(
                 intent_id=intent_id, symbol=symbol, old_side=side, new_side=new_side,
@@ -355,7 +385,7 @@ async def execute_reverse_position(
             await client.reverse_position_v1(
                 symbol=symbol, position_side=side,
                 # Exactly the text stored on the intent.
-                quantity=record["quantity"], account_position_mode=mode["mode"],
+                quantity=record["quantity"], account_position_mode="ONE_WAY",
                 endpoint_supported_for_account_mode=True, planner_status=plan["status"],
                 execution_approved=True, ledger=ledger, intent_id=intent_id,
             )

@@ -734,6 +734,8 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     max_underlying_by_risk = (
         adaptive_risk.quantity_risk_budget_usdt / net_loss_per_underlying
     )
+    if max_underlying_by_risk < minimum_for_filters:
+        raise LiveSignalPreflightError("adaptive_risk_budget_below_exchange_minimum")
     quantity_ceiling = min(
         max_underlying_by_margin, exchange_max_underlying, max_underlying_by_risk
     )

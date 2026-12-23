@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import json
 import re
+import tempfile
 # Read-only API contract tests for the paginated open-algo snapshot.
 import unittest
 from unittest.mock import patch
@@ -10,10 +11,31 @@ from urllib.parse import parse_qs
 import httpx
 
 from app.toobit_v2_order_client import LiveMutationDisabled, ToobitV2OrderClient, ToobitV2OrderError
+from app.reverse_execution_ledger import SQLiteReverseExecutionLedger
 from app.toobit_live_adapter import adaptive_profit_protection_enabled
 
 
 class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self._ledger_tmp = tempfile.TemporaryDirectory()
+        self.ledger = SQLiteReverseExecutionLedger(
+            self._ledger_tmp.name + "/reverse.sqlite3"
+        )
+
+    def tearDown(self):
+        self._ledger_tmp.cleanup()
+
+    def create_reverse_intent(self, intent_id, *, quantity="1.25"):
+        return self.ledger.create_intent(
+            intent_id=intent_id,
+            symbol="BTC-SWAP-USDT",
+            old_side="LONG",
+            new_side="SHORT",
+            quantity=quantity,
+            account_mode="ONE_WAY",
+            evidence_fingerprint="test-evidence",
+        )
+
     def test_adaptive_profit_protection_must_be_enabled_for_live_entries(self):
         with patch.dict("os.environ", {"SAMER_TOOBIT_ADAPTIVE_PROFIT_PROTECTION_ENABLED": "false"}):
             self.assertFalse(adaptive_profit_protection_enabled())
@@ -73,24 +95,46 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             base = {
                 "symbol": "BTC-SWAP-USDT",
                 "position_side": "LONG",
-                "quantity": "1",
+                "quantity": "1.25",
                 "account_position_mode": "ONE_WAY",
                 "endpoint_supported_for_account_mode": True,
                 "planner_status": "READY_FOR_SEPARATE_EXECUTION_APPROVAL",
                 "execution_approved": True,
+                "ledger": self.ledger,
             }
-            for changes in (
+            cases = (
                 {"account_position_mode": "UNKNOWN"},
                 {"account_position_mode": "HEDGE"},
                 {"endpoint_supported_for_account_mode": False},
                 {"planner_status": "BLOCKED"},
                 {"execution_approved": False},
-            ):
+            )
+            for index, changes in enumerate(cases):
+                intent_id = f"reverse-gate-{index}"
+                self.create_reverse_intent(intent_id, quantity="1.25")
                 with self.assertRaises(LiveMutationDisabled):
-                    await client.reverse_position_v1(**{**base, **changes})
+                    await client.reverse_position_v1(
+                        **{**base, **changes, "intent_id": intent_id}
+                    )
         self.assertEqual(seen, [])
 
-    async def test_reverse_position_posts_one_signed_request_after_approval(self):
+    async def test_reverse_position_requires_matching_durable_intent_before_io(self):
+        seen = []
+        transport = httpx.MockTransport(
+            lambda request: seen.append(request) or httpx.Response(200, json={"code": 200, "orderId": "123"})
+        )
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http, mutations_enabled=True)
+            with self.assertRaisesRegex(LiveMutationDisabled, "durable_reverse_intent_required"):
+                await client.reverse_position_v1(
+                    symbol="BTC-SWAP-USDT", position_side="LONG", quantity="1.25",
+                    account_position_mode="ONE_WAY", endpoint_supported_for_account_mode=True,
+                    planner_status="READY_FOR_SEPARATE_EXECUTION_APPROVAL",
+                    execution_approved=True, ledger=self.ledger, intent_id="missing",
+                )
+        self.assertEqual(seen, [])
+
+    async def test_reverse_position_posts_once_and_persists_acknowledgement(self):
         seen = []
 
         def handler(request):
@@ -109,41 +153,63 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(query["signature"][0], expected)
             return httpx.Response(200, json={"code": 200, "orderId": "123"})
 
-        transport = httpx.MockTransport(handler)
-        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+        self.create_reverse_intent("reverse-success")
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="https://api.toobit.com") as http:
             client = ToobitV2OrderClient("key", "secret", http_client=http, mutations_enabled=True)
-            result = await client.reverse_position_v1(
-                symbol="BTC-SWAP-USDT",
-                position_side="LONG",
-                quantity="1.25",
-                account_position_mode="ONE_WAY",
-                endpoint_supported_for_account_mode=True,
-                planner_status="READY_FOR_SEPARATE_EXECUTION_APPROVAL",
-                execution_approved=True,
-            )
-        self.assertEqual(result["orderId"], "123")
+            args = {
+                "symbol": "BTC-SWAP-USDT", "position_side": "LONG", "quantity": "1.25",
+                "account_position_mode": "ONE_WAY", "endpoint_supported_for_account_mode": True,
+                "planner_status": "READY_FOR_SEPARATE_EXECUTION_APPROVAL",
+                "execution_approved": True, "ledger": self.ledger, "intent_id": "reverse-success",
+            }
+            result = await client.reverse_position_v1(**args)
+            self.assertEqual(result["orderId"], "123")
+            self.assertEqual(self.ledger.get("reverse-success")["state"], "ACKNOWLEDGED")
+            self.assertEqual(self.ledger.get("reverse-success")["exchange_order_id"], "123")
+            with self.assertRaises(LiveMutationDisabled):
+                await client.reverse_position_v1(**args)
         self.assertEqual(len(seen), 1)
 
-    async def test_reverse_position_transport_error_is_not_retried(self):
+    async def test_reverse_position_transport_error_is_persisted_ambiguous_and_not_retried(self):
         seen = []
 
         def handler(request):
             seen.append(request)
             raise httpx.ConnectError("simulated timeout", request=request)
 
+        self.create_reverse_intent("reverse-timeout")
         transport = httpx.MockTransport(handler)
         async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
             client = ToobitV2OrderClient("key", "secret", http_client=http, mutations_enabled=True)
+            args = {
+                "symbol": "BTC-SWAP-USDT", "position_side": "LONG", "quantity": "1.25",
+                "account_position_mode": "ONE_WAY", "endpoint_supported_for_account_mode": True,
+                "planner_status": "READY_FOR_SEPARATE_EXECUTION_APPROVAL",
+                "execution_approved": True, "ledger": self.ledger, "intent_id": "reverse-timeout",
+            }
             with self.assertRaisesRegex(ToobitV2OrderError, "reverse_submission_state_unknown"):
+                await client.reverse_position_v1(**args)
+            self.assertEqual(self.ledger.get("reverse-timeout")["state"], "AMBIGUOUS")
+            with self.assertRaises(LiveMutationDisabled):
+                await client.reverse_position_v1(**args)
+        self.assertEqual(len(seen), 1)
+
+    async def test_reverse_position_missing_order_id_is_ambiguous_and_not_retried(self):
+        seen = []
+        def handler(request):
+            seen.append(request)
+            return httpx.Response(200, json={"code": 200, "msg": "success"})
+        self.create_reverse_intent("reverse-no-id")
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http, mutations_enabled=True)
+            with self.assertRaisesRegex(ToobitV2OrderError, "missing_order_id"):
                 await client.reverse_position_v1(
-                    symbol="BTC-SWAP-USDT",
-                    position_side="LONG",
-                    quantity="1",
-                    account_position_mode="ONE_WAY",
-                    endpoint_supported_for_account_mode=True,
+                    symbol="BTC-SWAP-USDT", position_side="LONG", quantity="1.25",
+                    account_position_mode="ONE_WAY", endpoint_supported_for_account_mode=True,
                     planner_status="READY_FOR_SEPARATE_EXECUTION_APPROVAL",
-                    execution_approved=True,
+                    execution_approved=True, ledger=self.ledger, intent_id="reverse-no-id",
                 )
+        self.assertEqual(self.ledger.get("reverse-no-id")["state"], "AMBIGUOUS")
         self.assertEqual(len(seen), 1)
 
     async def test_v1_close_order_lookup_uses_client_id(self):

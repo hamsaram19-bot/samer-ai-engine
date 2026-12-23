@@ -145,6 +145,14 @@ class ReverseExecutionLedgerTests(unittest.TestCase):
         with self.assertRaises(ReverseExecutionLifecycleError):
             self.ledger.transition("intent-1", "PROTECTION_PENDING")
 
+    def test_approval_is_blocked_until_exact_protection_plan_is_saved(self):
+        self.create()
+        with self.assertRaisesRegex(ReverseExecutionLifecycleError, "reverse_protection_plan_required_before_approval"):
+            self.ledger.approval_phrase("intent-1")
+        with self.assertRaisesRegex(ReverseExecutionLifecycleError, "reverse_protection_plan_required_before_approval"):
+            self.ledger.approve_execution("intent-1", confirmation="APPROVE")
+        self.assertEqual(self.ledger.get("intent-1")["state"], "INTENT_RECORDED")
+
     def test_approval_phrase_is_intent_specific_and_single_use(self):
         self.create()
         self.ledger.set_protection_plan(

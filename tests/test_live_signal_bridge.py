@@ -165,7 +165,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                 "atr": "2",
             })
 
-    async def test_live_preflight_reads_account_positions_and_protection_then_sizes_by_margin(self):
+    async def test_live_preflight_sizes_with_exchange_minimum_inside_samer_risk_caps(self):
         exchange_info = {
             "contracts": [{
                 "symbol": "BTC-SWAP-USDT", "status": "TRADING",
@@ -251,21 +251,22 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["mode"], "READ_ONLY_LIVE_SIGNAL_PREFLIGHT")
         self.assertEqual(
             result["risk_limits"]["automatic_limits"],
-            "exchange_validity_margin_and_profit_protection_only",
+            "exchange_filters_plus_hard_net_cost_aware_samer_caps",
         )
-        self.assertEqual(result["risk_limits"]["per_trade_risk_pct"], "DISABLED")
-        self.assertEqual(result["risk_limits"]["portfolio_open_risk_pct"], "DISABLED")
-        self.assertEqual(result["risk_limits"]["max_single_position_notional_pct"], "DISABLED")
-        self.assertEqual(result["notional_usdt"], "16600.000")
+        self.assertEqual(result["risk_limits"]["per_trade_risk_pct"], "0.005")
+        self.assertEqual(result["risk_limits"]["portfolio_open_risk_pct"], "0.015")
+        self.assertEqual(result["risk_limits"]["max_single_position_notional_pct"], "0.10")
+        self.assertEqual(Decimal(result["notional_usdt"]), Decimal("1000"))
         self.assertEqual(result["existing_open_risk_usdt"], "0")
         self.assertTrue(result["risk_decision"]["approved"])
-        self.assertEqual(result["quantity_contracts"], "332")
+        self.assertEqual(result["quantity_contracts"], "20")
         self.assertEqual(result["risk_limits"]["margin_headroom_reserve_multiple"], "1.20")
         self.assertGreaterEqual(
             Decimal(result["financial_advice"]["margin_headroom_multiple"]),
             Decimal("1.20"),
         )
-        self.assertEqual(result["minimum_net_reward_risk_ratio"], "ADVISORY_ONLY")
+        self.assertEqual(result["minimum_net_reward_risk_ratio"], "2.0")
+        self.assertGreaterEqual(Decimal(result["estimated_net_reward_risk_ratio"]), Decimal("2.0"))
         self.assertEqual(result["daily_pnl_usdt"], "DISABLED")
         self.assertEqual(result["financial_advice"]["engine"], "SAMER_DETERMINISTIC_FINANCIAL_ADVISOR")
         self.assertTrue(result["financial_advice"]["advisory_only"])

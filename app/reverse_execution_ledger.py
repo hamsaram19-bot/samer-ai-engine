@@ -8,7 +8,7 @@ read-only reconciliation. No timeout or restart path may resubmit an intent.
 from __future__ import annotations
 
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import json
 import sqlite3
@@ -107,6 +107,8 @@ class SQLiteReverseExecutionLedger:
                 ("protection_attempted_at", "TEXT"),
                 ("last_reason", "TEXT"),
                 ("blocking", "INTEGER NOT NULL DEFAULT 1"),
+                ("execution_approved_at", "TEXT"),
+                ("execution_approval_consumed_at", "TEXT"),
             ):
                 if column not in columns:
                     db.execute(
@@ -145,7 +147,20 @@ class SQLiteReverseExecutionLedger:
             return None
         result = dict(row)
         result["detail"] = json.loads(result.pop("detail_json"))
-        result["execution_authorized"] = False
+        approved_at = result.get("execution_approved_at")
+        authorized = False
+        if approved_at and result["state"] == "INTENT_RECORDED" and int(result["attempt_count"]) == 0:
+            try:
+                approved_time = datetime.fromisoformat(approved_at)
+                age = (datetime.now(timezone.utc) - approved_time).total_seconds()
+                authorized = 0 <= age <= 300
+            except (TypeError, ValueError):
+                authorized = False
+        result["execution_authorized"] = authorized
+        result["execution_approval_expires_at"] = (
+            (datetime.fromisoformat(approved_at) + timedelta(seconds=300)).isoformat()
+            if approved_at else None
+        )
         return result
 
     def create_intent(
@@ -362,16 +377,92 @@ class SQLiteReverseExecutionLedger:
                 (intent_id,),
             )
 
+    def approval_phrase(self, intent_id: str) -> str:
+        """Return the exact per-intent phrase an operator must confirm."""
+        record = self.get(intent_id)
+        if record is None:
+            raise ReverseExecutionLifecycleError("unknown_reverse_intent")
+        return (
+            f"APPROVE REVERSE {record['symbol']} "
+            f"{record['old_side']}->{record['new_side']} "
+            f"QTY={record['quantity']} EVIDENCE={record['evidence_fingerprint']}"
+        )
+
+    def approve_execution(self, intent_id: str, *, confirmation: str) -> dict[str, Any]:
+        """Persist a one-time, five-minute operator approval for this exact intent."""
+        if not isinstance(confirmation, str) or confirmation != self.approval_phrase(intent_id):
+            raise ReverseExecutionLifecycleError("explicit_intent_confirmation_mismatch")
+        now = self._now()
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                row = db.execute(
+                    "SELECT state, attempt_count, blocking, execution_approved_at "
+                    "FROM samer_reverse_execution_intents WHERE intent_id=?",
+                    (intent_id,),
+                ).fetchone()
+                if row is None:
+                    raise ReverseExecutionLifecycleError("unknown_reverse_intent")
+                if row["state"] != "INTENT_RECORDED" or int(row["attempt_count"]) != 0 or int(row["blocking"]) != 1:
+                    raise ReverseExecutionLifecycleError("reverse_intent_not_approvable")
+                if row["execution_approved_at"]:
+                    try:
+                        age = (datetime.now(timezone.utc) - datetime.fromisoformat(row["execution_approved_at"])).total_seconds()
+                    except (TypeError, ValueError):
+                        age = 999999
+                    if 0 <= age <= 300:
+                        raise ReverseExecutionLifecycleError("reverse_intent_already_approved")
+                db.execute(
+                    "UPDATE samer_reverse_execution_intents SET execution_approved_at=?, "
+                    "execution_approval_consumed_at=NULL, updated_at=? "
+                    "WHERE intent_id=? AND state='INTENT_RECORDED' AND attempt_count=0",
+                    (now, now, intent_id),
+                )
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+        return self.get(intent_id) or {}
+
     def claim_exchange_submission(
         self, intent_id: str, *, execution_approved: bool = False,
     ) -> dict[str, Any]:
-        """Consume the sole submission claim after a separate explicit approval.
-
-        This records authorization intent only; it does not submit an exchange request.
-        """
+        """Atomically consume the durable, fresh, per-intent operator approval."""
         if execution_approved is not True:
             raise ReverseExecutionLifecycleError("explicit_execution_approval_required")
-        return self.transition(intent_id, "SUBMITTING")
+        now = self._now()
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                row = db.execute(
+                    "SELECT state, attempt_count, blocking, execution_approved_at "
+                    "FROM samer_reverse_execution_intents WHERE intent_id=?",
+                    (intent_id,),
+                ).fetchone()
+                if row is None:
+                    raise ReverseExecutionLifecycleError("unknown_reverse_intent")
+                if row["state"] != "INTENT_RECORDED" or int(row["attempt_count"]) != 0 or int(row["blocking"]) != 1:
+                    raise ReverseExecutionLifecycleError("reverse_submission_already_claimed")
+                approved_at = row["execution_approved_at"]
+                try:
+                    age = (datetime.now(timezone.utc) - datetime.fromisoformat(approved_at)).total_seconds()
+                except (TypeError, ValueError):
+                    age = 999999
+                if not 0 <= age <= 300:
+                    raise ReverseExecutionLifecycleError("fresh_per_intent_operator_approval_required")
+                changed = db.execute(
+                    "UPDATE samer_reverse_execution_intents SET state='SUBMITTING', attempt_count=1, "
+                    "execution_approval_consumed_at=?, updated_at=? "
+                    "WHERE intent_id=? AND state='INTENT_RECORDED' AND attempt_count=0",
+                    (now, now, intent_id),
+                ).rowcount
+                if changed != 1:
+                    raise ReverseExecutionLifecycleError("reverse_submission_already_claimed")
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+        return self.get(intent_id) or {}
 
     def mark_ambiguous(self, intent_id: str, *, reason: str) -> dict[str, Any]:
         if not str(reason).strip():

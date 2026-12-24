@@ -447,7 +447,7 @@ def run_freqtrade_futures_sample_reference_backtest(
         "execution_engine": "SAMER transparent next-bar/cost-aware simulator; not native Freqtrade engine",
         "candles_used": len(candles),
         "fees_slippage_funding_applied": True,
-        "funding_coverage_verified": False,
+        "funding_coverage_verified": bool(funding_coverage_verified),
         "stoploss_pct": stoploss_pct,
         "max_holding_candles": max_holding_candles,
         "common_max_holding_cap_applied": True,
@@ -461,5 +461,9 @@ def run_freqtrade_futures_sample_reference_backtest(
             "sample_status": "SCREENING_ONLY" if len(out_of_sample) < minimum_oos_trades else "REQUIRES_WALK_FORWARD_AND_SHADOW_CONFIRMATION",
         },
         "trades": trades[-200:],
-        "warning": "15m adaptation of upstream 1h FSampleStrategy, reproduced in a transparent simulator rather than native Freqtrade. Funding coverage is unverified.",
+        "warning": (
+            "15m adaptation of upstream 1h FSampleStrategy, reproduced in a transparent simulator rather than native Freqtrade. "
+            + ("Funding settlement coverage was verified for this candle window."
+               if funding_coverage_verified else "Funding coverage is unverified.")
+        ),
     }

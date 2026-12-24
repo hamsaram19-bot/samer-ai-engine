@@ -206,12 +206,19 @@ def _signal_take_profit(signal: dict[str, Any], *, side: str, entry: Decimal, di
     objective = signal.get("trade_objective")
     if not isinstance(objective, dict) or objective.get("status") != "15M_EDGE_PRESENT":
         raise LiveSignalPreflightError("15m_trade_objective_not_favorable")
-    if objective.get("side") != side or objective.get("horizon_minutes") != 15:
+    if (
+        objective.get("policy_version") != "samer-15m-net-objective-v1"
+        or objective.get("side") != side
+        or objective.get("horizon_minutes") != 15
+    ):
         raise LiveSignalPreflightError("15m_trade_objective_mismatch")
     raw_target = signal.get("take_profit")
     if raw_target is None:
         raise LiveSignalPreflightError("15m_take_profit_target_required")
     target = _d(raw_target, "take_profit")
+    objective_target = _d(objective.get("target_price"), "objective_target_price")
+    if target != objective_target:
+        raise LiveSignalPreflightError("15m_take_profit_objective_target_mismatch")
     if (side == "LONG" and target <= entry) or (side == "SHORT" and target >= entry):
         raise LiveSignalPreflightError("invalid_15m_take_profit_direction")
     move_atr = _d(objective.get("expected_move_atr"), "expected_move_atr")

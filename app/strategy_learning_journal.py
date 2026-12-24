@@ -111,6 +111,9 @@ def strategy_performance_summary(*, path: str | None = None) -> dict[str, Any]:
         not_executed = db.execute(
             "SELECT COUNT(*) FROM samer_strategy_journal WHERE event_type='SIGNAL' AND outcome_status IN ('NOT_EXECUTED','FILTERED','REJECTED')"
         ).fetchone()[0]
+        legacy_unverified = db.execute(
+            "SELECT COUNT(*) FROM samer_strategy_journal WHERE event_type='LEGACY_UNVERIFIED' AND outcome_status='LEGACY_UNVERIFIED'"
+        ).fetchone()[0]
     groups = []
     for row in rows:
         trades, wins = row[4], row[5]
@@ -130,6 +133,7 @@ def strategy_performance_summary(*, path: str | None = None) -> dict[str, Any]:
         "groups": groups,
         "pending_signals": pending,
         "partial_outcomes": partial,
+        "legacy_unverified_outcomes": legacy_unverified,
         "not_executed_signals": not_executed,
         "live_attribution": "EXACT_TOOBIT_ENTRY_ORDER_ID_MATCH_ONLY",
         "pnl_scope": "TOOBIT_REALIZED_PNL_AFTER_TRADING_FEES_FUNDING_UNATTRIBUTED",

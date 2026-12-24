@@ -192,6 +192,54 @@ class VerifiedCloseReasonTests(unittest.TestCase):
             staged_profit_order_ids=set(), end_ms=1700000010000,
         ), "exact_match")
 
+    def test_liquidation_and_adl_order_types_are_classified_from_exact_fill(self):
+        liquidation = dict(self.fill, type="LIQUI_IOC_ORDER")
+        adl = dict(self.fill, type="LIQUI_ADL_ORDER")
+        self.assertEqual(self.classify(fills=[liquidation]), "LIQUIDATION")
+        self.assertEqual(self.classify(fills=[adl]), "AUTO_DELEVERAGING")
+
+    def test_regular_close_is_classified_only_with_exact_ledger_evidence(self):
+        regular = dict(self.fill, type="MARKET")
+        self.assertEqual(
+            self.classify(fills=[regular], samer_managed_exit_order_ids={"sl-1"}),
+            "SAMER_MANAGED_EXIT",
+        )
+        self.assertEqual(
+            self.classify(fills=[regular]),
+            "REGULAR_CLOSE_UNLINKED_TO_SAMER_LEDGER",
+        )
+
+    def test_mixed_exit_evidence_remains_ambiguous(self):
+        regular = dict(self.fill, type="MARKET", orderId="market-2")
+        self.assertIsNone(self.classify(
+            fills=[dict(self.fill, type="LIQUI_IOC_ORDER"), regular],
+        ))
+
+    def test_evidence_buckets_classify_liquidation_and_regular_close(self):
+        liquidation = dict(self.fill, type="LIQUI_IOC_ORDER")
+        regular = dict(self.fill, type="MARKET")
+        empty = dict(
+            stop_loss_order_ids=set(), take_profit_order_ids=set(),
+            staged_profit_order_ids=set(), end_ms=1700000010000,
+        )
+        self.assertEqual(
+            adapter._close_reason_evidence_bucket(self.row,[liquidation],**empty),
+            "liquidation_fill",
+        )
+        self.assertEqual(
+            adapter._close_reason_evidence_bucket(self.row,[regular],**empty),
+            "regular_close_unlinked_to_samer_ledger",
+        )
+        self.assertEqual(
+            adapter._close_reason_evidence_bucket(
+                self.row,[regular],
+                stop_loss_order_ids=set(),take_profit_order_ids=set(),
+                staged_profit_order_ids=set(),samer_managed_exit_order_ids={"sl-1"},
+                end_ms=1700000010000,
+            ),
+            "samer_regular_exit_fill",
+        )
+
     def test_partial_wrong_side_or_out_of_window_fill_remains_unclassified(self):
         self.row["status"] = "PARTIAL_CLOSE"
         self.assertIsNone(self.classify(stop_loss_order_ids={"sl-1"}))
@@ -200,6 +248,33 @@ class VerifiedCloseReasonTests(unittest.TestCase):
         self.assertIsNone(self.classify(fills=[wrong_side], stop_loss_order_ids={"sl-1"}))
         late_fill = dict(self.fill, time="1700000010001")
         self.assertIsNone(self.classify(fills=[late_fill], stop_loss_order_ids={"sl-1"}))
+
+
+class SamerManagedExitOrderIdTests(unittest.TestCase):
+    def test_exact_close_fill_ids_match_only_samer_ledger_orders(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = str(Path(directory) / "samer.db")
+            adapter._meta_db(database)
+            with sqlite3.connect(database) as db:
+                db.execute("""CREATE TABLE samer_order_ledger (
+                    client_order_id TEXT PRIMARY KEY, symbol TEXT NOT NULL, side TEXT NOT NULL,
+                    order_type TEXT NOT NULL, quantity TEXT NOT NULL, price TEXT,
+                    original_quantity TEXT NOT NULL, executed_quantity TEXT NOT NULL,
+                    state TEXT NOT NULL, exchange_order_id TEXT, cancel_requested INTEGER NOT NULL,
+                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                )""")
+                db.execute("""INSERT INTO samer_order_ledger VALUES
+                    ('close-1','BTC-SWAP-USDT','SELL','MARKET','1',NULL,'1','1','FILLED','500',0,'now','now'),
+                    ('entry-1','BTC-SWAP-USDT','BUY','MARKET','1',NULL,'1','1','FILLED','501',0,'now','now'),
+                    ('other-symbol','ETH-SWAP-USDT','SELL','MARKET','1',NULL,'1','1','FILLED','502',0,'now','now')""")
+                ids = adapter._load_samer_managed_exit_order_ids(db, [
+                    {"orderId":"500","symbol":"BTC-SWAP-USDT","side":"SELL_CLOSE"},
+                    {"orderId":"501","symbol":"BTC-SWAP-USDT","side":"SELL_CLOSE"},
+                    {"orderId":"502","symbol":"BTC-SWAP-USDT","side":"SELL_CLOSE"},
+                    {"orderId":"503","symbol":"BTC-SWAP-USDT","side":"SELL_CLOSE"},
+                    {"orderId":"504","symbol":"BTC-SWAP-USDT","side":"BUY_CLOSE"},
+                ])
+        self.assertEqual(ids, {"500"})
 
 
 class HistoryWindowValidationTests(unittest.TestCase):

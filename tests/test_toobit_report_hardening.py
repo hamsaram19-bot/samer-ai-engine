@@ -338,14 +338,13 @@ class FundingCompletenessTests(_ReportCase):
                     }
                 ]}
 
-        rows, errors, observed = await adapter._fetch_complete_funding_settlements(
-            AccountWide(), target_symbol="BTC-SWAP-USDT",
-            start_time_ms=now_ms - DAY_MS, end_time_ms=now_ms,
-        )
-        self.assertEqual(rows, [])
-        self.assertEqual(len(errors), 1)
-        self.assertIn("balance_flow_page_symbol_conflict", errors[0])
-        self.assertTrue(observed)
+        with self.assertRaisesRegex(
+            adapter.ToobitV2OrderError, "balance_flow_page_symbol_conflict"
+        ):
+            await adapter._fetch_complete_funding_settlements(
+                AccountWide(), target_symbol="BTC-SWAP-USDT",
+                start_time_ms=now_ms - DAY_MS, end_time_ms=now_ms,
+            )
 
 
     async def test_operation_cap_marks_incomplete(self):

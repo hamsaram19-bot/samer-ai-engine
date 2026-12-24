@@ -1,0 +1,72 @@
+import asyncio
+import unittest
+from urllib.parse import parse_qs, urlparse
+from datetime import datetime, timezone
+from unittest.mock import patch
+
+from fastapi import HTTPException
+
+from app import main
+
+
+class FuturesMarkPricePaginationTests(unittest.TestCase):
+    def test_long_history_is_fetched_in_multiple_exchange_pages(self):
+        interval_ms = 900000
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        now_floor = (now_ms // interval_ms) * interval_ms
+        calls = []
+
+        async def fake_toobit_get(url):
+            calls.append(url)
+            query = parse_qs(urlparse(url).query)
+            start = int(query["from"][0])
+            end = int(query["to"][0])
+            limit = int(query["limit"][0])
+            self.assertEqual(limit, 2000)
+            last_closed = now_floor - interval_ms
+            stamps = list(range(start, min(end, last_closed + interval_ms), interval_ms))[:limit]
+            return {
+                "code": 200,
+                "data": [
+                    {
+                        "time": stamp,
+                        "open": "100",
+                        "high": "101",
+                        "low": "99",
+                        "close": "100.5",
+                        "volume": "10",
+                    }
+                    for stamp in stamps
+                ],
+            }
+
+        with patch.object(main, "toobit_get", new=fake_toobit_get):
+            candles = asyncio.run(
+                main.fetch_closed_futures_mark_price_candles(
+                    "BTC-SWAP-USDT", "15m", limit=2500
+                )
+            )
+
+        self.assertEqual(len(candles), 2500)
+        self.assertGreaterEqual(len(calls), 2)
+        self.assertEqual(candles, sorted(candles, key=lambda row: row["time"]))
+        self.assertEqual(
+            len({row["time"] for row in candles}),
+            len(candles),
+        )
+        self.assertTrue(all(
+            row["time"] + interval_ms <= now_ms for row in candles
+        ))
+
+    def test_rejects_history_beyond_supported_90_day_window(self):
+        with self.assertRaises(HTTPException) as raised:
+            asyncio.run(
+                main.fetch_closed_futures_mark_price_candles(
+                    "BTC-SWAP-USDT", "15m", limit=8501
+                )
+            )
+        self.assertEqual(raised.exception.status_code, 400)
+
+
+if __name__ == "__main__":
+    unittest.main()

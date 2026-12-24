@@ -536,16 +536,17 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         raise LiveSignalPreflightError("non_positive_signal_price_or_atr")
     distance = max(atr * Decimal("1.5"), entry * Decimal("0.001"))
     stop = entry - distance if side == "LONG" else entry + distance
-    target = _signal_take_profit(signal, side=side, entry=entry, distance=distance)
-    if stop <= 0 or target <= 0:
-        raise LiveSignalPreflightError("invalid_signal_protection_prices")
-
-    # Reject missing/stale funding before opening authenticated account reads.
-    # Revalidate later as well, because the account snapshot itself may take time.
+    # Reject missing/stale funding before objective evaluation and before any
+    # authenticated account reads. Revalidate later because the account snapshot
+    # itself may take time.
     _validated_funding_observation_age(
         signal.get("funding_observed_at_ms"),
         int(datetime.now(timezone.utc).timestamp() * 1000),
     )
+
+    target = _signal_take_profit(signal, side=side, entry=entry, distance=distance)
+    if stop <= 0 or target <= 0:
+        raise LiveSignalPreflightError("invalid_signal_protection_prices")
 
     key, secret = _credentials()
     headers = {"X-BB-APIKEY": key}

@@ -539,3 +539,6 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - Restricted the adaptive backtest endpoint to 15m so it cannot silently test a different interval.
 - Added regression assertions for target range, reward/risk, and rejection of gapped/non-15m data.
 - CI must complete on the updated head. Historical exchange data execution is still required before changing stop geometry or enabling production.
+
+
+- Added symmetric net target-versus-stop reward/risk accounting to the exact-policy backtest. It applies adverse entry/exit fills, both-side taker fees and adverse observed funding to both target reward and stop loss; it reports per-trade net R:R, mean net R:R and count of non-positive net target rewards. Added a regression assertion that net R:R is lower than gross R:R under positive costs.

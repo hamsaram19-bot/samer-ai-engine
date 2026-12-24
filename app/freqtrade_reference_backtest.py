@@ -244,16 +244,19 @@ def compare_samer_to_freqtrade_reference(
         "same_funding_events": True,
         "funding_coverage_verified": bool(funding_coverage_verified),
         "samer": {
+            "funding_coverage_verified": bool(funding_coverage_verified),
             "strategy": samer["strategy_version"],
             "validation": samer["validation"],
             "sample_status": samer["sample_status"],
         },
         "freqtrade_reference": {
+            "funding_coverage_verified": bool(funding_coverage_verified),
             "strategy": reference["reference_strategy"],
             "execution_engine": reference["execution_engine"],
             "validation": reference["validation"],
         },
         "freqtrade_futures_sample_reference": {
+            "funding_coverage_verified": bool(funding_coverage_verified),
             "strategy": futures_reference["reference_strategy"],
             "source": futures_reference["source"],
             "execution_engine": futures_reference["execution_engine"],

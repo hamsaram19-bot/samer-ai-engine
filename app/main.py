@@ -5072,11 +5072,19 @@ async def live_risk_learning_background_worker():
                         "funding_flows": report.get("funding_flow_count"),
                         "funding_full_lifecycle": report.get("funding_covers_full_lifecycle"),
                         "funding_error_count": len(report.get("funding_fetch_errors") or []),
+                        "funding_error_codes": [
+                            re.sub(r"[^A-Za-z0-9:_-]", "_", str(error))[:120]
+                            for error in (report.get("funding_fetch_errors") or [])[:10]
+                        ],
                         "user_trade_fetch_complete": report.get("user_trade_fill_fetch_complete"),
                         "user_trade_data_complete": report.get("user_trade_fill_data_complete"),
                         "user_trade_fee_complete": report.get("user_trade_fill_fee_data_complete"),
                         "user_trade_full_lifecycle": report.get("user_trade_fills_cover_full_lifecycle"),
                         "user_trade_error_count": len(report.get("user_trade_fill_fetch_errors") or []),
+                        "user_trade_error_codes": [
+                            re.sub(r"[^A-Za-z0-9:_-]", "_", str(error))[:120]
+                            for error in (report.get("user_trade_fill_fetch_errors") or [])[:10]
+                        ],
                         "reported_fee_data_complete": report.get("fee_data_complete"),
                         "fee_missing_rows": report.get("fee_missing_rows"),
                         "gross_pnl_complete": report.get("gross_pnl_complete"),

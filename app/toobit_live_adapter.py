@@ -2558,7 +2558,7 @@ def _load_saved_tpsl_order_ids(path: str) -> set[str]:
     try:
         _meta_db(path, busy_timeout_seconds=REPORT_SQLITE_BUSY_TIMEOUT_SECONDS)
         with closing(sqlite3.connect(path, timeout=REPORT_SQLITE_BUSY_TIMEOUT_SECONDS)) as db:
-                rows = db.execute(
+            rows = db.execute(
                 """SELECT stop_loss_order_id, take_profit_order_id
                    FROM samer_live_order_protection
                    WHERE stop_loss_order_id IS NOT NULL OR take_profit_order_id IS NOT NULL"""
@@ -2582,6 +2582,7 @@ def _load_saved_tpsl_order_ids(path: str) -> set[str]:
         }
     except (sqlite3.Error, OSError):
         return set()
+
 
 def _verified_close_reason_from_fills(
     row: dict[str, Any],

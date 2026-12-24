@@ -1066,7 +1066,7 @@ async def fetch_closed_futures_mark_price_candles(symbol: str, interval: str, li
             # requested start predates its available mark-price history.
             # Stop at the retention boundary and return the valid unique
             # candles already collected instead of failing the whole report.
-            logger.warning(
+            logger.info(
                 "Toobit mark-price history retention boundary reached symbol=%s interval=%s page=%s received=%s",
                 contract_symbol, interval, page_number, len(received)
             )
@@ -1076,7 +1076,7 @@ async def fetch_closed_futures_mark_price_candles(symbol: str, interval: str, li
         cursor = next_cursor
     candles = [received[stamp] for stamp in sorted(received)][-limit:]
     if len(candles) < limit:
-        logger.warning(
+        logger.debug(
             "Toobit mark-price history shorter than requested symbol=%s interval=%s requested=%s received=%s pages=%s",
             contract_symbol, interval, limit, len(candles), page_number
         )

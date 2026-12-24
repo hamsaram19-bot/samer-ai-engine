@@ -498,6 +498,7 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - Added `app/short_horizon_objective.py`: closed 15m candle directional screen and bounded one-candle ATR target; scores are explicitly not win probabilities.
 - Wired scanner candidates and paper positions to use the 15m target; live entry intents carry the same target and 15m objective to the final order adapter.
 - Updated `app/live_signal_bridge.py` to validate target side/horizon and require positive modeled net reward after authenticated Toobit taker fees, adverse slippage and conservative funding assumptions. Existing fallback remains for non-scanner legacy callers without a supplied 15m target.
+- Added a paper-entry net-target check against configured round-trip taker fees, slippage and adverse funding, and included the 15m objective in strategy journal payloads.
 - Added focused tests for the objective and Toobit target validation.
 - Status at this checkpoint: code changes committed to the feature branch; GitHub Actions, production deployment, and live exchange behavior have NOT yet been verified. Do not merge/deploy or claim the live policy is active until tests pass and a separate release decision is made. No live order was placed for testing.
 - No forced 15-minute close was added. Existing exchange TP/SL, risk controls, and emergency exits remain in force; positions may exceed 15 minutes while the thesis and protection remain valid.

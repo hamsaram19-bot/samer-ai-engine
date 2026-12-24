@@ -94,19 +94,23 @@ async def run_adaptive_profit_protection_cycle(
                 continue
             proposed_stop = candidate.get("proposed_stop_loss")
             current_tp = verified.get("take_profit_price")
-            filters = await contract_filters_reader(symbol)
-            tick = _decimal(getattr(filters, "tick_size", None))
-            rounding = ROUND_FLOOR if side == "LONG" else ROUND_CEILING
-            rounded_stop = (
-                (_decimal(proposed_stop) / tick).to_integral_value(rounding=rounding) * tick
-                if tick > 0 else Decimal("0")
-            )
-            if rounded_stop <= 0:
-                results.append({"symbol": symbol, "side": side, "status": "SKIPPED", "reason": "invalid_exchange_tick"})
-                continue
-            proposed_stop = format(rounded_stop, "f")
             if proposed_stop is None or current_tp is None:
                 results.append({"symbol": symbol, "side": side, "status": "SKIPPED", "reason": "missing_stop_or_existing_tp_state"})
+                continue
+            try:
+                filters = await contract_filters_reader(symbol)
+                tick = _decimal(getattr(filters, "tick_size", None))
+                rounding = ROUND_FLOOR if side == "LONG" else ROUND_CEILING
+                rounded_stop = (_decimal(proposed_stop) / tick).to_integral_value(rounding=rounding) * tick
+                if rounded_stop <= 0:
+                    raise ValueError("invalid_exchange_tick")
+                proposed_stop = format(rounded_stop, "f")
+            except (ValueError, TypeError, ArithmeticError, AttributeError) as exc:
+                results.append({
+                    "symbol": symbol, "side": side, "status": "SKIPPED",
+                    "reason": "invalid_stop_or_exchange_tick",
+                    "error": type(exc).__name__,
+                })
                 continue
             async with submit_lock:
                 # Read exact active orders again inside the global submission lock.

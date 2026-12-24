@@ -5248,7 +5248,7 @@ async def market_candle_history_background_worker():
     while True:
         async def sync_symbol(symbol: str):
             existing = await asyncio.to_thread(market_candle_history_count, symbol, "15m")
-            fetch_limit = 8500 if symbol not in MARKET_HISTORY_BACKFILL_ATTEMPTED else 80
+            fetch_limit = 8640 if symbol not in MARKET_HISTORY_BACKFILL_ATTEMPTED else 80
             candles = await asyncio.wait_for(
                 fetch_closed_futures_mark_price_candles(symbol, "15m", limit=fetch_limit),
                 timeout=45.0,

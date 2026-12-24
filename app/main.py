@@ -829,8 +829,79 @@ def funding_pnl_pct(side: str, funding_rates: list[float]) -> float:
     return -direction * total_rate * 100.0
 
 
-def funding_coverage_summary(candles, funding_events, requested=True):
-    """Describe observed historical funding coverage without claiming completeness."""
+def _verify_funding_event_window(candles, funding_events, *, invalid_event_count=0):
+    """Verify Toobit settlement continuity for every trade-capable candle in the sample.
+
+    The first possible reference entry is the next bar after RSI's index-15
+    warmup (index 16). Require one earlier settlement as an anchor, a single
+    documented period across the window, exact event spacing, and no missing
+    settlement through the final closed candle. Period changes fail closed.
+    """
+    if invalid_event_count or not isinstance(candles, list) or len(candles) < 32:
+        return {"verified": False, "reason": "invalid_or_insufficient_source"}
+    try:
+        earliest_entry_ms = int(candles[16]["time"])
+        latest_exit_ms = int(candles[-1]["time"])
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return {"verified": False, "reason": "invalid_candle_window"}
+    if latest_exit_ms <= earliest_entry_ms:
+        return {"verified": False, "reason": "invalid_candle_window"}
+
+    events = []
+    for event in funding_events or []:
+        if not isinstance(event, dict):
+            return {"verified": False, "reason": "invalid_funding_event"}
+        try:
+            stamp = int(event["time"])
+            rate = float(event["rate"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return {"verified": False, "reason": "invalid_funding_event"}
+        period = str(event.get("period") or "").strip().upper()
+        match = re.fullmatch(r"([1-9][0-9]*)H", period)
+        if stamp <= 0 or not math.isfinite(rate) or match is None:
+            return {"verified": False, "reason": "missing_period_or_invalid_event"}
+        period_ms = int(match.group(1)) * 3_600_000
+        if not 0 < period_ms <= 8 * 3_600_000:
+            return {"verified": False, "reason": "unsupported_funding_period"}
+        events.append((stamp, period, period_ms))
+    events.sort(key=lambda item: item[0])
+    if len(events) < 3:
+        return {"verified": False, "reason": "insufficient_funding_events"}
+    if any(right[0] <= left[0] for left, right in zip(events, events[1:])):
+        return {"verified": False, "reason": "duplicate_or_nonchronological_events"}
+
+    anchor_indices = [i for i, event in enumerate(events) if event[0] <= earliest_entry_ms]
+    if not anchor_indices:
+        return {"verified": False, "reason": "no_settlement_before_trade_window"}
+    anchor_index = anchor_indices[-1]
+    relevant = [event for event in events[anchor_index:] if event[0] <= latest_exit_ms]
+    if len(relevant) < 2:
+        return {"verified": False, "reason": "insufficient_settlements_in_trade_window"}
+    periods = {event[1] for event in relevant}
+    intervals = [right[0] - left[0] for left, right in zip(relevant, relevant[1:])]
+    expected_interval_ms = relevant[0][2]
+    if len(periods) != 1 or any(event[2] != expected_interval_ms for event in relevant):
+        return {"verified": False, "reason": "funding_period_changed_inside_window"}
+    if any(delta != expected_interval_ms for delta in intervals):
+        return {"verified": False, "reason": "missing_or_irregular_settlement"}
+    last_settlement_ms = relevant[-1][0]
+    if last_settlement_ms + expected_interval_ms <= latest_exit_ms:
+        return {"verified": False, "reason": "missing_terminal_settlement"}
+    return {
+        "verified": True,
+        "reason": "period_and_settlement_sequence_complete",
+        "period": relevant[0][1],
+        "period_hours": expected_interval_ms // 3_600_000,
+        "anchor_settlement_ms": relevant[0][0],
+        "last_settlement_ms": last_settlement_ms,
+        "earliest_trade_entry_ms": earliest_entry_ms,
+        "latest_trade_exit_ms": latest_exit_ms,
+        "settlements_checked": len(relevant),
+    }
+
+
+def funding_coverage_summary(candles, funding_events, requested=True, *, invalid_event_count=0):
+    """Report Toobit funding history and verify it only when its period sequence covers the sample."""
     if not requested:
         status = "disabled"
     elif not funding_events:
@@ -848,10 +919,19 @@ def funding_coverage_summary(candles, funding_events, requested=True):
     for event in in_window:
         period = str(event.get("period") or "unknown")
         periods[period] = periods.get(period, 0) + 1
+    verification = (
+        _verify_funding_event_window(
+            candles, funding_events, invalid_event_count=invalid_event_count
+        ) if requested else {"verified": False, "reason": "not_requested"}
+    )
+    verified = bool(verification.get("verified"))
+    if verified:
+        status = "verified_complete"
     return {
         "requested": bool(requested),
         "status": status,
-        "coverage_completeness": "unverified",
+        "coverage_completeness": "verified_complete" if verified else "unverified",
+        "verification": verification,
         "candles_window_start_ms": start_ms,
         "candles_window_end_ms": end_ms,
         "history_events_returned": len(funding_events),
@@ -860,7 +940,7 @@ def funding_coverage_summary(candles, funding_events, requested=True):
         "last_returned_settlement_ms": funding_events[-1]["time"] if funding_events else None,
         "settlement_period_counts_in_window": periods,
         "history_request_limit": 1000,
-        "note": "Observed events are applied where timestamps overlap; API response alone does not prove complete historical coverage.",
+        "note": "Coverage is verified only when Toobit's per-settlement period is stable and every expected settlement brackets the trade-capable candle window.",
     }
 
 
@@ -1846,17 +1926,31 @@ async def adaptive_strategy_backtest(
         logger.warning("ADAPTIVE_BACKTEST_FUNDING_UNAVAILABLE symbol=%s error=%s", futures_symbol, type(funding_exc).__name__)
         funding_payload = None
     raw_funding = funding_payload if isinstance(funding_payload, list) else []
+    invalid_funding_event_count = 0
     for row in raw_funding:
         try:
             if row.get("symbol") == futures_symbol:
                 stamp, rate = int(row.get("settleTime")), float(row.get("settleRate"))
+                period = str(row.get("period") or "").strip().upper()
                 if stamp > 0 and math.isfinite(rate):
-                    funding_events.append({"time": stamp, "rate": rate})
+                    funding_events.append({"time": stamp, "rate": rate, "period": period})
+                else:
+                    invalid_funding_event_count += 1
         except (AttributeError, TypeError, ValueError, OverflowError):
-            continue
+            invalid_funding_event_count += 1
     funding_events.sort(key=lambda item: item["time"])
+    funding_coverage = funding_coverage_summary(
+        candles, funding_events, requested=True,
+        invalid_event_count=invalid_funding_event_count,
+    )
+    funding_coverage_verified = (
+        funding_coverage.get("coverage_completeness") == "verified_complete"
+    )
     if funding_events:
-        funding_status = "AVAILABLE_PARTIAL_POSSIBLE"
+        funding_status = (
+            "VERIFIED_COMPLETE" if funding_coverage_verified
+            else "AVAILABLE_PARTIAL_POSSIBLE"
+        )
     try:
         if compare_freqtrade_reference:
             result = compare_samer_to_freqtrade_reference(
@@ -1864,6 +1958,7 @@ async def adaptive_strategy_backtest(
                 fee_bps_per_side=fee_bps_per_side,
                 slippage_bps_per_side=slippage_bps_per_side,
                 funding_events=funding_events,
+                funding_coverage_verified=funding_coverage_verified,
             )
         elif compare_exit_geometry:
             result = compare_exit_geometry_out_of_sample(
@@ -1871,7 +1966,7 @@ async def adaptive_strategy_backtest(
                 fee_bps_per_side=fee_bps_per_side,
                 slippage_bps_per_side=slippage_bps_per_side,
                 funding_events=funding_events,
-                funding_coverage_verified=False,
+                funding_coverage_verified=funding_coverage_verified,
             )
         elif compare_stop_geometry:
             result = compare_stop_geometry_out_of_sample(
@@ -1879,7 +1974,7 @@ async def adaptive_strategy_backtest(
                 fee_bps_per_side=fee_bps_per_side,
                 slippage_bps_per_side=slippage_bps_per_side,
                 funding_events=funding_events,
-                funding_coverage_verified=False,
+                funding_coverage_verified=funding_coverage_verified,
             )
         else:
             result = run_regime_adaptive_backtest(
@@ -1887,6 +1982,7 @@ async def adaptive_strategy_backtest(
                 fee_bps_per_side=fee_bps_per_side,
                 slippage_bps_per_side=slippage_bps_per_side,
                 funding_events=funding_events,
+                funding_coverage_verified=funding_coverage_verified,
             )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=f"adaptive_backtest_invalid:{str(exc)[:100]}") from None
@@ -1914,8 +2010,9 @@ async def adaptive_strategy_backtest(
         "funding": {
             "status": funding_status,
             "events_available": len(funding_events),
-            "coverage_completeness": "UNVERIFIED",
-            "method": "observed settlement events applied within each trade window",
+            "coverage_completeness": funding_coverage["coverage_completeness"],
+            "verification": funding_coverage["verification"],
+            "method": "Toobit settlement period + contiguous historical settlement sequence",
         },
         "exchange_mutations": 0,
         "live_order_submission": False,

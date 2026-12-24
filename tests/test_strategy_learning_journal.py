@@ -38,7 +38,7 @@ class StrategyLearningJournalTests(unittest.TestCase):
         self.assertEqual(summary["funding_attribution"], "NOT_LINKED_TO_INDIVIDUAL_POSITIONS")
         self.assertEqual(summary["pending_signals"], 0)
 
- 
+
     def test_exact_toobit_match_restores_quarantined_legacy_outcome(self):
         record_strategy_signal(
             event_id="legacy-event", symbol="ETH-SWAP-USDT", side="SHORT",
@@ -54,6 +54,7 @@ class StrategyLearningJournalTests(unittest.TestCase):
             )
             db.commit()
             self.assertEqual(strategy_performance_summary(path=self.path)["legacy_unverified_outcomes"], 1)
+            self.assertFalse(record_strategy_outcome(event_id="legacy-event", net_pnl=4.25, path=self.path))
             with self.assertRaises(ValueError):
                 record_exactly_attributed_strategy_outcome(
                     db, event_id="legacy-event", net_pnl=4.25,

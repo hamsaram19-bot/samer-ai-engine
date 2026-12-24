@@ -18,6 +18,25 @@ class LiveOutcomeSyncWindowTests(unittest.TestCase):
     def test_full_history_sync_timeout_is_bounded(self):
         self.assertEqual(main.LIVE_OUTCOME_SYNC_TIMEOUT_SECONDS, 180.0)
 
+    def test_history_http_failures_are_classified_without_raw_details(self):
+        self.assertEqual(
+            main._safe_toobit_history_http_detail("Unable to fetch complete Toobit position history"),
+            "history_fetch_failed",
+        )
+        self.assertEqual(
+            main._safe_toobit_history_http_detail("Conflicting duplicate Toobit history position"),
+            "conflicting_duplicate_history_position",
+        )
+        self.assertEqual(
+            main._safe_toobit_history_http_detail("Toobit history row is missing symbol"),
+            "missing_history_field",
+        )
+        self.assertEqual(
+            main._safe_toobit_history_http_detail("arbitrary sensitive payload"),
+            "unclassified_http_exception",
+        )
+
+
 
 
 

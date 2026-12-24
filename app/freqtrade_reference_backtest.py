@@ -256,12 +256,14 @@ def compare_samer_to_freqtrade_reference(
         "freqtrade_reference": {
             "strategy": reference["reference_strategy"],
             "execution_engine": reference["execution_engine"],
+            "funding_coverage_verified": reference["funding_coverage_verified"],
             "validation": reference["validation"],
         },
         "freqtrade_futures_sample_reference": {
             "strategy": futures_reference["reference_strategy"],
             "source": futures_reference["source"],
             "execution_engine": futures_reference["execution_engine"],
+            "funding_coverage_verified": futures_reference["funding_coverage_verified"],
             "validation": futures_reference["validation"],
             "timeframe": futures_reference["timeframe"],
         },

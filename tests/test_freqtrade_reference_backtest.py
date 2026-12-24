@@ -88,8 +88,8 @@ class FreqtradeReferenceBacktestTests(unittest.TestCase):
         )
         self.assertTrue(result["funding_coverage_verified"])
         self.assertTrue(result["samer"]["validation"]["funding_coverage_verified"])
-        self.assertTrue(result["freqtrade_reference"]["validation"]["funding_coverage_verified"])
-        self.assertTrue(result["freqtrade_futures_sample_reference"]["validation"]["funding_coverage_verified"])
+        self.assertTrue(result["freqtrade_reference"]["funding_coverage_verified"])
+        self.assertTrue(result["freqtrade_futures_sample_reference"]["funding_coverage_verified"])
         self.assertEqual(
             result["comparison_validity"],
             "SCREENING_ONLY_UNTIL_ADEQUATE_OOS_SAMPLE",

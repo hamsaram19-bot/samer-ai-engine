@@ -7,6 +7,7 @@ from statistics import mean
 from typing import Any
 
 from app.adaptive_strategy_engine import select_regime_aware_strategy
+from app.short_horizon_objective import evaluate_15m_trade_objective
 
 
 def _metrics(trades: list[dict[str, Any]], *, risk_fraction_pct: float, leverage_cap: float) -> dict[str, Any]:
@@ -77,6 +78,16 @@ def run_regime_adaptive_backtest(
     if isinstance(minimum_oos_trades, bool) or not isinstance(minimum_oos_trades, int) or minimum_oos_trades < 1:
         raise ValueError("invalid_minimum_oos_trades")
 
+    # The live objective is defined on contiguous, closed 15-minute candles only.
+    previous_time = None
+    for candle in candles:
+        stamp = candle.get("time") if isinstance(candle, dict) else None
+        if isinstance(stamp, bool) or not isinstance(stamp, int) or stamp % 900_000:
+            raise ValueError("backtest_requires_aligned_15m_candles")
+        if previous_time is not None and stamp - previous_time != 900_000:
+            raise ValueError("backtest_requires_contiguous_15m_candles")
+        previous_time = stamp
+
     events = funding_events or []
     normalized_events = []
     for event in events:
@@ -105,9 +116,21 @@ def run_regime_adaptive_backtest(
         if not math.isfinite(entry_reference) or entry_reference <= 0:
             i += 1
             continue
+        try:
+            objective = evaluate_15m_trade_objective(
+                candles[:i + 1], side=side, entry_price=entry_reference,
+                strategy_id=decision["strategy_id"], setup_score=decision["setup_score"],
+            )
+        except ValueError as exc:
+            raise ValueError(f"invalid_15m_objective_history:{exc}") from None
+        if objective.get("status") != "15M_EDGE_PRESENT":
+            i += 1
+            continue
         distance = max(float(decision["atr"]) * 1.5, entry_reference * 0.001)
         stop = entry_reference - distance if side == "LONG" else entry_reference + distance
-        target = entry_reference + distance * 2 if side == "LONG" else entry_reference - distance * 2
+        target = float(objective["target_price"])
+        target_distance = abs(target - entry_reference)
+        gross_reward_risk = target_distance / distance if distance > 0 else 0.0
         exit_index = min(entry_index + max_holding_candles, len(candles) - 1)
         exit_reference = float(candles[exit_index]["close"])
         exit_reason = "MAX_HOLD"
@@ -142,6 +165,11 @@ def run_regime_adaptive_backtest(
             "exit_price": round(exit_fill, 10),
             "stop_price": round(stop, 10),
             "target_price": round(target, 10),
+            "target_horizon_minutes": 15,
+            "target_move_atr": objective["expected_move_atr"],
+            "gross_reward_risk_ratio": round(gross_reward_risk, 5),
+            "target_hit_within_15m": bool(exit_reason == "TAKE_PROFIT" and exit_index == entry_index),
+            "holding_candles": exit_index - entry_index + 1,
             "exit_reason": exit_reason,
             "gross_return_pct": round(gross_pct, 5),
             "fees_pct": round(fees_pct, 5),
@@ -195,6 +223,9 @@ def run_regime_adaptive_backtest(
         "status": "ok" if oos_metrics["trades"] >= minimum_oos_trades else "insufficient_oos_sample",
         "mode": "REGIME_ADAPTIVE_NEXT_BAR_BACKTEST",
         "strategy_version": "samer-multi-model-v1",
+        "trade_objective_policy": "samer-15m-net-objective-v1",
+        "target_horizon_minutes": 15,
+        "stop_distance_policy": "existing_1.5_atr_stop_retained_for_comparison",
         "candles_used": len(candles),
         "split_time_ms": split_time,
         "validation": {
@@ -222,6 +253,15 @@ def run_regime_adaptive_backtest(
             "funding": "observed_settlement_events_only; missing history is not fabricated",
             "position_sizing": "0.5_percent_equity_risk_budget; 3x leverage cap",
             "automatic_live_parameter_promotion": False,
+            "15m_target_hit_rate_pct": round(
+                sum(1 for trade in trades if trade["target_hit_within_15m"]) / len(trades) * 100, 2
+            ) if trades else None,
+            "mean_gross_reward_risk_ratio": round(
+                sum(trade["gross_reward_risk_ratio"] for trade in trades) / len(trades), 5
+            ) if trades else None,
+            "mean_holding_candles": round(
+                sum(trade["holding_candles"] for trade in trades) / len(trades), 3
+            ) if trades else None,
         },
         "warning": "Historical simulation is not proof of future profitability. Validate with walk-forward, out-of-sample, and shadow results before promoting strategy changes.",
     }

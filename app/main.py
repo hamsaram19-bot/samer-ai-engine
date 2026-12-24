@@ -507,6 +507,7 @@ async def status():
                 LIVE_RISK_LEARNING_TASK is not None
                 and not LIVE_RISK_LEARNING_TASK.done()
             ),
+            "live_outcome_sync_health": dict(LIVE_RISK_LEARNING_STATUS),
             "live_attribution": "UNIQUE_SYMBOL_SIDE_OPEN_TIME_MATCH",
             "automatic_live_parameter_promotion": False,
         },
@@ -4561,6 +4562,17 @@ async def wait_for_initial_intelligence_refresh(
 
 LIVE_RISK_LEARNING_TASK = None
 LIVE_15M_POSITION_MONITOR_TASK = None
+LIVE_RISK_LEARNING_STATUS: dict[str, Any] = {
+    "worker_started_at": None,
+    "cycle_started_at": None,
+    "last_cycle_completed_at": None,
+    "last_cycle_error": None,
+    "cycles_completed": 0,
+    "cycle_in_progress": False,
+    "last_equity_snapshot_at": None,
+    "last_outcome_sync_at": None,
+    "last_outcome_counts": None,
+}
 
 
 async def live_15m_position_monitor_background_worker():
@@ -4693,52 +4705,113 @@ async def live_15m_position_monitor_background_worker():
 
 async def live_risk_learning_background_worker():
     """Refresh live equity drawdown and closed-trade attribution independently of market scanning."""
+    started_at = datetime.now(timezone.utc).isoformat()
+    LIVE_RISK_LEARNING_STATUS.update({
+        "worker_started_at": started_at,
+        "cycle_in_progress": False,
+        "last_cycle_error": None,
+    })
     logger.info("LIVE_RISK_LEARNING_WORKER_STARTED interval_seconds=300")
     print("LIVE_RISK_LEARNING_WORKER_STARTED interval_seconds=300", flush=True)
     while True:
         if _live_strategy_execution_enabled():
+            cycle_started_at = datetime.now(timezone.utc).isoformat()
+            LIVE_RISK_LEARNING_STATUS.update({
+                "cycle_started_at": cycle_started_at,
+                "cycle_in_progress": True,
+                "last_cycle_error": None,
+            })
             print("LIVE_RISK_LEARNING_CYCLE_START live_mode=true", flush=True)
             token = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
             if not internal_token_is_configured(token):
-                logger.warning("LIVE_RISK_AND_OUTCOME_SYNC_UNAVAILABLE reason=internal_api_token_unavailable")
+                error = "internal_api_token_unavailable"
+                LIVE_RISK_LEARNING_STATUS["last_cycle_error"] = error
+                logger.warning("LIVE_RISK_AND_OUTCOME_SYNC_UNAVAILABLE reason=%s", error)
+                print("LIVE_RISK_AND_OUTCOME_SYNC_UNAVAILABLE reason=%s" % error, flush=True)
             else:
                 try:
-                    portfolio_report = await read_live_portfolio_analytics(
-                        Response(), authorization=f"Bearer {token}"
+                    print("LIVE_RISK_EQUITY_READ_START", flush=True)
+                    portfolio_report = await asyncio.wait_for(
+                        read_live_portfolio_analytics(
+                            Response(), authorization=f"Bearer {token}"
+                        ),
+                        timeout=35.0,
                     )
                     equity = verified_equity_from_analytics(portfolio_report)
                     risk_snapshot = evaluate_and_record_adaptive_risk(
                         equity=equity, existing_open_risk="0",
                         candidate_risk_per_unit="1",
                     )
+                    equity_checked_at = datetime.now(timezone.utc).isoformat()
+                    LIVE_RISK_LEARNING_STATUS["last_equity_snapshot_at"] = equity_checked_at
                     logger.info(
                         "LIVE_ADAPTIVE_RISK_EQUITY_SNAPSHOT status=verified daily_drawdown_pct=%s peak_drawdown_pct=%s reason=%s",
                         format(risk_snapshot.daily_drawdown_pct, "f"),
                         format(risk_snapshot.peak_drawdown_pct, "f"),
                         risk_snapshot.reason,
                     )
+                    print(
+                        "LIVE_RISK_EQUITY_READ_OK daily_drawdown_pct=%s peak_drawdown_pct=%s" % (
+                            format(risk_snapshot.daily_drawdown_pct, "f"),
+                            format(risk_snapshot.peak_drawdown_pct, "f"),
+                        ),
+                        flush=True,
+                    )
                 except Exception as risk_snapshot_exc:
+                    error = type(risk_snapshot_exc).__name__
+                    LIVE_RISK_LEARNING_STATUS["last_cycle_error"] = "equity_snapshot:" + error
                     logger.warning(
-                        "LIVE_ADAPTIVE_RISK_EQUITY_SNAPSHOT_UNAVAILABLE error=%s",
-                        type(risk_snapshot_exc).__name__,
+                        "LIVE_ADAPTIVE_RISK_EQUITY_SNAPSHOT_UNAVAILABLE error=%s", error,
                     )
+                    print("LIVE_RISK_EQUITY_READ_FAILED error=%s" % error, flush=True)
                 try:
-                    report = await read_live_toobit_reports(
-                        Response(), days=1, limit=500,
-                        authorization=f"Bearer {token}",
+                    print("LIVE_STRATEGY_OUTCOME_SYNC_START", flush=True)
+                    report = await asyncio.wait_for(
+                        read_live_toobit_reports(
+                            Response(), days=1, limit=500,
+                            authorization=f"Bearer {token}",
+                        ),
+                        timeout=85.0,
                     )
+                    outcome_checked_at = datetime.now(timezone.utc).isoformat()
+                    counts = {
+                        "positions": report.get("returned_history_positions"),
+                        "closed": report.get("returned_closed_positions"),
+                        "partial": report.get("returned_partial_close_positions"),
+                        "fills": report.get("user_trade_fill_count"),
+                        "persistence_complete": report.get("persistence_complete"),
+                    }
+                    LIVE_RISK_LEARNING_STATUS["last_outcome_sync_at"] = outcome_checked_at
+                    LIVE_RISK_LEARNING_STATUS["last_outcome_counts"] = counts
                     logger.info(
-                        "LIVE_STRATEGY_OUTCOME_SYNC positions=%s closed=%s partial=%s fills=%s",
-                        report.get("returned_history_positions"),
-                        report.get("returned_closed_positions"),
-                        report.get("returned_partial_close_positions"),
-                        report.get("user_trade_fill_count"),
+                        "LIVE_STRATEGY_OUTCOME_SYNC positions=%s closed=%s partial=%s fills=%s persistence_complete=%s",
+                        counts["positions"], counts["closed"], counts["partial"],
+                        counts["fills"], counts["persistence_complete"],
+                    )
+                    print(
+                        "LIVE_STRATEGY_OUTCOME_SYNC_COMPLETE positions=%s closed=%s partial=%s fills=%s persistence_complete=%s" % (
+                            counts["positions"], counts["closed"], counts["partial"],
+                            counts["fills"], counts["persistence_complete"],
+                        ),
+                        flush=True,
                     )
                 except Exception as outcome_sync_exc:
-                    logger.warning(
-                        "LIVE_STRATEGY_OUTCOME_SYNC_UNAVAILABLE error=%s",
-                        type(outcome_sync_exc).__name__,
-                    )
+                    error = type(outcome_sync_exc).__name__
+                    LIVE_RISK_LEARNING_STATUS["last_cycle_error"] = "outcome_sync:" + error
+                    logger.warning("LIVE_STRATEGY_OUTCOME_SYNC_UNAVAILABLE error=%s", error)
+                    print("LIVE_STRATEGY_OUTCOME_SYNC_FAILED error=%s" % error, flush=True)
+            LIVE_RISK_LEARNING_STATUS["cycle_in_progress"] = False
+            LIVE_RISK_LEARNING_STATUS["last_cycle_completed_at"] = datetime.now(timezone.utc).isoformat()
+            LIVE_RISK_LEARNING_STATUS["cycles_completed"] = int(
+                LIVE_RISK_LEARNING_STATUS.get("cycles_completed") or 0
+            ) + 1
+            print(
+                "LIVE_RISK_LEARNING_CYCLE_COMPLETE cycles_completed=%s error=%s" % (
+                    LIVE_RISK_LEARNING_STATUS["cycles_completed"],
+                    LIVE_RISK_LEARNING_STATUS["last_cycle_error"] or "NONE",
+                ),
+                flush=True,
+            )
         await asyncio.sleep(300)
 
 

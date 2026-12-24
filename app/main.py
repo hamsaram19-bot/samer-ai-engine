@@ -69,7 +69,7 @@ from app.short_horizon_objective import evaluate_15m_trade_objective, evaluate_o
 from app.adaptive_strategy_backtest import run_regime_adaptive_backtest, compare_stop_geometry_out_of_sample
 from app.freqtrade_reference_backtest import compare_samer_to_freqtrade_reference
 from app.correlation_risk import close_returns, assess_candidate_correlation
-from app.adaptive_risk_policy import evaluate_and_record_adaptive_risk
+from app.adaptive_risk_policy import evaluate_and_record_adaptive_risk, risk_policy_report
 from app.live_portfolio_analytics import verified_equity_from_analytics
 from app.strategy_learning_journal import record_strategy_signal, record_strategy_outcome, mark_strategy_signal_status, strategy_performance_summary
 from app.adaptive_paper_management import manage_paper_position
@@ -475,6 +475,7 @@ async def health():
 async def status():
     live_mode_enabled = _live_strategy_execution_enabled()
     live_enabled = bool(live_trading_readiness_report()["ready_for_live_trading"]) if live_mode_enabled else False
+    canonical_risk = risk_policy_report()
     return {
         "mode": "LIVE" if live_enabled else ("LIVE_ONLY_BLOCKED" if live_mode_enabled else "PAPER"),
         "live_execution_mode_enabled": live_mode_enabled,
@@ -502,6 +503,10 @@ async def status():
             "journal": "DURABLE_SQLITE",
             "paper_outcome_capture": True,
             "live_outcome_sync_seconds": 300 if live_mode_enabled else None,
+            "live_outcome_sync_worker_running": bool(
+                LIVE_RISK_LEARNING_TASK is not None
+                and not LIVE_RISK_LEARNING_TASK.done()
+            ),
             "live_attribution": "UNIQUE_SYMBOL_SIDE_OPEN_TIME_MATCH",
             "automatic_live_parameter_promotion": False,
         },
@@ -513,19 +518,24 @@ async def status():
             "max_leverage": PAPER_MAX_LEVERAGE,
         } if not live_mode_enabled else {
             "source": "LIVE_ADAPTIVE_RISK_POLICY",
-            "policy_version": "samer-adaptive-risk-v2",
-            "per_trade_pct": 0.5,
-            "portfolio_open_risk_soft_target_pct": 2.0,
-            "portfolio_open_risk_emergency_lock_pct": 5.0,
-            "aggregate_risk_size_scaling_pct": {"1.0": 0.90, "2.0": 0.80, "3.0": 0.65, "4.0": 0.50},
-            "daily_drawdown_soft_reduction_pct": 1.0,
-            "daily_drawdown_half_size_pct": 2.0,
-            "daily_drawdown_quarter_size_pct": 4.0,
-            "daily_drawdown_entry_lock_pct": 8.0,
-            "peak_drawdown_soft_reduction_pct": 3.0,
-            "peak_drawdown_half_size_pct": 5.0,
-            "peak_drawdown_quarter_size_pct": 8.0,
-            "peak_drawdown_entry_lock_pct": 15.0,
+            **canonical_risk,
+            # Backward-compatible numeric aliases for existing dashboard clients.
+            "per_trade_pct": float(canonical_risk["per_trade_risk_pct"]),
+            "portfolio_open_risk_soft_target_pct": float(canonical_risk["portfolio_open_risk_soft_target_pct"]),
+            "portfolio_open_risk_emergency_lock_pct": float(canonical_risk["portfolio_open_risk_emergency_lock_pct"]),
+            "portfolio_open_risk_cap_pct": float(canonical_risk["portfolio_open_risk_emergency_lock_pct"]),
+            "aggregate_risk_size_scaling_pct": {
+                key: float(value)
+                for key, value in canonical_risk["aggregate_risk_size_scaling_pct"].items()
+            },
+            "daily_drawdown_soft_reduction_pct": float(canonical_risk["daily_drawdown_soft_reduction_pct"]),
+            "daily_drawdown_half_size_pct": float(canonical_risk["daily_drawdown_half_size_pct"]),
+            "daily_drawdown_quarter_size_pct": float(canonical_risk["daily_drawdown_quarter_size_pct"]),
+            "daily_drawdown_entry_lock_pct": float(canonical_risk["daily_drawdown_emergency_lock_pct"]),
+            "peak_drawdown_soft_reduction_pct": float(canonical_risk["peak_drawdown_soft_reduction_pct"]),
+            "peak_drawdown_half_size_pct": float(canonical_risk["peak_drawdown_half_size_pct"]),
+            "peak_drawdown_quarter_size_pct": float(canonical_risk["peak_drawdown_quarter_size_pct"]),
+            "peak_drawdown_entry_lock_pct": float(canonical_risk["peak_drawdown_emergency_lock_pct"]),
             "max_leverage": "TOOBIT_ACCOUNT_CONFIGURED_PER_SYMBOL",
             "sizing_basis": "NET_STOP_RISK_AFTER_FEES_FUNDING_AND_SLIPPAGE",
             "account_wide_lock_scope": "NEW_ENTRIES_ONLY",

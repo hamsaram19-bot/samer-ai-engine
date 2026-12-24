@@ -2925,6 +2925,9 @@ def _persist_report_history(
                 "close_reason_take_profit": 0,
                 "close_reason_staged_profit": 0,
                 "close_reason_unknown": 0,
+                "close_reason_protection_ids_present": 0,
+                "close_reason_missing_protection_ids": 0,
+                "close_reason_no_matching_exit_fill": 0,
             }
             close_reason_by_position: dict[str, str] = {}
             has_staged_intents = db.execute(
@@ -3019,6 +3022,13 @@ def _persist_report_history(
                                     stop_loss_order_ids.add(str(prior_stop_id).strip())
                                 if prior_tp_id not in (None, ""):
                                     take_profit_order_ids.add(str(prior_tp_id).strip())
+                    has_close_order_ids = bool(
+                        stop_loss_order_ids or take_profit_order_ids or staged_profit_order_ids
+                    )
+                    attribution_diagnostics[
+                        "close_reason_protection_ids_present"
+                        if has_close_order_ids else "close_reason_missing_protection_ids"
+                    ] += 1
                     close_reason = _verified_close_reason_from_fills(
                         row, trade_fill_rows,
                         stop_loss_order_ids=stop_loss_order_ids,
@@ -3036,6 +3046,8 @@ def _persist_report_history(
                         }[close_reason]] += 1
                     else:
                         attribution_diagnostics["close_reason_unknown"] += 1
+                        if has_close_order_ids:
+                            attribution_diagnostics["close_reason_no_matching_exit_fill"] += 1
                     try:
                         pnl = Decimal(str(row.get("realizedPnL")))
                     except Exception:
@@ -3081,7 +3093,9 @@ def _persist_report_history(
                 "no_ledger_order_row=%s ledger_order_row_present_but_unmatched=%s "
                 "ambiguous_match=%s invalid_realized_pnl=%s missing_position_id=%s "
                 "matched=%s journal_updated=%s journal_missing=%s close_reason_stop_loss=%s "
-                "close_reason_take_profit=%s close_reason_staged_profit=%s close_reason_unknown=%s"
+                "close_reason_take_profit=%s close_reason_staged_profit=%s close_reason_unknown=%s "
+                "close_reason_protection_ids_present=%s close_reason_missing_protection_ids=%s "
+                "close_reason_no_matching_exit_fill=%s"
                 % (
                     attribution_diagnostics["history_rows"],
                     attribution_diagnostics["ledger_available"],
@@ -3101,6 +3115,9 @@ def _persist_report_history(
                     attribution_diagnostics["close_reason_take_profit"],
                     attribution_diagnostics["close_reason_staged_profit"],
                     attribution_diagnostics["close_reason_unknown"],
+                    attribution_diagnostics["close_reason_protection_ids_present"],
+                    attribution_diagnostics["close_reason_missing_protection_ids"],
+                    attribution_diagnostics["close_reason_no_matching_exit_fill"],
                 ),
                 flush=True,
             )

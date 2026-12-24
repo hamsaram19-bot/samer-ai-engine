@@ -5050,6 +5050,26 @@ async def live_risk_learning_background_worker():
                         ),
                         flush=True,
                     )
+                    quality = {
+                        "funding_complete": report.get("funding_fetch_complete"),
+                        "funding_flows": report.get("funding_flow_count"),
+                        "funding_full_lifecycle": report.get("funding_covers_full_lifecycle"),
+                        "funding_error_count": len(report.get("funding_fetch_errors") or []),
+                        "user_trade_fetch_complete": report.get("user_trade_fill_fetch_complete"),
+                        "user_trade_data_complete": report.get("user_trade_fill_data_complete"),
+                        "user_trade_fee_complete": report.get("user_trade_fill_fee_data_complete"),
+                        "user_trade_full_lifecycle": report.get("user_trade_fills_cover_full_lifecycle"),
+                        "user_trade_error_count": len(report.get("user_trade_fill_fetch_errors") or []),
+                        "reported_fee_data_complete": report.get("fee_data_complete"),
+                        "fee_missing_rows": report.get("fee_missing_rows"),
+                        "gross_pnl_complete": report.get("gross_pnl_complete"),
+                        "persistence_complete": report.get("persistence_complete"),
+                    }
+                    print(
+                        "LIVE_TOOBIT_HISTORY_QUALITY "
+                        + " ".join(f"{key}={value}" for key, value in quality.items()),
+                        flush=True,
+                    )
                 except Exception as outcome_sync_exc:
                     error = type(outcome_sync_exc).__name__
                     LIVE_RISK_LEARNING_STATUS["last_cycle_error"] = "outcome_sync:" + error

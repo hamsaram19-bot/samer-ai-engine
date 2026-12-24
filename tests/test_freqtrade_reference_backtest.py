@@ -4,6 +4,8 @@ from app.freqtrade_reference_backtest import (
     run_freqtrade_rsi_reference_backtest,
     compare_samer_to_freqtrade_reference,
     run_freqtrade_futures_sample_reference_backtest,
+    _rsi_wilder,
+    _rsi_wilder_series,
 )
 
 
@@ -28,6 +30,12 @@ def falling_then_rising_candles():
 
 
 class FreqtradeReferenceBacktestTests(unittest.TestCase):
+    def test_linear_rsi_series_matches_prefix_wilder_calculation(self):
+        closes = [100.0 + ((index % 11) - 5) * 0.3 + index * 0.01 for index in range(250)]
+        series = _rsi_wilder_series(closes)
+        for index in range(15, len(closes)):
+            self.assertAlmostEqual(series[index], _rsi_wilder(closes[:index + 1]), places=10)
+
     def test_reference_uses_documented_rsi_rules_and_next_bar_fills(self):
         candles = falling_then_rising_candles()
         result = run_freqtrade_rsi_reference_backtest(

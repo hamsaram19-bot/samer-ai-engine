@@ -410,8 +410,8 @@ def compare_stop_geometry_out_of_sample(
 
 def compare_exit_geometry_out_of_sample(
     candles: list[dict[str, Any]], *,
-    stop_atr_multipliers: tuple[float, ...] = (0.5, 0.75, 1.0, 1.5, 2.0),
-    target_move_multipliers: tuple[float, ...] = (0.75, 1.0, 1.25, 1.5),
+    stop_atr_multipliers: tuple[float, ...] = (0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0),
+    target_move_multipliers: tuple[float, ...] = (0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0),
     fee_bps_per_side: float = 5.0,
     slippage_bps_per_side: float = 2.0,
     funding_events: list[dict[str, Any]] | None = None,
@@ -427,7 +427,7 @@ def compare_exit_geometry_out_of_sample(
     targets: list[float] = []
     for value, destination, lower, upper, error in (
         *((value, stops, 0.1, 3.0, "invalid_exit_geometry_stop_grid") for value in stop_atr_multipliers),
-        *((value, targets, 0.5, 2.0, "invalid_exit_geometry_target_grid") for value in target_move_multipliers),
+        *((value, targets, 0.5, 3.0, "invalid_exit_geometry_target_grid") for value in target_move_multipliers),
     ):
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError(error)

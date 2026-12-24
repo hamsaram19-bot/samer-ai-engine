@@ -180,15 +180,26 @@ class ToobitV2OrderClient:
                 response = await self._http.get(
                     f"{path}?{query}", headers=self._headers(),
                 )
-                if response.status_code < 500 or attempt + 1 >= max_attempts:
+                retryable_status = response.status_code == 429 or response.status_code >= 500
+                if not retryable_status or attempt + 1 >= max_attempts:
                     return response
+                if response.status_code == 429:
+                    retry_after = response.headers.get("Retry-After")
+                    try:
+                        delay_seconds = float(retry_after) if retry_after is not None else 0.15 * (attempt + 1)
+                    except (TypeError, ValueError):
+                        delay_seconds = 0.15 * (attempt + 1)
+                    delay_seconds = min(max(delay_seconds, 0.1), 2.0)
+                else:
+                    delay_seconds = 0.15 * (attempt + 1)
             except httpx.RequestError as exc:
                 last_transport = exc
                 if attempt + 1 >= max_attempts:
                     raise ToobitV2OrderError(
                         f"{operation}_transport:{type(exc).__name__}:attempts_exhausted"
                     ) from None
-            await asyncio.sleep(0.15 * (attempt + 1))
+                delay_seconds = 0.15 * (attempt + 1)
+            await asyncio.sleep(delay_seconds)
         if response is not None:
             return response
         raise ToobitV2OrderError(

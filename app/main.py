@@ -4777,24 +4777,47 @@ async def live_risk_learning_background_worker():
                         timeout=85.0,
                     )
                     outcome_checked_at = datetime.now(timezone.utc).isoformat()
+                    # The Toobit history endpoint is account-wide. Only the
+                    # adapter's exact pre-entry snapshot + symbol/side/time
+                    # attribution may enter the strategy journal; never infer
+                    # bot ownership from symbol or PnL alone.
+                    journal_summary = strategy_performance_summary()
+                    groups = journal_summary.get("groups", [])
+                    attribution = {
+                        "closed_trades": sum(
+                            int(group.get("closed_trades") or 0)
+                            for group in groups
+                            if isinstance(group, dict)
+                        ),
+                        "groups": len(groups),
+                        "sample_statuses": sorted({
+                            str(group.get("sample_status"))
+                            for group in groups if isinstance(group, dict)
+                        }),
+                        "mode": journal_summary.get("mode"),
+                        "learning_mode": journal_summary.get("learning_mode"),
+                    }
                     counts = {
                         "positions": report.get("returned_history_positions"),
                         "closed": report.get("returned_closed_positions"),
                         "partial": report.get("returned_partial_close_positions"),
                         "fills": report.get("user_trade_fill_count"),
                         "persistence_complete": report.get("persistence_complete"),
+                        "strategy_attribution": attribution,
                     }
                     LIVE_RISK_LEARNING_STATUS["last_outcome_sync_at"] = outcome_checked_at
                     LIVE_RISK_LEARNING_STATUS["last_outcome_counts"] = counts
                     logger.info(
-                        "LIVE_STRATEGY_OUTCOME_SYNC positions=%s closed=%s partial=%s fills=%s persistence_complete=%s",
+                        "LIVE_STRATEGY_OUTCOME_SYNC positions=%s closed=%s partial=%s fills=%s persistence_complete=%s strategy_attributed_closed=%s strategy_groups=%s",
                         counts["positions"], counts["closed"], counts["partial"],
                         counts["fills"], counts["persistence_complete"],
+                        attribution["closed_trades"], attribution["groups"],
                     )
                     print(
-                        "LIVE_STRATEGY_OUTCOME_SYNC_COMPLETE positions=%s closed=%s partial=%s fills=%s persistence_complete=%s" % (
+                        "LIVE_STRATEGY_OUTCOME_SYNC_COMPLETE positions=%s closed=%s partial=%s fills=%s persistence_complete=%s strategy_attributed_closed=%s strategy_groups=%s" % (
                             counts["positions"], counts["closed"], counts["partial"],
                             counts["fills"], counts["persistence_complete"],
+                            attribution["closed_trades"], attribution["groups"],
                         ),
                         flush=True,
                     )

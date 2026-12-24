@@ -52,6 +52,7 @@ from app.toobit_tpsl_lifecycle import (
 from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
 from app.live_kill_switch import DurableLiveKillSwitch, live_execution_must_be_blocked
 from app.live_execution import live_trading_environment_enabled
+from app.strategy_learning_journal import record_exactly_attributed_strategy_outcome
 
 router = APIRouter()
 logger = logging.getLogger("samer.toobit.live")
@@ -2893,11 +2894,11 @@ def _persist_report_history(
                          attribution_now.isoformat(), attribution_now.isoformat()),
                     )
                     try:
-                        db.execute(
-                            """UPDATE samer_strategy_journal SET event_type='OUTCOME',
-                               outcome_net_pnl=?,outcome_status=?,outcome_at=?
-                               WHERE event_id=? AND event_type IN ('SIGNAL','OUTCOME')""",
-                            (float(pnl), status, attribution_now.isoformat(), event_id),
+                        record_exactly_attributed_strategy_outcome(
+                            db, event_id=event_id, net_pnl=float(pnl),
+                            outcome_status=status,
+                            verified_entry_order_id=sorted(entry_order_ids)[0],
+                            recorded_at=attribution_now.isoformat(),
                         )
                     except sqlite3.OperationalError:
                         # Strategy journaling may not have been enabled at order time.

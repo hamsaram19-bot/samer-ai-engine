@@ -268,6 +268,68 @@ class ClosedHistoryPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(summary["groups"][0]["closed_trades"], 1)
         self.assertEqual(summary["groups"][0]["net_pnl"], 1.75)
 
+    async def test_same_symbol_side_and_time_without_exact_order_id_is_not_attributed(self):
+        import datetime
+        from app.strategy_learning_journal import record_strategy_signal
+
+        now_ms = int(time.time() * 1000)
+        open_ms = now_ms - 100_000
+        snapshot = datetime.datetime.fromtimestamp(
+            (open_ms - 20_000) / 1000, tz=datetime.timezone.utc
+        ).isoformat()
+        closed = {
+            "id": "position-manual-lookalike", "symbol": "BTC-SWAP-USDT",
+            "side": "LONG", "status": "CLOSED", "openTime": str(open_ms),
+            "closeTime": str(now_ms - 1_000), "realizedPnL": "1.75",
+            "realizedPnlWithoutFee": "2", "openFee": "0.1",
+            "closeFee": "0.15", "unrealizedPnL": "0",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            database = str(Path(directory) / "samer.db")
+            record_strategy_signal(
+                event_id="manual-lookalike-event", symbol="BTC-SWAP-USDT",
+                side="LONG", strategy_id="TREND_FOLLOWING",
+                strategy_version="v1", regime="TRENDING",
+                setup_score=0.8, path=database,
+            )
+            adapter._save_meta(
+                database, "client-order-manual-lookalike", "LONG", "95", "MARK_PRICE",
+                "SELL", "110", "MARK_PRICE",
+                pre_entry_position_contracts="0",
+                pre_entry_opposite_position_contracts="0",
+                pre_entry_snapshot_at=snapshot,
+                initial_net_risk_estimate_usdt="5",
+                initial_order_quantity="1",
+                symbol="BTC-SWAP-USDT",
+                strategy_event_id="manual-lookalike-event",
+                strategy_id="TREND_FOLLOWING", strategy_version="v1",
+                market_regime="TRENDING", setup_score="0.8",
+            )
+            adapter._mark_strategy_entry_submitted(database, "client-order-manual-lookalike")
+            order_ledger = SQLiteOrderLedger(database)
+            order_ledger.register_submission(PreparedOrder(
+                symbol="BTC-SWAP-USDT", side="BUY", order_type="MARKET",
+                quantity="1", price=None, client_order_id="client-order-manual-lookalike",
+            ))
+            order_ledger.acknowledge("client-order-manual-lookalike", "samer-exchange-order")
+            order_ledger.apply_exchange_update(
+                "client-order-manual-lookalike", status="PARTIALLY_FILLED",
+                executed_quantity="1",
+            )
+            manual_fill = {
+                "id": "fill-manual-lookalike", "orderId": "different-manual-order",
+                "symbol": "BTC-SWAP-USDT", "time": str(open_ms),
+                "side": "BUY_OPEN",
+            }
+            with patch.object(adapter, "_db_path", return_value=database):
+                persisted = adapter._persist_report_history([closed], [], [manual_fill])
+            with sqlite3.connect(database) as db:
+                attribution_count = db.execute(
+                    "SELECT COUNT(*) FROM samer_strategy_live_attribution"
+                ).fetchone()[0]
+        self.assertEqual(persisted, (True, None))
+        self.assertEqual(attribution_count, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

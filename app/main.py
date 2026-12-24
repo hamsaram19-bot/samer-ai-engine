@@ -5211,6 +5211,10 @@ async def live_risk_learning_background_worker():
                         "history_order_saved_id_count": report.get("history_order_saved_id_count"),
                         "history_order_execution_link_count": report.get("history_order_execution_link_count"),
                         "close_reason_classified_positions": report.get("close_reason_classified_positions"),
+                        "close_reason_unclassified_positions": report.get("close_reason_unclassified_positions"),
+                        "close_reason_liquidation_positions": report.get("close_reason_liquidation_positions"),
+                        "close_reason_adl_positions": report.get("close_reason_adl_positions"),
+                        "close_reason_unlinked_regular_exit_positions": report.get("close_reason_unlinked_regular_exit_positions"),
                         "gross_pnl_complete": report.get("gross_pnl_complete"),
                         "persistence_complete": report.get("persistence_complete"),
                     }

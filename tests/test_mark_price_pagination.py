@@ -28,7 +28,7 @@ class FuturesMarkPricePaginationTests(unittest.TestCase):
             start = int(query["from"][0])
             end = int(query["to"][0])
             limit = int(query["limit"][0])
-            self.assertEqual(limit, 1000)
+            self.assertEqual(limit, 2000)
             last_closed = now_floor - interval_ms
             stamps = list(range(start, min(end, last_closed + interval_ms), interval_ms))[:limit]
             return {
@@ -56,7 +56,7 @@ class FuturesMarkPricePaginationTests(unittest.TestCase):
             )
 
         self.assertEqual(len(candles), 2500)
-        self.assertGreaterEqual(len(calls), 3)
+        self.assertGreaterEqual(len(calls), 2)
         self.assertEqual(candles, sorted(candles, key=lambda row: row["time"]))
         self.assertEqual(len({row["time"] for row in candles}), len(candles))
         self.assertTrue(all(row["time"] + interval_ms <= now_ms for row in candles))

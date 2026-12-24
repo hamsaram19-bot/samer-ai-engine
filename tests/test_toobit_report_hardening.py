@@ -524,7 +524,8 @@ class ToobitTpslExecutionOrderIdTests(unittest.TestCase):
                 return {"data": {
                     "orderId": order_id, "executedOrderId": "9001",
                     "symbol": "BTC-SWAP-USDT", "side": "SELL_CLOSE",
-                    "orderType": "STOP_LONG_LOSS", "status": "ORDER_FILLED",
+                    "type": "STOP_PROFIT_LOSS", "orderType": "STOP_LONG_LOSS",
+                    "status": "ORDER_FILLED",
                 }}
 
         client = FakeClient()
@@ -550,7 +551,8 @@ class ToobitTpslExecutionOrderIdTests(unittest.TestCase):
                 return {"data": {
                     "orderId": order_id, "executedOrderId": "9001",
                     "symbol": "ETH-SWAP-USDT", "side": "SELL_CLOSE",
-                    "orderType": "STOP_SHORT_LOSS", "status": "ORDER_FILLED",
+                    "type": "STOP_PROFIT_LOSS", "orderType": "STOP_SHORT_LOSS",
+                    "status": "ORDER_FILLED",
                 }}
 
         rows = [{"orderId": "algo-1", "symbol": "BTC-SWAP-USDT", "side": "SELL",

@@ -4990,6 +4990,36 @@ def _safe_toobit_error_categories(errors: Any) -> str:
     return ",".join(f"{key}:{counts[key]}" for key in sorted(counts)) or "none"
 
 
+def _safe_toobit_history_http_detail(detail: Any) -> str:
+    """Map known report HTTP details to safe codes; never log raw payloads or IDs."""
+    value = str(detail or "").strip()
+    exact = {
+        "Toobit history pagination depth exceeded": "history_pagination_depth_exceeded",
+        "Unexpected Toobit history-position response": "unexpected_history_position_response",
+        "Unable to fetch complete Toobit position history": "history_fetch_failed",
+        "Conflicting duplicate Toobit history position": "conflicting_duplicate_history_position",
+        "Toobit history response contains a non-object row": "non_object_history_row",
+        "Toobit history row is missing its stable position ID": "missing_position_id",
+        "Toobit API credentials unavailable": "credentials_unavailable",
+        "Toobit API credentials invalid": "credentials_invalid",
+        "Unauthorized": "unauthorized",
+        "Persisted Toobit trade-fill history unavailable": "trade_fill_storage_unavailable",
+    }
+    if value in exact:
+        return exact[value]
+    if value.startswith("days must be"):
+        return "invalid_days"
+    if value.startswith("limit must be"):
+        return "invalid_limit"
+    if value.startswith("Toobit history row is missing "):
+        return "missing_history_field"
+    if value.startswith("Toobit history row has invalid "):
+        return "invalid_history_field"
+    if value.startswith("Toobit history row has non-finite "):
+        return "non_finite_history_field"
+    return "unclassified_http_exception"
+
+
 async def live_risk_learning_background_worker():
     """Refresh live equity drawdown and closed-trade attribution independently of market scanning."""
     started_at = datetime.now(timezone.utc).isoformat()
@@ -5124,9 +5154,26 @@ async def live_risk_learning_background_worker():
                     )
                 except Exception as outcome_sync_exc:
                     error = type(outcome_sync_exc).__name__
-                    LIVE_RISK_LEARNING_STATUS["last_cycle_error"] = "outcome_sync:" + error
-                    logger.warning("LIVE_STRATEGY_OUTCOME_SYNC_UNAVAILABLE error=%s", error)
-                    print("LIVE_STRATEGY_OUTCOME_SYNC_FAILED error=%s" % error, flush=True)
+                    if isinstance(outcome_sync_exc, HTTPException):
+                        status_code = int(outcome_sync_exc.status_code)
+                        detail_code = _safe_toobit_history_http_detail(outcome_sync_exc.detail)
+                        LIVE_RISK_LEARNING_STATUS["last_cycle_error"] = (
+                            f"outcome_sync:HTTPException:{status_code}:{detail_code}"
+                        )
+                        logger.warning(
+                            "LIVE_STRATEGY_OUTCOME_SYNC_UNAVAILABLE error=HTTPException "
+                            "status_code=%s detail_code=%s",
+                            status_code, detail_code,
+                        )
+                        print(
+                            "LIVE_STRATEGY_OUTCOME_SYNC_FAILED error=HTTPException "
+                            "status_code=%s detail_code=%s" % (status_code, detail_code),
+                            flush=True,
+                        )
+                    else:
+                        LIVE_RISK_LEARNING_STATUS["last_cycle_error"] = "outcome_sync:" + error
+                        logger.warning("LIVE_STRATEGY_OUTCOME_SYNC_UNAVAILABLE error=%s", error)
+                        print("LIVE_STRATEGY_OUTCOME_SYNC_FAILED error=%s" % error, flush=True)
             LIVE_RISK_LEARNING_STATUS["cycle_in_progress"] = False
             LIVE_RISK_LEARNING_STATUS["last_cycle_completed_at"] = datetime.now(timezone.utc).isoformat()
             LIVE_RISK_LEARNING_STATUS["cycles_completed"] = int(

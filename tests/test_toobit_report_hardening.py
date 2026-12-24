@@ -132,6 +132,55 @@ class HistoryPositionFetchRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(calls[0].url.query, calls[1].url.query)
 
 
+class VerifiedCloseReasonTests(unittest.TestCase):
+    def setUp(self):
+        self.row = _position_row(
+            openTime=1700000000000,
+            closeTime=1700000005000,
+            status="CLOSED",
+        )
+        self.fill = {
+            "symbol": "BTC-SWAP-USDT", "side": "SELL_CLOSE",
+            "orderId": "sl-1", "time": "1700000004000",
+        }
+
+    def classify(self, fills=None, **kwargs):
+        options = {
+            "stop_loss_order_ids": set(),
+            "take_profit_order_ids": set(),
+            "staged_profit_order_ids": set(),
+            "end_ms": 1700000010000,
+        }
+        options.update(kwargs)
+        return adapter._verified_close_reason_from_fills(
+            self.row, [self.fill] if fills is None else fills, **options,
+        )
+
+    def test_exact_stop_loss_order_id_classifies_stop_loss(self):
+        self.assertEqual(self.classify(stop_loss_order_ids={"sl-1"}), "STOP_LOSS")
+
+    def test_exact_take_profit_order_id_classifies_take_profit(self):
+        self.assertEqual(self.classify(take_profit_order_ids={"sl-1"}), "TAKE_PROFIT")
+
+    def test_exact_staged_order_id_classifies_staged_profit(self):
+        self.assertEqual(self.classify(staged_profit_order_ids={"sl-1"}), "STAGED_PROFIT_TAKE")
+
+    def test_unknown_or_ambiguous_exit_order_remains_unclassified(self):
+        self.assertIsNone(self.classify())
+        self.assertIsNone(self.classify(
+            stop_loss_order_ids={"sl-1"}, take_profit_order_ids={"sl-1"},
+        ))
+
+    def test_partial_wrong_side_or_out_of_window_fill_remains_unclassified(self):
+        self.row["status"] = "PARTIAL_CLOSE"
+        self.assertIsNone(self.classify(stop_loss_order_ids={"sl-1"}))
+        self.row["status"] = "CLOSED"
+        wrong_side = dict(self.fill, side="BUY_CLOSE")
+        self.assertIsNone(self.classify(fills=[wrong_side], stop_loss_order_ids={"sl-1"}))
+        late_fill = dict(self.fill, time="1700000010001")
+        self.assertIsNone(self.classify(fills=[late_fill], stop_loss_order_ids={"sl-1"}))
+
+
 class HistoryWindowValidationTests(unittest.TestCase):
     def test_supported_89_day_window_is_accepted(self):
         adapter._validate_history_report_query(89, 500)

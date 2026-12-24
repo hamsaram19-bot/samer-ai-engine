@@ -8,6 +8,19 @@ from app import main
 
 
 class LiveOutcomeSyncWindowTests(unittest.TestCase):
+    def test_long_history_sync_does_not_shift_risk_worker_cadence(self):
+        self.assertEqual(main._remaining_live_learning_sleep(100.0, 220.0), 180.0)
+        self.assertEqual(main._remaining_live_learning_sleep(100.0, 450.0), 0.0)
+
+    def test_symbol_conflict_samples_are_sanitized_and_bounded(self):
+        sample = main._safe_toobit_symbol_conflict_samples([
+            "BTC-SWAP-USDT:balance_flow_page_symbol_conflict:symbol=BTC-SWAP-USDT:symbolId=123"
+        ])
+        self.assertIn("symbol=BTC-SWAP-USDT", sample)
+        self.assertIn("symbolId=123", sample)
+        self.assertNotIn(" ", sample)
+
+
     def test_full_history_sync_runs_at_startup_and_hourly(self):
         self.assertEqual(main._live_outcome_sync_days(0), 89)
         self.assertEqual(main._live_outcome_sync_days(1), 1)

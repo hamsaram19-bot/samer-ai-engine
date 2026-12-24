@@ -342,7 +342,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                     "expected_move_atr": 0.5,
                     "target_price": 50500,
                 },
-                "atr": "1000",
+                "atr": "100",
                 "funding_rate": "0.00001",
                 "funding_observed_at_ms": int(__import__("time").time() * 1000),
             })
@@ -365,8 +365,8 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
             Decimal(result["financial_advice"]["margin_headroom_multiple"]),
             Decimal("1.20"),
         )
-        self.assertIsNone(result["minimum_net_reward_risk_ratio"])
-        self.assertGreater(Decimal(result["estimated_net_reward_risk_ratio"]), Decimal("0"))
+        self.assertEqual(result["minimum_net_reward_risk_ratio"], "2.0")
+        self.assertGreaterEqual(Decimal(result["estimated_net_reward_risk_ratio"]), Decimal("2.0"))
         self.assertEqual(result["daily_pnl_usdt"], "DISABLED")
         self.assertEqual(result["financial_advice"]["engine"], "SAMER_DETERMINISTIC_FINANCIAL_ADVISOR")
         self.assertTrue(result["financial_advice"]["advisory_only"])

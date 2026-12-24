@@ -4808,6 +4808,18 @@ def _strategy_attribution_health(summary: Any) -> dict[str, Any]:
     }
 
 
+LIVE_OUTCOME_FULL_HISTORY_SYNC_INTERVAL_CYCLES = 12
+
+
+def _live_outcome_sync_days(cycles_completed: Any) -> int:
+    """Use a full supported history backfill at startup and hourly thereafter."""
+    try:
+        next_cycle = max(1, int(cycles_completed or 0) + 1)
+    except (TypeError, ValueError, OverflowError):
+        next_cycle = 1
+    return 90 if (next_cycle - 1) % LIVE_OUTCOME_FULL_HISTORY_SYNC_INTERVAL_CYCLES == 0 else 1
+
+
 LIVE_RISK_LEARNING_STATUS: dict[str, Any] = {
     "worker_started_at": None,
     "cycle_started_at": None,
@@ -4968,6 +4980,10 @@ async def live_risk_learning_background_worker():
                 "last_cycle_error": None,
             })
             print("LIVE_RISK_LEARNING_CYCLE_START live_mode=true", flush=True)
+            sync_days = _live_outcome_sync_days(
+                LIVE_RISK_LEARNING_STATUS.get("cycles_completed")
+            )
+            sync_cycle = int(LIVE_RISK_LEARNING_STATUS.get("cycles_completed") or 0) + 1
             token = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
             if not internal_token_is_configured(token):
                 error = "internal_api_token_unavailable"
@@ -5011,10 +5027,10 @@ async def live_risk_learning_background_worker():
                     )
                     print("LIVE_RISK_EQUITY_READ_FAILED error=%s" % error, flush=True)
                 try:
-                    print("LIVE_STRATEGY_OUTCOME_SYNC_START", flush=True)
+                    print(f"LIVE_STRATEGY_OUTCOME_SYNC_START history_days={sync_days} cycle={sync_cycle}", flush=True)
                     report = await asyncio.wait_for(
                         read_live_toobit_reports(
-                            Response(), days=1, limit=500,
+                            Response(), days=sync_days, limit=500,
                             authorization=f"Bearer {token}",
                         ),
                         timeout=85.0,
@@ -5051,6 +5067,7 @@ async def live_risk_learning_background_worker():
                         flush=True,
                     )
                     quality = {
+                        "history_days": sync_days,
                         "funding_complete": report.get("funding_fetch_complete"),
                         "funding_flows": report.get("funding_flow_count"),
                         "funding_full_lifecycle": report.get("funding_covers_full_lifecycle"),

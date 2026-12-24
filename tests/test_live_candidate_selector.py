@@ -79,6 +79,17 @@ class LiveCandidateSelectorTests(unittest.TestCase):
         ranked = rank_live_candidates([weak, strong])
         self.assertEqual(ranked[0]["signal"]["symbol"], "BBB-SWAP-USDT")
 
+    def test_quality_ranking_uses_validated_15m_objective_strength(self):
+        ordinary = self._candidate("AAA-SWAP-USDT", 1)
+        strong_15m = self._candidate("BBB-SWAP-USDT", 1)
+        strong_15m["signal"]["trade_objective"] = {
+            "status": "15M_EDGE_PRESENT", "side": "LONG",
+            "horizon_minutes": 15, "directional_score": 0.9,
+            "expected_move_atr": 0.7,
+        }
+        ranked = rank_live_candidates([ordinary, strong_15m])
+        self.assertEqual(ranked[0]["signal"]["symbol"], "BBB-SWAP-USDT")
+
     def test_quality_score_penalizes_stale_flow_and_directional_crowding(self):
         balanced = self._candidate("AAA-SWAP-USDT", 1, "CONFIRMS", "NEUTRAL", book=0.2)
         stale_crowded = self._candidate("BBB-SWAP-USDT", 1, "CONFIRMS", "NEUTRAL", book=0.2)

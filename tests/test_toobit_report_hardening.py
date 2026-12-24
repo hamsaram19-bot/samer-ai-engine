@@ -532,13 +532,19 @@ class ToobitTpslExecutionOrderIdTests(unittest.TestCase):
                     VALUES ('client-1','LONG','90','MARK_PRICE','SELL_CLOSE','now',
                             'BTC-SWAP-USDT','event-1',0,'200','201')""")
                 db.commit()
-            records, error = adapter._load_saved_tpsl_order_records_for_entries(database, [
+            records, error, diagnostics = adapter._load_saved_tpsl_order_records_for_entries(database, [
                 {"orderId": "100", "symbol": "BTC-SWAP-USDT", "side": "BUY_OPEN"},
                 {"orderId": "100", "symbol": "ETH-SWAP-USDT", "side": "BUY_OPEN"},
                 {"orderId": "999", "symbol": "BTC-SWAP-USDT", "side": "BUY_OPEN"},
             ])
         self.assertIsNone(error)
         self.assertEqual({row["order_id"] for row in records}, {"200", "201"})
+        self.assertEqual(diagnostics["entry_keys_seen"], 2)
+        self.assertEqual(diagnostics["ledger_rows_found"], 1)
+        self.assertEqual(diagnostics["strategy_entry_flag_false"], 1)
+        self.assertEqual(diagnostics["stop_id_numeric"], 1)
+        self.assertEqual(diagnostics["take_profit_id_numeric"], 1)
+        self.assertEqual(diagnostics["selected_ids"], 2)
 
     def test_direct_v1_execution_lookup_uses_exact_saved_ids_and_validates_details(self):
         class FakeClient:

@@ -4408,6 +4408,9 @@ async def paper_scan_once():
                     "funding_rate": market_context.get("funding_rate"),
                     "funding_observed_at_ms": market_context.get("funding_observed_at_ms"),
                     "signal_time": datetime.now(timezone.utc).isoformat(),
+                    "take_profit": (strategy_meta or {}).get("take_profit"),
+                    "expected_horizon_minutes": 15,
+                    "trade_objective": (strategy_meta or {}).get("trade_objective"),
                 })
                 logger.info(
                     "Toobit live signal preflight prepared symbol=%s side=%s qty_contracts=%s notional_usdt=%s risk_usdt=%s",

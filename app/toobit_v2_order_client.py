@@ -8,6 +8,7 @@ only by the adapter after account sizing, leverage, risk, and kill-switch checks
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 from decimal import Decimal, InvalidOperation
 import hmac
@@ -164,6 +165,35 @@ class ToobitV2OrderClient:
 
     def _headers(self) -> dict[str, str]:
         return {"X-BB-APIKEY": self._api_key, "Content-Type": "application/json"}
+
+
+    async def _readonly_get_with_retry(
+        self, path: str, params: Mapping[str, Any], *, operation: str,
+        max_attempts: int = 3,
+    ) -> httpx.Response:
+        """Retry only idempotent authenticated GETs on transport/5xx failures."""
+        last_transport: httpx.RequestError | None = None
+        response: httpx.Response | None = None
+        for attempt in range(max_attempts):
+            query = self._signed_query(params)
+            try:
+                response = await self._http.get(
+                    f"{path}?{query}", headers=self._headers(),
+                )
+                if response.status_code < 500 or attempt + 1 >= max_attempts:
+                    return response
+            except httpx.RequestError as exc:
+                last_transport = exc
+                if attempt + 1 >= max_attempts:
+                    raise ToobitV2OrderError(
+                        f"{operation}_transport:{type(exc).__name__}:attempts_exhausted"
+                    ) from None
+            await asyncio.sleep(0.15 * (attempt + 1))
+        if response is not None:
+            return response
+        raise ToobitV2OrderError(
+            f"{operation}_transport:{type(last_transport).__name__ if last_transport else 'unknown'}"
+        )
 
     @staticmethod
     def _decode(response: httpx.Response) -> dict[str, Any]:
@@ -1093,16 +1123,10 @@ class ToobitV2OrderClient:
             if not cursor.isdigit() or int(cursor) <= 0:
                 raise ValueError("invalid_trade_history_cursor")
             params["fromId"] = cursor
-        query = self._signed_query(params)
-        try:
-            response = await self._http.get(
-                f"/api/v1/futures/userTrades?{query}",
-                headers=self._headers(),
-            )
-        except httpx.RequestError as exc:
-            raise ToobitV2OrderError(
-                f"toobit_user_trades_transport:{type(exc).__name__}"
-            ) from None
+        response = await self._readonly_get_with_retry(
+            "/api/v1/futures/userTrades", params,
+            operation="toobit_user_trades",
+        )
         if response.is_error:
             return self._decode(response)
         try:
@@ -1253,16 +1277,10 @@ class ToobitV2OrderClient:
             if not cursor.isdigit() or int(cursor) <= 0:
                 raise ValueError("invalid_funding_flow_cursor")
             params["fromId"] = cursor
-        query = self._signed_query(params)
-        try:
-            response = await self._http.get(
-                f"/api/v2/account/balance-flow?{query}",
-                headers=self._headers(),
-            )
-        except httpx.RequestError as exc:
-            raise ToobitV2OrderError(
-                f"toobit_funding_flow_transport:{type(exc).__name__}"
-            ) from None
+        response = await self._readonly_get_with_retry(
+            "/api/v2/account/balance-flow", params,
+            operation="toobit_funding_flow",
+        )
         if response.is_error:
             return self._decode(response)
         try:

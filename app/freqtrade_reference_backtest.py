@@ -298,9 +298,13 @@ def run_freqtrade_futures_sample_reference_backtest(
         else None
         for index in range(len(closes))
     ]
+    typical_prices = [
+        (float(row["high"]) + float(row["low"]) + float(row["close"])) / 3.0
+        for row in candles
+    ]
     bb_middle: list[float | None] = [None] * len(closes)
     for index in range(19, len(closes)):
-        bb_middle[index] = sum(closes[index - 19:index + 1]) / 20.0
+        bb_middle[index] = sum(typical_prices[index - 19:index + 1]) / 20.0
 
     long_entry = [False] * len(closes)
     short_entry = [False] * len(closes)

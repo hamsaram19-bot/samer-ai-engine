@@ -2897,6 +2897,8 @@ def _close_reason_evidence_bucket(
             matched_reasons.add("TAKE_PROFIT")
         if order_id in staged_profit_order_ids:
             matched_reasons.add("STAGED_PROFIT_TAKE")
+        if order_id in strategy_exit_ids:
+            matched_reasons.add("SAMER_MANAGED_EXIT")
     if not matched_reasons:
         return "exit_fill_unmapped"
     if len(matched_reasons) > 1:

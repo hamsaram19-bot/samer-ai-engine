@@ -52,15 +52,18 @@ class StrategyLearningJournalTests(unittest.TestCase):
                    outcome_status='LEGACY_UNVERIFIED' WHERE event_id=?""",
                 ("legacy-event",),
             )
+            db.commit()
             self.assertEqual(strategy_performance_summary(path=self.path)["legacy_unverified_outcomes"], 1)
-            self.assertFalse(record_exactly_attributed_strategy_outcome(
-                db, event_id="legacy-event", net_pnl=4.25,
-                outcome_status="CLOSED", verified_entry_order_id="",
-            ))
+            with self.assertRaises(ValueError):
+                record_exactly_attributed_strategy_outcome(
+                    db, event_id="legacy-event", net_pnl=4.25,
+                    outcome_status="CLOSED", verified_entry_order_id="",
+                )
             self.assertTrue(record_exactly_attributed_strategy_outcome(
                 db, event_id="legacy-event", net_pnl=4.25,
                 outcome_status="CLOSED", verified_entry_order_id="toobit-entry-123",
             ))
+            db.commit()
         summary = strategy_performance_summary(path=self.path)
         self.assertEqual(summary["legacy_unverified_outcomes"], 0)
         self.assertEqual(summary["groups"][0]["closed_trades"], 1)

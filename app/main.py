@@ -4519,6 +4519,13 @@ async def live_15m_position_monitor_background_worker():
     logger.info("LIVE_15M_POSITION_MONITOR_WORKER_STARTED interval_seconds=60")
     while True:
         if _live_strategy_execution_enabled():
+            cycle_started_at = datetime.now(timezone.utc).isoformat()
+            previous_snapshot = PAPER.get("live_15m_position_monitor")
+            previous_success_at = (
+                previous_snapshot.get("last_successful_checked_at")
+                or previous_snapshot.get("checked_at")
+                if isinstance(previous_snapshot, dict) else None
+            )
             try:
                 positions = await get_live_open_positions_readonly()
                 if not isinstance(positions, (list, tuple)):
@@ -4537,14 +4544,19 @@ async def live_15m_position_monitor_background_worker():
                 unavailable_symbols = set()
                 now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
                 for symbol, candles in zip(symbols, candle_results):
-                    if isinstance(candles, Exception):
+                    try:
+                        if isinstance(candles, Exception):
+                            raise RuntimeError(type(candles).__name__)
+                        quality = candle_sequence_quality(candles, 900_000, now_ms)
+                        if quality.get("status") != "ok" or len(candles) < 60:
+                            raise ValueError("15m_candle_quality_degraded")
+                        candles_by_symbol[symbol] = candles
+                    except Exception as candle_exc:
                         unavailable_symbols.add(symbol)
-                        continue
-                    quality = candle_sequence_quality(candles, 900_000, now_ms)
-                    if quality.get("status") != "ok" or len(candles) < 60:
-                        unavailable_symbols.add(symbol)
-                        continue
-                    candles_by_symbol[symbol] = candles
+                        logger.warning(
+                            "LIVE_15M_POSITION_MONITOR_SYMBOL_UNAVAILABLE symbol=%s error=%s",
+                            symbol, type(candle_exc).__name__,
+                        )
 
                 rows = []
                 for position in positions:
@@ -4566,17 +4578,18 @@ async def live_15m_position_monitor_background_worker():
                             "status": "15M_OBJECTIVE_UNAVAILABLE",
                             "error": type(exc).__name__,
                         })
+                unavailable_count = sum(
+                    row.get("status") not in {"15M_EDGE_PRESENT", "WEAK_15M_DIRECTIONAL_EDGE"}
+                    for row in rows
+                )
                 snapshot = {
+                    "status": "DEGRADED" if unavailable_count else "OK",
                     "checked_at": datetime.now(timezone.utc).isoformat(),
+                    "last_successful_checked_at": datetime.now(timezone.utc).isoformat(),
                     "positions_seen": len(positions),
-                    "positions_evaluated": sum(
-                        row.get("status") in {"15M_EDGE_PRESENT", "WEAK_15M_DIRECTIONAL_EDGE"}
-                        for row in rows
-                    ),
-                    "positions_unavailable": sum(
-                        row.get("status") not in {"15M_EDGE_PRESENT", "WEAK_15M_DIRECTIONAL_EDGE"}
-                        for row in rows
-                    ),
+                    "positions_evaluated": len(rows) - unavailable_count,
+                    "positions_unavailable": unavailable_count,
+                    "unavailable_symbols": sorted(unavailable_symbols)[:100],
                     "rows": rows[:100],
                     "read_only": True,
                     "forced_time_exit": False,
@@ -4584,17 +4597,34 @@ async def live_15m_position_monitor_background_worker():
                 }
                 PAPER["live_15m_position_monitor"] = snapshot
                 logger.info(
-                    "LIVE_15M_POSITION_MONITOR_INDEPENDENT positions=%s evaluated=%s unavailable=%s read_only=true forced_time_exit=false",
-                    snapshot["positions_seen"], snapshot["positions_evaluated"],
-                    snapshot["positions_unavailable"],
+                    "LIVE_15M_POSITION_MONITOR_INDEPENDENT status=%s positions=%s evaluated=%s unavailable=%s read_only=true forced_time_exit=false",
+                    snapshot["status"], snapshot["positions_seen"],
+                    snapshot["positions_evaluated"], snapshot["positions_unavailable"],
                 )
+            except asyncio.CancelledError:
+                raise
             except Exception as exc:
+                # Replace the visible snapshot with an explicit failed-cycle marker.
+                # This prevents an old successful read from looking current after an outage.
+                PAPER["live_15m_position_monitor"] = {
+                    "status": "UNAVAILABLE",
+                    "checked_at": datetime.now(timezone.utc).isoformat(),
+                    "cycle_started_at": cycle_started_at,
+                    "last_successful_checked_at": previous_success_at,
+                    "positions_seen": None,
+                    "positions_evaluated": 0,
+                    "positions_unavailable": None,
+                    "rows": [],
+                    "read_only": True,
+                    "forced_time_exit": False,
+                    "independent_interval_seconds": 60,
+                    "error": type(exc).__name__,
+                }
                 logger.warning(
                     "LIVE_15M_POSITION_MONITOR_UNAVAILABLE error=%s",
                     type(exc).__name__,
                 )
         await asyncio.sleep(60)
-
 
 async def live_risk_learning_background_worker():
     """Refresh live equity drawdown and closed-trade attribution independently of market scanning."""

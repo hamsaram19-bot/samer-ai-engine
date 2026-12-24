@@ -2676,13 +2676,13 @@ def _attribute_toobit_position_close_reasons(
             except (TypeError, ValueError, OverflowError):
                 continue
             if open_ms <= fill_time <= close_ms:
-                fills.append(fill)
+                fills.append((fill, fill_time))
         if not fills or not any(
-            abs(int(str(fill["time"])) - close_ms) <= 5000 for fill in fills
+            abs(fill_time - close_ms) <= 5000 for _fill, fill_time in fills
         ):
             results[position_id] = {"close_reason": None, "close_reason_status": "CLOSE_FILL_WINDOW_UNVERIFIED", "matched_close_order_count": 0}
             continue
-        classified = [_classify_toobit_close_order(fill, history_order_rows) for fill in fills]
+        classified = [_classify_toobit_close_order(fill, history_order_rows) for fill, _fill_time in fills]
         if any(reason is None for reason, _status in classified):
             results[position_id] = {"close_reason": None, "close_reason_status": "CLOSE_ORDER_MATCH_INCOMPLETE", "matched_close_order_count": sum(reason is not None for reason, _status in classified)}
             continue

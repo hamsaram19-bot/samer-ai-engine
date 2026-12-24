@@ -393,7 +393,7 @@ class ReportPersistenceHardeningTests(_ReportCase):
             ("0.1", "0.1", "2", None),
         )
         self.assertIsNone(result["positions"][0]["close_reason"])
-        self.assertEqual(result["positions"][0]["close_reason_status"], "NOT_PROVIDED_BY_EXCHANGE")
+        self.assertEqual(result["positions"][0]["close_reason_status"], "NOT_EXACTLY_ATTRIBUTED")
         self.assertTrue(result["persistence_complete"])
 
     async def test_failed_write_rolls_back_funding_and_history_together(self):
@@ -449,6 +449,19 @@ class ReportPersistenceHardeningTests(_ReportCase):
         self.assertFalse(result["user_trade_fill_observation_available"])
         self.assertFalse(result["user_trade_fill_fetch_complete"])
         self.assertEqual(result["user_trade_fill_count"], 0)
+
+    async def test_report_exposes_only_persisted_exact_samer_close_reason(self):
+        with patch.object(
+            adapter, "_load_persisted_close_reasons",
+            return_value={"p-1": "STOP_LOSS"},
+        ):
+            result = await self.report([_position_row()])
+        self.assertEqual(result["positions"][0]["close_reason"], "STOP_LOSS")
+        self.assertEqual(
+            result["positions"][0]["close_reason_status"],
+            "EXACT_SAMER_PROTECTION_ORDER_ID_MATCH",
+        )
+        self.assertEqual(result["close_reason_classified_positions"], 1)
 
     async def test_locked_database_is_bounded_and_report_still_returns(self):
         adapter._meta_db(self.database)

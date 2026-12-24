@@ -3121,7 +3121,7 @@ def _persist_report_history(
                             samer_closed_trade_history.realized_pnl_without_fee_usdt),
                         open_fee_usdt=COALESCE(excluded.open_fee_usdt, samer_closed_trade_history.open_fee_usdt),
                         close_fee_usdt=COALESCE(excluded.close_fee_usdt, samer_closed_trade_history.close_fee_usdt),
-                        close_reason=NULL,
+                        close_reason=COALESCE(excluded.close_reason,samer_closed_trade_history.close_reason),
                         source_payload_json=CASE
                             WHEN samer_closed_trade_history.status='CLOSED' AND excluded.status!='CLOSED'
                             THEN samer_closed_trade_history.source_payload_json

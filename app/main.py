@@ -3086,12 +3086,31 @@ def paper_open(symbol,side,entry,atr,market_context=None):
         return
     stop=entry-distance if side=="LONG" else entry+distance
     strategy_meta=(market_context or {}).get("strategy") or {}
-    default_target=entry+2*distance if side=="LONG" else entry-2*distance
+    objective=strategy_meta.get("trade_objective") or {}
+    # Paper entries must obey the same 15m contract as live entries; never
+    # silently fall back to the legacy 2R target when objective metadata is absent.
+    if (
+        strategy_meta.get("expected_horizon_minutes") != 15
+        or objective.get("policy_version") != "samer-15m-net-objective-v1"
+        or objective.get("status") != "15M_EDGE_PRESENT"
+        or objective.get("side") != side
+        or objective.get("horizon_minutes") != 15
+    ):
+        return
+    raw_target=strategy_meta.get("take_profit")
+    if raw_target is None or objective.get("target_price") is None:
+        return
     try:
-        target=float(strategy_meta.get("take_profit") or default_target)
+        target=float(raw_target)
+        objective_target=float(objective["target_price"])
     except (TypeError, ValueError, OverflowError):
         return
-    if not math.isfinite(target) or target <= 0 or (side=="LONG" and target <= entry) or (side=="SHORT" and target >= entry):
+    if (
+        not math.isfinite(target) or not math.isfinite(objective_target)
+        or target != objective_target or target <= 0
+        or (side=="LONG" and target <= entry)
+        or (side=="SHORT" and target >= entry)
+    ):
         return
     funding_rate = 0.0
     try:

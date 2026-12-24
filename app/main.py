@@ -970,7 +970,7 @@ def backtest_exchange_fetch_limit(requested_limit: int) -> int:
         isinstance(requested_limit, bool)
         or not isinstance(requested_limit, int)
         or requested_limit < 80
-        or requested_limit > 8500
+        or requested_limit > 8640
     ):
         raise ValueError("invalid_backtest_candle_limit")
     return min(requested_limit, 2000)
@@ -1133,7 +1133,7 @@ async def fetch_closed_futures_mark_price_candles(symbol: str, interval: str, li
         or isinstance(limit, bool) or not isinstance(limit, int) or limit < 1
     ):
         raise HTTPException(status_code=400, detail="Invalid futures mark-price candle request")
-    if limit > 8500:
+    if limit > 8640:
         raise HTTPException(status_code=400, detail="Historical mark-price candle limit exceeds 90-day 15m research window")
     candle_ms = interval_ms[interval]
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
@@ -1871,7 +1871,7 @@ async def adaptive_strategy_backtest(
     interval: str = Query("15m", pattern="^15m$"),
     # Fetch the larger historical window through Toobit's documented 2,000-row pages.
     # Leave three rows for closed-candle normalization.
-    limit: int = Query(1000, ge=80, le=8500),
+    limit: int = Query(1000, ge=80, le=8640),
     fee_bps_per_side: float = Query(5.0, ge=0, le=100),
     slippage_bps_per_side: float = Query(2.0, ge=0, le=100),
     compare_stop_geometry: bool = Query(False),

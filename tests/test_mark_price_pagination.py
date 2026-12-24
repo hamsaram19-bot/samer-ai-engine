@@ -14,7 +14,8 @@ class FuturesMarkPricePaginationTests(unittest.TestCase):
         self.assertEqual(main.backtest_exchange_fetch_limit(1000), 1000)
         self.assertEqual(main.backtest_exchange_fetch_limit(2000), 2000)
         self.assertEqual(main.backtest_exchange_fetch_limit(8500), 2000)
-        for invalid in (True, False, 79, 8501, "8500"):
+        self.assertEqual(main.backtest_exchange_fetch_limit(8640), 2000)
+        for invalid in (True, False, 79, 8641, "8640"):
             with self.assertRaises(ValueError):
                 main.backtest_exchange_fetch_limit(invalid)
 
@@ -117,7 +118,7 @@ class FuturesMarkPricePaginationTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as raised:
             asyncio.run(
                 main.fetch_closed_futures_mark_price_candles(
-                    "BTC-SWAP-USDT", "15m", limit=8501
+                    "BTC-SWAP-USDT", "15m", limit=8641
                 )
             )
         self.assertEqual(raised.exception.status_code, 400)

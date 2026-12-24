@@ -1,6 +1,4 @@
 import unittest
-from datetime import datetime, timezone
-
 from app.main import funding_coverage_summary
 
 

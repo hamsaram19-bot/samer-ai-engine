@@ -247,7 +247,7 @@ class ClosedHistoryPersistenceTests(unittest.IsolatedAsyncioTestCase):
             ))
             order_ledger.acknowledge("client-order-1", "exchange-order-1")
             order_ledger.apply_exchange_update(
-                "client-order-1", status="PARTIALLY_FILLED", executed_quantity="1",
+                "client-order-1", status="FILLED", executed_quantity="1",
             )
             open_fill = {
                 "id": "fill-entry-1", "orderId": "exchange-order-1",
@@ -313,7 +313,7 @@ class ClosedHistoryPersistenceTests(unittest.IsolatedAsyncioTestCase):
             ))
             order_ledger.acknowledge("client-order-manual-lookalike", "samer-exchange-order")
             order_ledger.apply_exchange_update(
-                "client-order-manual-lookalike", status="PARTIALLY_FILLED",
+                "client-order-manual-lookalike", status="FILLED",
                 executed_quantity="1",
             )
             manual_fill = {

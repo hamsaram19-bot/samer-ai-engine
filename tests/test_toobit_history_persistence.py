@@ -52,6 +52,73 @@ class _ReadOnlyFundingClient:
         ]}
 
 
+class UnmatchedLedgerClassificationTests(unittest.TestCase):
+    def test_unmatched_order_ledger_reasons_are_distinguished(self):
+        db = sqlite3.connect(":memory:")
+        db.execute(
+            "CREATE TABLE samer_order_ledger ("
+            "exchange_order_id TEXT, client_order_id TEXT, symbol TEXT, "
+            "side TEXT, executed_quantity TEXT)"
+        )
+        db.execute(
+            "CREATE TABLE samer_live_order_protection ("
+            "client_order_id TEXT, symbol TEXT, position_side TEXT, "
+            "strategy_entry_submitted INTEGER, strategy_event_id TEXT)"
+        )
+        db.execute(
+            "INSERT INTO samer_order_ledger VALUES "
+            "('manual-order','manual-client','BTC-SWAP-USDT','BUY','1'),"
+            "('unowned-order','unowned-client','BTC-SWAP-USDT','BUY','1'),"
+            "('missing-event-order','missing-event-client','BTC-SWAP-USDT','BUY','1'),"
+            "('mismatch-order','mismatch-client','ETH-SWAP-USDT','BUY','1'),"
+            "('no-execution-order','no-execution-client','BTC-SWAP-USDT','BUY','0')"
+        )
+        db.execute(
+            "INSERT INTO samer_live_order_protection VALUES "
+            "('unowned-client','BTC-SWAP-USDT','LONG',0,NULL),"
+            "('missing-event-client','BTC-SWAP-USDT','LONG',1,NULL),"
+            "('mismatch-client','ETH-SWAP-USDT','LONG',1,'event-mismatch'),"
+            "('no-execution-client','BTC-SWAP-USDT','LONG',1,'event-no-execution')"
+        )
+        self.assertEqual(
+            adapter._classify_unmatched_toobit_ledger_rows(
+                db, {"missing-order"}, "BTC-SWAP-USDT", "LONG", "BUY",
+            ),
+            "no_ledger_order_row",
+        )
+        self.assertEqual(
+            adapter._classify_unmatched_toobit_ledger_rows(
+                db, {"manual-order"}, "BTC-SWAP-USDT", "LONG", "BUY",
+            ),
+            "ledger_row_missing_protection_meta",
+        )
+        self.assertEqual(
+            adapter._classify_unmatched_toobit_ledger_rows(
+                db, {"unowned-order"}, "BTC-SWAP-USDT", "LONG", "BUY",
+            ),
+            "ledger_row_not_strategy_entry",
+        )
+        self.assertEqual(
+            adapter._classify_unmatched_toobit_ledger_rows(
+                db, {"missing-event-order"}, "BTC-SWAP-USDT", "LONG", "BUY",
+            ),
+            "ledger_row_missing_strategy_event",
+        )
+        self.assertEqual(
+            adapter._classify_unmatched_toobit_ledger_rows(
+                db, {"mismatch-order"}, "BTC-SWAP-USDT", "LONG", "BUY",
+            ),
+            "ledger_row_symbol_side_mismatch",
+        )
+        self.assertEqual(
+            adapter._classify_unmatched_toobit_ledger_rows(
+                db, {"no-execution-order"}, "BTC-SWAP-USDT", "LONG", "BUY",
+            ),
+            "ledger_row_no_execution",
+        )
+        db.close()
+
+
 class ClosedHistoryPersistenceTests(unittest.IsolatedAsyncioTestCase):
     async def test_attribution_diagnostics_are_visible_in_runtime_logs(self):
         now_ms = int(time.time() * 1000)

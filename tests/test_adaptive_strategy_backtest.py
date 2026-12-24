@@ -115,6 +115,22 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
                 rising_candles(), target_move_multipliers=(float("nan"),)
             )
 
+    def test_joint_exit_geometry_accepts_wider_research_only_target_grid(self):
+        result = compare_exit_geometry_out_of_sample(
+            rising_candles(),
+            stop_atr_multipliers=(2.5, 3.0),
+            target_move_multipliers=(2.5, 3.0),
+            minimum_oos_trades=1,
+            funding_coverage_verified=False,
+        )
+        self.assertIn(2.5, result["stop_multipliers_tested"])
+        self.assertIn(3.0, result["stop_multipliers_tested"])
+        self.assertIn(2.5, result["target_move_multipliers_tested"])
+        self.assertIn(3.0, result["target_move_multipliers_tested"])
+        self.assertFalse(result["live_execution_changed"])
+        self.assertFalse(result["live_stop_policy_changed"])
+        self.assertFalse(result["live_target_policy_changed"])
+
     def test_stop_geometry_grid_keeps_live_policy_unchanged_and_requires_full_funding(self):
         result = compare_stop_geometry_out_of_sample(
             rising_candles(), stop_atr_multipliers=(0.5, 1.0), minimum_oos_trades=1,

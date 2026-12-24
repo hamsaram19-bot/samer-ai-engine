@@ -3495,6 +3495,8 @@ def _persist_report_history(
                     strategy_exit_order_types = _verified_samer_exit_order_types(
                         db, row, trade_fill_rows, attribution_end_ms,
                     )
+                    for protected_order_id in stop_loss_order_ids | take_profit_order_ids | staged_profit_order_ids:
+                        strategy_exit_order_types.pop(protected_order_id, None)
                     close_reason_evidence = _close_reason_evidence_bucket(
                         row, trade_fill_rows,
                         stop_loss_order_ids=stop_loss_order_ids,
@@ -4093,7 +4095,7 @@ async def read_live_toobit_reports(
         "returned_closed_positions": summary["closed_count"],
         "close_reason_classified_positions": len(persisted_close_reasons),
         "close_reason_unclassified_positions": max(0, len(safe_rows) - len(persisted_close_reasons)),
-        "close_reason_scope": "Only SAMER-owned positions with exact saved Toobit protection or staged-profit order IDs are classified; other or ambiguous records remain unclassified.",
+        "close_reason_scope": "Only SAMER-owned positions with exact saved Toobit protection, staged-profit, or order-ledger exit IDs are classified; other or ambiguous records remain unclassified.",
         "returned_partial_close_positions": summary["partial_close_count"],
         "win_count": summary["win_count"],
         "loss_count": summary["loss_count"],

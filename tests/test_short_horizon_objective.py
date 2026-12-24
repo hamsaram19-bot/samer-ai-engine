@@ -73,6 +73,12 @@ class ShortHorizonObjectiveTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "incomplete_15m_objective_history"):
             evaluate_15m_trade_objective(rows, side="LONG", entry_price=100)
 
+    def test_rejects_close_outside_15m_ohlc_range(self):
+        rows = trending_bars()
+        rows[-1]["close"] = rows[-1]["high"] + 0.01
+        with self.assertRaisesRegex(ValueError, "invalid_objective_candle_geometry"):
+            evaluate_15m_trade_objective(rows, side="LONG", entry_price=100)
+
     def test_bad_history_and_side_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "invalid_objective_side"):
             evaluate_15m_trade_objective(trending_bars(), side="BOTH", entry_price=100)

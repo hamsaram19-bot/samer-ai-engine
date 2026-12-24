@@ -525,7 +525,7 @@ class ToobitTpslExecutionOrderIdTests(unittest.TestCase):
                     created_at TEXT NOT NULL, updated_at TEXT NOT NULL
                 )""")
                 db.execute("""INSERT INTO samer_order_ledger VALUES
-                    ('client-1','BTC-SWAP-USDT','BUY_OPEN','MARKET','1',NULL,'1','1','FILLED','100',0,'now','now')""")
+                    ('client-1','BTC-SWAP-USDT','BUY','MARKET','1',NULL,'1','1','FILLED','100',0,'now','now')""")
                 db.execute("""INSERT INTO samer_live_order_protection
                     (client_order_id,position_side,stop_price,trigger_by,close_side,created_at,
                      symbol,strategy_event_id,strategy_entry_submitted,stop_loss_order_id,take_profit_order_id)
@@ -535,10 +535,15 @@ class ToobitTpslExecutionOrderIdTests(unittest.TestCase):
             records, error = adapter._load_saved_tpsl_order_records_for_entries(database, [
                 {"orderId": "100", "symbol": "BTC-SWAP-USDT", "side": "BUY_OPEN"},
                 {"orderId": "100", "symbol": "ETH-SWAP-USDT", "side": "BUY_OPEN"},
+                {"orderId": "101", "symbol": "ETH-SWAP-USDT", "side": "SELL_OPEN"},
                 {"orderId": "999", "symbol": "BTC-SWAP-USDT", "side": "BUY_OPEN"},
             ])
         self.assertIsNone(error)
-        self.assertEqual({row["order_id"] for row in records}, {"200", "201"})
+        self.assertEqual({row["order_id"] for row in records}, {"200", "201", "202", "203"})
+        self.assertEqual(
+            {row["order_id"]: row["position_side"] for row in records},
+            {"200": "LONG", "201": "LONG", "202": "SHORT", "203": "SHORT"},
+        )
 
     def test_direct_v1_execution_lookup_uses_exact_saved_ids_and_validates_details(self):
         class FakeClient:

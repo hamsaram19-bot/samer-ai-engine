@@ -30,13 +30,30 @@ class AdaptiveRiskPolicyTests(unittest.TestCase):
         self.assertEqual(result.quantity_risk_budget_usdt, Decimal("50.000"))
         self.assertEqual(result.size_multiplier, Decimal("1"))
 
-    def test_aggregate_limit_scales_remaining_budget_instead_of_global_lock(self):
-        result = self.evaluate("10000", "195")
-        self.assertTrue(result.allowed)
-        self.assertEqual(result.quantity_risk_budget_usdt, Decimal("5.00"))
-        exhausted = self.evaluate("10000", "200")
-        self.assertFalse(exhausted.allowed)
-        self.assertEqual(exhausted.reason, "AGGREGATE_OPEN_RISK_BUDGET_EXHAUSTED")
+    def test_aggregate_soft_target_scales_size_without_blocking_until_emergency(self):
+        one_pct = self.evaluate("10000", "100")
+        self.assertTrue(one_pct.allowed)
+        self.assertEqual(one_pct.aggregate_size_multiplier, Decimal("0.75"))
+        self.assertEqual(one_pct.quantity_risk_budget_usdt, Decimal("37.500"))
+
+        soft_target = self.evaluate("10000", "200")
+        self.assertTrue(soft_target.allowed)
+        self.assertEqual(soft_target.aggregate_size_multiplier, Decimal("0.50"))
+        self.assertEqual(soft_target.quantity_risk_budget_usdt, Decimal("25.000"))
+
+        elevated = self.evaluate("10000", "300")
+        self.assertTrue(elevated.allowed)
+        self.assertEqual(elevated.aggregate_size_multiplier, Decimal("0.25"))
+        self.assertEqual(elevated.quantity_risk_budget_usdt, Decimal("12.500"))
+
+        severe = self.evaluate("10000", "400")
+        self.assertTrue(severe.allowed)
+        self.assertEqual(severe.aggregate_size_multiplier, Decimal("0.10"))
+        self.assertEqual(severe.quantity_risk_budget_usdt, Decimal("5.000"))
+
+        emergency = self.evaluate("10000", "500")
+        self.assertFalse(emergency.allowed)
+        self.assertEqual(emergency.reason, "AGGREGATE_OPEN_RISK_EMERGENCY_LOCK")
 
     def test_daily_drawdown_soft_scales_then_emergency_locks(self):
         self.evaluate("10000")
@@ -44,7 +61,10 @@ class AdaptiveRiskPolicyTests(unittest.TestCase):
         self.assertEqual(soft.size_multiplier, Decimal("0.75"))
         half = self.evaluate("9800")
         self.assertEqual(half.size_multiplier, Decimal("0.50"))
-        locked = self.evaluate("9600")
+        quarter = self.evaluate("9600")
+        self.assertTrue(quarter.allowed)
+        self.assertEqual(quarter.size_multiplier, Decimal("0.25"))
+        locked = self.evaluate("9200")
         self.assertFalse(locked.allowed)
         self.assertEqual(locked.reason, "ACCOUNT_DRAWDOWN_EMERGENCY_LOCK")
 

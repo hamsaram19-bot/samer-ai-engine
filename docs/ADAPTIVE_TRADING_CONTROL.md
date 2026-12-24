@@ -30,16 +30,15 @@ These are SAMER application controls, not Toobit account-wide restrictions:
 | Control | Policy |
 |---|---:|
 | Maximum planned risk per entry | 0.5% of account equity |
-| Aggregate verified open stop-risk | 2.0% of account equity |
-| Daily drawdown >= 1% | reduce planned size 25% |
-| Daily drawdown >= 2% | reduce planned size 50% |
-| Daily drawdown >= 4% | stop new SAMER entries |
-| Peak-to-trough drawdown >= 3% | reduce planned size 25% |
-| Peak-to-trough drawdown >= 5% | reduce planned size 50% |
-| Peak-to-trough drawdown >= 10% | stop new SAMER entries |
+| Aggregate verified open stop-risk | 2.0% soft target; 5.0% emergency lock |
+| Aggregate risk >= 1% / 2% / 3% / 4% | scale planned size to 75% / 50% / 25% / 10% |
+| Daily drawdown >= 1% / 2% / 4% | scale planned size to 75% / 50% / 25% |
+| Daily drawdown >= 8% | stop new SAMER entries |
+| Peak-to-trough drawdown >= 3% / 5% / 8% | scale planned size to 75% / 50% / 25% |
+| Peak-to-trough drawdown >= 15% | stop new SAMER entries |
 | Correlated directional exposure | scale size to 75%, 50%, or 35% |
 
-The correlation check uses aligned closed-candle returns for open positions. Missing correlation data applies a conservative 25% size reduction; it does not veto the whole scanner. A symbol is skipped individually when its Toobit minimum quantity would exceed its remaining risk budget. The severe drawdown lock only prevents new SAMER entries; it does not disable Toobit, change account leverage, cancel orders, or close existing positions.
+The correlation check uses aligned closed-candle returns for open positions. Missing correlation data applies a conservative 25% size reduction; it does not veto the whole scanner. A symbol is skipped individually when its Toobit minimum quantity would exceed its remaining risk budget. The aggregate 2% figure is a sizing target, not a hard stop. Size continues to scale down until the 5% aggregate emergency threshold. The severe drawdown/aggregate lock only prevents new SAMER entries; it does not disable Toobit, change account leverage, cancel orders, or close existing positions.
 
 Toobit contract precision, minimum/maximum quantity, per-symbol leverage configuration, fresh account snapshots, available margin, estimated fees/funding/slippage, exchange-confirmed TP/SL, and the 1.20x margin-headroom reserve remain independent hard checks. Every 300 seconds in live mode, a read-only Toobit portfolio snapshot refreshes the daily-start and peak-equity state. Equity is computed as wallet balance plus reported unrealized PnL across cross and isolated positions; the cross aggregate is reconciled against cross-position PnL, and incomplete or inconsistent snapshots are not accepted. The adaptive equity high-water and daily-start state is stored in the durable SQLite database at `SAMER_SQLITE_PATH` (Railway default `/data/samer.db`). If durable risk state cannot be verified, live preflight fails closed.
 

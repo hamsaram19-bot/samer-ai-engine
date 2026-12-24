@@ -316,7 +316,8 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
             "adaptive_per_trade_and_aggregate_risk_plus_durable_equity_drawdown",
         )
         self.assertEqual(result["risk_limits"]["per_trade_risk_pct"], "0.5")
-        self.assertEqual(result["risk_limits"]["portfolio_open_risk_pct"], "2.0")
+        self.assertEqual(result["risk_limits"]["portfolio_open_risk_soft_target_pct"], "2.0")
+        self.assertEqual(result["risk_limits"]["portfolio_open_risk_emergency_lock_pct"], "5.0")
         self.assertIsNone(result["risk_limits"]["max_single_position_notional_pct"])
         self.assertGreater(Decimal(result["notional_usdt"]), Decimal("1000"))
         self.assertEqual(result["existing_open_risk_usdt"], "0")

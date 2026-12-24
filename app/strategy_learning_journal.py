@@ -120,7 +120,8 @@ def strategy_performance_summary(*, path: str | None = None) -> dict[str, Any]:
             "strategy_id": row[0], "regime": row[1], "symbol": row[2], "side": row[3],
             "closed_trades": trades, "wins": wins,
             "win_rate_pct": round(wins / trades * 100, 2) if trades else None,
-            "net_pnl": row[6], "expectancy_net_pnl": row[7],
+            "realized_pnl_after_fees_ex_funding": row[6],
+            "expectancy_realized_pnl_after_fees_ex_funding": row[7],
             "profit_factor": round(gross_profit / gross_loss, 4) if gross_loss else None,
             "sample_status": "SCREENING_ONLY" if trades < 30 else "LARGER_SAMPLE_REQUIRES_OOS_VALIDATION",
         })
@@ -131,5 +132,7 @@ def strategy_performance_summary(*, path: str | None = None) -> dict[str, Any]:
         "partial_outcomes": partial,
         "not_executed_signals": not_executed,
         "live_attribution": "ONLY_UNIQUELY_LINKED_TOOBIT_ORDERS",
+        "pnl_scope": "TOOBIT_REALIZED_PNL_AFTER_TRADING_FEES_FUNDING_UNATTRIBUTED",
+        "funding_attribution": "NOT_LINKED_TO_INDIVIDUAL_POSITIONS",
         "learning_mode": "OBSERVATION_ONLY_NO_AUTOMATIC_LIVE_PARAMETER_PROMOTION",
     }

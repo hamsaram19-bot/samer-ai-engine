@@ -171,7 +171,7 @@ class ToobitV2OrderClient:
         self, path: str, params: Mapping[str, Any], *, operation: str,
         max_attempts: int = 3,
     ) -> httpx.Response:
-        """Retry only idempotent authenticated GETs on transport/5xx failures."""
+        """Retry only idempotent authenticated GETs on transport/5xx/429 failures."""
         last_transport: httpx.RequestError | None = None
         response: httpx.Response | None = None
         for attempt in range(max_attempts):
@@ -197,6 +197,7 @@ class ToobitV2OrderClient:
                     raise ToobitV2OrderError(
                         f"{operation}_transport:{type(exc).__name__}:attempts_exhausted"
                     ) from None
+                retry_delay = 0.15 * (attempt + 1)
             await asyncio.sleep(retry_delay)
         if response is not None:
             return response

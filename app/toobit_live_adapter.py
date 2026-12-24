@@ -2582,6 +2582,120 @@ def _history_open_time(row: dict[str, Any], end_ms: int) -> int | None:
     return value if value <= end_ms else None
 
 
+def _classify_toobit_close_order(fill: dict[str, Any], order_rows: list[dict[str, Any]]) -> tuple[str | None, str]:
+    """Classify a close fill only when an exact exchange order identity matches."""
+    order_id = str(fill.get("orderId") or "").strip()
+    symbol = str(fill.get("symbol") or "").strip().upper()
+    side = str(fill.get("side") or "").strip().upper()
+    if not order_id or not symbol or side not in {"BUY_CLOSE", "SELL_CLOSE"}:
+        return None, "CLOSE_ORDER_ID_UNAVAILABLE"
+    matches = []
+    for order in order_rows:
+        if str(order.get("symbol") or "").strip().upper() != symbol:
+            continue
+        if str(order.get("side") or "").strip().upper() != side:
+            continue
+        direct_id = str(order.get("orderId") or "").strip()
+        executed_id = str(order.get("executedOrderId") or "").strip()
+        if order_id in {direct_id, executed_id}:
+            matches.append(order)
+    if len(matches) != 1:
+        return None, "CLOSE_ORDER_UNMATCHED" if not matches else "CLOSE_ORDER_AMBIGUOUS"
+    order = matches[0]
+    order_type = str(order.get("orderType") or "").strip().upper()
+    if order_type in {"STOP_LONG_PROFIT", "STOP_SHORT_PROFIT"}:
+        return "TAKE_PROFIT", "EXACT_EXCHANGE_EXECUTION_ORDER_MATCH"
+    if order_type in {"STOP_LONG_LOSS", "STOP_SHORT_LOSS"}:
+        return "STOP_LOSS", "EXACT_EXCHANGE_EXECUTION_ORDER_MATCH"
+    if order_type == "STOP_COMMON":
+        return "CONDITIONAL_STOP", "EXACT_EXCHANGE_EXECUTION_ORDER_MATCH"
+    raw_type = str(order.get("type") or "").strip().upper()
+    if raw_type in {"STOP_PROFIT_LOSS", "STOP_PROFIT_LOSS_MARKET"}:
+        return "TP_SL_TRIGGERED_UNCLASSIFIED", "EXACT_EXCHANGE_EXECUTION_ORDER_MATCH"
+    if raw_type in {"STOP", "STOP_MARKET"}:
+        return "CONDITIONAL_ORDER", "EXACT_EXCHANGE_ORDER_MATCH"
+    return "REGULAR_CLOSE_ORDER", "EXACT_EXCHANGE_ORDER_MATCH"
+
+
+def _attribute_toobit_position_close_reasons(
+    history_rows: list[dict[str, Any]], user_trade_rows: list[dict[str, Any]],
+    history_order_rows: list[dict[str, Any]], *, history_orders_complete: bool,
+    user_trades_complete: bool, end_ms: int,
+) -> dict[str, dict[str, Any]]:
+    """Join close fills to history positions only when the time scope is unique."""
+    results: dict[str, dict[str, Any]] = {}
+    for row in history_rows:
+        position_id = str(row.get("id") or "").strip()
+        symbol = str(row.get("symbol") or "").strip().upper()
+        position_side = str(row.get("side") or "").strip().upper()
+        if not position_id:
+            continue
+        if not history_orders_complete:
+            results[position_id] = {"close_reason": None, "close_reason_status": "HISTORY_ORDER_HISTORY_INCOMPLETE", "matched_close_order_count": 0}
+            continue
+        if not user_trades_complete:
+            results[position_id] = {"close_reason": None, "close_reason_status": "USER_TRADE_HISTORY_INCOMPLETE", "matched_close_order_count": 0}
+            continue
+        open_ms = _history_open_time(row, end_ms)
+        close_ms = _history_close_time(row)
+        if open_ms is None:
+            results[position_id] = {"close_reason": None, "close_reason_status": "POSITION_OPEN_TIME_UNVERIFIED", "matched_close_order_count": 0}
+            continue
+        close_side = "SELL_CLOSE" if position_side == "LONG" else "BUY_CLOSE" if position_side == "SHORT" else ""
+        if not close_side:
+            results[position_id] = {"close_reason": None, "close_reason_status": "POSITION_SIDE_UNSUPPORTED", "matched_close_order_count": 0}
+            continue
+        overlapping = False
+        for other in history_rows:
+            if str(other.get("id") or "").strip() == position_id:
+                continue
+            if (
+                str(other.get("symbol") or "").strip().upper() != symbol
+                or str(other.get("side") or "").strip().upper() != position_side
+            ):
+                continue
+            other_open = _history_open_time(other, end_ms)
+            if other_open is None:
+                continue
+            other_close = _history_close_time(other)
+            if other_open <= close_ms and other_close >= open_ms:
+                overlapping = True
+                break
+        if overlapping:
+            results[position_id] = {"close_reason": None, "close_reason_status": "POSITION_FILL_SCOPE_AMBIGUOUS", "matched_close_order_count": 0}
+            continue
+        fills = []
+        for fill in user_trade_rows:
+            if (
+                str(fill.get("symbol") or "").strip().upper() != symbol
+                or str(fill.get("side") or "").strip().upper() != close_side
+            ):
+                continue
+            try:
+                fill_time = int(str(fill.get("time")))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if open_ms <= fill_time <= close_ms:
+                fills.append(fill)
+        if not fills or not any(
+            abs(int(str(fill["time"])) - close_ms) <= 5000 for fill in fills
+        ):
+            results[position_id] = {"close_reason": None, "close_reason_status": "CLOSE_FILL_WINDOW_UNVERIFIED", "matched_close_order_count": 0}
+            continue
+        classified = [_classify_toobit_close_order(fill, history_order_rows) for fill in fills]
+        if any(reason is None for reason, _status in classified):
+            results[position_id] = {"close_reason": None, "close_reason_status": "CLOSE_ORDER_MATCH_INCOMPLETE", "matched_close_order_count": sum(reason is not None for reason, _status in classified)}
+            continue
+        reasons = sorted({str(reason) for reason, _status in classified})
+        reason = reasons[0] if len(reasons) == 1 else "MIXED_EXIT_REASONS"
+        results[position_id] = {
+            "close_reason": reason,
+            "close_reason_status": "EXACT_EXCHANGE_ORDER_ID_MATCH",
+            "matched_close_order_count": len(classified),
+        }
+    return results
+
+
 def _funding_position_open_times(
     history_rows: list[dict[str, Any]], open_positions: tuple, end_ms: int,
 ) -> list[int | None]:

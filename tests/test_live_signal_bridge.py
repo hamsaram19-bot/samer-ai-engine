@@ -54,8 +54,10 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                 {
                     "expected_horizon_minutes": 15,
                     "trade_objective": {
+                        "policy_version": "samer-15m-net-objective-v1",
                         "status": "15M_EDGE_PRESENT", "side": "LONG",
                         "horizon_minutes": 15, "expected_move_atr": 0.5,
+                        "target_price": 50500,
                     },
                 },
                 side="LONG", entry=Decimal("50000"), distance=Decimal("1000"),
@@ -324,10 +326,12 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                 "expected_horizon_minutes": 15,
                 "take_profit": "50500",
                 "trade_objective": {
+                    "policy_version": "samer-15m-net-objective-v1",
                     "status": "15M_EDGE_PRESENT",
                     "side": "LONG",
                     "horizon_minutes": 15,
                     "expected_move_atr": 0.5,
+                    "target_price": 50500,
                 },
                 "atr": "1000",
                 "funding_rate": "0.00001",

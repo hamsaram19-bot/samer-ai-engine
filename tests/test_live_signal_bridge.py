@@ -467,7 +467,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                     bridge._validated_funding_observation_age(value, 110000)
 
     def test_funding_observation_age_rejects_future_receipt(self):
-        with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_funding_observation_timestamp"):
+        with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_funding_observed_at_ms"):
             bridge._validated_funding_observation_age(120001, 110000)
 
     async def test_live_preflight_rejects_missing_funding_timestamp_before_network(self):

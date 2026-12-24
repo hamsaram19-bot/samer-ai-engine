@@ -512,3 +512,12 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - The latest snapshot is exposed under `/api/paper/status` as `live_15m_position_monitor` in LIVE_ONLY mode; it is process-local and refreshes on the next successful worker cycle.
 - Added unit tests for aligned-direction, opposed-direction and invalid-position cases.
 - Remaining validation: CI has not yet been observed for the latest PR head; no production deployment or live account test has occurred.
+
+
+## 14. 15-minute objective hardening and CI verification (2026-12-24)
+
+- A code review found that the objective evaluator accepted aligned timestamps with missing 15-minute intervals. It now rejects non-contiguous 15-minute history with `incomplete_15m_objective_history`; a regression test covers the gap.
+- Corrected the operating documentation: the monitor runs as part of the live worker after each scan/management pass, followed by a 60-second sleep. Actual cadence is therefore scan + management duration + 60 seconds, not an exact once-per-minute timer.
+- At pre-hardening head `00961891cdfa0d6c93270ae618a7f643126255ae`, GitHub Actions completed successfully: SAMER automated suite (899 tests), Toobit regression suite (53 tests), multi-agent compile/tests, and read-only production safety watch. The focused 15-minute objective, preflight and open-position tests were present in the 899-test suite and passed.
+- New gap-validation code and its regression test were committed after those runs; CI must be rerun against the latest branch head before this branch is considered fully validated.
+- Production was not merged or deployed. No live Toobit order was placed. The feature remains isolated in PR #242 and is not active in production.

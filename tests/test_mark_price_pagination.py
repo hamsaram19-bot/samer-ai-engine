@@ -28,7 +28,7 @@ class FuturesMarkPricePaginationTests(unittest.TestCase):
             start = int(query["from"][0])
             end = int(query["to"][0])
             limit = int(query["limit"][0])
-            self.assertEqual(limit, 2000)
+            self.assertEqual(limit, 1000)
             last_closed = now_floor - interval_ms
             stamps = list(range(start, min(end, last_closed + interval_ms), interval_ms))[:limit]
             return {
@@ -100,9 +100,9 @@ class FuturesMarkPricePaginationTests(unittest.TestCase):
                 )
             )
 
-        self.assertEqual(len(candles), 2000)
+        self.assertEqual(len(candles), 1000)
         self.assertEqual(len(calls), 2)
-        self.assertEqual(candles[0]["time"], latest_start)
+        self.assertEqual(candles[0]["time"], latest_start + 1000 * interval_ms)
         self.assertEqual(candles[-1]["time"], now_floor - interval_ms)
 
     def test_rejects_history_beyond_supported_90_day_window(self):

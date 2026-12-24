@@ -49,7 +49,7 @@ class LiveRiskLearningWorkerTests(unittest.TestCase):
                 "funding_fetch_complete": True,
                 "funding_flow_count": 5,
                 "funding_covers_full_lifecycle": False,
-                "funding_fetch_errors": [],
+                "funding_fetch_errors": ["BTC-SWAP-USDT:balance_flow_page_limit_reached"],
                 "user_trade_fill_fetch_complete": True,
                 "user_trade_fill_data_complete": True,
                 "user_trade_fill_fee_data_complete": True,
@@ -69,6 +69,7 @@ class LiveRiskLearningWorkerTests(unittest.TestCase):
         self.assertIn("history_days=90", output.getvalue())
         self.assertIn("funding_complete=True", output.getvalue())
         self.assertIn("funding_flows=5", output.getvalue())
+        self.assertIn("BTC-SWAP-USDT:balance_flow_page_limit_reached", output.getvalue())
         self.assertIn("funding_full_lifecycle=False", output.getvalue())
         self.assertIn("fee_missing_rows=2", output.getvalue())
         self.assertIn("gross_pnl_complete=False", output.getvalue())

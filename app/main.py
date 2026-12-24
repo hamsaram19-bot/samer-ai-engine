@@ -503,6 +503,10 @@ async def status():
             "journal": "DURABLE_SQLITE",
             "paper_outcome_capture": True,
             "live_outcome_sync_seconds": 300 if live_mode_enabled else None,
+            "live_outcome_sync_worker_running": bool(
+                LIVE_RISK_LEARNING_TASK is not None
+                and not LIVE_RISK_LEARNING_TASK.done()
+            ),
             "live_attribution": "UNIQUE_SYMBOL_SIDE_OPEN_TIME_MATCH",
             "automatic_live_parameter_promotion": False,
         },

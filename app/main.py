@@ -65,6 +65,7 @@ from app.adaptive_shadow_evaluator import record_adaptive_shadow_audit_result
 from app.adaptive_audit_worker import adaptive_readonly_audit_background_worker
 from app.adaptive_shadow_worker import adaptive_shadow_background_worker
 from app.adaptive_strategy_engine import select_regime_aware_strategy
+from app.short_horizon_objective import evaluate_15m_trade_objective
 from app.adaptive_strategy_backtest import run_regime_adaptive_backtest
 from app.correlation_risk import close_returns, assess_candidate_correlation
 from app.adaptive_risk_policy import evaluate_and_record_adaptive_risk
@@ -3084,7 +3085,14 @@ def paper_open(symbol,side,entry,atr,market_context=None):
     if qty<=0:
         return
     stop=entry-distance if side=="LONG" else entry+distance
-    target=entry+2*distance if side=="LONG" else entry-2*distance
+    strategy_meta=(market_context or {}).get("strategy") or {}
+    default_target=entry+2*distance if side=="LONG" else entry-2*distance
+    try:
+        target=float(strategy_meta.get("take_profit") or default_target)
+    except (TypeError, ValueError, OverflowError):
+        return
+    if not math.isfinite(target) or target <= 0 or (side=="LONG" and target <= entry) or (side=="SHORT" and target >= entry):
+        return
     entry_fee=qty*entry_fee_per_unit
     PAPER["balance"]=round(PAPER["balance"]-entry_fee,8)
     p={"symbol":symbol,"side":side,"entry_price":round(entry,10),"reference_entry_price":round(entry/(1+(PAPER_SLIPPAGE_BPS/10000 if side=="LONG" else -PAPER_SLIPPAGE_BPS/10000)),10),"quantity":round(qty,10),"notional":round(qty*entry,8),"risk_amount":round(qty*effective_risk_per_unit,8),"stop_loss":round(stop,10),"take_profit":round(target,10),"opened_at":datetime.now(timezone.utc).isoformat(),"unrealized_pnl":0.0,"fee_bps":5.0,"entry_fee":round(entry_fee,8),"slippage_bps":PAPER_SLIPPAGE_BPS,"leverage_cap":PAPER_MAX_LEVERAGE,"funding_pnl":0.0,"funding_applied_ids":[],"market_confirmation":market_context or {},"strategy_metadata":(market_context or {}).get("strategy") or {}}
@@ -3729,6 +3737,26 @@ async def paper_scan_once():
             continue
         side = strategy_decision["side"] if strategy_decision["side"] != "NEUTRAL" else None
         if side:
+            try:
+                objective = evaluate_15m_trade_objective(
+                    candles, side=side, entry_price=price,
+                    strategy_id=strategy_decision.get("strategy_id", "UNKNOWN"),
+                    setup_score=strategy_decision.get("setup_score", 0.0),
+                )
+            except (ValueError, TypeError, OverflowError) as objective_exc:
+                scan_errors.append({"symbol": symbol, "error": "15M_OBJECTIVE_" + type(objective_exc).__name__})
+                side = None
+            else:
+                strategy_decision["trade_objective"] = objective
+                if objective.get("status") != "15M_EDGE_PRESENT":
+                    logger.info(
+                        "15M_OBJECTIVE_REJECT symbol=%s side=%s reason=%s score=%s",
+                        symbol, side, objective.get("status"), objective.get("directional_score"),
+                    )
+                    side = None
+                else:
+                    strategy_decision["take_profit"] = objective["target_price"]
+        if side:
             strategy_metadata_by_symbol[symbol] = {
                 **strategy_decision, "event_id": uuid.uuid4().hex,
                 "journal_persisted": False,
@@ -3992,6 +4020,9 @@ async def paper_scan_once():
                     "strategy_event_id": (strategy_metadata_by_symbol.get(candidate_symbol) or {}).get("event_id"),
                     "market_regime": (strategy_metadata_by_symbol.get(candidate_symbol) or {}).get("regime"),
                     "setup_score": (strategy_metadata_by_symbol.get(candidate_symbol) or {}).get("setup_score"),
+                    "take_profit": (strategy_metadata_by_symbol.get(candidate_symbol) or {}).get("take_profit"),
+                    "expected_horizon_minutes": 15,
+                    "trade_objective": (strategy_metadata_by_symbol.get(candidate_symbol) or {}).get("trade_objective"),
                 },
                 "gate": candidate_gate,
                 "market_context": market_context,
@@ -4251,6 +4282,9 @@ async def paper_scan_once():
                         "strategy_event_id": (strategy_metadata_by_symbol.get(symbol) or {}).get("event_id"),
                         "market_regime": (strategy_metadata_by_symbol.get(symbol) or {}).get("regime"),
                         "setup_score": (strategy_metadata_by_symbol.get(symbol) or {}).get("setup_score"),
+                        "take_profit": (strategy_metadata_by_symbol.get(symbol) or {}).get("take_profit"),
+                        "expected_horizon_minutes": 15,
+                        "trade_objective": (strategy_metadata_by_symbol.get(symbol) or {}).get("trade_objective"),
                         "correlation_risk_multiplier": (market_context.get("correlation_risk") or {}).get("multiplier", 1.0),
                         "correlation_risk": market_context.get("correlation_risk"),
                     },

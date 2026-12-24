@@ -2454,7 +2454,7 @@ def _verified_tpsl_execution_order_ids(
     row: dict[str, Any], *, stop_loss_order_ids: set[str],
     take_profit_order_ids: set[str], history_order_rows: list[dict[str, Any]],
 ) -> tuple[set[str], set[str]]:
-    """Resolve saved TP/SL algo IDs to exact executed IDs from V2 algo history."""
+    """Resolve saved TP/SL algo IDs to exact executed IDs from V1 STOP history."""
     symbol = str(row.get("symbol") or "").strip().upper()
     position_side = str(row.get("side") or "").strip().upper()
     if not symbol or position_side not in {"LONG", "SHORT"}:

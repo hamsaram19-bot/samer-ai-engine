@@ -2805,16 +2805,30 @@ def _persist_report_history(
             has_order_ledger = db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='samer_order_ledger'"
             ).fetchone() is not None
+            attribution_diagnostics = {
+                "history_rows": len(history_rows),
+                "ledger_available": int(has_order_ledger),
+                "missing_open_time": 0,
+                "unsupported_side": 0,
+                "no_entry_fill": 0,
+                "no_ledger_match": 0,
+                "ambiguous_match": 0,
+                "invalid_realized_pnl": 0,
+                "missing_position_id": 0,
+                "matched": 0,
+            }
             if has_order_ledger:
                 for row in history_rows:
                     open_ms = _history_open_time(row, attribution_end_ms)
                     if open_ms is None:
+                        attribution_diagnostics["missing_open_time"] += 1
                         continue
                     symbol = str(row.get("symbol") or "").strip().upper()
                     position_side = str(row.get("side") or "").strip().upper()
                     entry_side = "BUY" if position_side == "LONG" else "SELL" if position_side == "SHORT" else ""
                     fill_side = "BUY_OPEN" if position_side == "LONG" else "SELL_OPEN" if position_side == "SHORT" else ""
                     if not entry_side:
+                        attribution_diagnostics["unsupported_side"] += 1
                         continue
                     entry_order_ids = set()
                     for fill in trade_fill_rows:
@@ -2830,6 +2844,9 @@ def _persist_report_history(
                             continue
                         if abs(open_ms - fill_time_ms) <= 300000:
                             entry_order_ids.add(str(fill["orderId"]).strip())
+                    if not entry_order_ids:
+                        attribution_diagnostics["no_entry_fill"] += 1
+                        continue
                     matched = set()
                     for exchange_order_id in entry_order_ids:
                         candidates = db.execute(
@@ -2846,17 +2863,23 @@ def _persist_report_history(
                         ).fetchall()
                         matched.update((client_order_id, event_id) for client_order_id, event_id in candidates)
                     if len(matched) != 1:
+                        attribution_diagnostics[
+                            "no_ledger_match" if not matched else "ambiguous_match"
+                        ] += 1
                         continue
                     client_order_id, event_id = next(iter(matched))
                     try:
                         pnl = Decimal(str(row.get("realizedPnL")))
                     except Exception:
+                        attribution_diagnostics["invalid_realized_pnl"] += 1
                         continue
                     if not pnl.is_finite():
+                        attribution_diagnostics["invalid_realized_pnl"] += 1
                         continue
                     status = "CLOSED" if str(row.get("status") or "").upper() == "CLOSED" else "PARTIAL"
                     position_id = str(row.get("id") or "").strip()
                     if not position_id:
+                        attribution_diagnostics["missing_position_id"] += 1
                         continue
                     db.execute(
                         """INSERT INTO samer_strategy_live_attribution
@@ -2879,6 +2902,22 @@ def _persist_report_history(
                     except sqlite3.OperationalError:
                         # Strategy journaling may not have been enabled at order time.
                         pass
+                    attribution_diagnostics["matched"] += 1
+            logging.getLogger(__name__).info(
+                "toobit_strategy_attribution_diagnostics history_rows=%s ledger_available=%s "
+                "missing_open_time=%s unsupported_side=%s no_entry_fill=%s no_ledger_match=%s "
+                "ambiguous_match=%s invalid_realized_pnl=%s missing_position_id=%s matched=%s",
+                attribution_diagnostics["history_rows"],
+                attribution_diagnostics["ledger_available"],
+                attribution_diagnostics["missing_open_time"],
+                attribution_diagnostics["unsupported_side"],
+                attribution_diagnostics["no_entry_fill"],
+                attribution_diagnostics["no_ledger_match"],
+                attribution_diagnostics["ambiguous_match"],
+                attribution_diagnostics["invalid_realized_pnl"],
+                attribution_diagnostics["missing_position_id"],
+                attribution_diagnostics["matched"],
+            )
             # Unknown funding and close reason remain NULL, never zero or guessed.
             for row in history_rows:
                 db.execute("""

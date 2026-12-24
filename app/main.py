@@ -3799,7 +3799,9 @@ async def paper_scan_once():
                     strategy_decision["take_profit"] = objective["target_price"]
         if side:
             strategy_metadata_by_symbol[symbol] = {
-                **strategy_decision, "event_id": uuid.uuid4().hex,
+                **strategy_decision,
+                "expected_horizon_minutes": 15,
+                "event_id": uuid.uuid4().hex,
                 "journal_persisted": False,
             }
         current=None if live_execution_enabled else PAPER["positions"].get(symbol)

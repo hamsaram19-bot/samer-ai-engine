@@ -264,9 +264,24 @@ def _live_strategy_execution_enabled() -> bool:
         return False
 
 
+def _live_new_entries_enabled() -> bool:
+    """Require an explicit opt-in before any strategy-originated live entry is allowed."""
+    return os.getenv("SAMER_LIVE_NEW_ENTRIES_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _live_new_entries_paused() -> bool:
-    """Pause only strategy-originated new entries; keep live position management online."""
+    """Fail closed by default; preserve live monitoring and management when entries are disabled."""
+    if not _live_new_entries_enabled():
+        return True
     return os.getenv("SAMER_LIVE_NEW_ENTRIES_PAUSED", "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _live_new_entries_pause_reason() -> str:
+    if not _live_new_entries_enabled():
+        return "EXPLICIT_ENABLE_REQUIRED"
+    if _live_new_entries_paused():
+        return "PAUSE_FLAG_ACTIVE"
+    return "ENABLED"
 
 
 def toobit_futures_symbol(symbol: str) -> str | None:
@@ -494,7 +509,9 @@ async def status():
         "mode": "LIVE" if live_enabled else ("LIVE_ONLY_BLOCKED" if live_mode_enabled else "PAPER"),
         "live_execution_mode_enabled": live_mode_enabled,
         "live_trading_enabled": live_enabled,
+        "new_live_entries_enabled": live_enabled and _live_new_entries_enabled() and not _live_new_entries_paused(),
         "new_live_entries_paused": live_enabled and _live_new_entries_paused(),
+        "new_live_entries_pause_reason": _live_new_entries_pause_reason(),
         "market_data": "CONNECTED_ON_REQUEST",
         "research_history": {
             "worker_running": bool(

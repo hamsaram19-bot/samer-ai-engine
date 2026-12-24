@@ -7,6 +7,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import app.toobit_live_adapter as adapter
+from app.live_execution import PreparedOrder
+from app.order_ledger import SQLiteOrderLedger
 
 
 class _ReadOnlyFundingClient:
@@ -238,8 +240,22 @@ class ClosedHistoryPersistenceTests(unittest.IsolatedAsyncioTestCase):
                 market_regime="TRENDING", setup_score="0.8",
             )
             adapter._mark_strategy_entry_submitted(database, "client-order-1")
+            order_ledger = SQLiteOrderLedger(database)
+            order_ledger.register_submission(PreparedOrder(
+                symbol="BTC-SWAP-USDT", side="BUY", order_type="MARKET",
+                quantity="1", price=None, client_order_id="client-order-1",
+            ))
+            order_ledger.acknowledge("client-order-1", "exchange-order-1")
+            order_ledger.apply_exchange_update(
+                "client-order-1", status="PARTIALLY_FILLED", executed_quantity="1",
+            )
+            open_fill = {
+                "id": "fill-entry-1", "orderId": "exchange-order-1",
+                "symbol": "BTC-SWAP-USDT", "time": str(open_ms),
+                "side": "BUY_OPEN",
+            }
             with patch.object(adapter, "_db_path", return_value=database):
-                persisted = adapter._persist_report_history([closed], [], [])
+                persisted = adapter._persist_report_history([closed], [], [open_fill])
             summary = strategy_performance_summary(path=database)
             with sqlite3.connect(database) as db:
                 attribution = db.execute(

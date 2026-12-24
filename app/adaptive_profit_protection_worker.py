@@ -87,9 +87,18 @@ async def run_adaptive_profit_protection_cycle(
             ):
                 results.append({"symbol": symbol, "side": side, "status": "SKIPPED", "reason": "both_legs_not_verified"})
                 continue
-            quantity = _decimal(getattr(position, "contracts", None))
-            available = _decimal(getattr(position, "available_contracts", None))
-            if quantity != available or quantity != _decimal(verified.get("contracts")):
+            try:
+                quantity = _decimal(getattr(position, "contracts", None))
+                available = _decimal(getattr(position, "available_contracts", None))
+                verified_quantity = _decimal(verified.get("contracts"))
+            except (ValueError, TypeError, ArithmeticError, AttributeError) as exc:
+                results.append({
+                    "symbol": symbol, "side": side, "status": "SKIPPED",
+                    "reason": "invalid_position_or_protection_quantity",
+                    "error": type(exc).__name__,
+                })
+                continue
+            if quantity != available or quantity != verified_quantity:
                 results.append({"symbol": symbol, "side": side, "status": "SKIPPED", "reason": "position_quantity_changed"})
                 continue
             proposed_stop = candidate.get("proposed_stop_loss")
@@ -114,7 +123,15 @@ async def run_adaptive_profit_protection_cycle(
                 continue
             async with submit_lock:
                 # Read exact active orders again inside the global submission lock.
-                snapshot = await client.list_open_algo_orders(symbol=symbol)
+                try:
+                    snapshot = await client.list_open_algo_orders(symbol=symbol)
+                except Exception as exc:
+                    results.append({
+                        "symbol": symbol, "side": side, "status": "SKIPPED",
+                        "reason": "exchange_order_snapshot_unavailable",
+                        "error": type(exc).__name__,
+                    })
+                    continue
                 rows = snapshot.get("data") if isinstance(snapshot, Mapping) else None
                 if not isinstance(rows, list):
                     results.append({"symbol": symbol, "side": side, "status": "SKIPPED", "reason": "exchange_order_snapshot_invalid"})

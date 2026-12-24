@@ -415,6 +415,42 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["data"][-1]["positionSide"], "SHORT")
         self.assertEqual(result["data"][-1]["stopOrderType"], "TAKE_PROFIT")
 
+    async def test_get_algo_execution_order_reads_v1_executed_order_id(self):
+        requests = []
+
+        def handler(request):
+            requests.append(request)
+            return httpx.Response(200, json={
+                "time": "1767952800000", "orderId": "12345",
+                "executedOrderId": "67890", "type": "STOP_PROFIT_LOSS",
+                "symbol": "BTC-SWAP-USDT", "side": "SELL_CLOSE",
+                "status": "ORDER_FILLED", "orderType": "STOP_LONG_LOSS",
+            })
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), base_url="https://api.toobit.com"
+        ) as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client.get_algo_execution_order(order_id="12345")
+
+        self.assertEqual(result["data"]["executedOrderId"], "67890")
+        self.assertEqual(requests[0].url.path, "/api/v1/futures/order")
+        self.assertEqual(requests[0].url.params["orderId"], "12345")
+        self.assertEqual(requests[0].url.params["type"], "STOP")
+        self.assertEqual(requests[0].url.params["category"], "USDT")
+
+    async def test_get_algo_execution_order_rejects_mismatched_algo_identity(self):
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda request: httpx.Response(200, json={
+                "time": "1767952800000", "orderId": "99999",
+                "executedOrderId": "67890", "type": "STOP_PROFIT_LOSS",
+            })),
+            base_url="https://api.toobit.com",
+        ) as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            with self.assertRaisesRegex(ToobitV2OrderError, "identity_mismatch"):
+                await client.get_algo_execution_order(order_id="12345")
+
     async def test_get_algo_order_queries_exact_exchange_id_read_only(self):
         def handler(request):
             self.assertEqual(request.method, "GET")

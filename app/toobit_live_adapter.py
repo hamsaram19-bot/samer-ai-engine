@@ -2817,6 +2817,8 @@ def _persist_report_history(
                 "invalid_realized_pnl": 0,
                 "missing_position_id": 0,
                 "matched": 0,
+                "journal_updated": 0,
+                "journal_missing": 0,
             }
             if has_order_ledger:
                 for row in history_rows:
@@ -2894,12 +2896,15 @@ def _persist_report_history(
                          attribution_now.isoformat(), attribution_now.isoformat()),
                     )
                     try:
-                        record_exactly_attributed_strategy_outcome(
+                        journal_updated = record_exactly_attributed_strategy_outcome(
                             db, event_id=event_id, net_pnl=float(pnl),
                             outcome_status=status,
                             verified_entry_order_id=sorted(entry_order_ids)[0],
                             recorded_at=attribution_now.isoformat(),
                         )
+                        attribution_diagnostics[
+                            "journal_updated" if journal_updated else "journal_missing"
+                        ] += 1
                     except sqlite3.OperationalError:
                         # Strategy journaling may not have been enabled at order time.
                         pass
@@ -2908,7 +2913,8 @@ def _persist_report_history(
                 "TOOBIT_STRATEGY_ATTRIBUTION_DIAGNOSTICS "
                 "history_rows=%s ledger_available=%s missing_open_time=%s "
                 "unsupported_side=%s no_entry_fill=%s no_ledger_match=%s "
-                "ambiguous_match=%s invalid_realized_pnl=%s missing_position_id=%s matched=%s"
+                "ambiguous_match=%s invalid_realized_pnl=%s missing_position_id=%s "
+                "matched=%s journal_updated=%s journal_missing=%s"
                 % (
                     attribution_diagnostics["history_rows"],
                     attribution_diagnostics["ledger_available"],
@@ -2920,6 +2926,8 @@ def _persist_report_history(
                     attribution_diagnostics["invalid_realized_pnl"],
                     attribution_diagnostics["missing_position_id"],
                     attribution_diagnostics["matched"],
+                    attribution_diagnostics["journal_updated"],
+                    attribution_diagnostics["journal_missing"],
                 ),
                 flush=True,
             )

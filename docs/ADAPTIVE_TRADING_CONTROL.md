@@ -69,3 +69,6 @@ The current scanner objective proposes a 0.30–0.75 ATR target, while the exist
 ## Exact-policy backtest
 
 The adaptive backtest now applies the same `samer-15m-net-objective-v1` target evaluator used by scanner entries, and rejects any candle series that is not contiguous, aligned 15-minute OHLCV. It retains the current 1.5 ATR stop for comparison, uses the 15m evaluator's 0.30–0.75 ATR target, and reports gross and net reward/risk (including adverse entry/exit slippage, taker fees and adverse observed funding), target hit on the first 15m candle, actual simulated holding duration, cost-inclusive expectancy, drawdown and walk-forward folds. The maximum holding setting is a historical simulation boundary only; it is not a live 15-minute liquidation timer. The current stop/target geometry is under review and must not be released until out-of-sample results support it.
+
+
+The adaptive backtest also reports net target-to-stop reward/risk after adverse entry/exit slippage, taker fees and adverse observed funding. It includes a per-trade net ratio, mean net ratio, and a count of trades whose modeled target reward is non-positive after costs. These metrics are diagnostics, not a live execution floor; the current target/stop policy remains subject to empirical validation.

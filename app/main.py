@@ -1726,7 +1726,10 @@ def chronological_holdout_evaluation(trades, candles, split_fraction=0.70, minim
 async def adaptive_strategy_backtest(
     symbol: str,
     interval: str = Query("15m", pattern="^15m$"),
-    limit: int = Query(500, ge=80, le=1000),
+    # The Toobit mark-price endpoint supports up to 2000 rows per request.
+    # Leave three rows for closed-candle normalization and use the larger
+    # historical window for more meaningful out-of-sample reference samples.
+    limit: int = Query(1000, ge=80, le=1997),
     fee_bps_per_side: float = Query(5.0, ge=0, le=100),
     slippage_bps_per_side: float = Query(2.0, ge=0, le=100),
     compare_stop_geometry: bool = Query(False),

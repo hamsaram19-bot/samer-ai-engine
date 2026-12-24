@@ -1462,5 +1462,63 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                 await client.list_open_orders_all()
 
 
+    async def test_user_trade_history_retries_one_transient_transport_failure(self):
+        calls = []
+        def handler(request):
+            calls.append(request)
+            if len(calls) == 1:
+                raise httpx.ConnectTimeout("temporary", request=request)
+            self.assertEqual(request.url.path, "/api/v1/futures/userTrades")
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
+            self.assertIn("timestamp", query)
+            return httpx.Response(200, json={"code": 200, "data": []})
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client.get_user_trades(
+                symbol="BTC-SWAP-USDT", start_time_ms=1700000000000,
+                end_time_ms=1700000001000,
+            )
+        self.assertEqual(result["data"], [])
+        self.assertEqual(len(calls), 2)
+
+    async def test_funding_history_retries_server_error_with_fresh_signed_request(self):
+        calls = []
+        def handler(request):
+            calls.append(request)
+            self.assertEqual(request.url.path, "/api/v2/account/balance-flow")
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertEqual(query["flowType"], ["FUNDING_SETTLEMENT"])
+            self.assertNotIn("category", query)
+            self.assertIn("timestamp", query)
+            if len(calls) == 1:
+                return httpx.Response(503, json={"code": "TEMP", "msg": "unavailable"})
+            return httpx.Response(200, json={"code": 200, "data": []})
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client.get_funding_flows(
+                start_time_ms=1700000000000, end_time_ms=1700000001000,
+            )
+        self.assertEqual(result["data"], [])
+        self.assertEqual(len(calls), 2)
+        self.assertNotEqual(calls[0].url.query, calls[1].url.query)
+
+    async def test_history_read_does_not_retry_authentication_failure(self):
+        calls = []
+        def handler(request):
+            calls.append(request)
+            return httpx.Response(401, json={"code": -2015, "msg": "invalid api key"})
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            with self.assertRaisesRegex(ToobitV2OrderError, "toobit_http_401"):
+                await client.get_funding_flows(
+                    start_time_ms=1700000000000, end_time_ms=1700000001000,
+                )
+        self.assertEqual(len(calls), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

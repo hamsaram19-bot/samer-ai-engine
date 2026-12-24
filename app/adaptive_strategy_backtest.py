@@ -60,6 +60,7 @@ def run_regime_adaptive_backtest(
     leverage_cap: float = 3.0,
     oos_split_fraction: float = 0.7,
     minimum_oos_trades: int = 20,
+    funding_coverage_verified: bool = False,
 ) -> dict[str, Any]:
     """Use only closed signal bars; fill at next open and conservatively resolve intrabar ties."""
     if not isinstance(candles, list) or len(candles) < 80:
@@ -168,6 +169,8 @@ def run_regime_adaptive_backtest(
             net_target_reward_pct / net_stop_loss_pct if net_stop_loss_pct > 0 else None
         )
         trades.append({
+            "funding_coverage_verified": bool(funding_coverage_verified),
+            "net_return_is_fully_cost_adjusted": bool(funding_coverage_verified),
             "strategy_id": decision["strategy_id"],
             "strategy_version": decision["strategy_version"],
             "regime": decision["regime"],
@@ -236,8 +239,17 @@ def run_regime_adaptive_backtest(
             "test_end_time_ms": end_time,
             **_metrics(fold_trades, risk_fraction_pct=risk_fraction_pct, leverage_cap=leverage_cap),
         })
+    sample_status = "ok" if oos_metrics["trades"] >= minimum_oos_trades else "insufficient_oos_sample"
+    result_status = sample_status if funding_coverage_verified else "funding_coverage_unverified"
     return {
-        "status": "ok" if oos_metrics["trades"] >= minimum_oos_trades else "insufficient_oos_sample",
+        "status": result_status,
+        "sample_status": sample_status,
+        "net_metrics_status": (
+            "COMPLETE_FUNDING_COVERAGE_VERIFIED"
+            if funding_coverage_verified
+            else "OBSERVED_FUNDING_ONLY_NOT_VALID_FOR_PROFITABILITY_CLAIMS"
+        ),
+        "funding_coverage_verified": bool(funding_coverage_verified),
         "mode": "REGIME_ADAPTIVE_NEXT_BAR_BACKTEST",
         "strategy_version": "samer-multi-model-v1",
         "trade_objective_policy": "samer-15m-net-objective-v1",
@@ -267,7 +279,7 @@ def run_regime_adaptive_backtest(
             "intrabar_ambiguity": "stop_loss_first",
             "fees": "adverse_taker_fee_both_sides",
             "slippage": "adverse_entry_and_exit",
-            "funding": "observed_settlement_events_only; missing history is not fabricated",
+            "funding": ("complete_history_verified" if funding_coverage_verified else "observed_settlement_events_only; coverage unverified; net metrics are screening-only"),
             "position_sizing": "0.5_percent_equity_risk_budget; 3x leverage cap",
             "automatic_live_parameter_promotion": False,
             "15m_target_hit_rate_pct": round(

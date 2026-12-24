@@ -12,6 +12,7 @@ import hashlib
 from urllib.parse import urlencode
 import json
 import os
+import time
 import uuid
 import xml.etree.ElementTree as ET
 
@@ -4808,6 +4809,15 @@ def _strategy_attribution_health(summary: Any) -> dict[str, Any]:
     }
 
 
+LIVE_RISK_LEARNING_INTERVAL_SECONDS = 300.0
+
+
+def _remaining_live_learning_sleep(started_at: float, now: float) -> float:
+    """Keep the equity/risk worker on a fixed cadence even after a long history read."""
+    elapsed = max(0.0, float(now) - float(started_at))
+    return max(0.0, LIVE_RISK_LEARNING_INTERVAL_SECONDS - elapsed)
+
+
 LIVE_OUTCOME_FULL_HISTORY_SYNC_INTERVAL_CYCLES = 12
 
 
@@ -4838,6 +4848,7 @@ async def live_15m_position_monitor_background_worker():
     logger.info("LIVE_15M_POSITION_MONITOR_WORKER_STARTED interval_seconds=60")
     print("LIVE_15M_POSITION_MONITOR_WORKER_STARTED interval_seconds=60", flush=True)
     while True:
+        cycle_monotonic_started = time.monotonic()
         if _live_strategy_execution_enabled():
             cycle_started_at = datetime.now(timezone.utc).isoformat()
             previous_snapshot = PAPER.get("live_15m_position_monitor")
@@ -4961,6 +4972,22 @@ async def live_15m_position_monitor_background_worker():
                 )
         await asyncio.sleep(60)
 
+def _safe_toobit_symbol_conflict_samples(errors: Any) -> str:
+    """Expose bounded symbol identity samples for diagnosing fail-closed conflicts."""
+    if not isinstance(errors, (list, tuple)):
+        return "none"
+    samples = []
+    marker = "balance_flow_page_symbol_conflict:"
+    for raw in errors:
+        if not isinstance(raw, str) or marker not in raw:
+            continue
+        detail = raw.split(marker, 1)[1]
+        safe = re.sub(r"[^A-Za-z0-9_=-]", "_", detail)[:160]
+        if safe:
+            samples.append(safe)
+    return "|".join(samples[:5]) or "none"
+
+
 def _safe_toobit_error_categories(errors: Any) -> str:
     """Return bounded error codes without symbols, order IDs, or raw messages."""
     if not isinstance(errors, (list, tuple)):
@@ -5061,7 +5088,7 @@ async def live_risk_learning_background_worker():
                             Response(), days=sync_days, limit=500,
                             authorization=f"Bearer {token}",
                         ),
-                        timeout=120.0,
+                        timeout=180.0,
                     )
                     outcome_checked_at = datetime.now(timezone.utc).isoformat()
                     # The Toobit history endpoint is account-wide. Only the
@@ -5103,6 +5130,9 @@ async def live_risk_learning_background_worker():
                         "funding_error_categories": _safe_toobit_error_categories(
                             report.get("funding_fetch_errors")
                         ),
+                        "funding_symbol_conflict_samples": _safe_toobit_symbol_conflict_samples(
+                            report.get("funding_fetch_errors")
+                        ),
                         "user_trade_fetch_complete": report.get("user_trade_fill_fetch_complete"),
                         "user_trade_data_complete": report.get("user_trade_fill_data_complete"),
                         "user_trade_fee_complete": report.get("user_trade_fill_fee_data_complete"),
@@ -5138,7 +5168,9 @@ async def live_risk_learning_background_worker():
                 ),
                 flush=True,
             )
-        await asyncio.sleep(300)
+        await asyncio.sleep(_remaining_live_learning_sleep(
+            cycle_monotonic_started, time.monotonic(),
+        ))
 
 
 async def paper_worker():

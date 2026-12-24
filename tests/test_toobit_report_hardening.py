@@ -69,7 +69,28 @@ class _ReportCase(unittest.IsolatedAsyncioTestCase):
             return db.execute(query).fetchone()
 
 
+class HistoryQueryValidationTests(unittest.TestCase):
+    def test_89_day_window_is_allowed_within_toobit_safety_margin(self):
+        adapter._validate_history_report_query(89, 500)
+        adapter._validate_history_report_query(90, 500)
+        with self.assertRaises(adapter.HTTPException):
+            adapter._validate_history_report_query(91, 500)
+
+
 class FundingCompletenessTests(_ReportCase):
+    async def test_89_day_window_is_complete_inside_supported_boundary(self):
+        result = await self.report([_position_row()], days=89, fetch=AsyncMock(return_value=[]))
+        self.assertTrue(result["funding_fetch_complete"])
+        self.assertNotIn("funding_history_exceeds_90_days", result["funding_fetch_errors"])
+        self.assertEqual(
+            result["funding_window_end_ms"] - result["funding_window_start_ms"],
+            89 * DAY_MS,
+        )
+
+    def test_history_fetch_deadlines_allow_bounded_retry_windows(self):
+        self.assertEqual(adapter.FUNDING_FETCH_DEADLINE_SECONDS, 60.0)
+        self.assertEqual(adapter.USER_TRADES_FETCH_DEADLINE_SECONDS, 60.0)
+
     async def test_start_older_than_90_days_is_incomplete_not_zero(self):
         fetch = AsyncMock(return_value=[])
         old = _position_row(openTime=int(time.time() * 1000) - 120 * DAY_MS)

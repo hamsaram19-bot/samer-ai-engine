@@ -1293,15 +1293,21 @@ async def _fetch_complete_funding_settlements(
 
 
 def _candidate_has_pre_entry_snapshot_metadata(candidate: dict[str, Any]) -> bool:
-    """Whether a ledger candidate has the minimum pre-entry evidence fields.
+    """Whether a ledger candidate has complete, well-formed pre-entry evidence.
 
-    Legacy candidates without these fields are not proof of a lifecycle. They
-    may be skipped while other candidates are independently reconciled; if no
+    Legacy or malformed candidates are not proof of a lifecycle. They may be
+    skipped while other candidates are independently reconciled; if no
     candidate verifies, the lifecycle remains blocked.
     """
     quantity = candidate.get("pre_entry_position_contracts")
     timestamp = str(candidate.get("pre_entry_snapshot_at") or "").strip()
-    return quantity not in (None, "") and bool(timestamp)
+    if quantity in (None, "") or not timestamp:
+        return False
+    try:
+        parsed_quantity = Decimal(str(quantity))
+    except (InvalidOperation, TypeError, ValueError):
+        return False
+    return parsed_quantity.is_finite() and parsed_quantity >= 0
 
 
 def _candidate_is_terminal_without_fill(candidate: dict[str, Any]) -> bool:

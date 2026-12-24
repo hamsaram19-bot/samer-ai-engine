@@ -27,7 +27,7 @@ class AdaptiveRiskPolicyTests(unittest.TestCase):
     def test_risk_policy_report_is_the_canonical_live_policy(self):
         report = risk_policy_report()
         self.assertEqual(report["policy_version"], "samer-adaptive-risk-v2")
-        self.assertEqual(report["per_trade_risk_pct"], "0.500")
+        self.assertEqual(report["per_trade_risk_pct"], "0.5")
         self.assertEqual(report["portfolio_open_risk_soft_target_pct"], "2.0")
         self.assertEqual(report["portfolio_open_risk_emergency_lock_pct"], "5.0")
         self.assertEqual(

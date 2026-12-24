@@ -43,9 +43,9 @@ class FreqtradeReferenceBacktestTests(unittest.TestCase):
             candles, funding_coverage_verified=True, minimum_oos_trades=1
         )
         self.assertTrue(result["funding_coverage_verified"])
-        self.assertTrue(result["samer"]["validation"]["funding_coverage_verified"])
-        self.assertTrue(result["freqtrade_reference"]["validation"]["funding_coverage_verified"])
-        self.assertTrue(result["freqtrade_futures_sample_reference"]["validation"]["funding_coverage_verified"])
+        self.assertTrue(result["samer"]["funding_coverage_verified"])
+        self.assertTrue(result["freqtrade_reference"]["funding_coverage_verified"])
+        self.assertTrue(result["freqtrade_futures_sample_reference"]["funding_coverage_verified"])
 
 
     def test_reference_uses_documented_rsi_rules_and_next_bar_fills(self):

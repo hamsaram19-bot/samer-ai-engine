@@ -266,7 +266,9 @@ class ClosedHistoryPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(persisted, (True, None))
         self.assertEqual(attribution, ("client-order-1", "live-event-1", "CLOSED", "1.75"))
         self.assertEqual(summary["groups"][0]["closed_trades"], 1)
-        self.assertEqual(summary["groups"][0]["net_pnl"], 1.75)
+        self.assertEqual(summary["groups"][0]["realized_pnl_after_fees_ex_funding"], 1.75)
+        self.assertEqual(summary["pnl_scope"], "TOOBIT_REALIZED_PNL_AFTER_TRADING_FEES_FUNDING_UNATTRIBUTED")
+        self.assertEqual(summary["funding_attribution"], "NOT_LINKED_TO_INDIVIDUAL_POSITIONS")
 
     async def test_same_symbol_side_and_time_without_exact_order_id_is_not_attributed(self):
         import datetime

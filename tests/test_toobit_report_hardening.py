@@ -112,6 +112,27 @@ class HistoryPositionFetchRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 1)
 
 
+class HistoryPositionFetchRetryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_history_positions_retries_rate_limit_with_retry_after(self):
+        calls = []
+
+        def handler(request):
+            calls.append(request)
+            if len(calls) == 1:
+                return httpx.Response(429, headers={"Retry-After": "0.15"}, json={"code": "RATE_LIMIT"})
+            return httpx.Response(200, json=[])
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), base_url="https://api.toobit.com"
+        ) as http:
+            rows = await adapter._fetch_history_positions_range(
+                http, key="key", secret="secret", start_ms=1000, end_ms=2000, limit=2,
+            )
+        self.assertEqual(rows, [])
+        self.assertEqual(len(calls), 2)
+        self.assertNotEqual(calls[0].url.query, calls[1].url.query)
+
+
 class HistoryWindowValidationTests(unittest.TestCase):
     def test_supported_89_day_window_is_accepted(self):
         adapter._validate_history_report_query(89, 500)

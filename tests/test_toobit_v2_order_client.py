@@ -1612,6 +1612,41 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                 )
         self.assertEqual(len(calls), 1)
 
+    async def test_v1_tpsl_history_preserves_executed_order_id_and_paginates(self):
+        calls = []
+
+        def handler(request):
+            calls.append(request)
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertEqual(request.url.path, "/api/v1/futures/historyOrders")
+            self.assertEqual(query["type"], ["STOP"])
+            self.assertEqual(query["category"], ["USDT"])
+            self.assertEqual(query["startTime"], ["1000"])
+            self.assertEqual(query["endTime"], ["2000"])
+            if len(calls) == 1:
+                self.assertNotIn("orderId", query)
+                rows = [
+                    {"orderId": "300", "executedOrderId": "900", "symbol": "BTC-SWAP-USDT", "time": "1900", "type": "STOP_PROFIT_LOSS", "orderType": "STOP_LONG_LOSS", "side": "SELL_CLOSE"},
+                    {"orderId": "299", "executedOrderId": "0", "symbol": "ETH-SWAP-USDT", "time": "1800", "type": "STOP_PROFIT_LOSS", "orderType": "STOP_SHORT_PROFIT", "side": "BUY_CLOSE"},
+                ]
+            else:
+                self.assertEqual(query["orderId"], ["299"])
+                rows = [
+                    {"orderId": "298", "executedOrderId": "901", "symbol": "BTC-SWAP-USDT", "time": "1700", "type": "STOP_PROFIT_LOSS", "orderType": "STOP_LONG_PROFIT", "side": "SELL_CLOSE"},
+                ]
+            return httpx.Response(200, json=rows)
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), base_url="https://api.toobit.com"
+        ) as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client.list_history_tpsl_orders_v1_all(
+                start_time_ms=1000, end_time_ms=2000, page_size=2, max_pages=3,
+            )
+        self.assertEqual([row["orderId"] for row in result["data"]], ["300", "299", "298"])
+        self.assertEqual(result["data"][0]["executedOrderId"], "900")
+        self.assertEqual(len(calls), 2)
+
     async def test_v2_regular_history_orders_paginate_account_wide(self):
         calls = []
 

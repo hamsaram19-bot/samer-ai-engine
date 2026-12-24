@@ -1868,7 +1868,7 @@ def chronological_holdout_evaluation(trades, candles, split_fraction=0.70, minim
 async def adaptive_strategy_backtest(
     symbol: str,
     interval: str = Query("15m", pattern="^15m$"),
-    # Fetch the larger historical window through Toobit's 1,000-row pages.
+    # Fetch the larger historical window through Toobit's documented 2,000-row pages.
     # Leave three rows for closed-candle normalization.
     limit: int = Query(1000, ge=80, le=8500),
     fee_bps_per_side: float = Query(5.0, ge=0, le=100),

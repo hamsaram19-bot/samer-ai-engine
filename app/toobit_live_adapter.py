@@ -3575,10 +3575,13 @@ def _persist_report_history(
                 "ledger_row_no_execution=%s ledger_row_other=%s "
                 "ambiguous_match=%s invalid_realized_pnl=%s missing_position_id=%s "
                 "matched=%s journal_updated=%s journal_missing=%s close_reason_stop_loss=%s "
-                "close_reason_take_profit=%s close_reason_staged_profit=%s close_reason_unknown=%s "
+                "close_reason_take_profit=%s close_reason_staged_profit=%s "
+                "close_reason_samer_market_exit=%s close_reason_samer_limit_exit=%s "
+                "close_reason_samer_managed_exit=%s close_reason_unknown=%s "
                 "evidence_no_exit_fill=%s evidence_protection_ids_missing=%s "
                 "evidence_exit_fill_unmapped=%s evidence_ambiguous=%s "
                 "evidence_invalid_window=%s evidence_not_closed=%s evidence_exact_match=%s "
+                "evidence_exit_fill_samer_ledger_mapped=%s "
                 "history_order_rows=%s history_order_execution_links=%s"
                 % (
                     attribution_diagnostics["history_rows"],
@@ -3604,6 +3607,9 @@ def _persist_report_history(
                     attribution_diagnostics["close_reason_stop_loss"],
                     attribution_diagnostics["close_reason_take_profit"],
                     attribution_diagnostics["close_reason_staged_profit"],
+                    attribution_diagnostics["close_reason_samer_market_exit"],
+                    attribution_diagnostics["close_reason_samer_limit_exit"],
+                    attribution_diagnostics["close_reason_samer_managed_exit"],
                     attribution_diagnostics["close_reason_unknown"],
                     attribution_diagnostics["close_reason_evidence_no_exit_fill"],
                     attribution_diagnostics["close_reason_evidence_protection_ids_missing"],
@@ -3612,6 +3618,7 @@ def _persist_report_history(
                     attribution_diagnostics["close_reason_evidence_invalid_window"],
                     attribution_diagnostics["close_reason_evidence_not_closed"],
                     attribution_diagnostics["close_reason_evidence_exact_match"],
+                    attribution_diagnostics["close_reason_evidence_exit_fill_samer_ledger_mapped"],
                     attribution_diagnostics["history_order_rows"],
                     attribution_diagnostics["history_order_execution_links"],
                 ),

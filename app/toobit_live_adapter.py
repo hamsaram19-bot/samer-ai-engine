@@ -2608,9 +2608,28 @@ def _load_saved_tpsl_order_records_for_entries(
             ).fetchone() is not None
             if not ledger_exists:
                 return [], "order_ledger_unavailable"
+            staged_exists = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='samer_staged_profit_intents'"
+            ).fetchone() is not None
             records_by_id: dict[str, dict[str, Any]] = {}
             conflicts: set[str] = set()
             seen_entries: set[tuple[str, str, str]] = set()
+
+            def add_record(raw_id: Any, symbol: str, position_side: str, leg: str) -> None:
+                algo_id = str(raw_id or "").strip()
+                if not re.fullmatch(r"[0-9]{1,32}", algo_id):
+                    return
+                record = {
+                    "order_id": algo_id, "symbol": symbol,
+                    "position_side": position_side, "stop_order_type": leg,
+                }
+                previous = records_by_id.get(algo_id)
+                if previous is not None and previous != record:
+                    records_by_id.pop(algo_id, None)
+                    conflicts.add(algo_id)
+                elif algo_id not in conflicts:
+                    records_by_id[algo_id] = record
+
             for fill in user_trade_rows:
                 if not isinstance(fill, dict):
                     continue
@@ -2628,8 +2647,10 @@ def _load_saved_tpsl_order_records_for_entries(
                     continue
                 seen_entries.add(entry_key)
                 position_side = "LONG" if entry_side == "BUY_OPEN" else "SHORT"
+                ledger_side = "BUY" if entry_side == "BUY_OPEN" else "SELL"
                 rows = db.execute(
-                    """SELECT m.symbol,m.position_side,m.stop_loss_order_id,m.take_profit_order_id
+                    """SELECT l.client_order_id,m.symbol,m.position_side,
+                              m.stop_loss_order_id,m.take_profit_order_id
                        FROM samer_order_ledger AS l
                        JOIN samer_live_order_protection AS m
                          ON m.client_order_id=l.client_order_id
@@ -2638,35 +2659,32 @@ def _load_saved_tpsl_order_records_for_entries(
                          AND UPPER(COALESCE(m.symbol,''))=?
                          AND UPPER(m.position_side)=? AND m.strategy_entry_submitted=1
                          AND m.strategy_event_id IS NOT NULL""",
-                    (order_id, symbol, entry_side, symbol, position_side),
+                    (order_id, symbol, ledger_side, symbol, position_side),
                 ).fetchall()
-                for protection_symbol, protection_side, stop_id, take_id in rows:
+                for client_order_id, protection_symbol, protection_side, stop_id, take_id in rows:
                     if (
                         str(protection_symbol or "").strip().upper() != symbol
                         or str(protection_side or "").strip().upper() != position_side
                     ):
                         continue
-                    for raw_id, leg in ((stop_id, "STOP_LOSS"), (take_id, "TAKE_PROFIT")):
-                        algo_id = str(raw_id or "").strip()
-                        if not re.fullmatch(r"[0-9]{1,32}", algo_id):
-                            continue
-                        record = {
-                            "order_id": algo_id, "symbol": symbol,
-                            "position_side": position_side, "stop_order_type": leg,
-                        }
-                        previous = records_by_id.get(algo_id)
-                        if previous is not None and previous != record:
-                            records_by_id.pop(algo_id, None)
-                            conflicts.add(algo_id)
-                        elif algo_id not in conflicts:
-                            records_by_id[algo_id] = record
+                    add_record(stop_id, symbol, position_side, "STOP_LOSS")
+                    add_record(take_id, symbol, position_side, "TAKE_PROFIT")
+                    if staged_exists:
+                        position_key = f"toobit-entry:{client_order_id}:{order_id}"
+                        staged_rows = db.execute(
+                            """SELECT pre_close_stop_order_id,pre_close_take_profit_order_id
+                               FROM samer_staged_profit_intents WHERE position_key=?""",
+                            (position_key,),
+                        ).fetchall()
+                        for prior_stop_id, prior_take_id in staged_rows:
+                            add_record(prior_stop_id, symbol, position_side, "STOP_LOSS")
+                            add_record(prior_take_id, symbol, position_side, "TAKE_PROFIT")
             records = sorted(
                 records_by_id.values(), key=lambda item: int(item["order_id"]),
             )
             return records, None
     except (sqlite3.Error, OSError):
         return [], "saved_tpsl_order_records_unavailable"
-
 
 def _verified_close_reason_from_fills(
     row: dict[str, Any],

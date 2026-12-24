@@ -5164,6 +5164,9 @@ async def live_risk_learning_background_worker():
                         "user_trade_fetch_complete": report.get("user_trade_fill_fetch_complete"),
                         "user_trade_data_complete": report.get("user_trade_fill_data_complete"),
                         "user_trade_fee_complete": report.get("user_trade_fill_fee_data_complete"),
+                        "tpsl_history_fetch_complete": report.get("tpsl_history_fetch_complete"),
+                        "tpsl_history_orders": report.get("tpsl_history_order_count"),
+                        "close_reason_evidence_complete": report.get("close_reason_evidence_complete"),
                         "user_trade_full_lifecycle": report.get("user_trade_fills_cover_full_lifecycle"),
                         "user_trade_error_count": len(report.get("user_trade_fill_fetch_errors") or []),
                         "user_trade_error_categories": _safe_toobit_error_categories(

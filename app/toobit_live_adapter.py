@@ -2363,8 +2363,17 @@ async def _get_history_positions_with_retry(
                 raise
             await asyncio.sleep(0.15 * attempt)
             continue
-        if response.status_code >= 500 and attempt < max_attempts:
-            await asyncio.sleep(0.15 * attempt)
+        retryable_status = response.status_code >= 500 or response.status_code == 429
+        if retryable_status and attempt < max_attempts:
+            if response.status_code == 429:
+                try:
+                    retry_after = float(response.headers.get("Retry-After", "0.5"))
+                except (TypeError, ValueError):
+                    retry_after = 0.5 * attempt
+                retry_delay = min(2.0, max(0.1, retry_after))
+            else:
+                retry_delay = 0.15 * attempt
+            await asyncio.sleep(retry_delay)
             continue
         response.raise_for_status()
         return response

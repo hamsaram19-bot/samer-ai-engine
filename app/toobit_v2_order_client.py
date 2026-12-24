@@ -189,7 +189,7 @@ class ToobitV2OrderClient:
                         delay_seconds = float(retry_after) if retry_after is not None else 0.15 * (attempt + 1)
                     except (TypeError, ValueError):
                         delay_seconds = 0.15 * (attempt + 1)
-                    delay_seconds = min(max(delay_seconds, 0.1), 2.0)
+                    delay_seconds = min(max(delay_seconds, 0.15), 5.0)
                 else:
                     delay_seconds = 0.15 * (attempt + 1)
             except httpx.RequestError as exc:

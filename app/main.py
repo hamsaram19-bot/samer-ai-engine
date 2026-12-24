@@ -4848,7 +4848,6 @@ async def live_15m_position_monitor_background_worker():
     logger.info("LIVE_15M_POSITION_MONITOR_WORKER_STARTED interval_seconds=60")
     print("LIVE_15M_POSITION_MONITOR_WORKER_STARTED interval_seconds=60", flush=True)
     while True:
-        cycle_monotonic_started = time.monotonic()
         if _live_strategy_execution_enabled():
             cycle_started_at = datetime.now(timezone.utc).isoformat()
             previous_snapshot = PAPER.get("live_15m_position_monitor")
@@ -5027,6 +5026,7 @@ async def live_risk_learning_background_worker():
     logger.info("LIVE_RISK_LEARNING_WORKER_STARTED interval_seconds=300")
     print("LIVE_RISK_LEARNING_WORKER_STARTED interval_seconds=300", flush=True)
     while True:
+        cycle_monotonic_started = time.monotonic()
         if _live_strategy_execution_enabled():
             cycle_started_at = datetime.now(timezone.utc).isoformat()
             LIVE_RISK_LEARNING_STATUS.update({

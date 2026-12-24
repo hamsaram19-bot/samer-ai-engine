@@ -93,6 +93,48 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(requests), 3)
 
 
+    async def test_account_wide_history_orders_omits_symbol_and_validates_each_row(self):
+        requests = []
+        anchor = {
+            "orderId": "300", "clientOrderId": "cid-3", "symbol": "BTC-SWAP-USDT",
+            "time": "1700000000900", "status": "FILLED", "executedQty": "1",
+        }
+        pages = [
+            [dict(anchor)],
+            [
+                dict(anchor),
+                {"orderId": "200", "clientOrderId": "cid-2", "symbol": "ETH-SWAP-USDT",
+                 "time": "1700000000800", "status": "FILLED", "executedQty": "2"},
+            ],
+            [{"orderId": "100", "clientOrderId": "cid-1", "symbol": "BTC-SWAP-USDT",
+              "time": "1700000000700", "status": "FILLED", "executedQty": "1"}],
+        ]
+
+        def handler(request):
+            requests.append(request)
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertNotIn("symbol", query)
+            self.assertEqual(query["category"], ["USDT"])
+            if len(requests) == 1:
+                self.assertNotIn("orderId", query)
+            elif len(requests) == 2:
+                self.assertEqual(query["orderId"], ["301"])
+            else:
+                self.assertEqual(query["orderId"], ["200"])
+            return httpx.Response(200, json={"code": 200, "data": pages[len(requests) - 1]})
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), base_url="https://api.toobit.com"
+        ) as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client.list_history_orders(
+                symbol=None, start_time_ms=1700000000000, end_time_ms=1700000001000,
+                page_size=2, max_pages=3,
+            )
+        self.assertEqual([row["orderId"] for row in result["data"]], ["300", "200", "100"])
+        self.assertEqual({row["symbol"] for row in result["data"]}, {"BTC-SWAP-USDT", "ETH-SWAP-USDT"})
+        self.assertEqual(len(requests), 3)
+
     async def test_v1_close_order_lookup_uses_client_id(self):
         def handler(request):
             self.assertEqual(request.method, "GET")

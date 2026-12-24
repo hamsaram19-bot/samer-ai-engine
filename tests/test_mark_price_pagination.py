@@ -39,7 +39,8 @@ class FuturesMarkPricePaginationTests(unittest.TestCase):
             limit = int(query["limit"][0])
             self.assertEqual(limit, 2000)
             last_closed = now_floor - interval_ms
-            stamps = list(range(start, min(end, last_closed + interval_ms), interval_ms))[:limit]
+            # Toobit treats the `from` boundary as exclusive.
+            stamps = list(range(start + interval_ms, min(end, last_closed + interval_ms), interval_ms))[:limit]
             return {
                 "code": 200,
                 "data": [
@@ -68,6 +69,9 @@ class FuturesMarkPricePaginationTests(unittest.TestCase):
         self.assertGreaterEqual(len(calls), 2)
         self.assertEqual(candles, sorted(candles, key=lambda row: row["time"]))
         self.assertEqual(len({row["time"] for row in candles}), len(candles))
+        quality = main.candle_sequence_quality(candles, interval_ms, now_ms)
+        self.assertEqual(quality["status"], "ok")
+        self.assertEqual(quality["gap_count"], 0)
         self.assertTrue(all(row["time"] + interval_ms <= now_ms for row in candles))
 
 

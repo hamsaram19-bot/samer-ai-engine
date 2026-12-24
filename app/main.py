@@ -965,7 +965,7 @@ def rsi(values: list[float], period: int = 14) -> float:
 
 
 def backtest_exchange_fetch_limit(requested_limit: int) -> int:
-    """Cap a single Toobit mark-price history request to its verified 2,000-row window."""
+    """Allow the paginated Toobit reader to fetch the full verified research window."""
     if (
         isinstance(requested_limit, bool)
         or not isinstance(requested_limit, int)
@@ -973,7 +973,7 @@ def backtest_exchange_fetch_limit(requested_limit: int) -> int:
         or requested_limit > 8640
     ):
         raise ValueError("invalid_backtest_candle_limit")
-    return min(requested_limit, 2000)
+    return requested_limit
 
 
 def candle_sequence_quality(candles, interval_ms: int, now_ms: int):
@@ -4767,6 +4767,10 @@ async def wait_for_initial_intelligence_refresh(
 LIVE_RISK_LEARNING_TASK = None
 LIVE_15M_POSITION_MONITOR_TASK = None
 MARKET_HISTORY_TASK = None
+# Each process performs one historical backfill attempt per symbol, then only
+# refreshes the recent overlap. This avoids repeatedly paging into the exchange
+# retention boundary every 15 minutes.
+MARKET_HISTORY_BACKFILL_ATTEMPTED: set[str] = set()
 MARKET_HISTORY_HEALTH = {
     "worker_started_at": None,
     "last_sync_at": None,
@@ -5239,7 +5243,7 @@ async def market_candle_history_background_worker():
     while True:
         async def sync_symbol(symbol: str):
             existing = await asyncio.to_thread(market_candle_history_count, symbol, "15m")
-            fetch_limit = 2000 if existing == 0 else 80
+            fetch_limit = 8500 if symbol not in MARKET_HISTORY_BACKFILL_ATTEMPTED else 80
             candles = await asyncio.wait_for(
                 fetch_closed_futures_mark_price_candles(symbol, "15m", limit=fetch_limit),
                 timeout=45.0,
@@ -5254,6 +5258,8 @@ async def market_candle_history_background_worker():
             persisted = await asyncio.to_thread(
                 persist_market_candles, symbol, "15m", candles
             )
+            if fetch_limit == 8500:
+                MARKET_HISTORY_BACKFILL_ATTEMPTED.add(symbol)
             return {
                 "upserted": persisted["upserted"],
                 "stored_candles": persisted["stored_candles"],

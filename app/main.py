@@ -5187,6 +5187,7 @@ async def live_risk_learning_background_worker():
                         "history_days": sync_days,
                         "funding_complete": report.get("funding_fetch_complete"),
                         "funding_flows": report.get("funding_flow_count"),
+                        "funding_symbol_identity_conflicts": report.get("funding_symbol_identity_conflict_count"),
                         "funding_full_lifecycle": report.get("funding_covers_full_lifecycle"),
                         "funding_error_count": len(report.get("funding_fetch_errors") or []),
                         "funding_error_categories": _safe_toobit_error_categories(

@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
-from app.adaptive_risk_policy import evaluate_and_record_adaptive_risk
+from app.adaptive_risk_policy import evaluate_and_record_adaptive_risk, risk_policy_report
 
 
 class AdaptiveRiskPolicyTests(unittest.TestCase):
@@ -23,6 +23,19 @@ class AdaptiveRiskPolicyTests(unittest.TestCase):
             candidate_risk_per_unit="1", now=self.now + timedelta(days=day_offset),
             db_path=self.path,
         )
+
+    def test_risk_policy_report_is_the_canonical_live_policy(self):
+        report = risk_policy_report()
+        self.assertEqual(report["policy_version"], "samer-adaptive-risk-v2")
+        self.assertEqual(report["per_trade_risk_pct"], "0.500")
+        self.assertEqual(report["portfolio_open_risk_soft_target_pct"], "2.0")
+        self.assertEqual(report["portfolio_open_risk_emergency_lock_pct"], "5.0")
+        self.assertEqual(
+            report["aggregate_risk_size_scaling_pct"],
+            {"1.0": "0.90", "2.0": "0.80", "3.0": "0.65", "4.0": "0.50"},
+        )
+        self.assertEqual(report["daily_drawdown_emergency_lock_pct"], "8.0")
+        self.assertEqual(report["peak_drawdown_emergency_lock_pct"], "15.0")
 
     def test_normal_market_allows_candidate_with_half_percent_risk_budget(self):
         result = self.evaluate("10000", "50")

@@ -6,7 +6,7 @@ from app.funding_history_quality import assess_funding_history_coverage
 class FundingHistoryQualityTests(unittest.TestCase):
     def candles(self, count=120):
         return [
-            {"time": index * 900_000, "open": 100, "high": 101, "low": 99, "close": 100, "volume": 1}
+            {"time": 1_700_000_000_000 + index * 900_000, "open": 100, "high": 101, "low": 99, "close": 100, "volume": 1}
             for index in range(count)
         ]
 

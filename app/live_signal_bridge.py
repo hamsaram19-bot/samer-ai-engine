@@ -199,6 +199,27 @@ def _commission_rates(payload: Any) -> tuple[Decimal, Decimal]:
     return open_rate, close_rate
 
 
+def _signal_take_profit(signal: dict[str, Any], *, side: str, entry: Decimal, distance: Decimal) -> Decimal:
+    """Use a validated one-candle 15m target when supplied; retain legacy fallback otherwise."""
+    raw_target = signal.get("take_profit")
+    if raw_target is None:
+        return entry + distance * Decimal("2.5") if side == "LONG" else entry - distance * Decimal("2.5")
+    if signal.get("expected_horizon_minutes") != 15:
+        raise LiveSignalPreflightError("invalid_trade_objective_horizon")
+    objective = signal.get("trade_objective")
+    if not isinstance(objective, dict) or objective.get("status") != "15M_EDGE_PRESENT":
+        raise LiveSignalPreflightError("15m_trade_objective_not_favorable")
+    if objective.get("side") != side or objective.get("horizon_minutes") != 15:
+        raise LiveSignalPreflightError("15m_trade_objective_mismatch")
+    target = _d(raw_target, "take_profit")
+    if (side == "LONG" and target <= entry) or (side == "SHORT" and target >= entry):
+        raise LiveSignalPreflightError("invalid_15m_take_profit_direction")
+    move_atr = _d(objective.get("expected_move_atr"), "expected_move_atr")
+    if move_atr < Decimal("0.30") or move_atr > Decimal("0.75"):
+        raise LiveSignalPreflightError("invalid_15m_expected_move")
+    return target
+
+
 def _net_trade_cost_estimates(
     *,
     side: str,
@@ -515,8 +536,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         raise LiveSignalPreflightError("non_positive_signal_price_or_atr")
     distance = max(atr * Decimal("1.5"), entry * Decimal("0.001"))
     stop = entry - distance if side == "LONG" else entry + distance
-    # Strategy target is 2.5R gross; actual net reward is recalculated from fees, slippage and funding.
-    target = entry + distance * Decimal("2.5") if side == "LONG" else entry - distance * Decimal("2.5")
+    target = _signal_take_profit(signal, side=side, entry=entry, distance=distance)
     if stop <= 0 or target <= 0:
         raise LiveSignalPreflightError("invalid_signal_protection_prices")
 
@@ -893,6 +913,9 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         "entry_reference": format(entry, "f"),
         "stop_loss": format(stop, "f"),
         "take_profit": format(target, "f"),
+        "expected_horizon_minutes": signal.get("expected_horizon_minutes", 15),
+        "trade_objective": signal.get("trade_objective"),
+        "net_profit_validation": "POSITIVE_AFTER_AUTHENTICATED_TOOBIT_FEES_FUNDING_AND_SLIPPAGE",
         "quantity_contracts": intent.quantity,
         "contract_multiplier": format(multiplier, "f"),
         "equity_usdt": format(equity, "f"),

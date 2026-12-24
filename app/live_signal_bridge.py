@@ -901,6 +901,8 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     if net_reward_estimate <= 0 or net_loss_estimate <= 0:
         raise LiveSignalPreflightError("expected_net_profit_not_positive_after_all_modeled_costs")
     net_reward_risk_ratio = net_reward_estimate / net_loss_estimate
+    if net_reward_risk_ratio < MIN_NET_REWARD_RISK_RATIO:
+        raise LiveSignalPreflightError("net_reward_risk_ratio_below_minimum")
     if required_margin > available_margin:
         raise LiveSignalPreflightError("minimum_exchange_quantity_exceeds_available_margin")
 
@@ -965,7 +967,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         "estimated_net_loss_usdt": format(net_loss_estimate, "f"),
         "estimated_net_reward_usdt": format(net_reward_estimate, "f"),
         "estimated_net_reward_risk_ratio": format(net_reward_risk_ratio, "f"),
-        "minimum_net_reward_risk_ratio": None,
+        "minimum_net_reward_risk_ratio": format(MIN_NET_REWARD_RISK_RATIO, "f"),
         "open_taker_fee_rate": format(open_taker_fee_rate, "f"),
         "close_taker_fee_rate": format(close_taker_fee_rate, "f"),
         "existing_open_risk_usdt": format(existing_open_risk, "f"),
@@ -987,7 +989,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             "per_trade_risk_pct": "0.5",
             "portfolio_open_risk_soft_target_pct": "2.0",
             "portfolio_open_risk_emergency_lock_pct": "5.0",
-            "aggregate_risk_size_scaling_pct": {"1.0": "0.75", "2.0": "0.50", "3.0": "0.25", "4.0": "0.10"},
+            "aggregate_risk_size_scaling_pct": {"1.0": "0.90", "2.0": "0.80", "3.0": "0.65", "4.0": "0.50"},
             "daily_drawdown_soft_reduction_pct": "1.0",
             "daily_drawdown_half_size_pct": "2.0",
             "daily_drawdown_quarter_size_pct": "4.0",

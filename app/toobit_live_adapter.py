@@ -1031,16 +1031,65 @@ def _signed_v1_query(secret: str, params: dict[str, Any]) -> str:
 
 
 async def _positions(key: str, secret: str) -> tuple:
-    params = {"timestamp": int(datetime.now(timezone.utc).timestamp() * 1000), "recvWindow": 5000}
-    query = _signed_v1_query(secret, params)
+    """Read positions with bounded retries for transient read-only transport failures.
+
+    This endpoint is safe to retry: it is a GET and cannot mutate exchange state.
+    Never retry malformed payloads or client/authentication errors.
+    """
+    max_attempts = 3
+    retryable_statuses = {500, 502, 503, 504}
     try:
-        async with httpx.AsyncClient(base_url=BASE_URL, timeout=httpx.Timeout(12.0, connect=5.0)) as http:
-            response = await http.get(f"/api/v1/futures/positions?{query}", headers={"X-BB-APIKEY": key})
-            response.raise_for_status()
-            payload = response.json()
-        return parse_futures_positions(payload)
+        async with httpx.AsyncClient(
+            base_url=BASE_URL,
+            timeout=httpx.Timeout(12.0, connect=5.0),
+            follow_redirects=False,
+        ) as http:
+            for attempt in range(1, max_attempts + 1):
+                # Sign a fresh timestamp for each attempt so recvWindow is not
+                # consumed by a previous connection timeout.
+                params = {
+                    "timestamp": int(datetime.now(timezone.utc).timestamp() * 1000),
+                    "recvWindow": 5000,
+                }
+                query = _signed_v1_query(secret, params)
+                try:
+                    response = await http.get(
+                        f"/api/v1/futures/positions?{query}",
+                        headers={"X-BB-APIKEY": key},
+                    )
+                    response.raise_for_status()
+                    payload = response.json()
+                    return parse_futures_positions(payload)
+                except httpx.RequestError as exc:
+                    if attempt >= max_attempts:
+                        raise HTTPException(
+                            status_code=502,
+                            detail="Unable to reconcile Toobit positions",
+                        ) from exc
+                except httpx.HTTPStatusError as exc:
+                    if (
+                        exc.response.status_code not in retryable_statuses
+                        or attempt >= max_attempts
+                    ):
+                        raise HTTPException(
+                            status_code=502,
+                            detail="Unable to reconcile Toobit positions",
+                        ) from exc
+                except (ValueError, PositionSnapshotError) as exc:
+                    raise HTTPException(
+                        status_code=502,
+                        detail="Unable to reconcile Toobit positions",
+                    ) from exc
+
+                await asyncio.sleep(0.25 * (2 ** (attempt - 1)))
+    except HTTPException:
+        raise
     except (httpx.RequestError, httpx.HTTPStatusError, ValueError, PositionSnapshotError) as exc:
-        raise HTTPException(status_code=502, detail="Unable to reconcile Toobit positions") from exc
+        raise HTTPException(
+            status_code=502,
+            detail="Unable to reconcile Toobit positions",
+        ) from exc
+    raise HTTPException(status_code=502, detail="Unable to reconcile Toobit positions")
 
 
 async def get_live_open_positions_readonly() -> tuple:

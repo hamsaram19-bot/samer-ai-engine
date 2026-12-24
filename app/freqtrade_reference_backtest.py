@@ -58,6 +58,7 @@ def run_freqtrade_rsi_reference_backtest(
     fee_bps_per_side: float = 5.0,
     slippage_bps_per_side: float = 2.0,
     funding_events: list[dict[str, Any]] | None = None,
+    funding_coverage_verified: bool = False,
     risk_fraction_pct: float = 0.5,
     leverage_cap: float = 3.0,
     oos_split_fraction: float = 0.7,
@@ -190,7 +191,7 @@ def run_freqtrade_rsi_reference_backtest(
         "timeframe": "15m",
         "candles_used": len(candles),
         "fees_slippage_funding_applied": True,
-        "funding_coverage_verified": False,
+        "funding_coverage_verified": bool(funding_coverage_verified),
         "roi_pct": roi_pct,
         "stoploss_pct": stoploss_pct,
         "max_holding_candles": max_holding_candles,
@@ -214,31 +215,34 @@ def compare_samer_to_freqtrade_reference(
     fee_bps_per_side: float = 5.0,
     slippage_bps_per_side: float = 2.0,
     funding_events: list[dict[str, Any]] | None = None,
+    funding_coverage_verified: bool = False,
     minimum_oos_trades: int = 20,
 ) -> dict[str, Any]:
     """Run SAMER and the Freqtrade RSI reference on exactly the same market/cost inputs."""
     samer = run_regime_adaptive_backtest(
         candles, fee_bps_per_side=fee_bps_per_side,
         slippage_bps_per_side=slippage_bps_per_side,
-        funding_events=funding_events, funding_coverage_verified=False,
+        funding_events=funding_events, funding_coverage_verified=funding_coverage_verified,
         minimum_oos_trades=minimum_oos_trades,
     )
     reference = run_freqtrade_rsi_reference_backtest(
         candles, fee_bps_per_side=fee_bps_per_side,
         slippage_bps_per_side=slippage_bps_per_side,
-        funding_events=funding_events, minimum_oos_trades=minimum_oos_trades,
+        funding_events=funding_events, funding_coverage_verified=funding_coverage_verified,
+        minimum_oos_trades=minimum_oos_trades,
     )
     futures_reference = run_freqtrade_futures_sample_reference_backtest(
         candles, fee_bps_per_side=fee_bps_per_side,
         slippage_bps_per_side=slippage_bps_per_side,
-        funding_events=funding_events, minimum_oos_trades=minimum_oos_trades,
+        funding_events=funding_events, funding_coverage_verified=funding_coverage_verified,
+        minimum_oos_trades=minimum_oos_trades,
     )
     return {
         "mode": "SAME_DATA_SAMER_VS_FREQTRADE_REFERENCE",
         "same_candles": True,
         "same_fee_and_slippage_inputs": True,
         "same_funding_events": True,
-        "funding_coverage_verified": False,
+        "funding_coverage_verified": bool(funding_coverage_verified),
         "samer": {
             "strategy": samer["strategy_version"],
             "validation": samer["validation"],
@@ -282,6 +286,7 @@ def run_freqtrade_futures_sample_reference_backtest(
     fee_bps_per_side: float = 5.0,
     slippage_bps_per_side: float = 2.0,
     funding_events: list[dict[str, Any]] | None = None,
+    funding_coverage_verified: bool = False,
     risk_fraction_pct: float = 0.5,
     leverage_cap: float = 3.0,
     oos_split_fraction: float = 0.7,
@@ -294,7 +299,8 @@ def run_freqtrade_futures_sample_reference_backtest(
     run_freqtrade_rsi_reference_backtest(
         candles, fee_bps_per_side=fee_bps_per_side,
         slippage_bps_per_side=slippage_bps_per_side,
-        funding_events=funding_events, risk_fraction_pct=risk_fraction_pct,
+        funding_events=funding_events, funding_coverage_verified=funding_coverage_verified,
+        risk_fraction_pct=risk_fraction_pct,
         leverage_cap=leverage_cap, oos_split_fraction=oos_split_fraction,
         minimum_oos_trades=minimum_oos_trades,
         max_holding_candles=max_holding_candles,
@@ -433,7 +439,7 @@ def run_freqtrade_futures_sample_reference_backtest(
         "execution_engine": "SAMER transparent next-bar/cost-aware simulator; not native Freqtrade engine",
         "candles_used": len(candles),
         "fees_slippage_funding_applied": True,
-        "funding_coverage_verified": False,
+        "funding_coverage_verified": bool(funding_coverage_verified),
         "stoploss_pct": stoploss_pct,
         "max_holding_candles": max_holding_candles,
         "common_max_holding_cap_applied": True,

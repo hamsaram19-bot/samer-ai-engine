@@ -11,6 +11,12 @@ The scanner selects among four independent models using validated, chronological
 
 High-volatility regimes require stronger breakout volume confirmation. No signal is emitted when a regime/model combination has no qualifying setup. The setup score is not a calibrated win probability.
 
+## 15-minute net-profit objective
+
+Every new paper/live candidate must first pass the strategy models on validated closed 15-minute candles and a one-candle directional objective screen. The target is bounded to 0.30–0.75 of 15m ATR and is attached to the candidate through the paper open and final Toobit submission boundary. This objective score is a heuristic evidence score, never a calibrated probability.
+
+Live preflight validates the exact target direction/horizon and recomputes net reward using authenticated Toobit taker fees, adverse two-sided slippage and conservative funding assumptions. A target with non-positive modeled net reward after costs is rejected before submission. The 15-minute horizon is not a forced close deadline: there is no timer that closes a position at minute 15. Existing exchange-confirmed stop-loss/take-profit protection and emergency controls remain authoritative; a position can remain open beyond 15 minutes while protection is valid and the thesis is not invalidated. This does not guarantee that any trade will become profitable.
+
 ## Validation
 
 `GET /api/analysis/adaptive-backtest/{symbol}` runs the adaptive selector against closed historical candles. It fills at the next candle open, resolves same-candle stop/target ambiguity in favor of the stop, and models taker fees, adverse slippage, observed funding settlements, a 0.5% equity risk budget, and a conservative 3x leverage cap. It returns a chronological 70/30 holdout plus five expanding-history rolling test windows. Funding coverage is explicitly marked unverified when the exchange history does not prove completeness. Historical results are screening evidence, not proof of profitability.

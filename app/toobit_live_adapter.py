@@ -2370,7 +2370,7 @@ async def _get_history_positions_with_retry(
                     retry_after = float(response.headers.get("Retry-After", "0.5"))
                 except (TypeError, ValueError):
                     retry_after = 0.5 * attempt
-                retry_delay = min(2.0, max(0.1, retry_after))
+                retry_delay = min(5.0, max(0.15, retry_after))
             else:
                 retry_delay = 0.15 * attempt
             await asyncio.sleep(retry_delay)

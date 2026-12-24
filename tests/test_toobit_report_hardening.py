@@ -112,7 +112,6 @@ class HistoryPositionFetchRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 1)
 
 
-class HistoryPositionFetchRetryTests(unittest.IsolatedAsyncioTestCase):
     async def test_history_positions_retries_rate_limit_with_retry_after(self):
         calls = []
 

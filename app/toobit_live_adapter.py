@@ -2348,7 +2348,7 @@ async def _get_history_positions_with_retry(
     http: httpx.AsyncClient, *, key: str, secret: str, params: dict[str, Any],
     max_attempts: int = 3,
 ) -> httpx.Response:
-    """Retry only transient transport/5xx failures for the idempotent history GET."""
+    """Retry only transient transport/5xx/429 failures for the idempotent history GET."""
     for attempt in range(1, max_attempts + 1):
         signed_params = dict(params)
         signed_params["timestamp"] = int(datetime.now(timezone.utc).timestamp() * 1000)

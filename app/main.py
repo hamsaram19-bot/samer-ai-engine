@@ -1039,11 +1039,10 @@ async def fetch_closed_futures_mark_price_candles(symbol: str, interval: str, li
     cursor = start_ms
     received: dict[int, dict[str, Any]] = {}
     page_number = 0
-    # Toobit mark-price kline reads are bounded to 1,000 rows per request.
-    # Keep each time window within that cap and advance from the last returned
-    # closed candle; a larger limit parameter can be silently truncated and
-    # leave an apparently valid but incomplete history.
-    page_limit = 1000
+    # Toobit mark-price kline supports up to 2,000 rows per request.
+    # Use the documented maximum, then stop safely if the exchange repeats its
+    # latest retained page when the requested start predates available history.
+    page_limit = 2000
     page_span_ms = page_limit * candle_ms
     max_pages = min(10, max(1, (target_rows + page_limit - 1) // page_limit + 1))
     while cursor < now_ms and len(received) < target_rows and page_number < max_pages:

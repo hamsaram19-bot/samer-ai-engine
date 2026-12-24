@@ -286,8 +286,12 @@ def run_freqtrade_futures_sample_reference_backtest(
     volumes = [float(row["volume"]) for row in candles]
     rsi = [_rsi_wilder(closes[:index + 1]) for index in range(len(closes))]
     ema9 = _ema_series(closes, 9)
-    ema_ema9 = _ema_series([value if value is not None else closes[index] for index, value in enumerate(ema9)], 9)
-    ema_ema_ema9 = _ema_series([value if value is not None else closes[index] for index, value in enumerate(ema_ema9)], 9)
+    ema9_start = 8
+    ema_ema9_tail = _ema_series([value for value in ema9[ema9_start:] if value is not None], 9)
+    ema_ema9 = [None] * ema9_start + ema_ema9_tail
+    ema_ema9_start = ema9_start + 8
+    ema_ema_ema9_tail = _ema_series([value for value in ema_ema9[ema_ema9_start:] if value is not None], 9)
+    ema_ema_ema9 = [None] * ema_ema9_start + ema_ema_ema9_tail
     tema = [
         (3 * ema9[index] - 3 * ema_ema9[index] + ema_ema_ema9[index])
         if ema9[index] is not None and ema_ema9[index] is not None and ema_ema_ema9[index] is not None

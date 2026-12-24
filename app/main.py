@@ -5200,6 +5200,11 @@ async def live_risk_learning_background_worker():
                         ),
                         "reported_fee_data_complete": report.get("fee_data_complete"),
                         "fee_missing_rows": report.get("fee_missing_rows"),
+                        "history_order_fetch_complete": report.get("history_order_fetch_complete"),
+                        "history_order_count": report.get("history_order_count"),
+                        "history_order_saved_id_count": report.get("history_order_saved_id_count"),
+                        "history_order_execution_link_count": report.get("history_order_execution_link_count"),
+                        "close_reason_classified_positions": report.get("close_reason_classified_positions"),
                         "gross_pnl_complete": report.get("gross_pnl_complete"),
                         "persistence_complete": report.get("persistence_complete"),
                     }

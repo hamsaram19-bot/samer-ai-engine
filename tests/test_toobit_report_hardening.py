@@ -43,7 +43,7 @@ class _Client:
     async def get_user_trades(self, **kwargs):
         return {"code": 200, "data": []}
 
-    async def list_history_orders(self, **kwargs):
+    async def list_history_algo_orders_v2_all(self, **kwargs):
         return {"code": 200, "data": []}
 
 
@@ -482,9 +482,9 @@ class ToobitTpslExecutionOrderIdTests(unittest.TestCase):
         row = {"symbol": "BTC-SWAP-USDT", "side": "LONG"}
         orders = [
             {"orderId": "sl-algo", "executedOrderId": "501", "symbol": "BTC-SWAP-USDT",
-             "side": "SELL_CLOSE", "status": "ORDER_FILLED", "orderType": "STOP_LONG_LOSS"},
+             "positionSide": "LONG", "status": "ORDER_FILLED", "stopOrderType": "STOP_LOSS"},
             {"orderId": "tp-algo", "executedOrderId": "502", "symbol": "BTC-SWAP-USDT",
-             "side": "SELL_CLOSE", "status": "ORDER_FILLED", "orderType": "STOP_LONG_PROFIT"},
+             "positionSide": "LONG", "status": "ORDER_FILLED", "stopOrderType": "TAKE_PROFIT"},
         ]
         self.assertEqual(
             adapter._verified_tpsl_execution_order_ids(
@@ -498,9 +498,9 @@ class ToobitTpslExecutionOrderIdTests(unittest.TestCase):
         row = {"symbol": "ETH-SWAP-USDT", "side": "SHORT"}
         orders = [
             {"orderId": "sl-algo", "executedOrderId": "601", "symbol": "ETH-SWAP-USDT",
-             "side": "BUY_CLOSE", "status": "ORDER_FILLED", "orderType": "STOP_SHORT_LOSS"},
+             "positionSide": "SHORT", "status": "ORDER_FILLED", "stopOrderType": "STOP_LOSS"},
             {"orderId": "tp-algo", "executedOrderId": "602", "symbol": "ETH-SWAP-USDT",
-             "side": "BUY_CLOSE", "status": "ORDER_FILLED", "orderType": "STOP_SHORT_PROFIT"},
+             "positionSide": "SHORT", "status": "ORDER_FILLED", "stopOrderType": "TAKE_PROFIT"},
         ]
         self.assertEqual(
             adapter._verified_tpsl_execution_order_ids(
@@ -516,13 +516,13 @@ class ToobitTpslExecutionOrderIdTests(unittest.TestCase):
             {"orderId": "sl-algo", "executedOrderId": "701", "symbol": "ETH-SWAP-USDT",
              "side": "SELL_CLOSE", "status": "ORDER_FILLED", "orderType": "STOP_LONG_LOSS"},
             {"orderId": "sl-algo", "executedOrderId": "702", "symbol": "BTC-SWAP-USDT",
-             "side": "BUY_CLOSE", "status": "ORDER_FILLED", "orderType": "STOP_LONG_LOSS"},
+             "positionSide": "SHORT", "status": "ORDER_FILLED", "stopOrderType": "STOP_LOSS"},
             {"orderId": "sl-algo", "executedOrderId": "703", "symbol": "BTC-SWAP-USDT",
-             "side": "SELL_CLOSE", "status": "ORDER_CANCELED", "orderType": "STOP_LONG_LOSS"},
+             "positionSide": "LONG", "status": "ORDER_CANCELED", "stopOrderType": "STOP_LOSS"},
             {"orderId": "sl-algo", "executedOrderId": "0", "symbol": "BTC-SWAP-USDT",
              "side": "SELL_CLOSE", "status": "ORDER_FILLED", "orderType": "STOP_LONG_LOSS"},
             {"orderId": "sl-algo", "executedOrderId": "704", "symbol": "BTC-SWAP-USDT",
-             "side": "SELL_CLOSE", "status": "ORDER_FILLED", "orderType": "STOP_LONG_PROFIT"},
+             "positionSide": "LONG", "status": "ORDER_FILLED", "stopOrderType": "TAKE_PROFIT"},
         ]
         self.assertEqual(
             adapter._verified_tpsl_execution_order_ids(

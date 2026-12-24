@@ -23,7 +23,7 @@ class _ReadOnlyFundingClient:
     async def aclose(self):
         return None
 
-    async def list_history_algo_orders_v2_all(self, **kwargs):
+    async def list_history_tpsl_orders_v1_all(self, **kwargs):
         return {"code": 200, "data": []}
 
     async def get_user_trades(self, *, symbol, **kwargs):

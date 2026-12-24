@@ -1612,5 +1612,62 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
                 )
         self.assertEqual(len(calls), 1)
 
+    async def test_v2_regular_history_orders_paginate_account_wide(self):
+        calls = []
+
+        def handler(request):
+            calls.append(request)
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertEqual(request.url.path, "/api/v2/futures/history-orders")
+            self.assertEqual(query["category"], ["USDT"])
+            self.assertEqual(query["startTime"], ["1000"])
+            self.assertEqual(query["endTime"], ["2000"])
+            if len(calls) == 1:
+                self.assertNotIn("orderId", query)
+                data = [
+                    {"orderId": "300", "symbol": "BTC-SWAP-USDT", "time": "1900", "type": "MARKET", "side": "SELL", "positionSide": "LONG"},
+                    {"orderId": "299", "symbol": "ETH-SWAP-USDT", "time": "1800", "type": "LIMIT", "side": "BUY", "positionSide": "SHORT"},
+                ]
+            else:
+                self.assertEqual(query["orderId"], ["299"])
+                data = [
+                    {"orderId": "298", "symbol": "BTC-SWAP-USDT", "time": "1700", "type": "MARKET", "side": "SELL", "positionSide": "LONG"},
+                ]
+            return httpx.Response(200, json={"code": 200, "msg": "success", "data": data})
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), base_url="https://api.toobit.com"
+        ) as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client.list_history_orders_v2_all(
+                start_time_ms=1000, end_time_ms=2000, page_size=2, max_pages=3,
+            )
+        self.assertEqual([row["orderId"] for row in result["data"]], ["300", "299", "298"])
+        self.assertEqual(len(calls), 2)
+
+    async def test_v2_history_algo_orders_include_executed_order_id_and_stop_category(self):
+        calls = []
+
+        def handler(request):
+            calls.append(request)
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertEqual(request.url.path, "/api/v2/futures/history-algo-orders")
+            self.assertEqual(query["stopCategory"], ["STOP_PROFIT_LOSS"])
+            self.assertEqual(query["category"], ["USDT"])
+            return httpx.Response(200, json={"code": 200, "msg": "success", "data": [
+                {"orderId": "700", "executedOrderId": "900", "symbol": "BTC-SWAP-USDT", "time": "1900", "type": "STOP_PROFIT_LOSS", "stopOrderType": "STOP_LOSS", "positionSide": "LONG"}
+            ]})
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), base_url="https://api.toobit.com"
+        ) as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client.list_history_algo_orders_v2_all(
+                start_time_ms=1000, end_time_ms=2000, stop_category="STOP_PROFIT_LOSS",
+                page_size=2, max_pages=3,
+            )
+        self.assertEqual(result["data"][0]["executedOrderId"], "900")
+        self.assertEqual(len(calls), 1)
+
 if __name__ == "__main__":
     unittest.main()

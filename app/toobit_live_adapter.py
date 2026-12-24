@@ -2710,66 +2710,88 @@ def _persist_report_history(
                     json.dumps(flow, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str),
                     recorded_at, recorded_at,
                 ))
-            # Attribute a live Toobit close only when one unique SAMER order
-            # matches symbol, side, and the exchange-reported open time near the
-            # authenticated pre-entry snapshot. Ambiguous/manual trades stay unlinked.
+            # Attribute only when Toobit's per-fill history identifies the exact
+            # entry order ID. Symbol/side/time proximity alone can collide with
+            # manual orders or a second SAMER entry and is insufficient evidence.
             attribution_now = datetime.now(timezone.utc)
             attribution_end_ms = int(attribution_now.timestamp() * 1000) + 5000
-            for row in history_rows:
-                open_ms = _history_open_time(row, attribution_end_ms)
-                if open_ms is None:
-                    continue
-                symbol = str(row.get("symbol") or "").strip().upper()
-                side = str(row.get("side") or "").strip().upper()
-                candidates = db.execute(
-                    """SELECT client_order_id,strategy_event_id,pre_entry_snapshot_at
-                       FROM samer_live_order_protection
-                       WHERE symbol=? AND position_side=? AND strategy_event_id IS NOT NULL
-                         AND strategy_entry_submitted=1""",
-                    (symbol, side),
-                ).fetchall()
-                matched = []
-                for client_order_id, event_id, snapshot_at in candidates:
-                    try:
-                        snapshot_ms = int(datetime.fromisoformat(snapshot_at).timestamp() * 1000)
-                    except (TypeError, ValueError, OverflowError):
+            has_order_ledger = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='samer_order_ledger'"
+            ).fetchone() is not None
+            if has_order_ledger:
+                for row in history_rows:
+                    open_ms = _history_open_time(row, attribution_end_ms)
+                    if open_ms is None:
                         continue
-                    if 0 <= open_ms - snapshot_ms <= 300000:
-                        matched.append((client_order_id, event_id))
-                if len(matched) != 1:
-                    continue
-                client_order_id, event_id = matched[0]
-                try:
-                    pnl = Decimal(str(row.get("realizedPnL")))
-                except Exception:
-                    continue
-                if not pnl.is_finite():
-                    continue
-                status = "CLOSED" if str(row.get("status") or "").upper() == "CLOSED" else "PARTIAL"
-                position_id = str(row.get("id") or "").strip()
-                if not position_id:
-                    continue
-                db.execute(
-                    """INSERT INTO samer_strategy_live_attribution
-                       (exchange_position_id,client_order_id,strategy_event_id,attribution_status,
-                        realized_pnl_usdt,matched_at,updated_at)
-                       VALUES(?,?,?,?,?,?,?)
-                       ON CONFLICT(exchange_position_id) DO UPDATE SET
-                       attribution_status=excluded.attribution_status,
-                       realized_pnl_usdt=excluded.realized_pnl_usdt,updated_at=excluded.updated_at""",
-                    (position_id, client_order_id, event_id, status, str(pnl),
-                     attribution_now.isoformat(), attribution_now.isoformat()),
-                )
-                try:
+                    symbol = str(row.get("symbol") or "").strip().upper()
+                    position_side = str(row.get("side") or "").strip().upper()
+                    entry_side = "BUY" if position_side == "LONG" else "SELL" if position_side == "SHORT" else ""
+                    fill_side = "BUY_OPEN" if position_side == "LONG" else "SELL_OPEN" if position_side == "SHORT" else ""
+                    if not entry_side:
+                        continue
+                    entry_order_ids = set()
+                    for fill in trade_fill_rows:
+                        if (
+                            str(fill.get("symbol") or "").strip().upper() != symbol
+                            or str(fill.get("side") or "").strip().upper() != fill_side
+                            or fill.get("orderId") in (None, "")
+                        ):
+                            continue
+                        try:
+                            fill_time_ms = int(str(fill.get("time")))
+                        except (TypeError, ValueError, OverflowError):
+                            continue
+                        if abs(open_ms - fill_time_ms) <= 300000:
+                            entry_order_ids.add(str(fill["orderId"]).strip())
+                    matched = set()
+                    for exchange_order_id in entry_order_ids:
+                        candidates = db.execute(
+                            """SELECT m.client_order_id,m.strategy_event_id
+                               FROM samer_order_ledger AS l
+                               JOIN samer_live_order_protection AS m
+                                 ON m.client_order_id=l.client_order_id
+                               WHERE l.exchange_order_id=? AND l.symbol=? AND UPPER(l.side)=?
+                                 AND CAST(l.executed_quantity AS REAL)>0
+                                 AND m.symbol=? AND UPPER(m.position_side)=?
+                                 AND m.strategy_event_id IS NOT NULL
+                                 AND m.strategy_entry_submitted=1""",
+                            (exchange_order_id, symbol, entry_side, symbol, position_side),
+                        ).fetchall()
+                        matched.update((client_order_id, event_id) for client_order_id, event_id in candidates)
+                    if len(matched) != 1:
+                        continue
+                    client_order_id, event_id = next(iter(matched))
+                    try:
+                        pnl = Decimal(str(row.get("realizedPnL")))
+                    except Exception:
+                        continue
+                    if not pnl.is_finite():
+                        continue
+                    status = "CLOSED" if str(row.get("status") or "").upper() == "CLOSED" else "PARTIAL"
+                    position_id = str(row.get("id") or "").strip()
+                    if not position_id:
+                        continue
                     db.execute(
-                        """UPDATE samer_strategy_journal SET event_type='OUTCOME',
-                           outcome_net_pnl=?,outcome_status=?,outcome_at=?
-                           WHERE event_id=? AND event_type IN ('SIGNAL','OUTCOME')""",
-                        (float(pnl), status, attribution_now.isoformat(), event_id),
+                        """INSERT INTO samer_strategy_live_attribution
+                           (exchange_position_id,client_order_id,strategy_event_id,attribution_status,
+                            realized_pnl_usdt,matched_at,updated_at)
+                           VALUES(?,?,?,?,?,?,?)
+                           ON CONFLICT(exchange_position_id) DO UPDATE SET
+                           attribution_status=excluded.attribution_status,
+                           realized_pnl_usdt=excluded.realized_pnl_usdt,updated_at=excluded.updated_at""",
+                        (position_id, client_order_id, event_id, status, str(pnl),
+                         attribution_now.isoformat(), attribution_now.isoformat()),
                     )
-                except sqlite3.OperationalError:
-                    # Strategy journaling may not have been enabled at order time.
-                    pass
+                    try:
+                        db.execute(
+                            """UPDATE samer_strategy_journal SET event_type='OUTCOME',
+                               outcome_net_pnl=?,outcome_status=?,outcome_at=?
+                               WHERE event_id=? AND event_type IN ('SIGNAL','OUTCOME')""",
+                            (float(pnl), status, attribution_now.isoformat(), event_id),
+                        )
+                    except sqlite3.OperationalError:
+                        # Strategy journaling may not have been enabled at order time.
+                        pass
             # Unknown funding and close reason remain NULL, never zero or guessed.
             for row in history_rows:
                 db.execute("""

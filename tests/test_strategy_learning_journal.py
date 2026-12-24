@@ -31,7 +31,9 @@ class StrategyLearningJournalTests(unittest.TestCase):
         self.assertTrue(record_strategy_outcome(event_id="event-1", net_pnl=12.5, path=self.path))
         summary = strategy_performance_summary(path=self.path)
         self.assertEqual(summary["groups"][0]["closed_trades"], 1)
-        self.assertEqual(summary["groups"][0]["net_pnl"], 12.5)
+        self.assertEqual(summary["groups"][0]["realized_pnl_after_fees_ex_funding"], 12.5)
+        self.assertEqual(summary["pnl_scope"], "TOOBIT_REALIZED_PNL_AFTER_TRADING_FEES_FUNDING_UNATTRIBUTED")
+        self.assertEqual(summary["funding_attribution"], "NOT_LINKED_TO_INDIVIDUAL_POSITIONS")
         self.assertEqual(summary["pending_signals"], 0)
 
     def test_orphan_outcome_is_not_inserted(self):

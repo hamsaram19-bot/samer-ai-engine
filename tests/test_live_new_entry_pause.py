@@ -20,8 +20,7 @@ class LiveNewEntryPauseTests(unittest.TestCase):
                 self.assertTrue(main._live_new_entries_user_approved())
                 self.assertFalse(main._live_new_entries_paused())
                 self.assertEqual(main._live_new_entries_pause_reason(), "ENABLED")
-                with patch.object(main, "_live_strategy_execution_enabled", return_value=True):
-                    self.assertTrue(main._live_strategy_execution_enabled())
+                self.assertTrue(main._live_new_entries_authorized())
         with patch.dict(os.environ, {}, clear=True):
             self.assertTrue(main._live_new_entries_paused())
             self.assertEqual(main._live_new_entries_pause_reason(), "EXPLICIT_ENABLE_REQUIRED")

@@ -52,6 +52,7 @@ from app.toobit_tpsl_lifecycle import (
 from app.toobit_v2_order_client import ToobitV2OrderClient, ToobitV2OrderError
 from app.live_kill_switch import DurableLiveKillSwitch, live_execution_must_be_blocked
 from app.live_execution import live_trading_environment_enabled
+from app.strategy_learning_journal import record_exactly_attributed_strategy_outcome
 
 router = APIRouter()
 logger = logging.getLogger("samer.toobit.live")
@@ -2816,6 +2817,8 @@ def _persist_report_history(
                 "invalid_realized_pnl": 0,
                 "missing_position_id": 0,
                 "matched": 0,
+                "journal_updated": 0,
+                "journal_missing": 0,
             }
             if has_order_ledger:
                 for row in history_rows:
@@ -2847,7 +2850,7 @@ def _persist_report_history(
                     if not entry_order_ids:
                         attribution_diagnostics["no_entry_fill"] += 1
                         continue
-                    matched = set()
+                    matched: dict[tuple[str, str], set[str]] = {}
                     for exchange_order_id in entry_order_ids:
                         candidates = db.execute(
                             """SELECT m.client_order_id,m.strategy_event_id
@@ -2861,13 +2864,17 @@ def _persist_report_history(
                                  AND m.strategy_entry_submitted=1""",
                             (exchange_order_id, symbol, entry_side, symbol, position_side),
                         ).fetchall()
-                        matched.update((client_order_id, event_id) for client_order_id, event_id in candidates)
+                        for client_order_id, strategy_event_id in candidates:
+                            matched.setdefault((client_order_id, strategy_event_id), set()).add(
+                                str(exchange_order_id)
+                            )
                     if len(matched) != 1:
                         attribution_diagnostics[
                             "no_ledger_match" if not matched else "ambiguous_match"
                         ] += 1
                         continue
-                    client_order_id, event_id = next(iter(matched))
+                    (client_order_id, event_id), verified_entry_order_ids = next(iter(matched.items()))
+                    verified_entry_order_id = sorted(verified_entry_order_ids)[0]
                     try:
                         pnl = Decimal(str(row.get("realizedPnL")))
                     except Exception:
@@ -2893,12 +2900,15 @@ def _persist_report_history(
                          attribution_now.isoformat(), attribution_now.isoformat()),
                     )
                     try:
-                        db.execute(
-                            """UPDATE samer_strategy_journal SET event_type='OUTCOME',
-                               outcome_net_pnl=?,outcome_status=?,outcome_at=?
-                               WHERE event_id=? AND event_type IN ('SIGNAL','OUTCOME')""",
-                            (float(pnl), status, attribution_now.isoformat(), event_id),
+                        journal_updated = record_exactly_attributed_strategy_outcome(
+                            db, event_id=event_id, net_pnl=float(pnl),
+                            outcome_status=status,
+                            verified_entry_order_id=verified_entry_order_id,
+                            recorded_at=attribution_now.isoformat(),
                         )
+                        attribution_diagnostics[
+                            "journal_updated" if journal_updated else "journal_missing"
+                        ] += 1
                     except sqlite3.OperationalError:
                         # Strategy journaling may not have been enabled at order time.
                         pass
@@ -2907,7 +2917,8 @@ def _persist_report_history(
                 "TOOBIT_STRATEGY_ATTRIBUTION_DIAGNOSTICS "
                 "history_rows=%s ledger_available=%s missing_open_time=%s "
                 "unsupported_side=%s no_entry_fill=%s no_ledger_match=%s "
-                "ambiguous_match=%s invalid_realized_pnl=%s missing_position_id=%s matched=%s"
+                "ambiguous_match=%s invalid_realized_pnl=%s missing_position_id=%s "
+                "matched=%s journal_updated=%s journal_missing=%s"
                 % (
                     attribution_diagnostics["history_rows"],
                     attribution_diagnostics["ledger_available"],
@@ -2919,6 +2930,8 @@ def _persist_report_history(
                     attribution_diagnostics["invalid_realized_pnl"],
                     attribution_diagnostics["missing_position_id"],
                     attribution_diagnostics["matched"],
+                    attribution_diagnostics["journal_updated"],
+                    attribution_diagnostics["journal_missing"],
                 ),
                 flush=True,
             )

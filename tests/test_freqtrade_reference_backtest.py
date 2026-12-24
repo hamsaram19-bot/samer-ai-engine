@@ -36,6 +36,18 @@ class FreqtradeReferenceBacktestTests(unittest.TestCase):
         for index in range(14, len(closes)):
             self.assertAlmostEqual(series[index], _rsi_wilder(closes[:index + 1]), places=10)
 
+
+    def test_verified_funding_coverage_is_propagated_to_reference_comparison(self):
+        candles = falling_then_rising_candles()
+        result = compare_samer_to_freqtrade_reference(
+            candles, funding_coverage_verified=True, minimum_oos_trades=1
+        )
+        self.assertTrue(result["funding_coverage_verified"])
+        self.assertTrue(result["samer"]["validation"]["funding_coverage_verified"])
+        self.assertTrue(result["freqtrade_reference"]["validation"]["funding_coverage_verified"])
+        self.assertTrue(result["freqtrade_futures_sample_reference"]["validation"]["funding_coverage_verified"])
+
+
     def test_reference_uses_documented_rsi_rules_and_next_bar_fills(self):
         candles = falling_then_rising_candles()
         result = run_freqtrade_rsi_reference_backtest(

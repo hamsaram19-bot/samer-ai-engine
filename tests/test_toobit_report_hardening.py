@@ -3,6 +3,7 @@ import sqlite3
 import tempfile
 import time
 import unittest
+import httpx
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -67,6 +68,48 @@ class _ReportCase(unittest.IsolatedAsyncioTestCase):
     def stored(self, query):
         with sqlite3.connect(self.database) as db:
             return db.execute(query).fetchone()
+
+
+class HistoryPositionFetchRetryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_history_positions_retries_503_with_fresh_signature(self):
+        calls = []
+
+        def handler(request):
+            calls.append(request)
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(request.url.path, "/api/v1/futures/historyPositions")
+            query = request.url.query.decode("ascii")
+            self.assertIn("timestamp=", query)
+            self.assertIn("signature=", query)
+            if len(calls) == 1:
+                return httpx.Response(503, json={"code": "TEMP", "msg": "unavailable"})
+            return httpx.Response(200, json=[])
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), base_url="https://api.toobit.com"
+        ) as http:
+            rows = await adapter._fetch_history_positions_range(
+                http, key="key", secret="secret", start_ms=1000, end_ms=2000, limit=2,
+            )
+        self.assertEqual(rows, [])
+        self.assertEqual(len(calls), 2)
+        self.assertNotEqual(calls[0].url.query, calls[1].url.query)
+
+    async def test_history_positions_does_not_retry_authentication_failure(self):
+        calls = []
+
+        def handler(request):
+            calls.append(request)
+            return httpx.Response(401, json={"code": "AUTH", "msg": "unauthorized"})
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), base_url="https://api.toobit.com"
+        ) as http:
+            with self.assertRaises(httpx.HTTPStatusError):
+                await adapter._fetch_history_positions_range(
+                    http, key="key", secret="secret", start_ms=1000, end_ms=2000, limit=2,
+                )
+        self.assertEqual(len(calls), 1)
 
 
 class HistoryWindowValidationTests(unittest.TestCase):

@@ -3487,14 +3487,40 @@ async def read_live_toobit_reports(
         finally:
             await user_trade_client.aclose()
 
-    # Funding and per-fill history are independent Toobit read-only requests.
-    # Run them concurrently so their separate bounded deadlines overlap rather
-    # than serially adding up to roughly 50 seconds and triggering browser/edge
-    # cancellations. Each collector retains its own operation cap and deadline.
+    async def fetch_history_order_report() -> tuple[list[dict[str, Any]], list[str], bool]:
+        if not history_rows or user_trade_window_start_ms is None:
+            return [], [], False
+        history_order_client = ToobitV2OrderClient(key, secret, mutations_enabled=False)
+        try:
+            payload = await asyncio.wait_for(
+                history_order_client.list_history_orders(
+                    symbol=None, start_time_ms=user_trade_window_start_ms,
+                    end_time_ms=end_ms, order_type="STOP",
+                    page_size=1000, max_pages=20,
+                ),
+                timeout=30.0,
+            )
+            order_rows = payload.get("data") if isinstance(payload, dict) else None
+            if not isinstance(order_rows, list) or any(not isinstance(row, dict) for row in order_rows):
+                return [], ["history_order_unexpected_response"], False
+            return order_rows, [], True
+        except (asyncio.TimeoutError, TimeoutError):
+            return [], ["history_order_fetch_deadline_reached"], False
+        except (ToobitV2OrderError, ValueError) as exc:
+            return [], [str(exc)[:120]], False
+        finally:
+            await history_order_client.aclose()
+
+    # Funding, fills, and STOP/TP/SL order history are independent authenticated
+    # read-only requests. The latter is account-wide and carries executedOrderId,
+    # allowing exact mapping from saved protection algo IDs to closing fills.
     (
         (funding_rows, funding_fetch_errors, funding_observation_available),
         (user_trade_rows, user_trade_errors, user_trade_observation_available),
-    ) = await asyncio.gather(fetch_funding_report(), fetch_user_trade_report())
+        (history_order_rows, history_order_errors, history_order_observation_available),
+    ) = await asyncio.gather(
+        fetch_funding_report(), fetch_user_trade_report(), fetch_history_order_report()
+    )
     funding_errors.extend(funding_fetch_errors)
     funding_fetch_complete = not funding_errors
     funding_covers_full_lifecycle = (
@@ -3591,6 +3617,7 @@ async def read_live_toobit_reports(
     )
     persistence_complete, persistence_error = await asyncio.to_thread(
         _persist_report_history, history_rows, funding_rows, user_trade_rows,
+        history_order_rows if history_order_observation_available and not history_order_errors else [],
     )
     persisted_close_reasons = await asyncio.to_thread(
         _load_persisted_close_reasons,
@@ -3662,6 +3689,14 @@ async def read_live_toobit_reports(
         "user_trade_fill_data_complete": user_trade_data_complete,
         "user_trade_fill_fee_data_complete": user_trade_fee_data_complete,
         "user_trade_fill_observation_available": user_trade_observation_available,
+        "history_order_fetch_complete": history_order_observation_available and not history_order_errors,
+        "history_order_count": len(history_order_rows),
+        "history_order_error_count": len(history_order_errors),
+        "history_order_execution_link_count": sum(
+            1 for order in history_order_rows
+            if str(order.get("executedOrderId") or "").strip().isdigit()
+            and int(str(order.get("executedOrderId") or "0")) > 0
+        ),
         "user_trade_fill_count": len(user_trade_rows),
         "user_trade_close_fill_count": len(user_trade_close_rows),
         "user_trade_open_fill_count": len(user_trade_open_rows),

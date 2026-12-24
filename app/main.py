@@ -72,6 +72,10 @@ from app.correlation_risk import close_returns, assess_candidate_correlation
 from app.adaptive_risk_policy import evaluate_and_record_adaptive_risk, risk_policy_report
 from app.live_portfolio_analytics import verified_equity_from_analytics
 from app.strategy_learning_journal import record_strategy_signal, record_strategy_outcome, mark_strategy_signal_status, strategy_performance_summary
+from app.market_candle_history import (
+    market_candle_history_count, persist_market_candles,
+    load_market_candle_history, merge_market_candle_history,
+)
 from app.adaptive_paper_management import manage_paper_position
 from app.paper_sample_quality import assess_paper_sample
 from app.live_signal_bridge import LiveSignalPreflightError, prepare_live_signal
@@ -482,6 +486,12 @@ async def status():
         "live_trading_enabled": live_enabled,
         "new_live_entries_paused": live_enabled and _live_new_entries_paused(),
         "market_data": "CONNECTED_ON_REQUEST",
+        "research_history": {
+            "worker_running": bool(
+                MARKET_HISTORY_TASK is not None and not MARKET_HISTORY_TASK.done()
+            ),
+            **dict(MARKET_HISTORY_HEALTH),
+        },
         "news": (INTELLIGENCE_CACHE["news"] or {}).get("status", "INITIALIZING"),
         "whale_monitor": (INTELLIGENCE_CACHE["whales"] or {}).get("status", "INITIALIZING"),
         "intelligence_updated_at": INTELLIGENCE_CACHE["updated_at"],
@@ -871,6 +881,18 @@ def rsi(values: list[float], period: int = 14) -> float:
         return 100.0 if gains > 0 else 50.0
     rs = gains / losses
     return 100 - (100 / (1 + rs))
+
+
+def backtest_exchange_fetch_limit(requested_limit: int) -> int:
+    """Cap a single Toobit mark-price history request to its verified 2,000-row window."""
+    if (
+        isinstance(requested_limit, bool)
+        or not isinstance(requested_limit, int)
+        or requested_limit < 80
+        or requested_limit > 8500
+    ):
+        raise ValueError("invalid_backtest_candle_limit")
+    return min(requested_limit, 2000)
 
 
 def candle_sequence_quality(candles, interval_ms: int, now_ms: int):
@@ -1781,8 +1803,25 @@ async def adaptive_strategy_backtest(
     futures_symbol = toobit_futures_symbol(symbol)
     if not futures_symbol:
         raise HTTPException(status_code=400, detail="Unsupported Toobit USDT-M futures symbol")
-    candles = await fetch_closed_futures_mark_price_candles(
-        futures_symbol, interval, limit=limit
+    # Toobit exposes a bounded recent mark-price window. Merge it with the
+    # durable 90-day research store, which is populated by a read-only worker.
+    exchange_fetch_limit = backtest_exchange_fetch_limit(limit)
+    exchange_candles = await fetch_closed_futures_mark_price_candles(
+        futures_symbol, interval, limit=exchange_fetch_limit
+    )
+    try:
+        stored_candles = await asyncio.to_thread(
+            load_market_candle_history, futures_symbol, interval,
+            limit=limit,
+        )
+    except Exception as history_exc:
+        logger.warning(
+            "ADAPTIVE_BACKTEST_PERSISTED_HISTORY_UNAVAILABLE symbol=%s error=%s",
+            futures_symbol, type(history_exc).__name__,
+        )
+        stored_candles = []
+    candles = merge_market_candle_history(
+        stored_candles, exchange_candles, limit=limit
     )
     if not isinstance(candles, list) or len(candles) < 80:
         raise HTTPException(status_code=502, detail="Not enough closed candles for adaptive backtest")
@@ -1861,8 +1900,13 @@ async def adaptive_strategy_backtest(
         "historical_coverage": {
             "requested_candles": limit,
             "returned_candles": len(candles),
+            "exchange_candles": len(exchange_candles),
+            "persisted_candles": len(stored_candles),
             "coverage_pct": round(len(candles) / limit * 100, 2),
-            "status": "COMPLETE" if len(candles) >= limit else "PARTIAL_EXCHANGE_RETENTION",
+            "status": "COMPLETE" if len(candles) >= limit else (
+                "PARTIAL_PERSISTENT_HISTORY_BUILDING" if stored_candles else "PARTIAL_EXCHANGE_RETENTION"
+            ),
+            "source": "PERSISTED_TOOBIT_MARK_PRICE_PLUS_FRESH_EXCHANGE_READ",
             "start_utc": datetime.fromtimestamp(first_candle_ms / 1000, tz=timezone.utc).isoformat(),
             "end_utc": datetime.fromtimestamp(last_candle_ms / 1000, tz=timezone.utc).isoformat(),
             "approximate_days": round((last_candle_ms - first_candle_ms + interval_ms) / 86_400_000, 2),
@@ -4624,6 +4668,15 @@ async def wait_for_initial_intelligence_refresh(
 
 LIVE_RISK_LEARNING_TASK = None
 LIVE_15M_POSITION_MONITOR_TASK = None
+MARKET_HISTORY_TASK = None
+MARKET_HISTORY_HEALTH = {
+    "worker_started_at": None,
+    "last_sync_at": None,
+    "last_error": None,
+    "cycles_completed": 0,
+    "symbols": [],
+    "last_counts": {},
+}
 def _strategy_attribution_health(summary: Any) -> dict[str, Any]:
     """Summarize only closed outcomes already uniquely attributed by the adapter."""
     if not isinstance(summary, dict):
@@ -5062,9 +5115,89 @@ async def paper_worker():
                 )
         await asyncio.sleep(60)
 
+async def market_candle_history_background_worker():
+    """Read-only 15m benchmark candle collector; never touches exchange orders."""
+    symbols_raw = os.getenv(
+        "SAMER_BACKTEST_HISTORY_SYMBOLS",
+        "BTC-SWAP-USDT,ETH-SWAP-USDT,SOL-SWAP-USDT,XRP-SWAP-USDT",
+    )
+    symbols = []
+    for value in symbols_raw.split(","):
+        symbol = value.strip().upper()
+        if re.fullmatch(r"[A-Z0-9]{2,20}-SWAP-USDT", symbol) and symbol not in symbols:
+            symbols.append(symbol)
+    if not symbols:
+        symbols = ["BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT", "XRP-SWAP-USDT"]
+    MARKET_HISTORY_HEALTH.update({
+        "worker_started_at": datetime.now(timezone.utc).isoformat(),
+        "symbols": list(symbols),
+        "last_error": None,
+    })
+    print(
+        "MARKET_CANDLE_HISTORY_WORKER_STARTED "
+        f"symbols={len(symbols)} interval=15m retention_days=90 read_only=True",
+        flush=True,
+    )
+    while True:
+        async def sync_symbol(symbol: str):
+            existing = await asyncio.to_thread(market_candle_history_count, symbol, "15m")
+            fetch_limit = 2000 if existing == 0 else 80
+            candles = await asyncio.wait_for(
+                fetch_closed_futures_mark_price_candles(symbol, "15m", limit=fetch_limit),
+                timeout=45.0,
+            )
+            if not isinstance(candles, list) or len(candles) < 80:
+                raise RuntimeError("insufficient_closed_mark_price_candles")
+            quality = candle_sequence_quality(
+                candles, 900_000, int(datetime.now(timezone.utc).timestamp() * 1000)
+            )
+            if quality.get("status") != "ok":
+                raise RuntimeError("market_history_candle_quality_not_ok")
+            persisted = await asyncio.to_thread(
+                persist_market_candles, symbol, "15m", candles
+            )
+            return {
+                "upserted": persisted["upserted"],
+                "stored_candles": persisted["stored_candles"],
+                "fetch_limit": fetch_limit,
+            }
+
+        results = await asyncio.gather(
+            *(sync_symbol(symbol) for symbol in symbols),
+            return_exceptions=True,
+        )
+        counts = {}
+        errors = []
+        for symbol, result in zip(symbols, results):
+            if isinstance(result, Exception):
+                errors.append(f"{symbol}:{type(result).__name__}")
+                counts[symbol] = {"error": type(result).__name__}
+                continue
+            counts[symbol] = result
+        MARKET_HISTORY_HEALTH["last_sync_at"] = datetime.now(timezone.utc).isoformat()
+        MARKET_HISTORY_HEALTH["last_counts"] = counts
+        MARKET_HISTORY_HEALTH["last_error"] = ";".join(errors) if errors else None
+        MARKET_HISTORY_HEALTH["cycles_completed"] = int(
+            MARKET_HISTORY_HEALTH.get("cycles_completed") or 0
+        ) + 1
+        print(
+            "MARKET_CANDLE_HISTORY_SYNC_COMPLETE "
+            f"symbols={len(symbols)} succeeded={len(symbols) - len(errors)} "
+            f"failed={len(errors)} read_only=True",
+            flush=True,
+        )
+        if errors:
+            print(
+                "MARKET_CANDLE_HISTORY_SYNC_PARTIAL "
+                f"errors={'|'.join(errors[:4])}",
+                flush=True,
+            )
+        await asyncio.sleep(900)
+
+
 @app.on_event("startup")
 async def start_paper_worker():
-    global PAPER_TASK, LIVE_RISK_LEARNING_TASK, LIVE_15M_POSITION_MONITOR_TASK
+    global PAPER_TASK, LIVE_RISK_LEARNING_TASK, LIVE_15M_POSITION_MONITOR_TASK, MARKET_HISTORY_TASK
     adaptive_profit_protection_enabled = os.getenv(
         "SAMER_TOOBIT_ADAPTIVE_PROFIT_PROTECTION_ENABLED", "false"
     ).strip().lower() in {"1", "true", "yes", "on"}
@@ -5124,10 +5257,17 @@ async def start_paper_worker():
         LIVE_15M_POSITION_MONITOR_TASK = asyncio.create_task(
             live_15m_position_monitor_background_worker()
         )
+    if MARKET_HISTORY_TASK is None or MARKET_HISTORY_TASK.done():
+        MARKET_HISTORY_TASK = asyncio.create_task(market_candle_history_background_worker())
+        print(
+            "MARKET_CANDLE_HISTORY_TASK_SCHEDULED "
+            f"task_running={not MARKET_HISTORY_TASK.done()}",
+            flush=True,
+        )
 
 @app.on_event("shutdown")
 async def stop_paper_worker():
-    global PAPER_TASK, LIVE_RISK_LEARNING_TASK, LIVE_15M_POSITION_MONITOR_TASK
+    global PAPER_TASK, LIVE_RISK_LEARNING_TASK, LIVE_15M_POSITION_MONITOR_TASK, MARKET_HISTORY_TASK
     if PAPER_TASK:
         PAPER_TASK.cancel()
         try:await PAPER_TASK
@@ -5147,6 +5287,13 @@ async def stop_paper_worker():
         except asyncio.CancelledError:
             pass
         LIVE_15M_POSITION_MONITOR_TASK = None
+    if MARKET_HISTORY_TASK:
+        MARKET_HISTORY_TASK.cancel()
+        try:
+            await MARKET_HISTORY_TASK
+        except asyncio.CancelledError:
+            pass
+        MARKET_HISTORY_TASK = None
     # LIVE_ONLY has a separate durable OI table; never write a paper ledger
     # snapshot on shutdown or overwrite an older paper-state record.
     if not _live_strategy_execution_enabled():

@@ -10,6 +10,14 @@ from app import main
 
 
 class FuturesMarkPricePaginationTests(unittest.TestCase):
+    def test_backtest_requested_history_is_capped_to_verified_exchange_window(self):
+        self.assertEqual(main.backtest_exchange_fetch_limit(1000), 1000)
+        self.assertEqual(main.backtest_exchange_fetch_limit(2000), 2000)
+        self.assertEqual(main.backtest_exchange_fetch_limit(8500), 2000)
+        for invalid in (True, False, 79, 8501, "8500"):
+            with self.assertRaises(ValueError):
+                main.backtest_exchange_fetch_limit(invalid)
+
     def test_long_history_is_fetched_in_multiple_exchange_pages(self):
         interval_ms = 900000
         fixed_now = datetime.now(timezone.utc)

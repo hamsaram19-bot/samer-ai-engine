@@ -32,7 +32,9 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
         self.assertGreaterEqual(first["target_move_atr"], 0.30)
         self.assertLessEqual(first["target_move_atr"], 0.75)
         self.assertLess(first["gross_reward_risk_ratio"], 1.0)
-        self.assertIn("15m_target_hit_rate_pct", result["assumptions"])
+        self.assertLess(first["net_reward_risk_ratio"], first["gross_reward_risk_ratio"])
+        self.assertIn("net_target_reward_pct", first)
+        self.assertIn("mean_net_reward_risk_ratio", result["assumptions"])
 
     def test_funding_settlements_are_applied_with_side_sign(self):
         candles = rising_candles()

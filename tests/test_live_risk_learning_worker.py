@@ -15,6 +15,9 @@ class LiveOutcomeSyncWindowTests(unittest.TestCase):
         self.assertEqual(main._live_outcome_sync_days(12), 89)
         self.assertEqual(main._live_outcome_sync_days(13), 1)
 
+    def test_full_history_sync_timeout_is_bounded(self):
+        self.assertEqual(main.LIVE_OUTCOME_SYNC_TIMEOUT_SECONDS, 180.0)
+
 
 
 

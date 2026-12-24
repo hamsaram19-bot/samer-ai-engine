@@ -4809,6 +4809,7 @@ def _strategy_attribution_health(summary: Any) -> dict[str, Any]:
 
 
 LIVE_OUTCOME_FULL_HISTORY_SYNC_INTERVAL_CYCLES = 12
+LIVE_OUTCOME_SYNC_TIMEOUT_SECONDS = 180.0
 
 
 def _live_outcome_sync_days(cycles_completed: Any) -> int:
@@ -5061,7 +5062,7 @@ async def live_risk_learning_background_worker():
                             Response(), days=sync_days, limit=500,
                             authorization=f"Bearer {token}",
                         ),
-                        timeout=120.0,
+                        timeout=LIVE_OUTCOME_SYNC_TIMEOUT_SECONDS,
                     )
                     outcome_checked_at = datetime.now(timezone.utc).isoformat()
                     # The Toobit history endpoint is account-wide. Only the

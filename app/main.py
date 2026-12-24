@@ -1885,7 +1885,7 @@ async def adaptive_strategy_backtest(
                 fee_bps_per_side=fee_bps_per_side,
                 slippage_bps_per_side=slippage_bps_per_side,
                 funding_events=funding_events,
-                funding_coverage_verified=False,
+                funding_coverage_verified=funding_coverage_verified,
             )
         else:
             result = run_regime_adaptive_backtest(
@@ -1921,8 +1921,9 @@ async def adaptive_strategy_backtest(
         "funding": {
             "status": funding_status,
             "events_available": len(funding_events),
-            "coverage_completeness": "UNVERIFIED",
-            "method": "observed settlement events applied within each trade window",
+            "coverage_completeness": "VERIFIED_COMPLETE" if funding_coverage_verified else "UNVERIFIED",
+            "coverage": funding_coverage,
+            "method": "Toobit settlement cadence and window-boundary coverage verified before application",
         },
         "exchange_mutations": 0,
         "live_order_submission": False,

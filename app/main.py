@@ -873,6 +873,18 @@ def rsi(values: list[float], period: int = 14) -> float:
     return 100 - (100 / (1 + rs))
 
 
+def backtest_exchange_fetch_limit(requested_limit: int) -> int:
+    """Cap a single Toobit mark-price history request to its verified 2,000-row window."""
+    if (
+        isinstance(requested_limit, bool)
+        or not isinstance(requested_limit, int)
+        or requested_limit < 80
+        or requested_limit > 8500
+    ):
+        raise ValueError("invalid_backtest_candle_limit")
+    return min(requested_limit, 2000)
+
+
 def candle_sequence_quality(candles, interval_ms: int, now_ms: int):
     """Measure timestamp continuity and freshness for normalized candles."""
     if not isinstance(interval_ms, int) or isinstance(interval_ms, bool) or interval_ms <= 0:
@@ -1781,8 +1793,12 @@ async def adaptive_strategy_backtest(
     futures_symbol = toobit_futures_symbol(symbol)
     if not futures_symbol:
         raise HTTPException(status_code=400, detail="Unsupported Toobit USDT-M futures symbol")
+    # Toobit currently exposes at most the latest 2,000 mark-price candles
+    # for this contract endpoint. Do not paginate into repeated/retained pages;
+    # report the requested-vs-returned coverage explicitly below.
+    exchange_fetch_limit = backtest_exchange_fetch_limit(limit)
     candles = await fetch_closed_futures_mark_price_candles(
-        futures_symbol, interval, limit=limit
+        futures_symbol, interval, limit=exchange_fetch_limit
     )
     if not isinstance(candles, list) or len(candles) < 80:
         raise HTTPException(status_code=502, detail="Not enough closed candles for adaptive backtest")

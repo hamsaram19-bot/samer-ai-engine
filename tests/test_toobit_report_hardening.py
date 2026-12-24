@@ -192,6 +192,41 @@ class VerifiedCloseReasonTests(unittest.TestCase):
             staged_profit_order_ids=set(), end_ms=1700000010000,
         ), "exact_match")
 
+    def test_exact_samer_market_exit_order_id_classifies_managed_exit(self):
+        self.assertEqual(
+            self.classify(strategy_exit_order_types={"sl-1": "MARKET"}),
+            "SAMER_MARKET_EXIT",
+        )
+        self.assertEqual(adapter._close_reason_evidence_bucket(
+            self.row, [self.fill], stop_loss_order_ids=set(), take_profit_order_ids=set(),
+            staged_profit_order_ids=set(), strategy_exit_order_types={"sl-1": "MARKET"},
+            end_ms=1700000010000,
+        ), "exit_fill_samer_ledger_mapped")
+
+    def test_exact_samer_limit_exit_order_id_classifies_managed_exit(self):
+        self.assertEqual(
+            self.classify(strategy_exit_order_types={"sl-1": "LIMIT"}),
+            "SAMER_LIMIT_EXIT",
+        )
+
+    def test_samer_exit_order_lookup_requires_exact_exchange_id_symbol_side_and_fill(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = str(Path(directory) / "ledger.db")
+            with sqlite3.connect(database) as db:
+                db.execute("""CREATE TABLE samer_order_ledger (
+                    exchange_order_id TEXT, symbol TEXT, side TEXT,
+                    order_type TEXT, executed_quantity TEXT
+                )""")
+                db.execute("INSERT INTO samer_order_ledger VALUES ('sl-1','BTC-SWAP-USDT','SELL','MARKET','1')")
+                db.execute("INSERT INTO samer_order_ledger VALUES ('wrong-side','BTC-SWAP-USDT','BUY','MARKET','1')")
+                db.execute("INSERT INTO samer_order_ledger VALUES ('wrong-symbol','ETH-SWAP-USDT','SELL','MARKET','1')")
+                db.execute("INSERT INTO samer_order_ledger VALUES ('zero-fill','BTC-SWAP-USDT','SELL','MARKET','0')")
+                db.commit()
+                matched = adapter._verified_samer_exit_order_types(
+                    db, self.row, [self.fill], 1700000010000,
+                )
+                self.assertEqual(matched, {"sl-1": "MARKET"})
+
     def test_partial_wrong_side_or_out_of_window_fill_remains_unclassified(self):
         self.row["status"] = "PARTIAL_CLOSE"
         self.assertIsNone(self.classify(stop_loss_order_ids={"sl-1"}))

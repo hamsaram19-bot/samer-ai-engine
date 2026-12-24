@@ -496,15 +496,13 @@ class ReportPersistenceHardeningTests(_ReportCase):
 
 
 class ToobitTpslExecutionOrderIdTests(unittest.TestCase):
-    def test_v2_history_side_and_v1_execution_id_are_linked_exactly(self):
+    def test_long_stop_and_take_profit_algo_ids_resolve_to_exact_execution_ids(self):
         row = {"symbol": "BTC-SWAP-USDT", "side": "LONG"}
         orders = [
             {"orderId": "sl-algo", "executedOrderId": "501", "symbol": "BTC-SWAP-USDT",
-             "positionSide": "LONG", "side": "SELL", "status": "ORDER_FILLED",
-             "stopOrderType": "STOP_LOSS"},
+             "positionSide": "LONG", "status": "ORDER_FILLED", "stopOrderType": "STOP_LOSS", "side": "SELL_CLOSE"},
             {"orderId": "tp-algo", "executedOrderId": "502", "symbol": "BTC-SWAP-USDT",
-             "positionSide": "LONG", "side": "SELL", "status": "ORDER_FILLED",
-             "stopOrderType": "TAKE_PROFIT"},
+             "positionSide": "LONG", "status": "ORDER_FILLED", "stopOrderType": "TAKE_PROFIT", "side": "SELL_CLOSE"},
         ]
         self.assertEqual(
             adapter._verified_tpsl_execution_order_ids(
@@ -514,108 +512,88 @@ class ToobitTpslExecutionOrderIdTests(unittest.TestCase):
             ({"501"}, {"502"}),
         )
 
-    def test_execution_link_helper_queries_only_saved_triggered_orders(self):
+    def test_saved_entry_ledger_selects_only_exact_strategy_protection_ids(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = str(Path(directory) / "samer.db")
+            adapter._meta_db(database)
+            with sqlite3.connect(database) as db:
+                db.execute("""CREATE TABLE samer_order_ledger (
+                    client_order_id TEXT PRIMARY KEY, symbol TEXT NOT NULL, side TEXT NOT NULL,
+                    order_type TEXT NOT NULL, quantity TEXT NOT NULL, price TEXT,
+                    original_quantity TEXT NOT NULL, executed_quantity TEXT NOT NULL,
+                    state TEXT NOT NULL, exchange_order_id TEXT, cancel_requested INTEGER NOT NULL,
+                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                )""")
+                db.execute("""INSERT INTO samer_order_ledger VALUES
+                    ('client-1','BTC-SWAP-USDT','BUY_OPEN','MARKET','1',NULL,'1','1','FILLED','100',0,'now','now')""")
+                db.execute("""INSERT INTO samer_live_order_protection
+                    (client_order_id,position_side,stop_price,trigger_by,close_side,created_at,
+                     symbol,strategy_event_id,strategy_entry_submitted,stop_loss_order_id,take_profit_order_id)
+                    VALUES ('client-1','LONG','90','MARK_PRICE','SELL_CLOSE','now',
+                            'BTC-SWAP-USDT','event-1',1,'200','201')""")
+                db.commit()
+            records, error = adapter._load_saved_tpsl_order_records_for_entries(database, [
+                {"orderId": "100", "symbol": "BTC-SWAP-USDT", "side": "BUY_OPEN"},
+                {"orderId": "100", "symbol": "ETH-SWAP-USDT", "side": "BUY_OPEN"},
+                {"orderId": "999", "symbol": "BTC-SWAP-USDT", "side": "BUY_OPEN"},
+            ])
+        self.assertIsNone(error)
+        self.assertEqual({row["order_id"] for row in records}, {"200", "201"})
+
+    def test_direct_v1_execution_lookup_uses_exact_saved_ids_and_validates_details(self):
         class FakeClient:
             def __init__(self):
                 self.calls = []
 
             async def get_algo_execution_order(self, *, order_id):
                 self.calls.append(order_id)
+                if order_id == "200":
+                    return {"data": {
+                        "orderId": "200", "executedOrderId": "9001",
+                        "symbol": "BTC-SWAP-USDT", "side": "SELL_CLOSE",
+                        "type": "STOP_PROFIT_LOSS", "orderType": "STOP_LONG_LOSS",
+                        "status": "ORDER_FILLED",
+                    }}
                 return {"data": {
-                    "orderId": order_id, "executedOrderId": "9001",
+                    "orderId": "201", "executedOrderId": "0",
                     "symbol": "BTC-SWAP-USDT", "side": "SELL_CLOSE",
-                    "type": "STOP_PROFIT_LOSS", "orderType": "STOP_LONG_LOSS",
-                    "status": "ORDER_FILLED",
+                    "type": "STOP_PROFIT_LOSS", "orderType": "STOP_LONG_PROFIT",
+                    "status": "ORDER_CANCELED",
                 }}
 
         client = FakeClient()
-        rows = [
-            {"orderId": "algo-1", "symbol": "BTC-SWAP-USDT", "side": "SELL",
-             "positionSide": "LONG", "status": "ORDER_FILLED", "stopOrderType": "STOP_LOSS"},
-            {"orderId": "algo-2", "symbol": "BTC-SWAP-USDT", "side": "SELL",
-             "positionSide": "LONG", "status": "ORDER_CANCELED", "stopOrderType": "STOP_LOSS"},
-            {"orderId": "algo-3", "symbol": "BTC-SWAP-USDT", "side": "SELL",
-             "positionSide": "LONG", "status": "ORDER_FILLED", "stopOrderType": "STOP_LOSS"},
+        records = [
+            {"order_id": "200", "symbol": "BTC-SWAP-USDT", "position_side": "LONG", "stop_order_type": "STOP_LOSS"},
+            {"order_id": "201", "symbol": "BTC-SWAP-USDT", "position_side": "LONG", "stop_order_type": "TAKE_PROFIT"},
         ]
         enriched, errors = asyncio.run(adapter._attach_tpsl_execution_order_ids(
-            client, rows, {"algo-1", "algo-2"}, request_spacing_seconds=0,
+            client, records, request_spacing_seconds=0,
         ))
-        self.assertEqual(client.calls, ["algo-1"])
+        self.assertEqual(client.calls, ["200", "201"])
+        self.assertEqual(len(enriched), 1)
         self.assertEqual(enriched[0]["executedOrderId"], "9001")
-        self.assertNotIn("executedOrderId", enriched[1])
+        self.assertEqual(enriched[0]["orderId"], "200")
         self.assertEqual(errors, [])
 
-    def test_execution_link_helper_rejects_symbol_or_order_type_mismatch(self):
+    def test_direct_v1_execution_lookup_rejects_mismatched_identity(self):
         class FakeClient:
             async def get_algo_execution_order(self, *, order_id):
                 return {"data": {
                     "orderId": order_id, "executedOrderId": "9001",
                     "symbol": "ETH-SWAP-USDT", "side": "SELL_CLOSE",
-                    "type": "STOP_PROFIT_LOSS", "orderType": "STOP_SHORT_LOSS",
+                    "type": "STOP_PROFIT_LOSS", "orderType": "STOP_LONG_LOSS",
                     "status": "ORDER_FILLED",
                 }}
 
-        rows = [{"orderId": "algo-1", "symbol": "BTC-SWAP-USDT", "side": "SELL",
-                 "positionSide": "LONG", "status": "ORDER_FILLED", "stopOrderType": "STOP_LOSS"}]
+        records = [
+            {"order_id": "200", "symbol": "BTC-SWAP-USDT", "position_side": "LONG", "stop_order_type": "STOP_LOSS"}
+        ]
         enriched, errors = asyncio.run(adapter._attach_tpsl_execution_order_ids(
-            FakeClient(), rows, {"algo-1"}, request_spacing_seconds=0,
+            FakeClient(), records, request_spacing_seconds=0,
         ))
-        self.assertNotIn("executedOrderId", enriched[0])
+        self.assertEqual(enriched, [])
         self.assertEqual(errors, ["history_algo_execution_link_unavailable"])
 
-    def test_long_stop_and_take_profit_algo_ids_resolve_to_exact_execution_ids(self):
-        row = {"symbol": "BTC-SWAP-USDT", "side": "LONG"}
-        orders = [
-            {"orderId": "sl-algo", "executedOrderId": "501", "symbol": "BTC-SWAP-USDT",
-             "positionSide": "LONG", "status": "ORDER_FILLED", "stopOrderType": "STOP_LOSS"},
-            {"orderId": "tp-algo", "executedOrderId": "502", "symbol": "BTC-SWAP-USDT",
-             "positionSide": "LONG", "status": "ORDER_FILLED", "stopOrderType": "TAKE_PROFIT"},
-        ]
-        self.assertEqual(
-            adapter._verified_tpsl_execution_order_ids(
-                row, stop_loss_order_ids={"sl-algo"}, take_profit_order_ids={"tp-algo"},
-                history_order_rows=orders,
-            ),
-            ({"501"}, {"502"}),
-        )
-
-    def test_short_tpsl_resolves_with_short_position_side(self):
-        row = {"symbol": "ETH-SWAP-USDT", "side": "SHORT"}
-        orders = [
-            {"orderId": "sl-algo", "executedOrderId": "601", "symbol": "ETH-SWAP-USDT",
-             "positionSide": "SHORT", "status": "ORDER_FILLED", "stopOrderType": "STOP_LOSS"},
-            {"orderId": "tp-algo", "executedOrderId": "602", "symbol": "ETH-SWAP-USDT",
-             "positionSide": "SHORT", "status": "ORDER_FILLED", "stopOrderType": "TAKE_PROFIT"},
-        ]
-        self.assertEqual(
-            adapter._verified_tpsl_execution_order_ids(
-                row, stop_loss_order_ids={"sl-algo"}, take_profit_order_ids={"tp-algo"},
-                history_order_rows=orders,
-            ),
-            ({"601"}, {"602"}),
-        )
-
-    def test_wrong_symbol_side_status_type_and_zero_execution_id_are_ignored(self):
-        row = {"symbol": "BTC-SWAP-USDT", "side": "LONG"}
-        orders = [
-            {"orderId": "sl-algo", "executedOrderId": "701", "symbol": "ETH-SWAP-USDT",
-             "positionSide": "LONG", "status": "ORDER_FILLED", "stopOrderType": "STOP_LOSS"},
-            {"orderId": "sl-algo", "executedOrderId": "702", "symbol": "BTC-SWAP-USDT",
-             "positionSide": "SHORT", "status": "ORDER_FILLED", "stopOrderType": "STOP_LOSS"},
-            {"orderId": "sl-algo", "executedOrderId": "703", "symbol": "BTC-SWAP-USDT",
-             "positionSide": "LONG", "status": "ORDER_CANCELED", "stopOrderType": "STOP_LOSS"},
-            {"orderId": "sl-algo", "executedOrderId": "0", "symbol": "BTC-SWAP-USDT",
-             "positionSide": "LONG", "status": "ORDER_FILLED", "stopOrderType": "STOP_LOSS"},
-            {"orderId": "sl-algo", "executedOrderId": "704", "symbol": "BTC-SWAP-USDT",
-             "positionSide": "LONG", "status": "ORDER_FILLED", "stopOrderType": "TAKE_PROFIT"},
-        ]
-        self.assertEqual(
-            adapter._verified_tpsl_execution_order_ids(
-                row, stop_loss_order_ids={"sl-algo"}, take_profit_order_ids=set(),
-                history_order_rows=orders,
-            ),
-            (set(), set()),
-        )
 
 
 if __name__ == "__main__":

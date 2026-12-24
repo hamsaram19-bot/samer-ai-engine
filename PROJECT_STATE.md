@@ -542,3 +542,16 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 
 
 - Added symmetric net target-versus-stop reward/risk accounting to the exact-policy backtest. It applies adverse entry/exit fills, both-side taker fees and adverse observed funding to both target reward and stop loss; it reports per-trade net R:R, mean net R:R and count of non-positive net target rewards. Added a regression assertion that net R:R is lower than gross R:R under positive costs.
+
+
+## 17. Exact-policy backtest CI and production boundary (2026-12-24)
+
+- Exact code head `6e43539210f02c3707866b9914c6010ae991d971` passed the complete GitHub Actions set:
+  - SAMER automated suite: 901 tests, OK.
+  - Toobit regression suite: 53 tests, OK.
+  - Multi-agent research compile/tests: SUCCESS.
+  - Supplementary read-only production safety watch: SUCCESS.
+- The corrected funding-settlement fixture passed; exact-policy backtest target geometry and non-15m/gapped candle rejection tests passed. Net target-to-stop R:R accounting was included in this passing run.
+- A Railway PR verifier was attached to PR #242 to run the real read-only adaptive backtest against fresh Toobit BTC 15m candles after merge/deploy. It is intentionally waiting for the PR to be merged; it has not yet run.
+- Railway production checked: service latest deployment `7e1b6ad1-fe64-492b-954b-ff5cefa4d809` SUCCESS, no staged changes, no pending work. Production remains on main and does not contain this branch.
+- No live orders were placed. PR #242 remains draft/unmerged. The actual-market-data verifier and out-of-sample results are still outstanding; no stop/target calibration or production activation has been performed.

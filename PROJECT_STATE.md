@@ -530,3 +530,12 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - Added an explicit release warning to operating documentation. Next required engineering step is a chronological, cost-inclusive walk-forward test of the exact 15m target/stop/funding/fee/slippage policy, then recalibrate stop/target geometry only from measured out-of-sample results. Avoid an arbitrary hard R:R gate that could suppress valid Toobit entries.
 - CI on exact code head `9f6a9b1ba2a0bdf6186a04e0564ddf2c544a3984` passed: 900 automated tests, 53 Toobit regression tests, multi-agent compile/tests, and read-only production safety watch. The new missing-candle-gap regression passed.
 - Release remains blocked pending the walk-forward expectancy validation and any resulting regression tests. PR #242 stays draft/unmerged; Railway production has not been changed and no live test order was placed.
+
+
+## 16. Exact 15-minute objective backtest implementation (2026-12-24)
+
+- Audit found the existing regime-adaptive backtest did not test the live 15-minute objective at all: it used a 1.5 ATR stop and 2R target. The legacy generic backtest also remains EMA/RSI-only and is not the correct validation for the new live policy.
+- Updated `app/adaptive_strategy_backtest.py` to call the same `evaluate_15m_trade_objective` used by live scanner candidates, require aligned contiguous 15m candles, retain the existing 1.5 ATR stop for measurement, and report gross reward/risk, first-15m target hit rate, actual simulated holding duration, costs, funding, holdout and walk-forward folds.
+- Restricted the adaptive backtest endpoint to 15m so it cannot silently test a different interval.
+- Added regression assertions for target range, reward/risk, and rejection of gapped/non-15m data.
+- CI must complete on the updated head. Historical exchange data execution is still required before changing stop geometry or enabling production.

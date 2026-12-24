@@ -1,4 +1,6 @@
 import sqlite3
+from contextlib import redirect_stdout
+from io import StringIO
 import tempfile
 import time
 import unittest
@@ -51,6 +53,30 @@ class _ReadOnlyFundingClient:
 
 
 class ClosedHistoryPersistenceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_attribution_diagnostics_are_visible_in_runtime_logs(self):
+        now_ms = int(time.time() * 1000)
+        closed = {
+            "id": "diagnostic-position", "symbol": "BTC-SWAP-USDT",
+            "side": "LONG", "status": "CLOSED", "openTime": now_ms - 100_000,
+            "closeTime": now_ms - 1_000, "openAvgPrice": "100",
+            "closeAvgPrice": "101", "position": "1", "closeTotalQty": "1",
+            "leverage": "2", "realizedPnL": "0.75",
+            "realizedPnlWithoutFee": "1", "openFee": "0.1",
+            "closeFee": "0.15", "unrealizedPnL": "0",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            database = str(Path(directory) / "samer.db")
+            output = StringIO()
+            with patch.object(adapter, "_db_path", return_value=database):
+                with redirect_stdout(output):
+                    persisted = adapter._persist_report_history([closed], [], [])
+        self.assertEqual(persisted, (True, None))
+        diagnostic_line = output.getvalue()
+        self.assertIn("TOOBIT_STRATEGY_ATTRIBUTION_DIAGNOSTICS", diagnostic_line)
+        self.assertIn("history_rows=1", diagnostic_line)
+        self.assertIn("matched=0", diagnostic_line)
+
+
     async def test_conflicting_trade_id_preserves_existing_fill(self):
         fill = {
             "id": "90001", "orderId": "500", "symbol": "BTC-SWAP-USDT",

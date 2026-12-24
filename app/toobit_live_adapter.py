@@ -2903,20 +2903,15 @@ def _persist_report_history(
                         # Strategy journaling may not have been enabled at order time.
                         pass
                     attribution_diagnostics["matched"] += 1
-            logging.getLogger(__name__).info(
-                "toobit_strategy_attribution_diagnostics history_rows=%s ledger_available=%s "
-                "missing_open_time=%s unsupported_side=%s no_entry_fill=%s no_ledger_match=%s "
-                "ambiguous_match=%s invalid_realized_pnl=%s missing_position_id=%s matched=%s",
-                attribution_diagnostics["history_rows"],
-                attribution_diagnostics["ledger_available"],
-                attribution_diagnostics["missing_open_time"],
-                attribution_diagnostics["unsupported_side"],
-                attribution_diagnostics["no_entry_fill"],
-                attribution_diagnostics["no_ledger_match"],
-                attribution_diagnostics["ambiguous_match"],
-                attribution_diagnostics["invalid_realized_pnl"],
-                attribution_diagnostics["missing_position_id"],
-                attribution_diagnostics["matched"],
+            # Use stdout like the other production worker diagnostics. The
+            # application does not configure INFO-level Python logging, so a
+            # logger.info call here can be silently discarded in Railway logs.
+            print(
+                "toobit_strategy_attribution_diagnostics "
+                + " ".join(
+                    f"{key}={value}" for key, value in attribution_diagnostics.items()
+                ),
+                flush=True,
             )
             # Unknown funding and close reason remain NULL, never zero or guessed.
             for row in history_rows:

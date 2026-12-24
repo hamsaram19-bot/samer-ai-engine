@@ -727,6 +727,32 @@ class ToobitV2OrderClient:
             normalized_rows.append(normalized)
         return {"code": 200, "data": normalized_rows, "source": "V1_ACCOUNT_OPEN_ORDERS"}
 
+    async def get_algo_execution_order(self, *, order_id: str) -> dict[str, Any]:
+        """Resolve a triggered TP/SL algo order to its separate execution order ID via V1."""
+        normalized_id = str(order_id).strip()
+        if not re.fullmatch(r"[0-9]{1,32}", normalized_id):
+            raise ValueError("invalid_tpsl_order_id")
+        response = await self._readonly_get_with_retry(
+            "/api/v1/futures/order",
+            {"orderId": normalized_id, "type": "STOP", "category": "USDT"},
+            operation="toobit_algo_execution_order",
+        )
+        if response.is_error:
+            return self._decode(response)
+        try:
+            payload = response.json()
+        except ValueError:
+            raise ToobitV2OrderError("toobit_algo_execution_order_invalid_json") from None
+        data = payload.get("data") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else payload
+        if not isinstance(data, dict):
+            raise ToobitV2OrderError("toobit_algo_execution_order_unexpected_shape")
+        if str(data.get("orderId") or "").strip() != normalized_id:
+            raise ToobitV2OrderError("toobit_algo_execution_order_identity_mismatch")
+        executed_id = str(data.get("executedOrderId") or "").strip()
+        if not re.fullmatch(r"[0-9]{1,32}", executed_id):
+            raise ToobitV2OrderError("toobit_algo_execution_order_id_invalid")
+        return {"code": 200, "data": dict(data)}
+
     async def get_algo_order(self, *, order_id: str) -> dict[str, Any]:
         """Read one TP/SL or plan order by its exact exchange order ID."""
         normalized_id = str(order_id).strip()

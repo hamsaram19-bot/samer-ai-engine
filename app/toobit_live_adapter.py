@@ -2450,6 +2450,19 @@ def _history_optional_decimal(value: Any, field: str) -> Decimal:
     return _history_decimal(value, field)
 
 
+def _safe_history_order_error_categories(errors: Any) -> str:
+    """Return only stable error prefixes; never expose raw HTTP bodies or IDs."""
+    if not isinstance(errors, (list, tuple)):
+        return "none"
+    categories: set[str] = set()
+    for error in errors:
+        prefix = str(error or "").split(":", 1)[0].strip().lower()
+        token = re.sub(r"[^a-z0-9_]+", "_", prefix).strip("_")[:64]
+        if token:
+            categories.add(token)
+    return ",".join(sorted(categories)) or "none"
+
+
 def _verified_tpsl_execution_order_ids(
     row: dict[str, Any], *, stop_loss_order_ids: set[str],
     take_profit_order_ids: set[str], history_order_rows: list[dict[str, Any]],
@@ -3756,6 +3769,7 @@ async def read_live_toobit_reports(
         "history_order_fetch_complete": history_order_observation_available and not history_order_errors,
         "history_order_count": len(history_order_rows),
         "history_order_error_count": len(history_order_errors),
+        "history_order_error_categories": _safe_history_order_error_categories(history_order_errors),
         "history_order_execution_link_count": sum(
             1 for order in history_order_rows
             if str(order.get("executedOrderId") or "").strip().isdigit()

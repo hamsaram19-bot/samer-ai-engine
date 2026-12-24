@@ -2454,11 +2454,10 @@ def _verified_tpsl_execution_order_ids(
     row: dict[str, Any], *, stop_loss_order_ids: set[str],
     take_profit_order_ids: set[str], history_order_rows: list[dict[str, Any]],
 ) -> tuple[set[str], set[str]]:
-    """Resolve saved TP/SL algo IDs to executed order IDs from Toobit STOP history."""
+    """Resolve saved TP/SL algo IDs to executed order IDs from V2 algo history."""
     symbol = str(row.get("symbol") or "").strip().upper()
     position_side = str(row.get("side") or "").strip().upper()
-    closing_side = "SELL_CLOSE" if position_side == "LONG" else "BUY_CLOSE" if position_side == "SHORT" else ""
-    if not symbol or not closing_side:
+    if not symbol or position_side not in {"LONG", "SHORT"}:
         return set(), set()
     expected_stop = "STOP_LONG_LOSS" if position_side == "LONG" else "STOP_SHORT_LOSS"
     expected_take = "STOP_LONG_PROFIT" if position_side == "LONG" else "STOP_SHORT_PROFIT"
@@ -2467,19 +2466,24 @@ def _verified_tpsl_execution_order_ids(
     for order in history_order_rows:
         if str(order.get("symbol") or "").strip().upper() != symbol:
             continue
-        if str(order.get("side") or "").strip().upper() != closing_side:
+        observed_position_side = str(order.get("positionSide") or "").strip().upper()
+        if observed_position_side and observed_position_side != position_side:
             continue
-        if str(order.get("status") or "").strip().upper() not in {"ORDER_FILLED", "FILLED"}:
+        closing_side = "SELL_CLOSE" if position_side == "LONG" else "BUY_CLOSE"
+        observed_close_side = str(order.get("side") or "").strip().upper()
+        if observed_close_side and observed_close_side != closing_side:
             continue
         algo_order_id = str(order.get("orderId") or "").strip()
         executed_order_id = str(order.get("executedOrderId") or "").strip()
         if not re.fullmatch(r"[0-9]{1,32}", executed_order_id) or int(executed_order_id) <= 0:
             continue
-        order_type = str(order.get("orderType") or "").strip().upper()
-        if algo_order_id in stop_loss_order_ids and order_type == expected_stop:
-            stop_execution_ids.add(executed_order_id)
-        if algo_order_id in take_profit_order_ids and order_type == expected_take:
-            take_execution_ids.add(executed_order_id)
+        stop_type = str(order.get("stopOrderType") or order.get("orderType") or "").strip().upper()
+        if stop_type == "STOP_LOSS" or stop_type == expected_stop:
+            if algo_order_id in stop_loss_order_ids:
+                stop_execution_ids.add(executed_order_id)
+        if stop_type == "TAKE_PROFIT" or stop_type == expected_take:
+            if algo_order_id in take_profit_order_ids:
+                take_execution_ids.add(executed_order_id)
     return stop_execution_ids, take_execution_ids
 
 
@@ -3493,9 +3497,9 @@ async def read_live_toobit_reports(
         history_order_client = ToobitV2OrderClient(key, secret, mutations_enabled=False)
         try:
             payload = await asyncio.wait_for(
-                history_order_client.list_history_orders(
-                    symbol=None, start_time_ms=user_trade_window_start_ms,
-                    end_time_ms=end_ms, order_type="STOP",
+                history_order_client.list_history_algo_orders_v2_all(
+                    start_time_ms=user_trade_window_start_ms,
+                    end_time_ms=end_ms, stop_category="STOP_PROFIT_LOSS",
                     page_size=1000, max_pages=20,
                 ),
                 timeout=30.0,
@@ -3659,7 +3663,7 @@ async def read_live_toobit_reports(
     return {
         "status": "connected",
         "mode": "TOOBIT_ACCOUNT_WIDE_HISTORY_POSITIONS",
-        "source": "Toobit authenticated read-only historyPositions, userTrades, balanceFlow, and historyOrders(type=STOP)",
+        "source": "Toobit authenticated read-only historyPositions, userTrades, balanceFlow, and V2 history-algo-orders",
         "scope": "تمام معاملات حساب توبیت؛ انتساب اختصاصی به ربات از این endpoint قابل اثبات نیست.",
         "pnl_scope": "سود تحقق‌یافته historyPositions شامل CLOSED و PARTIAL_CLOSE است؛ سود/زیان per-fill از userTrades جداگانه گزارش می‌شود و دوباره به جمع historyPositions اضافه نمی‌شود؛ درصد برد فقط از CLOSED محاسبه می‌شود. Funding نیز جدا و منتسب‌نشده است.",
         "period_days": days,

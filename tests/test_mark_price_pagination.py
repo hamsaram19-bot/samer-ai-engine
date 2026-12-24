@@ -39,7 +39,9 @@ class FuturesMarkPricePaginationTests(unittest.TestCase):
             limit = int(query["limit"][0])
             self.assertEqual(limit, 2000)
             last_closed = now_floor - interval_ms
-            stamps = list(range(start, min(end, last_closed + interval_ms), interval_ms))[:limit]
+            # Toobit mark-price kline treats `from` as exclusive and
+            # `to` as inclusive. This catches a one-candle gap at page seams.
+            stamps = list(range(start + interval_ms, min(end, last_closed) + 1, interval_ms))[:limit]
             return {
                 "code": 200,
                 "data": [
@@ -68,6 +70,10 @@ class FuturesMarkPricePaginationTests(unittest.TestCase):
         self.assertGreaterEqual(len(calls), 2)
         self.assertEqual(candles, sorted(candles, key=lambda row: row["time"]))
         self.assertEqual(len({row["time"] for row in candles}), len(candles))
+        self.assertEqual(
+            [right["time"] - left["time"] for left, right in zip(candles, candles[1:])],
+            [interval_ms] * (len(candles) - 1),
+        )
         self.assertTrue(all(row["time"] + interval_ms <= now_ms for row in candles))
 
 

@@ -2503,7 +2503,7 @@ FUNDING_HISTORY_MAX_AGE_MS = 90 * _DAY_MS
 FUNDING_WINDOW_MS = 89 * _DAY_MS
 FUNDING_WINDOW_OVERLAP_MS = 60 * 60 * 1000
 FUNDING_MAX_FETCH_OPERATIONS = 200
-FUNDING_FETCH_DEADLINE_SECONDS = 25.0
+FUNDING_FETCH_DEADLINE_SECONDS = 60.0
 REPORT_SQLITE_BUSY_TIMEOUT_SECONDS = 3.0
 
 
@@ -2619,7 +2619,7 @@ async def _collect_funding_flows(
 
 
 USER_TRADES_MAX_FETCH_OPERATIONS = 200
-USER_TRADES_FETCH_DEADLINE_SECONDS = 25.0
+USER_TRADES_FETCH_DEADLINE_SECONDS = 60.0
 
 
 class _BudgetedUserTradesClient:
@@ -3059,10 +3059,10 @@ def _persist_report_history(
 
 
 def _validate_history_report_query(days: int, limit: int) -> None:
-    if days not in (0, 1, 7, 30, 90) or limit < 1 or limit > 1000:
+    if days not in (0, 1, 7, 30, 89, 90) or limit < 1 or limit > 1000:
         raise HTTPException(
             status_code=422,
-            detail="days must be 0 (all available), 1, 7, 30 or 90 and limit 1..1000",
+            detail="days must be 0 (all available), 1, 7, 30, 89 or 90 and limit 1..1000",
         )
 
 

@@ -3659,12 +3659,20 @@ async def read_live_toobit_reports(
     return {
         "status": "connected",
         "mode": "TOOBIT_ACCOUNT_WIDE_HISTORY_POSITIONS",
-        "source": "Toobit authenticated GET /api/v1/futures/historyPositions and GET /api/v1/futures/userTrades",
+        "source": "Toobit authenticated read-only historyPositions, userTrades, balanceFlow, and historyOrders(type=STOP)",
         "scope": "تمام معاملات حساب توبیت؛ انتساب اختصاصی به ربات از این endpoint قابل اثبات نیست.",
         "pnl_scope": "سود تحقق‌یافته historyPositions شامل CLOSED و PARTIAL_CLOSE است؛ سود/زیان per-fill از userTrades جداگانه گزارش می‌شود و دوباره به جمع historyPositions اضافه نمی‌شود؛ درصد برد فقط از CLOSED محاسبه می‌شود. Funding نیز جدا و منتسب‌نشده است.",
         "period_days": days,
         "page_limit": limit,
         "records_complete": True,
+        "history_order_fetch_complete": history_order_observation_available and not history_order_errors,
+        "history_order_count": len(history_order_rows),
+        "history_order_error_count": len(history_order_errors),
+        "history_order_execution_link_count": sum(
+            1 for order in history_order_rows
+            if str(order.get("executedOrderId") or "").strip().isdigit()
+            and int(str(order.get("executedOrderId") or "0")) > 0
+        ),
         "returned_history_positions": len(safe_rows),
         "returned_closed_positions": summary["closed_count"],
         "close_reason_classified_positions": len(persisted_close_reasons),

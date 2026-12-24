@@ -52,6 +52,22 @@ def _ensure_schema(db: sqlite3.Connection) -> None:
     )
 
 
+def mark_market_history_backfill_attempted(
+    symbol: str, fetch_limit: int, attempted: set[str]
+) -> bool:
+    """Mark a completed full-window fetch; 8,640 is exactly 90 days at 15m."""
+    if not isinstance(symbol, str) or not symbol.strip():
+        raise MarketCandleHistoryError("invalid_market_history_symbol")
+    if isinstance(fetch_limit, bool) or not isinstance(fetch_limit, int) or fetch_limit < 1:
+        raise MarketCandleHistoryError("invalid_market_history_fetch_limit")
+    if not isinstance(attempted, set):
+        raise MarketCandleHistoryError("invalid_market_history_attempt_state")
+    if fetch_limit != 8640:
+        return False
+    attempted.add(symbol.strip().upper())
+    return True
+
+
 def _finite_decimal(value: Any, field: str) -> Decimal:
     try:
         parsed = Decimal(str(value))

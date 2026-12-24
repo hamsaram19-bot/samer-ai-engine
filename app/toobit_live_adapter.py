@@ -2778,7 +2778,7 @@ def _verified_close_reason_from_fills(
     strategy_exit_order_types: dict[str, str] | None = None,
     end_ms: int,
 ) -> str | None:
-    """Classify only a close whose exact executed order ID is in SAMER's protection ledger."""
+    """Classify a close from exact protection, SAMER-ledger, or documented Toobit fill evidence."""
     if str(row.get("status") or "").upper() != "CLOSED":
         return None
     symbol = str(row.get("symbol") or "").strip().upper()
@@ -2795,6 +2795,8 @@ def _verified_close_reason_from_fills(
         return None
     if close_ms < open_ms:
         return None
+    managed_types = strategy_exit_order_types or {}
+    protected_ids = stop_loss_order_ids | take_profit_order_ids | staged_profit_order_ids
     matched_reasons: set[str] = set()
     for fill in trade_fill_rows:
         if (
@@ -2803,6 +2805,9 @@ def _verified_close_reason_from_fills(
             or fill.get("orderId") in (None, "")
         ):
             continue
+        fill_position_side = str(fill.get("positionSide") or "").strip().upper()
+        if fill_position_side and fill_position_side != position_side:
+            continue
         try:
             fill_time_ms = int(str(fill.get("time")))
         except (TypeError, ValueError, OverflowError):
@@ -2810,35 +2815,27 @@ def _verified_close_reason_from_fills(
         if fill_time_ms < open_ms or fill_time_ms > close_ms + 5000:
             continue
         order_id = str(fill.get("orderId") or "").strip()
+        fill_type = str(fill.get("type") or "").strip().upper()
         if order_id in stop_loss_order_ids:
             matched_reasons.add("STOP_LOSS")
         if order_id in take_profit_order_ids:
             matched_reasons.add("TAKE_PROFIT")
         if order_id in staged_profit_order_ids:
             matched_reasons.add("STAGED_PROFIT_TAKE")
-    for fill in trade_fill_rows:
-        if (
-            str(fill.get("symbol") or "").strip().upper() != symbol
-            or str(fill.get("side") or "").strip().upper() != closing_side
-            or fill.get("orderId") in (None, "")
-        ):
-            continue
-        try:
-            fill_time_ms = int(str(fill.get("time")))
-        except (TypeError, ValueError, OverflowError):
-            continue
-        if fill_time_ms < open_ms or fill_time_ms > close_ms + 5000:
-            continue
-        order_id = str(fill.get("orderId") or "").strip()
-        order_type = (strategy_exit_order_types or {}).get(order_id)
-        if order_type is not None:
-            normalized_type = str(order_type).strip().upper()
+        if fill_type == "LIQUI_IOC_ORDER":
+            matched_reasons.add("LIQUIDATION")
+        elif fill_type == "LIQUI_ADL_ORDER":
+            matched_reasons.add("AUTO_DELEVERAGING")
+        elif order_id in managed_types:
+            normalized_type = str(managed_types[order_id]).strip().upper()
             reason = (
                 "SAMER_MARKET_EXIT" if normalized_type == "MARKET"
                 else "SAMER_LIMIT_EXIT" if normalized_type == "LIMIT"
                 else "SAMER_MANAGED_EXIT"
             )
             matched_reasons.add(reason)
+        elif order_id not in protected_ids and fill_type in {"MARKET", "LIMIT"}:
+            matched_reasons.add("REGULAR_CLOSE_UNLINKED_TO_SAMER_LEDGER")
     return next(iter(matched_reasons)) if len(matched_reasons) == 1 else None
 
 
@@ -2852,7 +2849,7 @@ def _close_reason_evidence_bucket(
     strategy_exit_order_types: dict[str, str] | None = None,
     end_ms: int,
 ) -> str:
-    """Explain why a close cannot be assigned to an exact protected order ID."""
+    """Explain which exact exchange fill or SAMER ledger evidence supports the close reason."""
     if str(row.get("status") or "").upper() != "CLOSED":
         return "not_closed"
     symbol = str(row.get("symbol") or "").strip().upper()
@@ -2869,6 +2866,7 @@ def _close_reason_evidence_bucket(
         return "invalid_window"
     if close_ms < open_ms:
         return "invalid_window"
+    managed_types = strategy_exit_order_types or {}
     exit_fills = []
     for fill in trade_fill_rows:
         if (
@@ -2877,33 +2875,48 @@ def _close_reason_evidence_bucket(
             or fill.get("orderId") in (None, "")
         ):
             continue
+        fill_position_side = str(fill.get("positionSide") or "").strip().upper()
+        if fill_position_side and fill_position_side != position_side:
+            continue
         try:
             fill_time_ms = int(str(fill.get("time")))
         except (TypeError, ValueError, OverflowError):
             continue
         if open_ms <= fill_time_ms <= close_ms + 5000:
-            exit_fills.append(str(fill.get("orderId") or "").strip())
+            exit_fills.append(fill)
     if not exit_fills:
         return "no_exit_fill"
-    strategy_exit_ids = set((strategy_exit_order_types or {}).keys())
-    known_ids = stop_loss_order_ids | take_profit_order_ids | staged_profit_order_ids | strategy_exit_ids
-    if not known_ids:
-        return "protection_ids_missing"
+    protected_ids = stop_loss_order_ids | take_profit_order_ids | staged_profit_order_ids
+    strategy_exit_ids = set(managed_types)
+    known_ids = protected_ids | strategy_exit_ids
     matched_reasons: set[str] = set()
-    for order_id in exit_fills:
+    for fill in exit_fills:
+        order_id = str(fill.get("orderId") or "").strip()
+        fill_type = str(fill.get("type") or "").strip().upper()
         if order_id in stop_loss_order_ids:
             matched_reasons.add("STOP_LOSS")
         if order_id in take_profit_order_ids:
             matched_reasons.add("TAKE_PROFIT")
         if order_id in staged_profit_order_ids:
             matched_reasons.add("STAGED_PROFIT_TAKE")
-        if order_id in strategy_exit_ids:
+        if fill_type == "LIQUI_IOC_ORDER":
+            matched_reasons.add("LIQUIDATION")
+        elif fill_type == "LIQUI_ADL_ORDER":
+            matched_reasons.add("AUTO_DELEVERAGING")
+        elif order_id in strategy_exit_ids:
             matched_reasons.add("SAMER_MANAGED_EXIT")
+        elif order_id not in protected_ids and fill_type in {"MARKET", "LIMIT"}:
+            matched_reasons.add("REGULAR_CLOSE_UNLINKED_TO_SAMER_LEDGER")
     if not matched_reasons:
-        return "exit_fill_unmapped"
+        return "exit_fill_unmapped" if known_ids else "protection_ids_missing"
     if len(matched_reasons) > 1:
         return "ambiguous"
-    return "exit_fill_samer_ledger_mapped" if "SAMER_MANAGED_EXIT" in matched_reasons else "exact_match"
+    reason = next(iter(matched_reasons))
+    return {
+        "LIQUIDATION": "liquidation_fill",
+        "AUTO_DELEVERAGING": "adl_fill",
+        "REGULAR_CLOSE_UNLINKED_TO_SAMER_LEDGER": "regular_close_unlinked_to_samer_ledger",
+    }.get(reason, "exit_fill_samer_ledger_mapped" if reason == "SAMER_MANAGED_EXIT" else "exact_match")
 
 
 def _history_close_time(row: dict[str, Any]) -> int:
@@ -3385,6 +3398,9 @@ def _persist_report_history(
                 "close_reason_samer_market_exit": 0,
                 "close_reason_samer_limit_exit": 0,
                 "close_reason_samer_managed_exit": 0,
+                "close_reason_liquidation": 0,
+                "close_reason_adl": 0,
+                "close_reason_unlinked_regular_exit": 0,
                 "close_reason_unknown": 0,
                 "close_reason_evidence_no_exit_fill": 0,
                 "close_reason_evidence_protection_ids_missing": 0,
@@ -3394,6 +3410,9 @@ def _persist_report_history(
                 "close_reason_evidence_not_closed": 0,
                 "close_reason_evidence_exact_match": 0,
                 "close_reason_evidence_exit_fill_samer_ledger_mapped": 0,
+                "close_reason_evidence_liquidation_fill": 0,
+                "close_reason_evidence_adl_fill": 0,
+                "close_reason_evidence_regular_close_unlinked_to_samer_ledger": 0,
                 "history_order_rows": len(history_order_rows or []),
                 "history_order_execution_links": sum(
                     1 for order in (history_order_rows or [])
@@ -3528,6 +3547,9 @@ def _persist_report_history(
                             "SAMER_MARKET_EXIT": "close_reason_samer_market_exit",
                             "SAMER_LIMIT_EXIT": "close_reason_samer_limit_exit",
                             "SAMER_MANAGED_EXIT": "close_reason_samer_managed_exit",
+                            "LIQUIDATION": "close_reason_liquidation",
+                            "AUTO_DELEVERAGING": "close_reason_adl",
+                            "REGULAR_CLOSE_UNLINKED_TO_SAMER_LEDGER": "close_reason_unlinked_regular_exit",
                         }.get(close_reason)
                         if reason_counter_key:
                             attribution_diagnostics[reason_counter_key] += 1

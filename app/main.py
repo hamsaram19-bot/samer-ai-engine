@@ -4511,6 +4511,89 @@ async def wait_for_initial_intelligence_refresh(
 
 
 LIVE_RISK_LEARNING_TASK = None
+LIVE_15M_POSITION_MONITOR_TASK = None
+
+
+async def live_15m_position_monitor_background_worker():
+    """Refresh open-position 15m directional state independently of full scans."""
+    logger.info("LIVE_15M_POSITION_MONITOR_WORKER_STARTED interval_seconds=60")
+    while True:
+        if _live_strategy_execution_enabled():
+            try:
+                positions = await get_live_open_positions_readonly()
+                if not isinstance(positions, (list, tuple)):
+                    raise RuntimeError("live_positions_snapshot_invalid")
+                symbols = sorted({
+                    str(getattr(position, "symbol", "") or "").upper()
+                    for position in positions
+                    if str(getattr(position, "symbol", "") or "").strip()
+                })
+                candle_results = await asyncio.gather(
+                    *(fetch_closed_futures_mark_price_candles(symbol, "15m", limit=80)
+                      for symbol in symbols),
+                    return_exceptions=True,
+                ) if symbols else []
+                candles_by_symbol = {}
+                unavailable_symbols = set()
+                now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+                for symbol, candles in zip(symbols, candle_results):
+                    if isinstance(candles, Exception):
+                        unavailable_symbols.add(symbol)
+                        continue
+                    quality = candle_sequence_quality(candles, 900_000, now_ms)
+                    if quality.get("status") != "ok" or len(candles) < 60:
+                        unavailable_symbols.add(symbol)
+                        continue
+                    candles_by_symbol[symbol] = candles
+
+                rows = []
+                for position in positions:
+                    symbol = str(getattr(position, "symbol", "") or "").upper()
+                    side = str(getattr(position, "side", "") or "").upper()
+                    if symbol not in candles_by_symbol:
+                        rows.append({
+                            "symbol": symbol, "side": side,
+                            "status": "15M_MARKET_DATA_UNAVAILABLE",
+                        })
+                        continue
+                    try:
+                        rows.append(evaluate_open_position_15m_monitor(
+                            candles_by_symbol[symbol], position,
+                        ))
+                    except (ValueError, TypeError, OverflowError) as exc:
+                        rows.append({
+                            "symbol": symbol, "side": side,
+                            "status": "15M_OBJECTIVE_UNAVAILABLE",
+                            "error": type(exc).__name__,
+                        })
+                snapshot = {
+                    "checked_at": datetime.now(timezone.utc).isoformat(),
+                    "positions_seen": len(positions),
+                    "positions_evaluated": sum(
+                        row.get("status") in {"15M_EDGE_PRESENT", "WEAK_15M_DIRECTIONAL_EDGE"}
+                        for row in rows
+                    ),
+                    "positions_unavailable": sum(
+                        row.get("status") not in {"15M_EDGE_PRESENT", "WEAK_15M_DIRECTIONAL_EDGE"}
+                        for row in rows
+                    ),
+                    "rows": rows[:100],
+                    "read_only": True,
+                    "forced_time_exit": False,
+                    "independent_interval_seconds": 60,
+                }
+                PAPER["live_15m_position_monitor"] = snapshot
+                logger.info(
+                    "LIVE_15M_POSITION_MONITOR_INDEPENDENT positions=%s evaluated=%s unavailable=%s read_only=true forced_time_exit=false",
+                    snapshot["positions_seen"], snapshot["positions_evaluated"],
+                    snapshot["positions_unavailable"],
+                )
+            except Exception as exc:
+                logger.warning(
+                    "LIVE_15M_POSITION_MONITOR_UNAVAILABLE error=%s",
+                    type(exc).__name__,
+                )
+        await asyncio.sleep(60)
 
 
 async def live_risk_learning_background_worker():
@@ -4711,7 +4794,7 @@ async def paper_worker():
 
 @app.on_event("startup")
 async def start_paper_worker():
-    global PAPER_TASK, LIVE_RISK_LEARNING_TASK
+    global PAPER_TASK, LIVE_RISK_LEARNING_TASK, LIVE_15M_POSITION_MONITOR_TASK
     adaptive_profit_protection_enabled = os.getenv(
         "SAMER_TOOBIT_ADAPTIVE_PROFIT_PROTECTION_ENABLED", "false"
     ).strip().lower() in {"1", "true", "yes", "on"}
@@ -4762,10 +4845,14 @@ async def start_paper_worker():
         PAPER_TASK = asyncio.create_task(paper_worker())
     if LIVE_RISK_LEARNING_TASK is None or LIVE_RISK_LEARNING_TASK.done():
         LIVE_RISK_LEARNING_TASK = asyncio.create_task(live_risk_learning_background_worker())
+    if LIVE_15M_POSITION_MONITOR_TASK is None or LIVE_15M_POSITION_MONITOR_TASK.done():
+        LIVE_15M_POSITION_MONITOR_TASK = asyncio.create_task(
+            live_15m_position_monitor_background_worker()
+        )
 
 @app.on_event("shutdown")
 async def stop_paper_worker():
-    global PAPER_TASK, LIVE_RISK_LEARNING_TASK
+    global PAPER_TASK, LIVE_RISK_LEARNING_TASK, LIVE_15M_POSITION_MONITOR_TASK
     if PAPER_TASK:
         PAPER_TASK.cancel()
         try:await PAPER_TASK
@@ -4778,6 +4865,13 @@ async def stop_paper_worker():
         except asyncio.CancelledError:
             pass
         LIVE_RISK_LEARNING_TASK = None
+    if LIVE_15M_POSITION_MONITOR_TASK:
+        LIVE_15M_POSITION_MONITOR_TASK.cancel()
+        try:
+            await LIVE_15M_POSITION_MONITOR_TASK
+        except asyncio.CancelledError:
+            pass
+        LIVE_15M_POSITION_MONITOR_TASK = None
     # LIVE_ONLY has a separate durable OI table; never write a paper ledger
     # snapshot on shutdown or overwrite an older paper-state record.
     if not _live_strategy_execution_enabled():

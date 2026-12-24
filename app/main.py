@@ -5061,7 +5061,7 @@ async def live_risk_learning_background_worker():
                             Response(), days=sync_days, limit=500,
                             authorization=f"Bearer {token}",
                         ),
-                        timeout=85.0,
+                        timeout=120.0,
                     )
                     outcome_checked_at = datetime.now(timezone.utc).isoformat()
                     # The Toobit history endpoint is account-wide. Only the

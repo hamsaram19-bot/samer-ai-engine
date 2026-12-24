@@ -25,6 +25,7 @@ from app.live_signal_bridge import (
     _margin_compliant_quantity,
     _build_exchange_minimum_advice,
     MIN_NET_REWARD_RISK_RATIO,
+    _require_min_net_reward_risk_ratio,
     _commission_rates,
     _net_trade_cost_estimates,
     prepare_live_signal,
@@ -42,6 +43,14 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
     def tearDown(self):
         self._risk_env.stop()
         self._risk_temp.cleanup()
+
+    def test_net_reward_risk_ratio_must_clear_configured_floor(self):
+        self.assertEqual(MIN_NET_REWARD_RISK_RATIO, Decimal("2.0"))
+        self.assertEqual(_require_min_net_reward_risk_ratio("2.0"), Decimal("2.0"))
+        with self.assertRaisesRegex(LiveSignalPreflightError, "net_reward_risk_ratio_below_minimum"):
+            _require_min_net_reward_risk_ratio("1.999")
+        with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_net_reward_risk_ratio"):
+            _require_min_net_reward_risk_ratio("NaN")
 
     def test_live_take_profit_requires_central_15m_objective(self):
         with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_trade_objective_horizon"):
@@ -333,7 +342,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                     "expected_move_atr": 0.5,
                     "target_price": 50500,
                 },
-                "atr": "1000",
+                "atr": "40",
                 "funding_rate": "0.00001",
                 "funding_observed_at_ms": int(__import__("time").time() * 1000),
             })
@@ -346,6 +355,10 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["risk_limits"]["per_trade_risk_pct"], "0.5")
         self.assertEqual(result["risk_limits"]["portfolio_open_risk_soft_target_pct"], "2.0")
         self.assertEqual(result["risk_limits"]["portfolio_open_risk_emergency_lock_pct"], "5.0")
+        self.assertEqual(
+            result["risk_limits"]["aggregate_risk_size_scaling_pct"],
+            {"1.0": "0.90", "2.0": "0.80", "3.0": "0.65", "4.0": "0.50"},
+        )
         self.assertIsNone(result["risk_limits"]["max_single_position_notional_pct"])
         self.assertGreater(Decimal(result["notional_usdt"]), Decimal("1000"))
         self.assertEqual(result["existing_open_risk_usdt"], "0")
@@ -356,8 +369,8 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
             Decimal(result["financial_advice"]["margin_headroom_multiple"]),
             Decimal("1.20"),
         )
-        self.assertIsNone(result["minimum_net_reward_risk_ratio"])
-        self.assertGreater(Decimal(result["estimated_net_reward_risk_ratio"]), Decimal("0"))
+        self.assertEqual(result["minimum_net_reward_risk_ratio"], "2.0")
+        self.assertGreaterEqual(Decimal(result["estimated_net_reward_risk_ratio"]), Decimal("2.0"))
         self.assertEqual(result["daily_pnl_usdt"], "DISABLED")
         self.assertEqual(result["financial_advice"]["engine"], "SAMER_DETERMINISTIC_FINANCIAL_ADVISOR")
         self.assertTrue(result["financial_advice"]["advisory_only"])

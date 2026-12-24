@@ -7,6 +7,23 @@ from app import main
 
 
 class Live15mPositionMonitorWorkerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_status_exposes_monitor_task_and_snapshot(self):
+        class RunningTask:
+            def done(self):
+                return False
+        snapshot = {
+            "status": "OK", "positions_seen": 2, "positions_evaluated": 2,
+            "read_only": True, "forced_time_exit": False,
+        }
+        with (
+            patch.object(main, "LIVE_15M_POSITION_MONITOR_TASK", RunningTask()),
+            patch.object(main, "_live_strategy_execution_enabled", return_value=False),
+            patch.dict(main.PAPER, {"live_15m_position_monitor": snapshot}),
+        ):
+            status = await main.status()
+        self.assertTrue(status["live_15m_position_monitor"]["task_running"])
+        self.assertEqual(status["live_15m_position_monitor"]["snapshot"], snapshot)
+
     async def _stop_after_one_cycle(self):
         async def stop(_seconds):
             raise asyncio.CancelledError

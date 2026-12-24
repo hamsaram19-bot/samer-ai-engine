@@ -3093,6 +3093,28 @@ def paper_open(symbol,side,entry,atr,market_context=None):
         return
     if not math.isfinite(target) or target <= 0 or (side=="LONG" and target <= entry) or (side=="SHORT" and target >= entry):
         return
+    funding_rate = 0.0
+    try:
+        raw_funding = (market_context or {}).get("funding_rate")
+        if raw_funding is not None:
+            funding_rate = float(raw_funding)
+        if not math.isfinite(funding_rate) or abs(funding_rate) >= 1:
+            return
+    except (TypeError, ValueError, OverflowError):
+        return
+    direction = 1.0 if side=="LONG" else -1.0
+    estimated_target_cost = (
+        entry * 0.0005 + target * 0.0005
+        + (entry + target) * PAPER_SLIPPAGE_BPS / 10000
+        + max(0.0, funding_rate * direction) * entry
+    )
+    if abs(target-entry) <= estimated_target_cost:
+        paper_event(
+            "entry_skipped_net_profit",
+            f"ورود آزمایشی {symbol} به دلیل سود خالص ناکافی پس از هزینه‌ها رد شد",
+            symbol=symbol, estimated_target_cost=round(estimated_target_cost, 10),
+        )
+        return
     entry_fee=qty*entry_fee_per_unit
     PAPER["balance"]=round(PAPER["balance"]-entry_fee,8)
     p={"symbol":symbol,"side":side,"entry_price":round(entry,10),"reference_entry_price":round(entry/(1+(PAPER_SLIPPAGE_BPS/10000 if side=="LONG" else -PAPER_SLIPPAGE_BPS/10000)),10),"quantity":round(qty,10),"notional":round(qty*entry,8),"risk_amount":round(qty*effective_risk_per_unit,8),"stop_loss":round(stop,10),"take_profit":round(target,10),"opened_at":datetime.now(timezone.utc).isoformat(),"unrealized_pnl":0.0,"fee_bps":5.0,"entry_fee":round(entry_fee,8),"slippage_bps":PAPER_SLIPPAGE_BPS,"leverage_cap":PAPER_MAX_LEVERAGE,"funding_pnl":0.0,"funding_applied_ids":[],"market_confirmation":market_context or {},"strategy_metadata":(market_context or {}).get("strategy") or {}}
@@ -4246,6 +4268,7 @@ async def paper_scan_once():
                         regime=strategy_meta["regime"], setup_score=strategy_meta["setup_score"],
                         payload={
                             "execution_mode": "LIVE", "features": strategy_meta.get("features"),
+                            "trade_objective": strategy_meta.get("trade_objective"),
                             "reasons": strategy_meta.get("reasons"), "market_gate": gate,
                             "orderbook_imbalance": market_context.get("orderbook_imbalance"),
                             "funding_rate": market_context.get("funding_rate"),
@@ -4360,6 +4383,7 @@ async def paper_scan_once():
                         regime=strategy_meta["regime"], setup_score=strategy_meta["setup_score"],
                         payload={
                             "execution_mode": "PAPER", "features": strategy_meta.get("features"),
+                            "trade_objective": strategy_meta.get("trade_objective"),
                             "reasons": strategy_meta.get("reasons"), "market_gate": gate,
                             "orderbook_imbalance": market_context.get("orderbook_imbalance"),
                             "funding_rate": market_context.get("funding_rate"),

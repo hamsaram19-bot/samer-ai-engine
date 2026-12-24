@@ -502,3 +502,13 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - Added focused tests for the objective and Toobit target validation.
 - Status at this checkpoint: entry-side code changes committed to the feature branch; GitHub Actions, production deployment, and live exchange behavior have NOT yet been verified. A separate minute-by-minute monitor for all already-open live positions is still outstanding; this PR does not claim that existing-position monitoring has been fully wired. Do not merge/deploy or claim the live policy is active until tests pass, existing-position monitoring is completed/reviewed, and a separate release decision is made. No live order was placed for testing.
 - No forced 15-minute close was added. Existing exchange TP/SL, risk controls, and emergency exits remain in force; positions may exceed 15 minutes while the thesis and protection remain valid.
+
+
+## 13. Open live-position 15-minute monitoring extension (2026-12-24)
+
+- Added a read-only monitor inside the existing 60-second live worker cycle. Every cycle it obtains a fresh Toobit open-position snapshot and fetches validated closed 15m candles for each open position.
+- Each open position is re-evaluated in its actual LONG/SHORT direction using current mark price, average entry and reported unrealized PnL. The monitor emits status, directional score (explicitly not a probability), and a projected target from the current mark.
+- The monitor is read-only and explicitly reports no exchange order mutations and no position close. No automatic exit or forced time-based liquidation was added.
+- The latest snapshot is exposed under `/api/paper/status` as `live_15m_position_monitor` in LIVE_ONLY mode; it is process-local and refreshes on the next successful worker cycle.
+- Added unit tests for aligned-direction, opposed-direction and invalid-position cases.
+- Remaining validation: CI has not yet been observed for the latest PR head; no production deployment or live account test has occurred.

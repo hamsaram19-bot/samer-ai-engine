@@ -3,6 +3,7 @@ import unittest
 from app.freqtrade_reference_backtest import (
     run_freqtrade_rsi_reference_backtest,
     compare_samer_to_freqtrade_reference,
+    run_freqtrade_futures_sample_reference_backtest,
 )
 
 
@@ -41,6 +42,19 @@ class FreqtradeReferenceBacktestTests(unittest.TestCase):
         self.assertGreater(first["fees_pct"], 0)
         self.assertGreater(first["slippage_pct"], 0)
 
+    def test_official_freqtrade_futures_sample_reproduction_is_reported_separately(self):
+        result = run_freqtrade_futures_sample_reference_backtest(
+            falling_then_rising_candles(), minimum_oos_trades=1
+        )
+        self.assertEqual(
+            result["mode"],
+            "FREQTRADE_FSAMPLE_FUTURES_REFERENCE_SAME_DATA_BACKTEST",
+        )
+        self.assertIn("long and short", result["reference_strategy"])
+        self.assertEqual(result["timeframe"], "15m adaptation of the upstream 1h sample")
+        self.assertEqual(result["stoploss_pct"], 5.0)
+        self.assertFalse(result["funding_coverage_verified"])
+
     def test_same_data_comparison_never_promotes_or_changes_live_execution(self):
         result = compare_samer_to_freqtrade_reference(
             falling_then_rising_candles(), minimum_oos_trades=1
@@ -53,6 +67,8 @@ class FreqtradeReferenceBacktestTests(unittest.TestCase):
         self.assertFalse(result["automatic_live_parameter_promotion"])
         self.assertFalse(result["live_execution_changed"])
         self.assertIn("native Freqtrade engine", result["warning"])
+        self.assertIn("freqtrade_futures_sample_reference", result)
+        self.assertIn("FSampleStrategy", result["freqtrade_futures_sample_reference"]["strategy"])
 
     def test_rejects_bad_candle_time_sequence(self):
         candles = falling_then_rising_candles()

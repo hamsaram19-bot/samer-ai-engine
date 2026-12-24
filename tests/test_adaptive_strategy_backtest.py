@@ -1,6 +1,10 @@
 import unittest
 
-from app.adaptive_strategy_backtest import run_regime_adaptive_backtest, compare_stop_geometry_out_of_sample
+from app.adaptive_strategy_backtest import (
+    run_regime_adaptive_backtest,
+    compare_stop_geometry_out_of_sample,
+    compare_exit_geometry_out_of_sample,
+)
 
 
 def rising_candles(count=220):
@@ -53,6 +57,44 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
             abs(baseline["trades_detail"][0]["entry_price"] - baseline["trades_detail"][0]["stop_price"]),
         )
         self.assertFalse(tighter["assumptions"]["automatic_live_parameter_promotion"])
+
+    def test_target_move_multiplier_changes_target_without_live_promotion(self):
+        candles = rising_candles()
+        baseline = run_regime_adaptive_backtest(
+            candles, minimum_oos_trades=1, target_move_multiplier=1.0
+        )
+        wider = run_regime_adaptive_backtest(
+            candles, minimum_oos_trades=1, target_move_multiplier=1.5
+        )
+        first_base = baseline["trades_detail"][0]
+        first_wider = wider["trades_detail"][0]
+        base_distance = abs(first_base["target_price"] - first_base["entry_price"])
+        wider_distance = abs(first_wider["target_price"] - first_wider["entry_price"])
+        self.assertAlmostEqual(wider_distance / base_distance, 1.5, places=5)
+        self.assertEqual(wider["target_move_multiplier"], 1.5)
+        self.assertFalse(wider["assumptions"]["automatic_live_parameter_promotion"])
+
+    def test_joint_exit_geometry_grid_keeps_live_policies_unchanged(self):
+        result = compare_exit_geometry_out_of_sample(
+            rising_candles(),
+            stop_atr_multipliers=(0.5, 1.0),
+            target_move_multipliers=(0.75, 1.25),
+            minimum_oos_trades=1,
+            funding_coverage_verified=False,
+        )
+        self.assertEqual(result["mode"], "JOINT_STOP_TARGET_GEOMETRY_OUT_OF_SAMPLE_COMPARISON")
+        self.assertTrue(result["same_data_and_costs_for_all_candidates"])
+        self.assertFalse(result["live_execution_changed"])
+        self.assertFalse(result["live_stop_policy_changed"])
+        self.assertFalse(result["live_target_policy_changed"])
+        self.assertEqual(len(result["comparisons"]), 9)
+        self.assertTrue(all(not row["candidate_for_shadow_only"] for row in result["comparisons"]))
+
+    def test_joint_exit_geometry_rejects_invalid_target_grid(self):
+        with self.assertRaisesRegex(ValueError, "invalid_exit_geometry_target_grid"):
+            compare_exit_geometry_out_of_sample(
+                rising_candles(), target_move_multipliers=(float("nan"),)
+            )
 
     def test_stop_geometry_grid_keeps_live_policy_unchanged_and_requires_full_funding(self):
         result = compare_stop_geometry_out_of_sample(

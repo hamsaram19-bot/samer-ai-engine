@@ -58,7 +58,7 @@ Toobit contract precision, minimum/maximum quantity, per-symbol leverage configu
 
 ## Open-position monitoring
 
-The live worker takes a fresh read-only Toobit position snapshot and evaluates every open position against validated closed 15-minute candles. The worker sleeps for 60 seconds after completing the scan and management work, so the actual monitoring interval is the work duration plus that 60-second sleep; it is not guaranteed to run exactly once per minute. It reports the current directional evidence and a projected target from the current mark price in `/api/paper/status` under `live_15m_position_monitor`. This monitor does not alter exchange orders, close positions, or force liquidation at 15 minutes. It is an informational reassessment, not a calibrated probability or guarantee of profit.
+A dedicated background worker independently takes a fresh read-only Toobit position snapshot and evaluates every open position against validated closed 15-minute candles on a 60-second sleep cadence, separately from the full scanner cycle. The actual interval is the duration of its own exchange/data work plus the 60-second sleep, so it is near-minute cadence rather than a hard real-time scheduler. The scanner also refreshes the same snapshot during its normal cycle. It reports directional evidence and a projected target from the current mark price in `/api/paper/status` under `live_15m_position_monitor`. This monitor does not alter exchange orders, close positions, or force liquidation at 15 minutes. It is an informational reassessment, not a calibrated probability or guarantee of profit.
 
 
 ## 15-minute reward/risk validation gate

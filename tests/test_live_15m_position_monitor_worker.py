@@ -17,8 +17,8 @@ class Live15mPositionMonitorWorkerTests(unittest.IsolatedAsyncioTestCase):
         }
         with (
             patch.object(main, "LIVE_15M_POSITION_MONITOR_TASK", RunningTask()),
-            patch.object(main.PAPER, "get", side_effect=lambda key, default=None:
-                         snapshot if key == "live_15m_position_monitor" else default),
+            patch.object(main, "_live_strategy_execution_enabled", return_value=False),
+            patch.dict(main.PAPER, {"live_15m_position_monitor": snapshot}),
         ):
             status = await main.status()
         self.assertTrue(status["live_15m_position_monitor"]["task_running"])

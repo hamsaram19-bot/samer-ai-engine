@@ -1647,6 +1647,28 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["data"][0]["executedOrderId"], "900")
         self.assertEqual(len(calls), 2)
 
+    async def test_v1_tpsl_history_retries_429_with_fresh_signature(self):
+        calls = []
+
+        def handler(request):
+            calls.append(request)
+            if len(calls) == 1:
+                return httpx.Response(429, headers={"Retry-After": "0.15"}, json={"code": "RATE_LIMIT"})
+            return httpx.Response(200, json=[
+                {"orderId": "300", "executedOrderId": "900", "symbol": "BTC-SWAP-USDT", "time": "1900", "type": "STOP_PROFIT_LOSS", "orderType": "STOP_LONG_LOSS", "side": "SELL_CLOSE"}
+            ])
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), base_url="https://api.toobit.com"
+        ) as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client.list_history_tpsl_orders_v1_all(
+                start_time_ms=1000, end_time_ms=2000, page_size=2, max_pages=3,
+            )
+        self.assertEqual(result["data"][0]["executedOrderId"], "900")
+        self.assertEqual(len(calls), 2)
+        self.assertNotEqual(calls[0].url.query, calls[1].url.query)
+
     async def test_v2_regular_history_orders_paginate_account_wide(self):
         calls = []
 

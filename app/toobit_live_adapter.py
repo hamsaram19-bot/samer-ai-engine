@@ -2450,6 +2450,48 @@ def _history_optional_decimal(value: Any, field: str) -> Decimal:
     return _history_decimal(value, field)
 
 
+def _verified_tpsl_execution_order_ids(
+    stop_loss_algo_order_ids: set[str],
+    take_profit_algo_order_ids: set[str],
+    history_rows: list[dict[str, Any]],
+    *,
+    symbol: str,
+    position_side: str,
+    closing_side: str,
+) -> tuple[set[str], set[str]]:
+    """Map exact Toobit algo order IDs to the executed regular order IDs in V1 history."""
+    stop_execution_ids: set[str] = set()
+    take_profit_execution_ids: set[str] = set()
+    wanted_stop = {str(value).strip() for value in stop_loss_algo_order_ids if str(value).strip()}
+    wanted_take_profit = {str(value).strip() for value in take_profit_algo_order_ids if str(value).strip()}
+    wanted = wanted_stop | wanted_take_profit
+    normalized_symbol = str(symbol).strip().upper()
+    normalized_side = str(closing_side).strip().upper()
+    normalized_position_side = str(position_side).strip().upper()
+    for row in history_rows:
+        if not isinstance(row, dict):
+            continue
+        algo_id = str(row.get("orderId") or "").strip()
+        if algo_id not in wanted:
+            continue
+        if str(row.get("symbol") or "").strip().upper() != normalized_symbol:
+            continue
+        if str(row.get("side") or "").strip().upper() != normalized_side:
+            continue
+        row_position_side = str(row.get("positionSide") or "").strip().upper()
+        if row_position_side and row_position_side != normalized_position_side:
+            continue
+        execution_id = str(row.get("executedOrderId") or "0").strip()
+        if not execution_id.isdigit() or int(execution_id) <= 0:
+            continue
+        kind = str(row.get("stopOrderType") or row.get("orderType") or "").strip().upper()
+        if algo_id in wanted_stop and (kind == "STOP_LOSS" or "_LOSS" in kind):
+            stop_execution_ids.add(execution_id)
+        elif algo_id in wanted_take_profit and (kind == "TAKE_PROFIT" or "_PROFIT" in kind):
+            take_profit_execution_ids.add(execution_id)
+    return stop_execution_ids, take_profit_execution_ids
+
+
 def _verified_close_reason_from_fills(
     row: dict[str, Any],
     trade_fill_rows: list[dict[str, Any]],
@@ -2926,6 +2968,7 @@ def _classify_unmatched_toobit_ledger_rows(
 def _persist_report_history(
     history_rows: list[dict[str, Any]], funding_rows: list[dict[str, Any]],
     trade_fill_rows: list[dict[str, Any]],
+    tpsl_history_rows: list[dict[str, Any]] | None = None,
 ) -> tuple[bool, str | None]:
     """Write one report to SQLite atomically. Blocking: call via asyncio.to_thread."""
     try:
@@ -3132,6 +3175,12 @@ def _persist_report_history(
                                     stop_loss_order_ids.add(str(prior_stop_id).strip())
                                 if prior_tp_id not in (None, ""):
                                     take_profit_order_ids.add(str(prior_tp_id).strip())
+                    closing_side = "SELL_CLOSE" if position_side == "LONG" else "BUY_CLOSE"
+                    stop_loss_order_ids, take_profit_order_ids = _verified_tpsl_execution_order_ids(
+                        stop_loss_order_ids, take_profit_order_ids,
+                        tpsl_history_rows or [], symbol=symbol,
+                        position_side=position_side, closing_side=closing_side,
+                    )
                     close_reason_evidence = _close_reason_evidence_bucket(
                         row, trade_fill_rows,
                         stop_loss_order_ids=stop_loss_order_ids,
@@ -3497,6 +3546,24 @@ async def read_live_toobit_reports(
         finally:
             await funding_client.aclose()
 
+    async def fetch_tpsl_history_report() -> tuple[list[dict[str, Any]], list[str], bool]:
+        if funding_window_start_ms is None:
+            return [], ["tpsl_history_start_time_unavailable"], False
+        tpsl_client = ToobitV2OrderClient(key, secret, mutations_enabled=False)
+        try:
+            payload = await tpsl_client.list_history_tpsl_orders_v1_all(
+                start_time_ms=funding_window_start_ms, end_time_ms=end_ms,
+                page_size=1000, max_pages=20,
+            )
+            rows = payload.get("data") if isinstance(payload, dict) else None
+            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                return [], ["tpsl_history_response_shape_invalid"], False
+            return rows, [], True
+        except Exception as exc:
+            return [], [f"tpsl_history_fetch:{type(exc).__name__}"], False
+        finally:
+            await tpsl_client.aclose()
+
     async def fetch_user_trade_report() -> tuple[list[dict[str, Any]], list[str], bool]:
         errors: list[str] = []
         if any(error.startswith("open_position_symbol_fetch_failed") for error in funding_errors):
@@ -3529,7 +3596,11 @@ async def read_live_toobit_reports(
     (
         (funding_rows, funding_fetch_errors, funding_observation_available),
         (user_trade_rows, user_trade_errors, user_trade_observation_available),
-    ) = await asyncio.gather(fetch_funding_report(), fetch_user_trade_report())
+        (tpsl_history_rows, tpsl_history_errors, tpsl_history_observation_available),
+    ) = await asyncio.gather(
+        fetch_funding_report(), fetch_user_trade_report(), fetch_tpsl_history_report(),
+    )
+    tpsl_history_complete = tpsl_history_observation_available and not tpsl_history_errors
     funding_errors.extend(funding_fetch_errors)
     funding_fetch_complete = not funding_errors
     funding_covers_full_lifecycle = (
@@ -3626,6 +3697,7 @@ async def read_live_toobit_reports(
     )
     persistence_complete, persistence_error = await asyncio.to_thread(
         _persist_report_history, history_rows, funding_rows, user_trade_rows,
+        tpsl_history_rows if tpsl_history_complete else [],
     )
     persisted_close_reasons = await asyncio.to_thread(
         _load_persisted_close_reasons,
@@ -3696,6 +3768,10 @@ async def read_live_toobit_reports(
         "user_trade_fill_fetch_complete": user_trade_fetch_complete,
         "user_trade_fill_data_complete": user_trade_data_complete,
         "user_trade_fill_fee_data_complete": user_trade_fee_data_complete,
+        "tpsl_history_fetch_complete": tpsl_history_complete,
+        "tpsl_history_order_count": len(tpsl_history_rows),
+        "tpsl_history_error_count": len(tpsl_history_errors),
+        "close_reason_evidence_complete": tpsl_history_complete and user_trade_fetch_complete,
         "user_trade_fill_observation_available": user_trade_observation_available,
         "user_trade_fill_count": len(user_trade_rows),
         "user_trade_close_fill_count": len(user_trade_close_rows),

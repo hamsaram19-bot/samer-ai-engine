@@ -467,12 +467,12 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                     bridge._validated_funding_observation_age(value, 110000)
 
     def test_funding_observation_age_rejects_future_receipt(self):
-        with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_funding_observed_at_ms"):
+        with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_funding_observation_timestamp"):
             bridge._validated_funding_observation_age(120001, 110000)
 
     async def test_live_preflight_rejects_missing_funding_timestamp_before_network(self):
         with patch.object(bridge.httpx, "AsyncClient", side_effect=AssertionError("network must not be called")):
-            with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_funding_observation_timestamp"):
+            with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_funding_observed_at_ms"):
                 await prepare_live_signal({
                     "symbol": "BTC-SWAP-USDT", "side": "LONG",
                     "entry_price": "50000", "atr": "500",

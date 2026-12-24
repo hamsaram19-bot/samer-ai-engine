@@ -295,6 +295,99 @@ class ClosedHistoryPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(summary["groups"][0]["realized_pnl_after_fees_ex_funding"], 1.75)
 
 
+    async def test_exact_order_match_promotes_legacy_quarantined_outcome(self):
+        import datetime
+        from app.strategy_learning_journal import (
+            record_strategy_signal, record_strategy_outcome, strategy_performance_summary,
+        )
+
+        now_ms = int(time.time() * 1000)
+        open_ms = now_ms - 100_000
+        snapshot = datetime.datetime.fromtimestamp(
+            (open_ms - 20_000) / 1000, tz=datetime.timezone.utc
+        ).isoformat()
+        closed = {
+            "id": "position-exact-after-quarantine", "symbol": "BTC-SWAP-USDT",
+            "side": "LONG", "status": "CLOSED", "openTime": str(open_ms),
+            "closeTime": str(now_ms - 1_000), "openAvgPrice": "100",
+            "closeAvgPrice": "102", "position": "1", "closeTotalQty": "1",
+            "leverage": "2", "realizedPnL": "1.75",
+            "realizedPnlWithoutFee": "2", "openFee": "0.1",
+            "closeFee": "0.15", "unrealizedPnL": "0",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            database = str(Path(directory) / "samer.db")
+            record_strategy_signal(
+                event_id="legacy-exact-event", symbol="BTC-SWAP-USDT", side="LONG",
+                strategy_id="TREND_FOLLOWING", strategy_version="v1",
+                regime="TRENDING", setup_score=0.8, path=database,
+            )
+            record_strategy_outcome(
+                event_id="legacy-exact-event", net_pnl=0.25, path=database,
+            )
+            adapter._meta_db(database)
+            with sqlite3.connect(database) as db:
+                db.execute(
+                    """INSERT INTO samer_strategy_live_attribution
+                    (exchange_position_id,client_order_id,strategy_event_id,attribution_status,
+                     realized_pnl_usdt,matched_at,updated_at)
+                    VALUES(?,?,?,?,?,?,?)""",
+                    ("legacy-position-before-revalidation", "client-order-exact",
+                     "legacy-exact-event", "CLOSED", "0.25",
+                     "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00"),
+                )
+            adapter._save_meta(
+                database, "client-order-exact", "LONG", "95", "MARK_PRICE",
+                "SELL", "110", "MARK_PRICE",
+                pre_entry_position_contracts="0",
+                pre_entry_opposite_position_contracts="0",
+                pre_entry_snapshot_at=snapshot,
+                initial_net_risk_estimate_usdt="5",
+                initial_order_quantity="1",
+                symbol="BTC-SWAP-USDT", strategy_event_id="legacy-exact-event",
+                strategy_id="TREND_FOLLOWING", strategy_version="v1",
+                market_regime="TRENDING", setup_score="0.8",
+            )
+            adapter._mark_strategy_entry_submitted(database, "client-order-exact")
+            order_ledger = SQLiteOrderLedger(database)
+            order_ledger.register_submission(PreparedOrder(
+                symbol="BTC-SWAP-USDT", side="BUY", order_type="MARKET",
+                quantity="1", price=None, client_order_id="client-order-exact",
+            ))
+            order_ledger.acknowledge("client-order-exact", "exchange-order-exact")
+            order_ledger.apply_exchange_update(
+                "client-order-exact", status="FILLED", executed_quantity="1",
+            )
+            with patch.object(adapter, "_db_path", return_value=database):
+                quarantined = adapter._persist_report_history([], [], [])
+                revalidated = adapter._persist_report_history(
+                    [closed], [], [{
+                        "id": "fill-entry-exact", "orderId": "exchange-order-exact",
+                        "symbol": "BTC-SWAP-USDT", "time": str(open_ms),
+                        "side": "BUY_OPEN",
+                    }],
+                )
+            summary = strategy_performance_summary(path=database)
+            with sqlite3.connect(database) as db:
+                journal = db.execute(
+                    "SELECT event_type,outcome_status,outcome_net_pnl "
+                    "FROM samer_strategy_journal WHERE event_id=?",
+                    ("legacy-exact-event",),
+                ).fetchone()
+                attribution = db.execute(
+                    "SELECT attribution_status,realized_pnl_usdt "
+                    "FROM samer_strategy_live_attribution WHERE exchange_position_id=?",
+                    ("position-exact-after-quarantine",),
+                ).fetchone()
+        self.assertEqual(quarantined, (True, None))
+        self.assertEqual(revalidated, (True, None))
+        self.assertEqual(journal, ("OUTCOME", "CLOSED", 1.75))
+        self.assertEqual(attribution, ("CLOSED", "1.75"))
+        self.assertEqual(summary["groups"][0]["closed_trades"], 1)
+        self.assertEqual(summary["groups"][0]["realized_pnl_after_fees_ex_funding"], 1.75)
+        self.assertEqual(summary["legacy_unverified_outcomes"], 0)
+
+
     async def test_same_symbol_side_and_time_without_exact_order_id_is_not_attributed(self):
         import datetime
         from app.strategy_learning_journal import record_strategy_signal

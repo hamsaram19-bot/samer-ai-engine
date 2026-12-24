@@ -345,6 +345,29 @@ def _prepare_order_intent_safely(**kwargs: Any):
         ) from None
 
 
+def _minimum_order_fits_risk_budget(
+    *, minimum_underlying: Decimal, net_loss_per_underlying: Decimal,
+    quantity_risk_budget_usdt: Decimal,
+) -> bool:
+    """Return whether the exchange minimum fits the strict risk budget; never upscale."""
+    values = (minimum_underlying, net_loss_per_underlying, quantity_risk_budget_usdt)
+    if any(not value.is_finite() for value in values):
+        raise LiveSignalPreflightError("invalid_minimum_order_risk_inputs")
+    if minimum_underlying <= 0 or net_loss_per_underlying <= 0 or quantity_risk_budget_usdt < 0:
+        raise LiveSignalPreflightError("invalid_minimum_order_risk_inputs")
+    return minimum_underlying * net_loss_per_underlying <= quantity_risk_budget_usdt
+
+
+def _minimum_risk_to_budget_multiple(
+    *, minimum_underlying: Decimal, net_loss_per_underlying: Decimal,
+    quantity_risk_budget_usdt: Decimal,
+) -> Decimal | None:
+    """Expose a safe diagnostic ratio without logging account amounts."""
+    if quantity_risk_budget_usdt <= 0:
+        return None
+    return minimum_underlying * net_loss_per_underlying / quantity_risk_budget_usdt
+
+
 def _validate_exchange_minimum(quantity: Decimal, minimum: Decimal) -> None:
     """Reject undersized orders with the exchange-minimum reason, never upscale."""
     if quantity < minimum:
@@ -809,15 +832,19 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     max_underlying_by_risk = (
         adaptive_risk.quantity_risk_budget_usdt / net_loss_per_underlying
     )
-    if max_underlying_by_risk < minimum_for_filters:
+    if not _minimum_order_fits_risk_budget(
+        minimum_underlying=minimum_for_filters,
+        net_loss_per_underlying=net_loss_per_underlying,
+        quantity_risk_budget_usdt=adaptive_risk.quantity_risk_budget_usdt,
+    ):
         # Emit a privacy-safe diagnostic so the operator can distinguish a
         # minimum-order mismatch from exchange margin or contract-grid issues.
         # Ratios and policy multipliers are logged; balances, budgets, and
         # authenticated exchange payloads are deliberately omitted.
-        minimum_risk_to_budget_multiple = (
-            minimum_for_filters * net_loss_per_underlying
-            / adaptive_risk.quantity_risk_budget_usdt
-            if adaptive_risk.quantity_risk_budget_usdt > 0 else None
+        minimum_risk_to_budget_multiple = _minimum_risk_to_budget_multiple(
+            minimum_underlying=minimum_for_filters,
+            net_loss_per_underlying=net_loss_per_underlying,
+            quantity_risk_budget_usdt=adaptive_risk.quantity_risk_budget_usdt,
         )
         print(
             "TOOBIT_ADAPTIVE_RISK_MINIMUM_REJECT "

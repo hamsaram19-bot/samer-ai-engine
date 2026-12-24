@@ -227,6 +227,76 @@ class VerifiedCloseReasonTests(unittest.TestCase):
                 )
                 self.assertEqual(matched, {"sl-1": "MARKET"})
 
+    def test_liquidation_and_adl_fill_types_are_classified_exactly(self):
+        liquidation = dict(self.fill, type="LIQUI_IOC_ORDER")
+        adl = dict(self.fill, type="LIQUI_ADL_ORDER")
+        self.assertEqual(self.classify(fills=[liquidation]), "LIQUIDATION")
+        self.assertEqual(self.classify(fills=[adl]), "AUTO_DELEVERAGING")
+        self.assertEqual(adapter._close_reason_evidence_bucket(
+            self.row,[liquidation],stop_loss_order_ids=set(),take_profit_order_ids=set(),
+            staged_profit_order_ids=set(),end_ms=1700000010000,
+        ), "liquidation_fill")
+        self.assertEqual(adapter._close_reason_evidence_bucket(
+            self.row,[adl],stop_loss_order_ids=set(),take_profit_order_ids=set(),
+            staged_profit_order_ids=set(),end_ms=1700000010000,
+        ), "adl_fill")
+
+    def test_regular_close_without_samer_ledger_link_is_not_called_manual(self):
+        regular = dict(self.fill, type="MARKET")
+        self.assertEqual(
+            self.classify(fills=[regular]),
+            "REGULAR_CLOSE_UNLINKED_TO_SAMER_LEDGER",
+        )
+        self.assertEqual(adapter._close_reason_evidence_bucket(
+            self.row,[regular],stop_loss_order_ids=set(),take_profit_order_ids=set(),
+            staged_profit_order_ids=set(),end_ms=1700000010000,
+        ), "regular_close_unlinked_to_samer_ledger")
+
+    def test_mixed_liquidation_and_regular_exit_evidence_is_ambiguous(self):
+        liquidation = dict(self.fill, orderId="liq-1", type="LIQUI_IOC_ORDER")
+        regular = dict(self.fill, orderId="market-2", type="MARKET")
+        self.assertIsNone(self.classify(fills=[liquidation, regular]))
+        self.assertEqual(adapter._close_reason_evidence_bucket(
+            self.row,[liquidation,regular],stop_loss_order_ids=set(),
+            take_profit_order_ids=set(),staged_profit_order_ids=set(),
+            end_ms=1700000010000,
+        ), "ambiguous")
+
+    def test_liquidation_and_adl_fill_types_are_classified_exactly(self):
+        liquidation = dict(self.fill, type="LIQUI_IOC_ORDER")
+        adl = dict(self.fill, type="LIQUI_ADL_ORDER")
+        self.assertEqual(self.classify(fills=[liquidation]), "LIQUIDATION")
+        self.assertEqual(self.classify(fills=[adl]), "AUTO_DELEVERAGING")
+        self.assertEqual(adapter._close_reason_evidence_bucket(
+            self.row,[liquidation],stop_loss_order_ids=set(),take_profit_order_ids=set(),
+            staged_profit_order_ids=set(),end_ms=1700000010000,
+        ), "liquidation_fill")
+        self.assertEqual(adapter._close_reason_evidence_bucket(
+            self.row,[adl],stop_loss_order_ids=set(),take_profit_order_ids=set(),
+            staged_profit_order_ids=set(),end_ms=1700000010000,
+        ), "adl_fill")
+
+    def test_regular_close_without_samer_ledger_link_is_not_called_manual(self):
+        regular = dict(self.fill, type="MARKET")
+        self.assertEqual(
+            self.classify(fills=[regular]),
+            "REGULAR_CLOSE_UNLINKED_TO_SAMER_LEDGER",
+        )
+        self.assertEqual(adapter._close_reason_evidence_bucket(
+            self.row,[regular],stop_loss_order_ids=set(),take_profit_order_ids=set(),
+            staged_profit_order_ids=set(),end_ms=1700000010000,
+        ), "regular_close_unlinked_to_samer_ledger")
+
+    def test_mixed_liquidation_and_regular_exit_evidence_is_ambiguous(self):
+        liquidation = dict(self.fill, orderId="liq-1", type="LIQUI_IOC_ORDER")
+        regular = dict(self.fill, orderId="market-2", type="MARKET")
+        self.assertIsNone(self.classify(fills=[liquidation, regular]))
+        self.assertEqual(adapter._close_reason_evidence_bucket(
+            self.row,[liquidation,regular],stop_loss_order_ids=set(),
+            take_profit_order_ids=set(),staged_profit_order_ids=set(),
+            end_ms=1700000010000,
+        ), "ambiguous")
+
     def test_partial_wrong_side_or_out_of_window_fill_remains_unclassified(self):
         self.row["status"] = "PARTIAL_CLOSE"
         self.assertIsNone(self.classify(stop_loss_order_ids={"sl-1"}))

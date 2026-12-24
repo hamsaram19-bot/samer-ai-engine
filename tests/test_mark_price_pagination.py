@@ -10,11 +10,11 @@ from app import main
 
 
 class FuturesMarkPricePaginationTests(unittest.TestCase):
-    def test_backtest_requested_history_is_capped_to_verified_exchange_window(self):
+    def test_backtest_requested_history_uses_full_paginated_research_window(self):
         self.assertEqual(main.backtest_exchange_fetch_limit(1000), 1000)
         self.assertEqual(main.backtest_exchange_fetch_limit(2000), 2000)
-        self.assertEqual(main.backtest_exchange_fetch_limit(8500), 2000)
-        self.assertEqual(main.backtest_exchange_fetch_limit(8640), 2000)
+        self.assertEqual(main.backtest_exchange_fetch_limit(8500), 8500)
+        self.assertEqual(main.backtest_exchange_fetch_limit(8640), 8640)
         for invalid in (True, False, 79, 8641, "8640"):
             with self.assertRaises(ValueError):
                 main.backtest_exchange_fetch_limit(invalid)

@@ -148,9 +148,9 @@ class FundingCompletenessTests(_ReportCase):
                 self.calls += 1
                 self.assert_no_symbol = "symbol" not in kwargs
                 return {"data": [
-                    _flow("11", created=now_ms - 60_000),
-                    dict(_flow("12", created=now_ms - 30_000), symbol="ETH-SWAP-USDT", symbolId="ETH-SWAP-USDT"),
                     {"id": "13", "coin": "USDT", "flowType": "USER_ACCOUNT_TRANSFER", "change": "2", "created": str(now_ms - 10_000)},
+                    dict(_flow("12", created=now_ms - 30_000), symbol="ETH-SWAP-USDT", symbolId="ETH-SWAP-USDT"),
+                    _flow("11", created=now_ms - 60_000),
                 ]}
 
         client = AccountWide()

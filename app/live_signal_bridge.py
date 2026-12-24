@@ -29,7 +29,11 @@ from app.live_risk_snapshot import (
 from app.risk_guard import RiskPolicy, RiskSnapshot, RiskRejected, require_risk_approval
 from app.live_kill_switch import DurableLiveKillSwitch, KillSwitchUnavailable
 from app.financial_advisor import build_financial_advice
-from app.adaptive_risk_policy import evaluate_and_record_adaptive_risk, risk_policy_report, AdaptiveRiskError
+from app.adaptive_risk_policy import (
+    evaluate_and_record_adaptive_risk, risk_policy_report, AdaptiveRiskError,
+    PER_TRADE_RISK_PCT, PORTFOLIO_OPEN_RISK_SOFT_TARGET_PCT,
+    PORTFOLIO_OPEN_RISK_EMERGENCY_LOCK_PCT,
+)
 
 
 def _build_financial_advice_safely(**inputs: Any) -> dict[str, Any]:
@@ -701,8 +705,8 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             # Adaptive SAMER limits complement, and never replace, Toobit's
             # exact contract/leverage/margin filters. Drawdown scaling is applied
             # separately from the verified account equity high-water ledger.
-            per_trade_risk_pct=Decimal("0.005"),
-            portfolio_open_risk_pct=Decimal("0.05"),
+            per_trade_risk_pct=PER_TRADE_RISK_PCT,
+            portfolio_open_risk_pct=PORTFOLIO_OPEN_RISK_EMERGENCY_LOCK_PCT / Decimal("100"),
             daily_loss_limit_pct=None,
             max_leverage=configured_leverage,
             max_single_position_notional_pct=None,
@@ -892,7 +896,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         equity_usdt=equity,
         per_trade_risk_budget_usdt=adaptive_risk.quantity_risk_budget_usdt,
         existing_open_risk_usdt=existing_open_risk,
-        portfolio_open_risk_limit_pct=Decimal("0.02"),
+        portfolio_open_risk_limit_pct=PORTFOLIO_OPEN_RISK_SOFT_TARGET_PCT / Decimal("100"),
         minimum_net_reward_risk_ratio=None,
     )
     _emit_financial_advice_log(

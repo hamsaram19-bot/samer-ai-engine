@@ -4703,9 +4703,14 @@ async def live_risk_learning_background_worker():
                 logger.warning("LIVE_RISK_AND_OUTCOME_SYNC_UNAVAILABLE reason=internal_api_token_unavailable")
             else:
                 try:
-                    portfolio_report = await read_live_portfolio_analytics(
-                        Response(), authorization=f"Bearer {token}"
+                    print("LIVE_RISK_EQUITY_READ_START", flush=True)
+                    portfolio_report = await asyncio.wait_for(
+                        read_live_portfolio_analytics(
+                            Response(), authorization=f"Bearer {token}"
+                        ),
+                        timeout=35.0,
                     )
+                    print("LIVE_RISK_EQUITY_READ_COMPLETE", flush=True)
                     equity = verified_equity_from_analytics(portfolio_report)
                     risk_snapshot = evaluate_and_record_adaptive_risk(
                         equity=equity, existing_open_risk="0",
@@ -4718,14 +4723,29 @@ async def live_risk_learning_background_worker():
                         risk_snapshot.reason,
                     )
                 except Exception as risk_snapshot_exc:
+                    print(
+                        "LIVE_ADAPTIVE_RISK_EQUITY_SNAPSHOT_UNAVAILABLE "
+                        f"error={type(risk_snapshot_exc).__name__}",
+                        flush=True,
+                    )
                     logger.warning(
                         "LIVE_ADAPTIVE_RISK_EQUITY_SNAPSHOT_UNAVAILABLE error=%s",
                         type(risk_snapshot_exc).__name__,
                     )
                 try:
-                    report = await read_live_toobit_reports(
-                        Response(), days=1, limit=500,
-                        authorization=f"Bearer {token}",
+                    print("LIVE_TOOBIT_REPORT_READ_START", flush=True)
+                    report = await asyncio.wait_for(
+                        read_live_toobit_reports(
+                            Response(), days=1, limit=500,
+                            authorization=f"Bearer {token}",
+                        ),
+                        timeout=90.0,
+                    )
+                    print(
+                        "LIVE_TOOBIT_REPORT_READ_COMPLETE "
+                        f"positions={report.get('returned_history_positions')} "
+                        f"closed={report.get('returned_closed_positions')}",
+                        flush=True,
                     )
                     logger.info(
                         "LIVE_STRATEGY_OUTCOME_SYNC positions=%s closed=%s partial=%s fills=%s",
@@ -4735,6 +4755,11 @@ async def live_risk_learning_background_worker():
                         report.get("user_trade_fill_count"),
                     )
                 except Exception as outcome_sync_exc:
+                    print(
+                        "LIVE_STRATEGY_OUTCOME_SYNC_UNAVAILABLE "
+                        f"error={type(outcome_sync_exc).__name__}",
+                        flush=True,
+                    )
                     logger.warning(
                         "LIVE_STRATEGY_OUTCOME_SYNC_UNAVAILABLE error=%s",
                         type(outcome_sync_exc).__name__,

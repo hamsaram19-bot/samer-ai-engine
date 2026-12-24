@@ -2863,6 +2863,8 @@ def _persist_report_history(
                 "unsupported_side": 0,
                 "no_entry_fill": 0,
                 "no_ledger_match": 0,
+                "no_ledger_order_row": 0,
+                "ledger_order_row_present_but_unmatched": 0,
                 "ambiguous_match": 0,
                 "invalid_realized_pnl": 0,
                 "missing_position_id": 0,
@@ -2919,9 +2921,21 @@ def _persist_report_history(
                                 str(exchange_order_id)
                             )
                     if len(matched) != 1:
-                        attribution_diagnostics[
-                            "no_ledger_match" if not matched else "ambiguous_match"
-                        ] += 1
+                        if not matched:
+                            attribution_diagnostics["no_ledger_match"] += 1
+                            placeholders = ",".join("?" for _ in entry_order_ids)
+                            ledger_order_row = db.execute(
+                                "SELECT 1 FROM samer_order_ledger "
+                                f"WHERE exchange_order_id IN ({placeholders}) LIMIT 1",
+                                tuple(sorted(entry_order_ids)),
+                            ).fetchone()
+                            attribution_diagnostics[
+                                "ledger_order_row_present_but_unmatched"
+                                if ledger_order_row is not None
+                                else "no_ledger_order_row"
+                            ] += 1
+                        else:
+                            attribution_diagnostics["ambiguous_match"] += 1
                         continue
                     (client_order_id, event_id), verified_entry_order_ids = next(iter(matched.items()))
                     verified_entry_order_id = sorted(verified_entry_order_ids)[0]
@@ -2967,6 +2981,7 @@ def _persist_report_history(
                 "TOOBIT_STRATEGY_ATTRIBUTION_DIAGNOSTICS "
                 "history_rows=%s ledger_available=%s missing_open_time=%s "
                 "unsupported_side=%s no_entry_fill=%s no_ledger_match=%s "
+                "no_ledger_order_row=%s ledger_order_row_present_but_unmatched=%s "
                 "ambiguous_match=%s invalid_realized_pnl=%s missing_position_id=%s "
                 "matched=%s journal_updated=%s journal_missing=%s"
                 % (
@@ -2976,6 +2991,8 @@ def _persist_report_history(
                     attribution_diagnostics["unsupported_side"],
                     attribution_diagnostics["no_entry_fill"],
                     attribution_diagnostics["no_ledger_match"],
+                    attribution_diagnostics["no_ledger_order_row"],
+                    attribution_diagnostics["ledger_order_row_present_but_unmatched"],
                     attribution_diagnostics["ambiguous_match"],
                     attribution_diagnostics["invalid_realized_pnl"],
                     attribution_diagnostics["missing_position_id"],

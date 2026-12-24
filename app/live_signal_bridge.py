@@ -292,6 +292,14 @@ def _net_trade_cost_estimates(
     }
 
 
+def _require_min_net_reward_risk_ratio(value: Any) -> Decimal:
+    """Reject live setups whose modeled net reward does not clear the configured risk floor."""
+    ratio = _d(value, "net_reward_risk_ratio")
+    if ratio < MIN_NET_REWARD_RISK_RATIO:
+        raise LiveSignalPreflightError("net_reward_risk_ratio_below_minimum")
+    return ratio
+
+
 def _validated_funding_observation_age(observed_at_ms: Any, now_ms: Any) -> Decimal:
     """Require a funding quote observed recently by this service; not exchange publish time."""
     observed = _d(observed_at_ms, "funding_observed_at_ms")
@@ -900,9 +908,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     )
     if net_reward_estimate <= 0 or net_loss_estimate <= 0:
         raise LiveSignalPreflightError("expected_net_profit_not_positive_after_all_modeled_costs")
-    net_reward_risk_ratio = net_reward_estimate / net_loss_estimate
-    if net_reward_risk_ratio < MIN_NET_REWARD_RISK_RATIO:
-        raise LiveSignalPreflightError("net_reward_risk_ratio_below_minimum")
+    net_reward_risk_ratio = _require_min_net_reward_risk_ratio(net_reward_estimate / net_loss_estimate)
     if required_margin > available_margin:
         raise LiveSignalPreflightError("minimum_exchange_quantity_exceeds_available_margin")
 

@@ -5148,20 +5148,37 @@ async def live_risk_learning_background_worker():
                         "partial": report.get("returned_partial_close_positions"),
                         "fills": report.get("user_trade_fill_count"),
                         "persistence_complete": report.get("persistence_complete"),
+                        "history_order_fetch_complete": report.get("history_order_fetch_complete"),
+                        "history_order_count": report.get("history_order_count"),
+                        "history_order_error_count": report.get("history_order_error_count"),
+                        "history_order_error_categories": report.get("history_order_error_categories"),
+                        "history_order_execution_link_count": report.get("history_order_execution_link_count"),
+                        "close_reason_classified_positions": report.get("close_reason_classified_positions"),
+                        "close_reason_unclassified_positions": report.get("close_reason_unclassified_positions"),
                         "strategy_attribution": attribution,
                     }
                     LIVE_RISK_LEARNING_STATUS["last_outcome_sync_at"] = outcome_checked_at
                     LIVE_RISK_LEARNING_STATUS["last_outcome_counts"] = counts
                     logger.info(
-                        "LIVE_STRATEGY_OUTCOME_SYNC positions=%s closed=%s partial=%s fills=%s persistence_complete=%s strategy_attributed_closed=%s strategy_groups=%s",
+                        "LIVE_STRATEGY_OUTCOME_SYNC positions=%s closed=%s partial=%s fills=%s persistence_complete=%s history_orders_complete=%s history_order_count=%s history_order_errors=%s history_order_error_categories=%s history_order_execution_links=%s close_reason_classified=%s close_reason_unclassified=%s strategy_attributed_closed=%s strategy_groups=%s",
                         counts["positions"], counts["closed"], counts["partial"],
                         counts["fills"], counts["persistence_complete"],
+                        counts["history_order_fetch_complete"], counts["history_order_count"],
+                        counts["history_order_error_count"], counts["history_order_error_categories"],
+                        counts["history_order_execution_link_count"],
+                        counts["close_reason_classified_positions"],
+                        counts["close_reason_unclassified_positions"],
                         attribution["closed_trades"], attribution["groups"],
                     )
                     print(
-                        "LIVE_STRATEGY_OUTCOME_SYNC_COMPLETE positions=%s closed=%s partial=%s fills=%s persistence_complete=%s strategy_attributed_closed=%s strategy_groups=%s" % (
+                        "LIVE_STRATEGY_OUTCOME_SYNC_COMPLETE positions=%s closed=%s partial=%s fills=%s persistence_complete=%s history_orders_complete=%s history_order_count=%s history_order_errors=%s history_order_error_categories=%s history_order_execution_links=%s close_reason_classified=%s close_reason_unclassified=%s strategy_attributed_closed=%s strategy_groups=%s" % (
                             counts["positions"], counts["closed"], counts["partial"],
                             counts["fills"], counts["persistence_complete"],
+                            counts["history_order_fetch_complete"], counts["history_order_count"],
+                            counts["history_order_error_count"], counts["history_order_error_categories"],
+                            counts["history_order_execution_link_count"],
+                            counts["close_reason_classified_positions"],
+                            counts["close_reason_unclassified_positions"],
                             attribution["closed_trades"], attribution["groups"],
                         ),
                         flush=True,
@@ -5186,6 +5203,13 @@ async def live_risk_learning_background_worker():
                         "user_trade_error_categories": _safe_toobit_error_categories(
                             report.get("user_trade_fill_fetch_errors")
                         ),
+                        "history_order_fetch_complete": report.get("history_order_fetch_complete"),
+                        "history_order_count": report.get("history_order_count"),
+                        "history_order_error_count": report.get("history_order_error_count"),
+                        "history_order_error_categories": report.get("history_order_error_categories"),
+                        "history_order_execution_link_count": report.get("history_order_execution_link_count"),
+                        "close_reason_classified_positions": report.get("close_reason_classified_positions"),
+                        "close_reason_unclassified_positions": report.get("close_reason_unclassified_positions"),
                         "reported_fee_data_complete": report.get("fee_data_complete"),
                         "fee_missing_rows": report.get("fee_missing_rows"),
                         "gross_pnl_complete": report.get("gross_pnl_complete"),

@@ -1027,7 +1027,7 @@ async def fetch_closed_futures_mark_price_candles(symbol: str, interval: str, li
     contract_symbol = toobit_futures_symbol(symbol)
     if not contract_symbol or interval not in interval_ms or not isinstance(limit, int) or limit < 1:
         raise HTTPException(status_code=400, detail="Invalid futures mark-price candle request")
-    if limit > 8640:
+    if limit > 8500:
         raise HTTPException(status_code=400, detail="Historical mark-price candle limit exceeds 90-day 15m research window")
     candle_ms = interval_ms[interval]
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
@@ -1750,7 +1750,7 @@ def chronological_holdout_evaluation(trades, candles, split_fraction=0.70, minim
 async def adaptive_strategy_backtest(
     symbol: str,
     interval: str = Query("15m", pattern="^15m$"),
-    limit: int = Query(500, ge=80, le=8640),
+    limit: int = Query(500, ge=80, le=8500),
     fee_bps_per_side: float = Query(5.0, ge=0, le=100),
     slippage_bps_per_side: float = Query(2.0, ge=0, le=100),
     compare_stop_geometry: bool = Query(False),

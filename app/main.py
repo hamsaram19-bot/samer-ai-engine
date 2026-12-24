@@ -96,6 +96,15 @@ logger = logging.getLogger("samer.toobit")
 # This prevents each scanner task from independently retrying into the same
 # exchange-wide rate limit. No stale market data is served from this gate.
 _TOOBIT_PUBLIC_REQUESTS = asyncio.Semaphore(3)
+# Keep CPU-heavy research backtests off FastAPI's event loop. Serialize these
+# large-window calculations so concurrent dashboard requests cannot saturate
+# the worker thread pool or starve lightweight health/position endpoints.
+_ADAPTIVE_BACKTEST_CPU = asyncio.Semaphore(1)
+
+
+async def _run_adaptive_backtest_cpu(function, *args, **kwargs):
+    async with _ADAPTIVE_BACKTEST_CPU:
+        return await asyncio.to_thread(function, *args, **kwargs)
 _TOOBIT_COOLDOWN_LOCK = asyncio.Lock()
 _TOOBIT_COOLDOWN_UNTIL = 0.0
 
@@ -1957,38 +1966,20 @@ async def adaptive_strategy_backtest(
             else "AVAILABLE_PARTIAL_POSSIBLE"
         )
     try:
-        if compare_freqtrade_reference:
-            result = compare_samer_to_freqtrade_reference(
-                candles,
-                fee_bps_per_side=fee_bps_per_side,
-                slippage_bps_per_side=slippage_bps_per_side,
-                funding_events=funding_events,
-                funding_coverage_verified=funding_coverage_verified,
-            )
-        elif compare_exit_geometry:
-            result = compare_exit_geometry_out_of_sample(
-                candles,
-                fee_bps_per_side=fee_bps_per_side,
-                slippage_bps_per_side=slippage_bps_per_side,
-                funding_events=funding_events,
-                funding_coverage_verified=funding_coverage_verified,
-            )
-        elif compare_stop_geometry:
-            result = compare_stop_geometry_out_of_sample(
-                candles,
-                fee_bps_per_side=fee_bps_per_side,
-                slippage_bps_per_side=slippage_bps_per_side,
-                funding_events=funding_events,
-                funding_coverage_verified=funding_coverage_verified,
-            )
-        else:
-            result = run_regime_adaptive_backtest(
-                candles,
-                fee_bps_per_side=fee_bps_per_side,
-                slippage_bps_per_side=slippage_bps_per_side,
-                funding_events=funding_events,
-                funding_coverage_verified=funding_coverage_verified,
-            )
+        backtest_function = (
+            compare_samer_to_freqtrade_reference if compare_freqtrade_reference
+            else compare_exit_geometry_out_of_sample if compare_exit_geometry
+            else compare_stop_geometry_out_of_sample if compare_stop_geometry
+            else run_regime_adaptive_backtest
+        )
+        result = await _run_adaptive_backtest_cpu(
+            backtest_function,
+            candles,
+            fee_bps_per_side=fee_bps_per_side,
+            slippage_bps_per_side=slippage_bps_per_side,
+            funding_events=funding_events,
+            funding_coverage_verified=funding_coverage_verified,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=f"adaptive_backtest_invalid:{str(exc)[:100]}") from None
     first_candle_ms = int(candles[0]["time"])

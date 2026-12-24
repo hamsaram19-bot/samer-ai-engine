@@ -618,5 +618,19 @@ class ToobitTpslExecutionOrderIdTests(unittest.TestCase):
         )
 
 
+class HistoryOrderErrorCategoryTests(unittest.TestCase):
+    def test_error_categories_are_sanitized_and_do_not_leak_ids(self):
+        value = adapter._safe_history_order_error_categories([
+            "toobit_algo_execution_order:401:private-order-id",
+            "history_algo_order_fetch_deadline_reached",
+            "toobit_algo_execution_order:502:another-id",
+        ])
+        self.assertEqual(
+            value,
+            "history_algo_order_fetch_deadline_reached,toobit_algo_execution_order",
+        )
+        self.assertNotIn("private-order-id", value)
+        self.assertNotIn("another-id", value)
+
 if __name__ == "__main__":
     unittest.main()

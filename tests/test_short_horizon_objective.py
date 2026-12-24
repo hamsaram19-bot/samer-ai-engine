@@ -46,6 +46,12 @@ class ShortHorizonObjectiveTests(unittest.TestCase):
         self.assertEqual(result["status"], "WEAK_15M_DIRECTIONAL_EDGE")
         self.assertIsNone(result["target_price"])
 
+    def test_rejects_gaps_in_15m_candle_history(self):
+        rows = trending_bars()
+        rows[35]["time"] += 900000
+        with self.assertRaisesRegex(ValueError, "incomplete_15m_objective_history"):
+            evaluate_15m_trade_objective(rows, side="LONG", entry_price=100)
+
     def test_bad_history_and_side_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "invalid_objective_side"):
             evaluate_15m_trade_objective(trending_bars(), side="BOTH", entry_price=100)

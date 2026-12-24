@@ -74,6 +74,40 @@ def record_strategy_outcome(
         return cur.rowcount == 1
 
 
+
+def record_exactly_attributed_strategy_outcome(
+    db: sqlite3.Connection, *, event_id: str, net_pnl: float,
+    outcome_status: str, verified_entry_order_id: str,
+    recorded_at: str | None = None,
+) -> bool:
+    """Restore a quarantined outcome only after exact Toobit entry-order proof.
+
+    Callers must establish a unique SAMER ledger match for verified_entry_order_id
+    before invoking this helper. Generic outcome updates intentionally cannot
+    revive LEGACY_UNVERIFIED rows.
+    """
+    if not isinstance(db, sqlite3.Connection):
+        raise ValueError("strategy_journal_connection_required")
+    if not isinstance(event_id, str) or not event_id.strip():
+        raise ValueError("invalid_strategy_event_id")
+    if not isinstance(verified_entry_order_id, str) or not verified_entry_order_id.strip():
+        raise ValueError("verified_toobit_entry_order_id_required")
+    pnl = float(net_pnl)
+    if not __import__("math").isfinite(pnl) or outcome_status not in {"CLOSED", "PARTIAL", "CANCELED"}:
+        raise ValueError("invalid_strategy_outcome")
+    stamp = recorded_at or datetime.now(timezone.utc).isoformat()
+    cur = db.execute(
+        """UPDATE samer_strategy_journal SET event_type='OUTCOME',
+           outcome_net_pnl=?,outcome_status=?,outcome_at=?
+           WHERE event_id=? AND (
+               event_type IN ('SIGNAL','OUTCOME')
+               OR (event_type='LEGACY_UNVERIFIED' AND outcome_status='LEGACY_UNVERIFIED')
+           )""",
+        (pnl, outcome_status, stamp, event_id),
+    )
+    return cur.rowcount == 1
+
+
 def mark_strategy_signal_status(
     *, event_id: str, status: str, path: str | None = None,
 ) -> bool:

@@ -64,3 +64,8 @@ The live worker takes a fresh read-only Toobit position snapshot and evaluates e
 ## 15-minute reward/risk validation gate
 
 The current scanner objective proposes a 0.30–0.75 ATR target, while the existing paper and live order adapters still derive the protective stop at 1.5 ATR. This implies only 0.20–0.50 gross reward/risk before fees and funding. The live preflight currently requires positive modeled net reward but does not enforce a minimum net reward/risk ratio. This geometry is not approved for production activation until a chronological, cost-inclusive walk-forward evaluation validates the realized win rate/expectancy or the stop/target geometry is recalibrated. Do not interpret a positive target-minus-cost estimate as evidence of positive strategy expectancy.
+
+
+## Exact-policy backtest
+
+The adaptive backtest now applies the same `samer-15m-net-objective-v1` target evaluator used by scanner entries, and rejects any candle series that is not contiguous, aligned 15-minute OHLCV. It retains the current 1.5 ATR stop for comparison, uses the 15m evaluator's 0.30–0.75 ATR target, and reports gross reward/risk, target hit on the first 15m candle, actual simulated holding duration, cost-inclusive expectancy, drawdown and walk-forward folds. The maximum holding setting is a historical simulation boundary only; it is not a live 15-minute liquidation timer. The current stop/target geometry is under review and must not be released until out-of-sample results support it.

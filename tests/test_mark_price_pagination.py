@@ -28,7 +28,7 @@ class FuturesMarkPricePaginationTests(unittest.TestCase):
             start = int(query["from"][0])
             end = int(query["to"][0])
             limit = int(query["limit"][0])
-            self.assertEqual(limit, 1000)
+            self.assertEqual(limit, 2000)
             last_closed = now_floor - interval_ms
             stamps = list(range(start, min(end, last_closed + interval_ms), interval_ms))[:limit]
             return {

@@ -63,6 +63,23 @@ def candidate_quality_score(candidate: Mapping[str, Any]) -> Decimal:
         return Decimal("-Infinity")
 
     result = score * Decimal("100")
+    objective = signal.get("trade_objective")
+    if isinstance(objective, Mapping):
+        objective_score = _decimal(objective.get("directional_score"))
+        objective_move = _decimal(objective.get("expected_move_atr"))
+        if (
+            objective.get("status") == "15M_EDGE_PRESENT"
+            and objective.get("horizon_minutes") == 15
+            and objective.get("side") == side
+            and objective_score is not None
+            and Decimal("0") <= objective_score <= Decimal("1")
+            and objective_move is not None
+            and Decimal("0.30") <= objective_move <= Decimal("0.75")
+        ):
+            # Make the actual 15m objective a first-class ranking dimension.
+            # This is a relative ranking bonus, not a probability or hard gate.
+            result += objective_score * Decimal("25")
+            result += (objective_move - Decimal("0.30")) / Decimal("0.45") * Decimal("5")
     directional_book = book * direction
     # Reward stronger directional depth rather than treating every value above
     # the gate threshold as identical.

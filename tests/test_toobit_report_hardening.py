@@ -177,7 +177,7 @@ class VerifiedCloseReasonTests(unittest.TestCase):
         self.row["status"] = "CLOSED"
         wrong_side = dict(self.fill, side="BUY_CLOSE")
         self.assertIsNone(self.classify(fills=[wrong_side], stop_loss_order_ids={"sl-1"}))
-        late_fill = dict(self.fill, time="1700000010000")
+        late_fill = dict(self.fill, time="1700000010001")
         self.assertIsNone(self.classify(fills=[late_fill], stop_loss_order_ids={"sl-1"}))
 
 

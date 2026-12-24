@@ -1328,15 +1328,24 @@ async def _fetch_complete_funding_settlements(
         coin = str(row.get("coin") or row.get("coinId") or "").strip().upper()
         if coin != "USDT":
             raise ToobitV2OrderError("unexpected_funding_settlement_asset")
+        normalized_row = dict(row)
         try:
             observed_symbol = _balance_flow_row_symbol(row)
             if target is not None and observed_symbol != target:
                 raise ToobitV2OrderError("funding_settlement_symbol_mismatch")
+            normalized_row["symbol_identity_status"] = "VERIFIED"
         except ToobitV2OrderError as exc:
-            if row_errors is None:
-                raise
-            row_errors.append(str(exc)[:160])
-            continue
+            # Account-wide funding totals remain complete when a single symbol
+            # alias conflicts: amount, asset, flow ID and timestamp are still
+            # independently validated below. Preserve it as unattributed and
+            # never use it for symbol/position lifecycle allocation.
+            if target is None and "balance_flow_page_symbol_conflict" in str(exc):
+                normalized_row["symbol_identity_status"] = "UNRESOLVED_CONFLICT"
+            else:
+                if row_errors is None:
+                    raise
+                row_errors.append(str(exc)[:160])
+                continue
         try:
             created = int(str(row.get("created")))
             flow_id = str(row.get("id") or "").strip()
@@ -1349,7 +1358,7 @@ async def _fetch_complete_funding_settlements(
             raise ToobitV2OrderError("funding_settlement_outside_requested_window")
         if not change.is_finite():
             raise ToobitV2OrderError("funding_settlement_change_invalid")
-        funding_rows.append(dict(row))
+        funding_rows.append(normalized_row)
     return sorted(
         funding_rows,
         key=lambda row: (int(str(row["created"])), int(str(row["id"]))),

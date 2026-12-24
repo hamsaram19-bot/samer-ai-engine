@@ -160,7 +160,7 @@ class ClosedHistoryPersistenceTests(unittest.IsolatedAsyncioTestCase):
         }
 
         async def funding_for_symbol(client, *, target_symbol, **kwargs):
-            return [funding] if target_symbol == "BTC-SWAP-USDT" else []
+            return [funding] if target_symbol is None else []
 
         with tempfile.TemporaryDirectory() as directory:
             database = str(Path(directory) / "samer.db")

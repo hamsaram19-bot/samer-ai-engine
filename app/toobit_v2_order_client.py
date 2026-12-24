@@ -1148,12 +1148,13 @@ class ToobitV2OrderClient:
         return {"code": 200, "data": rows}
 
     async def get_futures_balance_flow(
-        self, *, symbol: str, start_time_ms: int, end_time_ms: int,
-        limit: int = 1000, from_id: str | None = None,
+        self, *, start_time_ms: int, end_time_ms: int,
+        symbol: str | None = None, limit: int = 1000,
+        from_id: str | None = None,
     ) -> dict[str, Any]:
-        """Read one symbol-scoped V1 USDT-M futures balance-flow page."""
-        normalized = str(symbol).upper()
-        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
+        """Read a V1 USDT-M futures balance-flow page, optionally scoped to a symbol."""
+        normalized = None if symbol is None else str(symbol).upper()
+        if normalized is not None and not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
             raise ValueError("invalid_futures_symbol")
         if (
             isinstance(start_time_ms, bool) or isinstance(end_time_ms, bool)
@@ -1164,12 +1165,13 @@ class ToobitV2OrderClient:
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
             raise ValueError("invalid_balance_flow_limit")
         params: dict[str, Any] = {
-            "symbol": normalized,
             "startTime": start_time_ms,
             "endTime": end_time_ms,
             "limit": limit,
             "category": "USDT",
         }
+        if normalized is not None:
+            params["symbol"] = normalized
         if from_id is not None:
             cursor = str(from_id).strip()
             if not cursor.isdigit() or int(cursor) <= 0:

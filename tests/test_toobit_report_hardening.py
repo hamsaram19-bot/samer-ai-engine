@@ -181,6 +181,33 @@ class FundingCompletenessTests(_ReportCase):
         self.assertEqual(result["funding_flow_count"], 0)
         self.assertIn("conflicting_duplicate_funding_flow:7", result["funding_fetch_errors"])
 
+    async def test_account_wide_funding_fetch_keeps_exact_usdt_contract_flows(self):
+        now_ms = int(time.time() * 1000)
+
+        class AccountWide:
+            calls = 0
+
+            async def get_futures_balance_flow(self, **kwargs):
+                self.calls += 1
+                self.assert_no_symbol = "symbol" not in kwargs
+                return {"data": [
+                    {"id": "13", "coin": "USDT", "flowType": "USER_ACCOUNT_TRANSFER", "change": "2", "created": str(now_ms - 10_000)},
+                    dict(_flow("12", created=now_ms - 30_000), symbol="ETH-SWAP-USDT", symbolId="ETH-SWAP-USDT"),
+                    _flow("11", created=now_ms - 60_000),
+                ]}
+
+        client = AccountWide()
+        with patch.object(adapter, "FUNDING_FETCH_DEADLINE_SECONDS", 5):
+            rows, errors, observed = await adapter._collect_funding_flows(
+                client, symbols=["BTC-SWAP-USDT", "ETH-SWAP-USDT"],
+                start_ms=now_ms - DAY_MS, end_ms=now_ms,
+            )
+        self.assertEqual(client.calls, 1)
+        self.assertTrue(client.assert_no_symbol)
+        self.assertEqual(errors, [])
+        self.assertTrue(observed)
+        self.assertEqual({row["id"] for row in rows}, {"11", "12"})
+
     async def test_operation_cap_marks_incomplete(self):
         with patch.object(adapter, "FUNDING_MAX_FETCH_OPERATIONS", 1):
             result = await self.report([_position_row()], days=90)

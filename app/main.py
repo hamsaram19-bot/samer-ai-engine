@@ -65,7 +65,7 @@ from app.adaptive_shadow_evaluator import record_adaptive_shadow_audit_result
 from app.adaptive_audit_worker import adaptive_readonly_audit_background_worker
 from app.adaptive_shadow_worker import adaptive_shadow_background_worker
 from app.adaptive_strategy_engine import select_regime_aware_strategy
-from app.short_horizon_objective import evaluate_15m_trade_objective
+from app.short_horizon_objective import evaluate_15m_trade_objective, evaluate_open_position_15m_monitor
 from app.adaptive_strategy_backtest import run_regime_adaptive_backtest
 from app.correlation_risk import close_returns, assess_candidate_correlation
 from app.adaptive_risk_policy import evaluate_and_record_adaptive_risk
@@ -4090,27 +4090,10 @@ async def paper_scan_once():
                     if held_symbol != position_symbol:
                         continue
                     try:
-                        objective = evaluate_15m_trade_objective(
-                            position_candles, side=held_side,
-                            entry_price=float(held_position.mark_price),
-                            strategy_id="OPEN_POSITION_MONITOR",
-                            setup_score=0.0,
+                        monitor_row = evaluate_open_position_15m_monitor(
+                            position_candles, held_position,
                         )
-                        live_position_monitor_rows.append({
-                            "symbol": held_symbol,
-                            "side": held_side,
-                            "status": objective.get("status"),
-                            "horizon_minutes": 15,
-                            "directional_score": objective.get("directional_score"),
-                            "score_is_probability": False,
-                            "mark_price": str(held_position.mark_price),
-                            "average_entry_price": str(held_position.average_price),
-                            "unrealized_pnl_usdt": str(held_position.unrealized_pnl),
-                            "projected_target_price_from_current_mark": objective.get("target_price"),
-                            "projection_is_new_target": True,
-                            "exchange_orders_mutated": False,
-                            "position_closed": False,
-                        })
+                        live_position_monitor_rows.append(monitor_row)
                     except (ValueError, TypeError, OverflowError) as monitor_exc:
                         live_position_monitor_rows.append({
                             "symbol": held_symbol, "side": held_side,

@@ -69,6 +69,16 @@ class _ReportCase(unittest.IsolatedAsyncioTestCase):
             return db.execute(query).fetchone()
 
 
+class HistoryWindowValidationTests(unittest.TestCase):
+    def test_supported_89_day_window_is_accepted(self):
+        adapter._validate_history_report_query(89, 500)
+
+    def test_unsupported_88_day_window_is_rejected(self):
+        with self.assertRaises(adapter.HTTPException) as raised:
+            adapter._validate_history_report_query(88, 500)
+        self.assertEqual(raised.exception.status_code, 422)
+
+
 class FundingCompletenessTests(_ReportCase):
     async def test_start_older_than_90_days_is_incomplete_not_zero(self):
         fetch = AsyncMock(return_value=[])

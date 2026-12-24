@@ -2818,6 +2818,51 @@ async def _collect_user_trade_fills(
     ), errors, observed_any
 
 
+def _classify_unmatched_toobit_ledger_rows(
+    db: sqlite3.Connection,
+    entry_order_ids: set[str],
+    symbol: str,
+    position_side: str,
+    entry_side: str,
+) -> str:
+    """Classify why exact strategy metadata did not match, without exposing IDs."""
+    if not entry_order_ids:
+        return "no_ledger_order_row"
+    placeholders = ",".join("?" for _ in entry_order_ids)
+    rows = db.execute(
+        "SELECT l.symbol, UPPER(l.side), CAST(COALESCE(l.executed_quantity,'0') AS REAL), "
+        "m.client_order_id, m.symbol, UPPER(m.position_side), "
+        "COALESCE(m.strategy_entry_submitted,0), m.strategy_event_id "
+        "FROM samer_order_ledger AS l "
+        "LEFT JOIN samer_live_order_protection AS m ON m.client_order_id=l.client_order_id "
+        f"WHERE l.exchange_order_id IN ({placeholders})",
+        tuple(sorted(entry_order_ids)),
+    ).fetchall()
+    if not rows:
+        return "no_ledger_order_row"
+    metadata_rows = [row for row in rows if row[3] is not None]
+    if not metadata_rows:
+        return "ledger_row_missing_protection_meta"
+    strategy_rows = [row for row in metadata_rows if int(row[6] or 0) == 1]
+    if not strategy_rows:
+        return "ledger_row_not_strategy_entry"
+    event_rows = [row for row in strategy_rows if row[7] not in (None, "")]
+    if not event_rows:
+        return "ledger_row_missing_strategy_event"
+    context_rows = [
+        row for row in event_rows
+        if str(row[0] or "").strip().upper() == symbol
+        and str(row[1] or "").strip().upper() == entry_side
+        and str(row[4] or "").strip().upper() == symbol
+        and str(row[5] or "").strip().upper() == position_side
+    ]
+    if not context_rows:
+        return "ledger_row_symbol_side_mismatch"
+    if not any(float(row[2] or 0) > 0 for row in context_rows):
+        return "ledger_row_no_execution"
+    return "ledger_row_other"
+
+
 def _persist_report_history(
     history_rows: list[dict[str, Any]], funding_rows: list[dict[str, Any]],
     trade_fill_rows: list[dict[str, Any]],
@@ -2915,6 +2960,12 @@ def _persist_report_history(
                 "no_ledger_match": 0,
                 "no_ledger_order_row": 0,
                 "ledger_order_row_present_but_unmatched": 0,
+                "ledger_row_missing_protection_meta": 0,
+                "ledger_row_not_strategy_entry": 0,
+                "ledger_row_missing_strategy_event": 0,
+                "ledger_row_symbol_side_mismatch": 0,
+                "ledger_row_no_execution": 0,
+                "ledger_row_other": 0,
                 "ambiguous_match": 0,
                 "invalid_realized_pnl": 0,
                 "missing_position_id": 0,
@@ -2981,17 +3032,12 @@ def _persist_report_history(
                     if len(matched) != 1:
                         if not matched:
                             attribution_diagnostics["no_ledger_match"] += 1
-                            placeholders = ",".join("?" for _ in entry_order_ids)
-                            ledger_order_row = db.execute(
-                                "SELECT 1 FROM samer_order_ledger "
-                                f"WHERE exchange_order_id IN ({placeholders}) LIMIT 1",
-                                tuple(sorted(entry_order_ids)),
-                            ).fetchone()
-                            attribution_diagnostics[
-                                "ledger_order_row_present_but_unmatched"
-                                if ledger_order_row is not None
-                                else "no_ledger_order_row"
-                            ] += 1
+                            reason = _classify_unmatched_toobit_ledger_rows(
+                                db, entry_order_ids, symbol, position_side, entry_side,
+                            )
+                            attribution_diagnostics[reason] += 1
+                            if reason != "no_ledger_order_row":
+                                attribution_diagnostics["ledger_order_row_present_but_unmatched"] += 1
                         else:
                             attribution_diagnostics["ambiguous_match"] += 1
                         continue
@@ -3079,6 +3125,9 @@ def _persist_report_history(
                 "history_rows=%s ledger_available=%s missing_open_time=%s "
                 "unsupported_side=%s no_entry_fill=%s no_ledger_match=%s "
                 "no_ledger_order_row=%s ledger_order_row_present_but_unmatched=%s "
+                "ledger_row_missing_protection_meta=%s ledger_row_not_strategy_entry=%s "
+                "ledger_row_missing_strategy_event=%s ledger_row_symbol_side_mismatch=%s "
+                "ledger_row_no_execution=%s ledger_row_other=%s "
                 "ambiguous_match=%s invalid_realized_pnl=%s missing_position_id=%s "
                 "matched=%s journal_updated=%s journal_missing=%s close_reason_stop_loss=%s "
                 "close_reason_take_profit=%s close_reason_staged_profit=%s close_reason_unknown=%s"
@@ -3091,6 +3140,12 @@ def _persist_report_history(
                     attribution_diagnostics["no_ledger_match"],
                     attribution_diagnostics["no_ledger_order_row"],
                     attribution_diagnostics["ledger_order_row_present_but_unmatched"],
+                    attribution_diagnostics["ledger_row_missing_protection_meta"],
+                    attribution_diagnostics["ledger_row_not_strategy_entry"],
+                    attribution_diagnostics["ledger_row_missing_strategy_event"],
+                    attribution_diagnostics["ledger_row_symbol_side_mismatch"],
+                    attribution_diagnostics["ledger_row_no_execution"],
+                    attribution_diagnostics["ledger_row_other"],
                     attribution_diagnostics["ambiguous_match"],
                     attribution_diagnostics["invalid_realized_pnl"],
                     attribution_diagnostics["missing_position_id"],

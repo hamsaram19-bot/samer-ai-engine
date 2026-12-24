@@ -2896,7 +2896,7 @@ def _persist_report_history(
                         db.execute(
                             """UPDATE samer_strategy_journal SET event_type='OUTCOME',
                                outcome_net_pnl=?,outcome_status=?,outcome_at=?
-                               WHERE event_id=? AND event_type IN ('SIGNAL','OUTCOME')""",
+                               WHERE event_id=? AND event_type IN ('SIGNAL','OUTCOME','LEGACY_UNVERIFIED')""",
                             (float(pnl), status, attribution_now.isoformat(), event_id),
                         )
                     except sqlite3.OperationalError:

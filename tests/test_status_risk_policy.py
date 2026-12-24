@@ -25,6 +25,7 @@ class LiveStatusRiskPolicyTests(unittest.TestCase):
         self.assertEqual(risk["portfolio_open_risk_cap_pct"], 5.0)
         self.assertIsInstance(risk["daily_drawdown_soft_reduction_pct"], float)
         self.assertIsInstance(risk["peak_drawdown_entry_lock_pct"], float)
+        self.assertIn("live_outcome_sync_worker_running", result["learning"])
 
 
 if __name__ == "__main__":

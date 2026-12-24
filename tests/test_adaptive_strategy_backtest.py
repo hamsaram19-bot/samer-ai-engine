@@ -1,4 +1,7 @@
 import unittest
+from unittest.mock import patch
+
+import app.adaptive_strategy_backtest as backtest_module
 
 from app.adaptive_strategy_backtest import (
     run_regime_adaptive_backtest,
@@ -89,6 +92,22 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
         self.assertFalse(result["live_target_policy_changed"])
         self.assertEqual(len(result["comparisons"]), 9)
         self.assertTrue(all(not row["candidate_for_shadow_only"] for row in result["comparisons"]))
+
+    def test_joint_exit_geometry_reuses_signal_calculations_across_grid(self):
+        candles = rising_candles()
+        original = backtest_module.select_regime_aware_strategy
+        with patch(
+            "app.adaptive_strategy_backtest.select_regime_aware_strategy",
+            wraps=original,
+        ) as strategy_selector:
+            compare_exit_geometry_out_of_sample(
+                candles,
+                stop_atr_multipliers=(0.5, 1.0),
+                target_move_multipliers=(0.75, 1.25),
+                minimum_oos_trades=1,
+            )
+        # The same signal index is evaluated once across all 9 geometry pairs.
+        self.assertLessEqual(strategy_selector.call_count, len(candles) - 60)
 
     def test_joint_exit_geometry_rejects_invalid_target_grid(self):
         with self.assertRaisesRegex(ValueError, "invalid_exit_geometry_target_grid"):

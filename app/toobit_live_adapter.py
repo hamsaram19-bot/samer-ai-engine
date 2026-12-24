@@ -4009,6 +4009,10 @@ async def read_live_toobit_reports(
         "user_trade_fills": safe_trade_fills,
         "funding_fetch_complete": funding_fetch_complete,
         "funding_flow_count": len(funding_rows),
+        "funding_symbol_identity_conflict_count": sum(
+            1 for row in funding_rows
+            if row.get("symbol_identity_status") == "UNRESOLVED_CONFLICT"
+        ),
         "funding_paid_usdt": str(funding_paid) if funding_fetch_complete else None,
         "funding_received_usdt": str(funding_received) if funding_fetch_complete else None,
         "funding_net_cashflow_usdt": str(funding_total) if funding_fetch_complete else None,

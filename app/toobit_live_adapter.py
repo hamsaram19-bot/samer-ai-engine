@@ -3577,14 +3577,38 @@ async def read_live_toobit_reports(
         finally:
             await user_trade_client.aclose()
 
-    # Funding and per-fill history are independent Toobit read-only requests.
-    # Run them concurrently so their separate bounded deadlines overlap rather
-    # than serially adding up to roughly 50 seconds and triggering browser/edge
-    # cancellations. Each collector retains its own operation cap and deadline.
+    async def fetch_history_order_report() -> tuple[list[dict[str, Any]], list[str], bool]:
+        if not history_rows or user_trade_window_start_ms is None:
+            return [], [], False
+        history_order_client = ToobitV2OrderClient(key, secret, mutations_enabled=False)
+        try:
+            payload = await asyncio.wait_for(
+                history_order_client.list_history_algo_orders_v2_all(
+                    start_time_ms=user_trade_window_start_ms, end_time_ms=end_ms,
+                    stop_category="STOP_PROFIT_LOSS", page_size=1000, max_pages=20,
+                ),
+                timeout=30.0,
+            )
+            order_rows = payload.get("data") if isinstance(payload, dict) else None
+            if not isinstance(order_rows, list) or any(not isinstance(row, dict) for row in order_rows):
+                return [], ["history_algo_order_unexpected_response"], False
+            return order_rows, [], True
+        except (asyncio.TimeoutError, TimeoutError):
+            return [], ["history_algo_order_fetch_deadline_reached"], False
+        except (ToobitV2OrderError, ValueError) as exc:
+            return [], [str(exc)[:120]], False
+        finally:
+            await history_order_client.aclose()
+
+    # Funding, fills, and V2 TP/SL algo history are independent authenticated
+    # read-only requests. The latter supplies executedOrderId for exact matching.
     (
         (funding_rows, funding_fetch_errors, funding_observation_available),
         (user_trade_rows, user_trade_errors, user_trade_observation_available),
-    ) = await asyncio.gather(fetch_funding_report(), fetch_user_trade_report())
+        (history_order_rows, history_order_errors, history_order_observation_available),
+    ) = await asyncio.gather(
+        fetch_funding_report(), fetch_user_trade_report(), fetch_history_order_report()
+    )
     funding_errors.extend(funding_fetch_errors)
     funding_fetch_complete = not funding_errors
     funding_covers_full_lifecycle = (
@@ -3681,6 +3705,7 @@ async def read_live_toobit_reports(
     )
     persistence_complete, persistence_error = await asyncio.to_thread(
         _persist_report_history, history_rows, funding_rows, user_trade_rows,
+        history_order_rows if history_order_observation_available and not history_order_errors else [],
     )
     persisted_close_reasons = await asyncio.to_thread(
         _load_persisted_close_reasons,
@@ -3722,12 +3747,20 @@ async def read_live_toobit_reports(
     return {
         "status": "connected",
         "mode": "TOOBIT_ACCOUNT_WIDE_HISTORY_POSITIONS",
-        "source": "Toobit authenticated GET /api/v1/futures/historyPositions and GET /api/v1/futures/userTrades",
+        "source": "Toobit authenticated read-only historyPositions, userTrades, balanceFlow, and V2 history-algo-orders",
         "scope": "تمام معاملات حساب توبیت؛ انتساب اختصاصی به ربات از این endpoint قابل اثبات نیست.",
         "pnl_scope": "سود تحقق‌یافته historyPositions شامل CLOSED و PARTIAL_CLOSE است؛ سود/زیان per-fill از userTrades جداگانه گزارش می‌شود و دوباره به جمع historyPositions اضافه نمی‌شود؛ درصد برد فقط از CLOSED محاسبه می‌شود. Funding نیز جدا و منتسب‌نشده است.",
         "period_days": days,
         "page_limit": limit,
         "records_complete": True,
+        "history_order_fetch_complete": history_order_observation_available and not history_order_errors,
+        "history_order_count": len(history_order_rows),
+        "history_order_error_count": len(history_order_errors),
+        "history_order_execution_link_count": sum(
+            1 for order in history_order_rows
+            if str(order.get("executedOrderId") or "").strip().isdigit()
+            and int(str(order.get("executedOrderId") or "0")) > 0
+        ),
         "returned_history_positions": len(safe_rows),
         "returned_closed_positions": summary["closed_count"],
         "close_reason_classified_positions": len(persisted_close_reasons),

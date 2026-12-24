@@ -75,6 +75,7 @@ from app.strategy_learning_journal import record_strategy_signal, record_strateg
 from app.market_candle_history import (
     market_candle_history_count, persist_market_candles,
     load_market_candle_history, merge_market_candle_history,
+    mark_market_history_backfill_attempted,
 )
 from app.adaptive_paper_management import manage_paper_position
 from app.paper_sample_quality import assess_paper_sample
@@ -5259,12 +5260,22 @@ async def market_candle_history_background_worker():
                 candles, 900_000, int(datetime.now(timezone.utc).timestamp() * 1000)
             )
             if quality.get("status") != "ok":
-                raise RuntimeError("market_history_candle_quality_not_ok")
+                raise RuntimeError(
+                    "market_history_candle_quality_not_ok:"
+                    f"gaps={quality.get('gap_count')} "
+                    f"misaligned={quality.get('misaligned_candle_count')} "
+                    f"stale={quality.get('stale')} "
+                    f"candles={quality.get('candles')}"
+                )
             persisted = await asyncio.to_thread(
                 persist_market_candles, symbol, "15m", candles
             )
-            if fetch_limit == 8500:
-                MARKET_HISTORY_BACKFILL_ATTEMPTED.add(symbol)
+            # The requested full 90-day window is 8,640 15-minute candles.
+            # A typo here previously prevented successful backfills from being
+            # marked complete, causing repeated full-history exchange paging.
+            mark_market_history_backfill_attempted(
+                symbol, fetch_limit, MARKET_HISTORY_BACKFILL_ATTEMPTED
+            )
             return {
                 "upserted": persisted["upserted"],
                 "stored_candles": persisted["stored_candles"],
@@ -5279,8 +5290,12 @@ async def market_candle_history_background_worker():
         errors = []
         for symbol, result in zip(symbols, results):
             if isinstance(result, Exception):
-                errors.append(f"{symbol}:{type(result).__name__}")
-                counts[symbol] = {"error": type(result).__name__}
+                reason = str(result).strip().replace("\\n", " ")[:160]
+                errors.append(f"{symbol}:{type(result).__name__}:{reason}")
+                counts[symbol] = {
+                    "error": type(result).__name__,
+                    "reason": reason,
+                }
                 continue
             counts[symbol] = result
         MARKET_HISTORY_HEALTH["last_sync_at"] = datetime.now(timezone.utc).isoformat()

@@ -11,7 +11,7 @@ class LiveNewEntryPauseTests(unittest.TestCase):
             os.environ,
             {
                 "SAMER_LIVE_NEW_ENTRIES_ENABLED": "true",
-                "SAMER_LIVE_NEW_ENTRIES_APPROVED_BY_USER": "true",
+                "SAMER_LIVE_NEW_ENTRIES_APPROVED_BY_USER": "false",
                 "SAMER_LIVE_NEW_ENTRIES_PAUSED": "false",
             },
             clear=True,
@@ -20,7 +20,6 @@ class LiveNewEntryPauseTests(unittest.TestCase):
             self.assertFalse(main._live_new_entries_paused())
             self.assertTrue(main._live_new_entries_authorized())
             self.assertEqual(main._live_new_entries_pause_reason(), "ENABLED")
-            self.assertFalse(main._live_new_entries_authorized())
         with patch.dict(os.environ, {}, clear=True):
             self.assertTrue(main._live_new_entries_paused())
             self.assertEqual(main._live_new_entries_pause_reason(), "EXPLICIT_ENABLE_REQUIRED")

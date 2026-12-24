@@ -3860,6 +3860,10 @@ async def read_live_toobit_reports(
         "history_order_fetch_complete": history_order_observation_available and not history_order_errors,
         "history_order_count": len(history_order_rows),
         "history_order_error_count": len(history_order_errors),
+        "history_order_error_categories": ",".join(sorted({
+            re.sub(r"[^A-Za-z0-9_]", "_", str(error).split(":", 1)[0])[:80]
+            for error in history_order_errors if str(error).strip()
+        })) or "none",
         "history_order_execution_link_count": sum(
             1 for order in history_order_rows
             if str(order.get("executedOrderId") or "").strip().isdigit()

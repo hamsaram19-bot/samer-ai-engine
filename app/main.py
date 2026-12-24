@@ -4572,7 +4572,9 @@ async def live_15m_position_monitor_background_worker():
                         rows.append(evaluate_open_position_15m_monitor(
                             candles_by_symbol[symbol], position,
                         ))
-                    except (ValueError, TypeError, OverflowError) as exc:
+                    except Exception as exc:
+                        # One malformed exchange position must not abort the
+                        # whole portfolio monitor cycle or hide other positions.
                         rows.append({
                             "symbol": symbol, "side": side,
                             "status": "15M_OBJECTIVE_UNAVAILABLE",

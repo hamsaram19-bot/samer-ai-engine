@@ -517,8 +517,20 @@ async def status():
             **canonical_risk,
             # Backward-compatible numeric aliases for existing dashboard clients.
             "per_trade_pct": float(canonical_risk["per_trade_risk_pct"]),
+            "portfolio_open_risk_soft_target_pct": float(canonical_risk["portfolio_open_risk_soft_target_pct"]),
+            "portfolio_open_risk_emergency_lock_pct": float(canonical_risk["portfolio_open_risk_emergency_lock_pct"]),
             "portfolio_open_risk_cap_pct": float(canonical_risk["portfolio_open_risk_emergency_lock_pct"]),
+            "aggregate_risk_size_scaling_pct": {
+                key: float(value)
+                for key, value in canonical_risk["aggregate_risk_size_scaling_pct"].items()
+            },
+            "daily_drawdown_soft_reduction_pct": float(canonical_risk["daily_drawdown_soft_reduction_pct"]),
+            "daily_drawdown_half_size_pct": float(canonical_risk["daily_drawdown_half_size_pct"]),
+            "daily_drawdown_quarter_size_pct": float(canonical_risk["daily_drawdown_quarter_size_pct"]),
             "daily_drawdown_entry_lock_pct": float(canonical_risk["daily_drawdown_emergency_lock_pct"]),
+            "peak_drawdown_soft_reduction_pct": float(canonical_risk["peak_drawdown_soft_reduction_pct"]),
+            "peak_drawdown_half_size_pct": float(canonical_risk["peak_drawdown_half_size_pct"]),
+            "peak_drawdown_quarter_size_pct": float(canonical_risk["peak_drawdown_quarter_size_pct"]),
             "peak_drawdown_entry_lock_pct": float(canonical_risk["peak_drawdown_emergency_lock_pct"]),
             "max_leverage": "TOOBIT_ACCOUNT_CONFIGURED_PER_SYMBOL",
             "sizing_basis": "NET_STOP_RISK_AFTER_FEES_FUNDING_AND_SLIPPAGE",

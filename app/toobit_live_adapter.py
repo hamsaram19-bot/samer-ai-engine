@@ -3583,9 +3583,9 @@ async def read_live_toobit_reports(
         history_order_client = ToobitV2OrderClient(key, secret, mutations_enabled=False)
         try:
             payload = await asyncio.wait_for(
-                history_order_client.list_history_algo_orders_v2_all(
+                history_order_client.list_history_tpsl_orders_v1_all(
                     start_time_ms=user_trade_window_start_ms, end_time_ms=end_ms,
-                    stop_category="STOP_PROFIT_LOSS", page_size=1000, max_pages=20,
+                    page_size=1000, max_pages=20,
                 ),
                 timeout=30.0,
             )
@@ -3600,8 +3600,8 @@ async def read_live_toobit_reports(
         finally:
             await history_order_client.aclose()
 
-    # Funding, fills, and V2 TP/SL algo history are independent authenticated
-    # read-only requests. The latter supplies executedOrderId for exact matching.
+    # Funding, fills, and V1 STOP/TP-SL history are independent authenticated
+    # read-only requests. V1 historyOrders preserves executedOrderId for exact matching.
     (
         (funding_rows, funding_fetch_errors, funding_observation_available),
         (user_trade_rows, user_trade_errors, user_trade_observation_available),
@@ -3747,7 +3747,7 @@ async def read_live_toobit_reports(
     return {
         "status": "connected",
         "mode": "TOOBIT_ACCOUNT_WIDE_HISTORY_POSITIONS",
-        "source": "Toobit authenticated read-only historyPositions, userTrades, balanceFlow, and V2 history-algo-orders",
+        "source": "Toobit authenticated read-only historyPositions, userTrades, balanceFlow, and V1 historyOrders(type=STOP)",
         "scope": "تمام معاملات حساب توبیت؛ انتساب اختصاصی به ربات از این endpoint قابل اثبات نیست.",
         "pnl_scope": "سود تحقق‌یافته historyPositions شامل CLOSED و PARTIAL_CLOSE است؛ سود/زیان per-fill از userTrades جداگانه گزارش می‌شود و دوباره به جمع historyPositions اضافه نمی‌شود؛ درصد برد فقط از CLOSED محاسبه می‌شود. Funding نیز جدا و منتسب‌نشده است.",
         "period_days": days,

@@ -5215,6 +5215,9 @@ async def live_risk_learning_background_worker():
                         "close_reason_liquidation_positions": report.get("close_reason_liquidation_positions"),
                         "close_reason_adl_positions": report.get("close_reason_adl_positions"),
                         "close_reason_unlinked_regular_exit_positions": report.get("close_reason_unlinked_regular_exit_positions"),
+                        "close_reason_evidence_liquidation_fill": report.get("close_reason_evidence_liquidation_fill"),
+                        "close_reason_evidence_adl_fill": report.get("close_reason_evidence_adl_fill"),
+                        "close_reason_evidence_regular_close_unlinked_to_samer_ledger": report.get("close_reason_evidence_regular_close_unlinked_to_samer_ledger"),
                         "gross_pnl_complete": report.get("gross_pnl_complete"),
                         "persistence_complete": report.get("persistence_complete"),
                     }

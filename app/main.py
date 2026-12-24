@@ -2409,7 +2409,7 @@ def classify_headline(text: str) -> list[str]:
     tags = []
     groups = {
         "crypto": ("bitcoin", "ethereum", "crypto", "digital asset", "blockchain"),
-        "rates": ("interest rate", "federal funds", "monetary policy", "rate decision", "inflation", "cpi"),
+        "rates": ("interest rate", "federal funds", "monetary policy", "rate decision", "inflation report", "inflation data", "inflation rate", "inflation rises", "inflation falls", "cpi"),
         "central_banks": ("central bank", "bank of england", "bank of japan", "bank of canada", "bank for international settlements", "bis", "monetary policy committee", "fomc", "boj", "boe"),
         "oil_energy": ("oil", "crude", "petroleum", "natural gas", "energy", "gasoline", "diesel"),
         "gold_metals": ("gold", "silver", "precious metal"),
@@ -2440,7 +2440,9 @@ def news_risk_for_symbol(symbol: str, now=None):
             "reason": "NEWS_DATA_UNAVAILABLE",
         }
     macro_high_impact_terms = (
-        "inflation", "consumer price", "cpi", "rate decision", "interest rate",
+        "inflation report", "inflation data", "inflation rate", "inflation rises",
+        "inflation falls", "inflation accelerates", "inflation slows",
+        "consumer price", "cpi", "rate decision", "interest rate",
         "federal funds", "monetary policy decision", "monetary policy statement",
         "bank rate", "policy rate", "rate hike", "rate cut", "rate increased",
         "rate reduced", "rate maintained", "rate unchanged", "money market operations",
@@ -2458,7 +2460,13 @@ def news_risk_for_symbol(symbol: str, now=None):
         "exchange hack", "exchange hacked", "crypto exchange exploit",
         "exchange insolvency", "exchange bankruptcy", "exchange collapse",
         "stablecoin depeg", "stablecoin depegged", "stablecoin loses peg",
-        "bitcoin etf", "ethereum etf", "crypto market halt",
+        "bitcoin etf approval", "bitcoin etf approved", "bitcoin etf rejection",
+        "bitcoin etf rejected", "ethereum etf approval", "ethereum etf approved",
+        "ethereum etf rejection", "ethereum etf rejected",
+        "sec approves spot bitcoin etf", "sec rejects spot bitcoin etf",
+        "sec approves spot ethereum etf", "sec rejects spot ethereum etf",
+        "spot bitcoin etf approval", "spot ethereum etf approval",
+        "crypto market halt",
         "crypto ban", "crypto trading ban", "crypto exchange outage",
         "crypto exchange suspended withdrawals", "major crypto liquidation",
         "crypto market manipulation",

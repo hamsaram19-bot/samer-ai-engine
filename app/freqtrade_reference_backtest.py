@@ -13,6 +13,12 @@ from typing import Any
 from app.adaptive_strategy_backtest import _metrics, run_regime_adaptive_backtest
 
 
+def _rsi_value(avg_gain: float, avg_loss: float) -> float:
+    if avg_loss == 0:
+        return 100.0 if avg_gain else 50.0
+    return 100.0 - 100.0 / (1.0 + avg_gain / avg_loss)
+
+
 def _rsi_wilder(values: list[float], period: int = 14) -> float | None:
     if len(values) <= period:
         return None
@@ -24,9 +30,27 @@ def _rsi_wilder(values: list[float], period: int = 14) -> float | None:
     for gain, loss in zip(gains[period:], losses[period:]):
         avg_gain = (avg_gain * (period - 1) + gain) / period
         avg_loss = (avg_loss * (period - 1) + loss) / period
-    if avg_loss == 0:
-        return 100.0 if avg_gain else 50.0
-    return 100.0 - 100.0 / (1.0 + avg_gain / avg_loss)
+    return _rsi_value(avg_gain, avg_loss)
+
+
+def _rsi_wilder_series(values: list[float], period: int = 14) -> list[float | None]:
+    """O(n) Wilder RSI series, avoiding repeated-prefix work on long histories."""
+    output: list[float | None] = [None] * len(values)
+    if len(values) <= period:
+        return output
+    changes = [right - left for left, right in zip(values[:-1], values[1:])]
+    gains = [max(value, 0.0) for value in changes]
+    losses = [max(-value, 0.0) for value in changes]
+    avg_gain = sum(gains[:period]) / period
+    avg_loss = sum(losses[:period]) / period
+    output[period] = _rsi_value(avg_gain, avg_loss)
+    for index in range(period + 1, len(values)):
+        gain = gains[index - 1]
+        loss = losses[index - 1]
+        avg_gain = (avg_gain * (period - 1) + gain) / period
+        avg_loss = (avg_loss * (period - 1) + loss) / period
+        output[index] = _rsi_value(avg_gain, avg_loss)
+    return output
 
 
 def run_freqtrade_rsi_reference_backtest(
@@ -93,7 +117,7 @@ def run_freqtrade_rsi_reference_backtest(
             normalized_funding.append((stamp, rate))
     normalized_funding.sort()
 
-    rsi_values = [_rsi_wilder(closes[:index + 1]) for index in range(len(closes))]
+    rsi_values = _rsi_wilder_series(closes)
     trades = []
     index = 15
     while index < len(candles) - 1:
@@ -284,7 +308,7 @@ def run_freqtrade_futures_sample_reference_backtest(
     highs = [float(row["high"]) for row in candles]
     lows = [float(row["low"]) for row in candles]
     volumes = [float(row["volume"]) for row in candles]
-    rsi = [_rsi_wilder(closes[:index + 1]) for index in range(len(closes))]
+    rsi = _rsi_wilder_series(closes)
     ema9 = _ema_series(closes, 9)
     ema9_start = 8
     ema_ema9_tail = _ema_series([value for value in ema9[ema9_start:] if value is not None], 9)

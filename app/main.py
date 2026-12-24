@@ -4528,7 +4528,7 @@ async def live_risk_learning_background_worker():
                     )
                     logger.info(
                         "LIVE_STRATEGY_OUTCOME_SYNC positions=%s closed=%s partial=%s fills=%s",
-                        report.get("history_position_count"),
+                        report.get("returned_history_positions"),
                         report.get("returned_closed_positions"),
                         report.get("returned_partial_close_positions"),
                         report.get("user_trade_fill_count"),

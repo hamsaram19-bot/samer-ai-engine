@@ -59,3 +59,8 @@ Toobit contract precision, minimum/maximum quantity, per-symbol leverage configu
 ## Open-position monitoring
 
 The live worker takes a fresh read-only Toobit position snapshot and evaluates every open position against validated closed 15-minute candles. The worker sleeps for 60 seconds after completing the scan and management work, so the actual monitoring interval is the work duration plus that 60-second sleep; it is not guaranteed to run exactly once per minute. It reports the current directional evidence and a projected target from the current mark price in `/api/paper/status` under `live_15m_position_monitor`. This monitor does not alter exchange orders, close positions, or force liquidation at 15 minutes. It is an informational reassessment, not a calibrated probability or guarantee of profit.
+
+
+## 15-minute reward/risk validation gate
+
+The current scanner objective proposes a 0.30–0.75 ATR target, while the existing paper and live order adapters still derive the protective stop at 1.5 ATR. This implies only 0.20–0.50 gross reward/risk before fees and funding. The live preflight currently requires positive modeled net reward but does not enforce a minimum net reward/risk ratio. This geometry is not approved for production activation until a chronological, cost-inclusive walk-forward evaluation validates the realized win rate/expectancy or the stop/target geometry is recalibrated. Do not interpret a positive target-minus-cost estimate as evidence of positive strategy expectancy.

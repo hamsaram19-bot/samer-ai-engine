@@ -4537,6 +4537,7 @@ LIVE_15M_POSITION_MONITOR_TASK = None
 async def live_15m_position_monitor_background_worker():
     """Refresh open-position 15m directional state independently of full scans."""
     logger.info("LIVE_15M_POSITION_MONITOR_WORKER_STARTED interval_seconds=60")
+    print("LIVE_15M_POSITION_MONITOR_WORKER_STARTED interval_seconds=60", flush=True)
     while True:
         if _live_strategy_execution_enabled():
             cycle_started_at = datetime.now(timezone.utc).isoformat()
@@ -4623,6 +4624,14 @@ async def live_15m_position_monitor_background_worker():
                     snapshot["status"], snapshot["positions_seen"],
                     snapshot["positions_evaluated"], snapshot["positions_unavailable"],
                 )
+                print(
+                    "LIVE_15M_POSITION_MONITOR_INDEPENDENT "
+                    f"status={snapshot['status']} positions={snapshot['positions_seen']} "
+                    f"evaluated={snapshot['positions_evaluated']} "
+                    f"unavailable={snapshot['positions_unavailable']} "
+                    "read_only=true forced_time_exit=false",
+                    flush=True,
+                )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -4645,6 +4654,11 @@ async def live_15m_position_monitor_background_worker():
                 logger.warning(
                     "LIVE_15M_POSITION_MONITOR_UNAVAILABLE error=%s",
                     type(exc).__name__,
+                )
+                print(
+                    "LIVE_15M_POSITION_MONITOR_UNAVAILABLE "
+                    f"error={type(exc).__name__} read_only=true forced_time_exit=false",
+                    flush=True,
                 )
         await asyncio.sleep(60)
 

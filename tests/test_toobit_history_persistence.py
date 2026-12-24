@@ -333,5 +333,55 @@ class ClosedHistoryPersistenceTests(unittest.IsolatedAsyncioTestCase):
 
 
 
+    async def test_legacy_time_matched_attribution_is_quarantined_once(self):
+        from app.strategy_learning_journal import (
+            record_strategy_signal, record_strategy_outcome, strategy_performance_summary,
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            database = str(Path(directory) / "samer.db")
+            record_strategy_signal(
+                event_id="legacy-event", symbol="BTC-SWAP-USDT", side="LONG",
+                strategy_id="TREND_FOLLOWING", strategy_version="v1",
+                regime="TRENDING", setup_score=0.8, path=database,
+            )
+            record_strategy_outcome(event_id="legacy-event", net_pnl=1.75, path=database)
+            adapter._meta_db(database)
+            with sqlite3.connect(database) as db:
+                db.execute(
+                    """INSERT INTO samer_strategy_live_attribution
+                    (exchange_position_id,client_order_id,strategy_event_id,attribution_status,
+                     realized_pnl_usdt,matched_at,updated_at)
+                    VALUES(?,?,?,?,?,?,?)""",
+                    ("legacy-position", "legacy-client-order", "legacy-event", "CLOSED",
+                     "1.75", "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00"),
+                )
+            with patch.object(adapter, "_db_path", return_value=database):
+                first = adapter._persist_report_history([], [], [])
+                second = adapter._persist_report_history([], [], [])
+            summary = strategy_performance_summary(path=database)
+            with sqlite3.connect(database) as db:
+                attribution = db.execute(
+                    "SELECT attribution_status FROM samer_strategy_live_attribution WHERE exchange_position_id=?",
+                    ("legacy-position",),
+                ).fetchone()[0]
+                journal = db.execute(
+                    "SELECT event_type,outcome_status,outcome_net_pnl FROM samer_strategy_journal WHERE event_id=?",
+                    ("legacy-event",),
+                ).fetchone()
+                migrations = db.execute(
+                    "SELECT COUNT(*) FROM samer_strategy_attribution_migrations WHERE version=?",
+                    ("exact_toobit_entry_order_id_v1",),
+                ).fetchone()[0]
+        self.assertEqual(first, (True, None))
+        self.assertEqual(second, (True, None))
+        self.assertEqual(attribution, "LEGACY_UNVERIFIED")
+        self.assertEqual(journal, ("LEGACY_UNVERIFIED", "LEGACY_UNVERIFIED", 1.75))
+        self.assertEqual(summary["groups"], [])
+        self.assertEqual(summary["legacy_unverified_outcomes"], 1)
+        self.assertEqual(migrations, 1)
+
+
+
 if __name__ == "__main__":
     unittest.main()

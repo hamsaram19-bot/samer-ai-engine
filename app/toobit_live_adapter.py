@@ -3312,6 +3312,7 @@ async def read_live_toobit_reports(
             funding_errors.append("funding_history_exceeds_90_days")
         funding_window_start_ms = max(requested_start_ms, earliest_supported_ms)
     user_trade_window_start_ms = funding_window_start_ms
+    history_order_window_start_ms = user_trade_window_start_ms or earliest_supported_ms
 
     async def fetch_funding_report() -> tuple[list[dict[str, Any]], list[str], bool]:
         if not symbols or funding_window_start_ms is None:
@@ -3350,14 +3351,39 @@ async def read_live_toobit_reports(
         finally:
             await user_trade_client.aclose()
 
-    # Funding and per-fill history are independent Toobit read-only requests.
-    # Run them concurrently so their separate bounded deadlines overlap rather
-    # than serially adding up to roughly 50 seconds and triggering browser/edge
-    # cancellations. Each collector retains its own operation cap and deadline.
+    async def fetch_history_order_report() -> tuple[list[dict[str, Any]], list[str], bool]:
+        if not history_rows or history_order_window_start_ms is None:
+            return [], [], False
+        history_order_client = ToobitV2OrderClient(key, secret, mutations_enabled=False)
+        try:
+            payload = await asyncio.wait_for(
+                history_order_client.list_history_orders(
+                    symbol=None, start_time_ms=history_order_window_start_ms,
+                    end_time_ms=end_ms, page_size=1000, max_pages=20,
+                ),
+                timeout=30.0,
+            )
+            rows = payload.get("data") if isinstance(payload, dict) else None
+            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                return [], ["history_order_unexpected_response"], False
+            return rows, [], True
+        except (asyncio.TimeoutError, TimeoutError):
+            return [], ["history_order_fetch_deadline_reached"], False
+        except (ToobitV2OrderError, ValueError) as exc:
+            return [], [str(exc)[:120]], False
+        finally:
+            await history_order_client.aclose()
+
+    # Funding, fills, and order history are independent authenticated read-only
+    # requests. Fetch the account-wide historyOrders once so close fills can be
+    # joined by exact exchange order ID; no symbol/time-only reason guesses.
     (
         (funding_rows, funding_fetch_errors, funding_observation_available),
         (user_trade_rows, user_trade_errors, user_trade_observation_available),
-    ) = await asyncio.gather(fetch_funding_report(), fetch_user_trade_report())
+        (history_order_rows, history_order_errors, history_order_observation_available),
+    ) = await asyncio.gather(
+        fetch_funding_report(), fetch_user_trade_report(), fetch_history_order_report()
+    )
     funding_errors.extend(funding_fetch_errors)
     funding_fetch_complete = not funding_errors
     funding_covers_full_lifecycle = (
@@ -3371,6 +3397,13 @@ async def read_live_toobit_reports(
     ]
     user_trade_data_complete = (
         user_trade_observation_available and not user_trade_data_errors
+    )
+    history_order_fetch_complete = history_order_observation_available and not history_order_errors
+    close_reason_by_position = _attribute_toobit_position_close_reasons(
+        history_rows, user_trade_rows, history_order_rows,
+        history_orders_complete=history_order_fetch_complete,
+        user_trades_complete=user_trade_fetch_complete and user_trade_data_complete,
+        end_ms=end_ms,
     )
     user_trade_close_rows = [
         row for row in user_trade_rows
@@ -3426,6 +3459,15 @@ async def read_live_toobit_reports(
                 )
             except (InvalidOperation, TypeError, ValueError):
                 net_commission = None
+        if str(row.get("side") or "").upper() in {"BUY_CLOSE", "SELL_CLOSE"}:
+            if not history_order_fetch_complete:
+                fill_close_reason, fill_close_reason_status = None, "HISTORY_ORDER_HISTORY_INCOMPLETE"
+            else:
+                fill_close_reason, fill_close_reason_status = _classify_toobit_close_order(
+                    row, history_order_rows
+                )
+        else:
+            fill_close_reason, fill_close_reason_status = None, "NOT_A_CLOSE_FILL"
         safe_trade_fills.append({
             "trade_id": str(row["id"]),
             "order_id": None if row.get("orderId") in (None, "") else str(row.get("orderId")),
@@ -3442,8 +3484,8 @@ async def read_live_toobit_reports(
             "side": str(row.get("side") or "").upper(),
             "realized_pnl": row.get("realizedPnl"),
             "ticket_id": row.get("ticketId"),
-            "close_reason": None,
-            "close_reason_status": "NOT_PROVIDED_BY_EXCHANGE",
+            "close_reason": fill_close_reason,
+            "close_reason_status": fill_close_reason_status,
         })
     user_trade_covers_full_lifecycle = (
         user_trade_fetch_complete and bool(open_times)
@@ -3475,9 +3517,11 @@ async def read_live_toobit_reports(
             "realized_pnl_usdt": str(_history_decimal(row.get("realizedPnL"), "realizedPnL")),
             "realized_pnl_without_fee_usdt": row.get("realizedPnlWithoutFee"),
             "unrealized_pnl_usdt": str(_history_unrealized_pnl(row)),
-            # historyPositions documents no close-reason field.
-            "close_reason": None,
-            "close_reason_status": "NOT_PROVIDED_BY_EXCHANGE",
+            **close_reason_by_position.get(str(row["id"]), {
+                "close_reason": None,
+                "close_reason_status": "CLOSE_REASON_UNAVAILABLE",
+                "matched_close_order_count": 0,
+            }),
             "open_fee": None if row.get("openFee") in (None, "") else str(_history_decimal(row.get("openFee"), "openFee")),
             "close_fee": None if row.get("closeFee") in (None, "") else str(_history_decimal(row.get("closeFee"), "closeFee")),
             "fee_status": "EXCHANGE_REPORTED" if row.get("openFee") not in (None, "") and row.get("closeFee") not in (None, "") else "INCOMPLETE_EXCHANGE_DATA",
@@ -3487,7 +3531,7 @@ async def read_live_toobit_reports(
     return {
         "status": "connected",
         "mode": "TOOBIT_ACCOUNT_WIDE_HISTORY_POSITIONS",
-        "source": "Toobit authenticated GET /api/v1/futures/historyPositions and GET /api/v1/futures/userTrades",
+        "source": "Toobit authenticated GET /api/v1/futures/historyPositions, /api/v1/futures/userTrades, and /api/v1/futures/historyOrders",
         "scope": "تمام معاملات حساب توبیت؛ انتساب اختصاصی به ربات از این endpoint قابل اثبات نیست.",
         "pnl_scope": "سود تحقق‌یافته historyPositions شامل CLOSED و PARTIAL_CLOSE است؛ سود/زیان per-fill از userTrades جداگانه گزارش می‌شود و دوباره به جمع historyPositions اضافه نمی‌شود؛ درصد برد فقط از CLOSED محاسبه می‌شود. Funding نیز جدا و منتسب‌نشده است.",
         "period_days": days,
@@ -3514,6 +3558,13 @@ async def read_live_toobit_reports(
         "user_trade_fill_data_complete": user_trade_data_complete,
         "user_trade_fill_fee_data_complete": user_trade_fee_data_complete,
         "user_trade_fill_observation_available": user_trade_observation_available,
+        "history_order_fetch_complete": history_order_fetch_complete,
+        "history_order_count": len(history_order_rows),
+        "history_order_error_count": len(history_order_errors),
+        "close_reason_classified_positions": sum(
+            1 for value in close_reason_by_position.values()
+            if value.get("close_reason") is not None
+        ),
         "user_trade_fill_count": len(user_trade_rows),
         "user_trade_close_fill_count": len(user_trade_close_rows),
         "user_trade_open_fill_count": len(user_trade_open_rows),

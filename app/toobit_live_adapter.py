@@ -2355,7 +2355,7 @@ async def _get_history_positions_with_retry(
     http: httpx.AsyncClient, *, key: str, secret: str, params: dict[str, Any],
     max_attempts: int = 3,
 ) -> httpx.Response:
-    """Retry only transient transport/5xx failures for the idempotent history GET."""
+    """Retry only transient transport/5xx/429 failures for the idempotent history GET."""
     for attempt in range(1, max_attempts + 1):
         signed_params = dict(params)
         signed_params["timestamp"] = int(datetime.now(timezone.utc).timestamp() * 1000)
@@ -2370,8 +2370,17 @@ async def _get_history_positions_with_retry(
                 raise
             await asyncio.sleep(0.15 * attempt)
             continue
-        if response.status_code >= 500 and attempt < max_attempts:
-            await asyncio.sleep(0.15 * attempt)
+        retryable_status = response.status_code >= 500 or response.status_code == 429
+        if retryable_status and attempt < max_attempts:
+            if response.status_code == 429:
+                try:
+                    retry_after = float(response.headers.get("Retry-After", "0.5"))
+                except (TypeError, ValueError):
+                    retry_after = 0.5 * attempt
+                retry_delay = min(5.0, max(0.15, retry_after))
+            else:
+                retry_delay = 0.15 * attempt
+            await asyncio.sleep(retry_delay)
             continue
         response.raise_for_status()
         return response

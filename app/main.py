@@ -490,6 +490,13 @@ async def status():
             "signal_basis": "VALIDATED_CLOSED_CANDLES_ONLY",
             "setup_score_is_win_probability": False,
         },
+        "live_15m_position_monitor": {
+            "task_running": bool(
+                LIVE_15M_POSITION_MONITOR_TASK is not None
+                and not LIVE_15M_POSITION_MONITOR_TASK.done()
+            ),
+            "snapshot": PAPER.get("live_15m_position_monitor"),
+        },
         "learning": {
             "journal": "DURABLE_SQLITE",
             "paper_outcome_capture": True,

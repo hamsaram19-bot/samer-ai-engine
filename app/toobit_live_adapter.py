@@ -2628,6 +2628,7 @@ def _load_saved_tpsl_order_records_for_entries(
                     continue
                 seen_entries.add(entry_key)
                 position_side = "LONG" if entry_side == "BUY_OPEN" else "SHORT"
+                ledger_side = "BUY" if entry_side == "BUY_OPEN" else "SELL"
                 rows = db.execute(
                     """SELECT m.symbol,m.position_side,m.stop_loss_order_id,m.take_profit_order_id
                        FROM samer_order_ledger AS l
@@ -2638,7 +2639,7 @@ def _load_saved_tpsl_order_records_for_entries(
                          AND UPPER(COALESCE(m.symbol,''))=?
                          AND UPPER(m.position_side)=? AND m.strategy_entry_submitted=1
                          AND m.strategy_event_id IS NOT NULL""",
-                    (order_id, symbol, entry_side, symbol, position_side),
+                    (order_id, symbol, ledger_side, symbol, position_side),
                 ).fetchall()
                 for protection_symbol, protection_side, stop_id, take_id in rows:
                     if (

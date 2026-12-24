@@ -5190,6 +5190,11 @@ async def live_risk_learning_background_worker():
                         "fee_missing_rows": report.get("fee_missing_rows"),
                         "gross_pnl_complete": report.get("gross_pnl_complete"),
                         "persistence_complete": report.get("persistence_complete"),
+                        "history_order_fetch_complete": report.get("history_order_fetch_complete"),
+                        "history_order_count": report.get("history_order_count"),
+                        "history_order_error_count": report.get("history_order_error_count"),
+                        "history_order_error_categories": report.get("history_order_error_categories"),
+                        "history_order_execution_link_count": report.get("history_order_execution_link_count"),
                     }
                     print(
                         "LIVE_TOOBIT_HISTORY_QUALITY "

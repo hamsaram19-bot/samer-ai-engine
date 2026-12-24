@@ -2768,6 +2768,46 @@ def _verified_samer_exit_order_types(
     return result
 
 
+def _verified_exchange_exit_order_types(
+    row: dict[str, Any], trade_fill_rows: list[dict[str, Any]],
+    regular_order_rows: list[dict[str, Any]], end_ms: int,
+) -> dict[str, str]:
+    """Match exact close-fill order IDs to Toobit's regular order history."""
+    exit_ids = _close_fill_order_ids_for_position(row, trade_fill_rows, end_ms)
+    if not exit_ids:
+        return {}
+    symbol = str(row.get("symbol") or "").strip().upper()
+    position_side = str(row.get("side") or "").strip().upper()
+    expected_side = "SELL" if position_side == "LONG" else "BUY" if position_side == "SHORT" else ""
+    expected_position_side = position_side
+    if not symbol or not expected_side:
+        return {}
+    rows_by_id: dict[str, set[str]] = {}
+    for order in regular_order_rows:
+        if not isinstance(order, dict):
+            continue
+        order_id = str(order.get("orderId") or "").strip()
+        if order_id not in exit_ids:
+            continue
+        if str(order.get("symbol") or "").strip().upper() != symbol:
+            continue
+        observed_side = str(order.get("side") or "").strip().upper()
+        if observed_side not in {expected_side, "SELL_CLOSE" if expected_side == "SELL" else "BUY_CLOSE"}:
+            continue
+        observed_position_side = str(order.get("positionSide") or "").strip().upper()
+        if observed_position_side and observed_position_side != expected_position_side:
+            continue
+        order_type = str(order.get("type") or order.get("orderType") or "").strip().upper()
+        if order_type not in {"MARKET", "LIMIT", "LIQUI_IOC_ORDER", "LIQUI_ADL_ORDER"}:
+            continue
+        rows_by_id.setdefault(order_id, set()).add(order_type)
+    return {
+        order_id: next(iter(types))
+        for order_id, types in rows_by_id.items()
+        if len(types) == 1
+    }
+
+
 def _verified_close_reason_from_fills(
     row: dict[str, Any],
     trade_fill_rows: list[dict[str, Any]],
@@ -2776,6 +2816,7 @@ def _verified_close_reason_from_fills(
     take_profit_order_ids: set[str],
     staged_profit_order_ids: set[str],
     strategy_exit_order_types: dict[str, str] | None = None,
+    exchange_exit_order_types: dict[str, str] | None = None,
     end_ms: int,
 ) -> str | None:
     """Classify only a close whose exact executed order ID is in SAMER's protection ledger."""
@@ -2839,6 +2880,16 @@ def _verified_close_reason_from_fills(
                 else "SAMER_MANAGED_EXIT"
             )
             matched_reasons.add(reason)
+        exchange_type = (exchange_exit_order_types or {}).get(order_id)
+        if exchange_type is not None:
+            normalized_type = str(exchange_type).strip().upper()
+            reason = {
+                "LIQUI_IOC_ORDER": "LIQUIDATION",
+                "LIQUI_ADL_ORDER": "ADL",
+                "MARKET": "UNTRACKED_MARKET_EXIT",
+                "LIMIT": "UNTRACKED_LIMIT_EXIT",
+            }.get(normalized_type, "UNTRACKED_OTHER_EXIT")
+            matched_reasons.add(reason)
     return next(iter(matched_reasons)) if len(matched_reasons) == 1 else None
 
 
@@ -2850,6 +2901,7 @@ def _close_reason_evidence_bucket(
     take_profit_order_ids: set[str],
     staged_profit_order_ids: set[str],
     strategy_exit_order_types: dict[str, str] | None = None,
+    exchange_exit_order_types: dict[str, str] | None = None,
     end_ms: int,
 ) -> str:
     """Explain why a close cannot be assigned to an exact protected order ID."""
@@ -2886,7 +2938,8 @@ def _close_reason_evidence_bucket(
     if not exit_fills:
         return "no_exit_fill"
     strategy_exit_ids = set((strategy_exit_order_types or {}).keys())
-    known_ids = stop_loss_order_ids | take_profit_order_ids | staged_profit_order_ids | strategy_exit_ids
+    exchange_exit_ids = set((exchange_exit_order_types or {}).keys())
+    known_ids = stop_loss_order_ids | take_profit_order_ids | staged_profit_order_ids | strategy_exit_ids | exchange_exit_ids
     if not known_ids:
         return "protection_ids_missing"
     matched_reasons: set[str] = set()
@@ -2899,10 +2952,14 @@ def _close_reason_evidence_bucket(
             matched_reasons.add("STAGED_PROFIT_TAKE")
         if order_id in strategy_exit_ids:
             matched_reasons.add("SAMER_MANAGED_EXIT")
+        if order_id in exchange_exit_ids:
+            matched_reasons.add("EXCHANGE_ORDER_HISTORY")
     if not matched_reasons:
         return "exit_fill_unmapped"
     if len(matched_reasons) > 1:
         return "ambiguous"
+    if "EXCHANGE_ORDER_HISTORY" in matched_reasons:
+        return "exit_fill_exchange_order_history_mapped"
     return "exit_fill_samer_ledger_mapped" if "SAMER_MANAGED_EXIT" in matched_reasons else "exact_match"
 
 
@@ -3273,6 +3330,7 @@ def _persist_report_history(
     history_rows: list[dict[str, Any]], funding_rows: list[dict[str, Any]],
     trade_fill_rows: list[dict[str, Any]],
     history_order_rows: list[dict[str, Any]] | None = None,
+    regular_history_order_rows: list[dict[str, Any]] | None = None,
 ) -> tuple[bool, str | None]:
     """Write one report to SQLite atomically. Blocking: call via asyncio.to_thread."""
     try:
@@ -3501,12 +3559,18 @@ def _persist_report_history(
                     )
                     for protected_order_id in stop_loss_order_ids | take_profit_order_ids | staged_profit_order_ids:
                         strategy_exit_order_types.pop(protected_order_id, None)
+                    exchange_exit_order_types = _verified_exchange_exit_order_types(
+                        row, trade_fill_rows, regular_history_order_rows or [], attribution_end_ms,
+                    )
+                    for known_order_id in stop_loss_order_ids | take_profit_order_ids | staged_profit_order_ids | set(strategy_exit_order_types):
+                        exchange_exit_order_types.pop(known_order_id, None)
                     close_reason_evidence = _close_reason_evidence_bucket(
                         row, trade_fill_rows,
                         stop_loss_order_ids=stop_loss_order_ids,
                         take_profit_order_ids=take_profit_order_ids,
                         staged_profit_order_ids=staged_profit_order_ids,
                         strategy_exit_order_types=strategy_exit_order_types,
+                        exchange_exit_order_types=exchange_exit_order_types,
                         end_ms=attribution_end_ms,
                     )
                     attribution_diagnostics[f"close_reason_evidence_{close_reason_evidence}"] += 1
@@ -3516,6 +3580,7 @@ def _persist_report_history(
                         take_profit_order_ids=take_profit_order_ids,
                         staged_profit_order_ids=staged_profit_order_ids,
                         strategy_exit_order_types=strategy_exit_order_types,
+                        exchange_exit_order_types=exchange_exit_order_types,
                         end_ms=attribution_end_ms,
                     )
                     position_id = str(row.get("id") or "").strip()
@@ -3528,6 +3593,11 @@ def _persist_report_history(
                             "SAMER_MARKET_EXIT": "close_reason_samer_market_exit",
                             "SAMER_LIMIT_EXIT": "close_reason_samer_limit_exit",
                             "SAMER_MANAGED_EXIT": "close_reason_samer_managed_exit",
+                            "LIQUIDATION": "close_reason_liquidation",
+                            "ADL": "close_reason_adl",
+                            "UNTRACKED_MARKET_EXIT": "close_reason_untracked_market_exit",
+                            "UNTRACKED_LIMIT_EXIT": "close_reason_untracked_limit_exit",
+                            "UNTRACKED_OTHER_EXIT": "close_reason_untracked_other_exit",
                         }.get(close_reason)
                         if reason_counter_key:
                             attribution_diagnostics[reason_counter_key] += 1
@@ -4099,7 +4169,7 @@ async def read_live_toobit_reports(
         "returned_closed_positions": summary["closed_count"],
         "close_reason_classified_positions": len(persisted_close_reasons),
         "close_reason_unclassified_positions": max(0, len(safe_rows) - len(persisted_close_reasons)),
-        "close_reason_scope": "Only SAMER-owned positions with exact saved Toobit protection, staged-profit, or order-ledger exit IDs are classified; other or ambiguous records remain unclassified.",
+        "close_reason_scope": "Only SAMER-owned positions with exact saved Toobit protection, staged-profit, order-ledger, or exchange order-history IDs are classified; other or ambiguous records remain unclassified.",
         "returned_partial_close_positions": summary["partial_close_count"],
         "win_count": summary["win_count"],
         "loss_count": summary["loss_count"],

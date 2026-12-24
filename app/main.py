@@ -1025,7 +1025,10 @@ async def fetch_closed_futures_mark_price_candles(symbol: str, interval: str, li
         "12h": 43_200_000, "1d": 86_400_000,
     }
     contract_symbol = toobit_futures_symbol(symbol)
-    if not contract_symbol or interval not in interval_ms or not isinstance(limit, int) or limit < 1:
+    if (
+        not contract_symbol or interval not in interval_ms
+        or isinstance(limit, bool) or not isinstance(limit, int) or limit < 1
+    ):
         raise HTTPException(status_code=400, detail="Invalid futures mark-price candle request")
     if limit > 8500:
         raise HTTPException(status_code=400, detail="Historical mark-price candle limit exceeds 90-day 15m research window")
@@ -1057,15 +1060,23 @@ async def fetch_closed_futures_mark_price_candles(symbol: str, interval: str, li
         if not page:
             cursor = end_ms
             continue
-        for candle in page:
-            received[int(candle["time"])] = candle
         next_cursor = max(int(candle["time"]) for candle in page) + candle_ms
         if next_cursor <= cursor:
-            raise HTTPException(status_code=502, detail="Toobit mark-price candle pagination did not advance")
+            # Toobit may return the latest retained page again when the
+            # requested start predates its available mark-price history.
+            # Stop at the retention boundary and return the valid unique
+            # candles already collected instead of failing the whole report.
+            logger.info(
+                "Toobit mark-price history retention boundary reached symbol=%s interval=%s page=%s received=%s",
+                contract_symbol, interval, page_number, len(received)
+            )
+            break
+        for candle in page:
+            received[int(candle["time"])] = candle
         cursor = next_cursor
     candles = [received[stamp] for stamp in sorted(received)][-limit:]
     if len(candles) < limit:
-        logger.warning(
+        logger.debug(
             "Toobit mark-price history shorter than requested symbol=%s interval=%s requested=%s received=%s pages=%s",
             contract_symbol, interval, limit, len(candles), page_number
         )
@@ -1836,11 +1847,22 @@ async def adaptive_strategy_backtest(
             )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=f"adaptive_backtest_invalid:{str(exc)[:100]}") from None
+    first_candle_ms = int(candles[0]["time"])
+    last_candle_ms = int(candles[-1]["time"])
     return {
         **result,
         "symbol": futures_symbol,
         "interval": interval,
         "candle_quality": quality,
+        "historical_coverage": {
+            "requested_candles": limit,
+            "returned_candles": len(candles),
+            "coverage_pct": round(len(candles) / limit * 100, 2),
+            "status": "COMPLETE" if len(candles) >= limit else "PARTIAL_EXCHANGE_RETENTION",
+            "start_utc": datetime.fromtimestamp(first_candle_ms / 1000, tz=timezone.utc).isoformat(),
+            "end_utc": datetime.fromtimestamp(last_candle_ms / 1000, tz=timezone.utc).isoformat(),
+            "approximate_days": round((last_candle_ms - first_candle_ms + interval_ms) / 86_400_000, 2),
+        },
         "funding": {
             "status": funding_status,
             "events_available": len(funding_events),

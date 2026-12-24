@@ -61,6 +61,50 @@ class FuturesMarkPricePaginationTests(unittest.TestCase):
         self.assertEqual(len({row["time"] for row in candles}), len(candles))
         self.assertTrue(all(row["time"] + interval_ms <= now_ms for row in candles))
 
+
+    def test_repeated_latest_page_stops_at_exchange_retention_boundary(self):
+        interval_ms = 900000
+        fixed_now = datetime.now(timezone.utc)
+        now_ms = int(fixed_now.timestamp() * 1000)
+        now_floor = (now_ms // interval_ms) * interval_ms
+        calls = []
+
+        class FixedDatetime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return fixed_now
+
+        latest_start = now_floor - 2000 * interval_ms
+        latest_rows = [
+            {
+                "time": stamp,
+                "open": "100",
+                "high": "101",
+                "low": "99",
+                "close": "100.5",
+                "volume": "10",
+            }
+            for stamp in range(latest_start, now_floor, interval_ms)
+        ]
+
+        async def repeated_latest_page(_url):
+            calls.append(_url)
+            return {"code": 200, "data": latest_rows}
+
+        with patch.object(main, "datetime", FixedDatetime), patch.object(
+            main, "toobit_get", new=repeated_latest_page
+        ):
+            candles = asyncio.run(
+                main.fetch_closed_futures_mark_price_candles(
+                    "BTC-SWAP-USDT", "15m", limit=2500
+                )
+            )
+
+        self.assertEqual(len(candles), 2000)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(candles[0]["time"], latest_start)
+        self.assertEqual(candles[-1]["time"], now_floor - interval_ms)
+
     def test_rejects_history_beyond_supported_90_day_window(self):
         with self.assertRaises(HTTPException) as raised:
             asyncio.run(

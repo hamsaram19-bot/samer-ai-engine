@@ -100,7 +100,11 @@ def evaluate_15m_trade_objective(
 
     # Target is deliberately bounded to a fraction of one 15m ATR. This avoids
     # inheriting a multi-hour 2.5R target for a 15m thesis.
-    move_atr = min(0.75, max(0.30, abs(signed_slope_atr) * 2.0, abs(signed_return_3_atr) * 1.25))
+    # Only evidence aligned with the candidate side may enlarge its target.
+    # An opposing slope must never inflate a target merely because abs(slope) is large.
+    aligned_slope = max(0.0, signed_slope_atr)
+    aligned_return_3 = max(0.0, signed_return_3_atr)
+    move_atr = min(0.75, max(0.30, aligned_slope * 2.0, aligned_return_3 * 1.25))
     expected_move = atr * move_atr
     target = float(entry_price) + direction * expected_move
     if target <= 0 or not math.isfinite(target):

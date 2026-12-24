@@ -74,8 +74,13 @@ def select_regime_aware_strategy(candles: list[dict[str, Any]]) -> dict[str, Any
             raise ValueError("invalid_candle")
         bar = {key: _finite(row.get(key), f"candle_{key}") for key in ("open", "high", "low", "close", "volume")}
         stamp = row.get("time")
-        if isinstance(stamp, bool) or not isinstance(stamp, int) or stamp <= previous_time:
-            raise ValueError("invalid_or_non_chronological_candle_time")
+        if (
+            isinstance(stamp, bool) or not isinstance(stamp, int)
+            or stamp <= previous_time or stamp % 900_000
+        ):
+            raise ValueError("invalid_or_non_15m_candle_time")
+        if previous_time >= 0 and stamp - previous_time != 900_000:
+            raise ValueError("incomplete_15m_candle_history")
         if min(bar["open"], bar["high"], bar["low"], bar["close"]) <= 0 or bar["volume"] < 0:
             raise ValueError("invalid_ohlcv_values")
         if bar["high"] < max(bar["open"], bar["close"], bar["low"]) or bar["low"] > min(bar["open"], bar["close"], bar["high"]):

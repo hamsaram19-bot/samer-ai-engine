@@ -5267,7 +5267,7 @@ async def start_paper_worker():
 
 @app.on_event("shutdown")
 async def stop_paper_worker():
-    global PAPER_TASK, LIVE_RISK_LEARNING_TASK, LIVE_15M_POSITION_MONITOR_TASK
+    global PAPER_TASK, LIVE_RISK_LEARNING_TASK, LIVE_15M_POSITION_MONITOR_TASK, MARKET_HISTORY_TASK
     if PAPER_TASK:
         PAPER_TASK.cancel()
         try:await PAPER_TASK

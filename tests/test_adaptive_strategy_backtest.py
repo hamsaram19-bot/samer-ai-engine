@@ -28,6 +28,11 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
         self.assertGreater(first["fees_pct"], 0)
         self.assertGreater(first["slippage_pct"], 0)
         self.assertLess(first["net_return_pct"], first["gross_return_pct"])
+        self.assertEqual(first["target_horizon_minutes"], 15)
+        self.assertGreaterEqual(first["target_move_atr"], 0.30)
+        self.assertLessEqual(first["target_move_atr"], 0.75)
+        self.assertLess(first["gross_reward_risk_ratio"], 1.0)
+        self.assertIn("15m_target_hit_rate_pct", result["assumptions"])
 
     def test_funding_settlements_are_applied_with_side_sign(self):
         candles = rising_candles()
@@ -39,6 +44,17 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
         first = result["trades_detail"][0]
         self.assertEqual(first["funding_events"], 1)
         self.assertLess(first["funding_pnl_pct"], 0)
+
+    def test_rejects_non_15m_or_gapped_candles(self):
+        candles = rising_candles()
+        candles[80]["time"] += 900000
+        with self.assertRaisesRegex(ValueError, "backtest_requires_contiguous_15m_candles"):
+            run_regime_adaptive_backtest(candles)
+        candles = rising_candles()
+        for row in candles:
+            row["time"] = row["time"] // 3
+        with self.assertRaisesRegex(ValueError, "backtest_requires_aligned_15m_candles"):
+            run_regime_adaptive_backtest(candles)
 
     def test_invalid_inputs_fail_closed(self):
         with self.assertRaisesRegex(ValueError, "insufficient_backtest_candles"):

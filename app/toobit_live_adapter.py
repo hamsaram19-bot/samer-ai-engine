@@ -2818,6 +2818,73 @@ async def _collect_user_trade_fills(
     ), errors, observed_any
 
 
+def _diagnose_entry_order_ledger_mismatch(
+    db: sqlite3.Connection,
+    exchange_order_ids: set[str],
+    *,
+    expected_symbol: str,
+    expected_entry_side: str,
+    expected_position_side: str,
+) -> dict[str, int]:
+    """Count why exact exchange entry fills do not map to a SAMER strategy intent."""
+    counts = {
+        "ledger_symbol_mismatch": 0,
+        "ledger_side_mismatch": 0,
+        "ledger_zero_execution": 0,
+        "protection_mapping_missing": 0,
+        "protection_symbol_mismatch": 0,
+        "protection_side_mismatch": 0,
+        "strategy_event_missing": 0,
+        "strategy_entry_not_submitted": 0,
+        "ledger_row_otherwise_eligible": 0,
+    }
+    for exchange_order_id in exchange_order_ids:
+        ledger = db.execute(
+            "SELECT client_order_id,symbol,side,executed_quantity "
+            "FROM samer_order_ledger WHERE exchange_order_id=?",
+            (exchange_order_id,),
+        ).fetchone()
+        if ledger is None:
+            continue
+        client_order_id, ledger_symbol, ledger_side, executed_quantity = ledger
+        if str(ledger_symbol or "").strip().upper() != expected_symbol:
+            counts["ledger_symbol_mismatch"] += 1
+            continue
+        if str(ledger_side or "").strip().upper() != expected_entry_side:
+            counts["ledger_side_mismatch"] += 1
+            continue
+        try:
+            if Decimal(str(executed_quantity or "0")) <= 0:
+                counts["ledger_zero_execution"] += 1
+                continue
+        except Exception:
+            counts["ledger_zero_execution"] += 1
+            continue
+        protection = db.execute(
+            "SELECT symbol,position_side,strategy_event_id,strategy_entry_submitted "
+            "FROM samer_live_order_protection WHERE client_order_id=?",
+            (client_order_id,),
+        ).fetchone()
+        if protection is None:
+            counts["protection_mapping_missing"] += 1
+            continue
+        protection_symbol, protection_side, event_id, submitted = protection
+        if str(protection_symbol or "").strip().upper() != expected_symbol:
+            counts["protection_symbol_mismatch"] += 1
+            continue
+        if str(protection_side or "").strip().upper() != expected_position_side:
+            counts["protection_side_mismatch"] += 1
+            continue
+        if event_id in (None, ""):
+            counts["strategy_event_missing"] += 1
+            continue
+        if int(submitted or 0) != 1:
+            counts["strategy_entry_not_submitted"] += 1
+            continue
+        counts["ledger_row_otherwise_eligible"] += 1
+    return counts
+
+
 def _persist_report_history(
     history_rows: list[dict[str, Any]], funding_rows: list[dict[str, Any]],
     trade_fill_rows: list[dict[str, Any]],
@@ -2915,6 +2982,15 @@ def _persist_report_history(
                 "no_ledger_match": 0,
                 "no_ledger_order_row": 0,
                 "ledger_order_row_present_but_unmatched": 0,
+                "ledger_symbol_mismatch": 0,
+                "ledger_side_mismatch": 0,
+                "ledger_zero_execution": 0,
+                "protection_mapping_missing": 0,
+                "protection_symbol_mismatch": 0,
+                "protection_side_mismatch": 0,
+                "strategy_event_missing": 0,
+                "strategy_entry_not_submitted": 0,
+                "ledger_row_otherwise_eligible": 0,
                 "ambiguous_match": 0,
                 "invalid_realized_pnl": 0,
                 "missing_position_id": 0,
@@ -2992,6 +3068,13 @@ def _persist_report_history(
                                 if ledger_order_row is not None
                                 else "no_ledger_order_row"
                             ] += 1
+                            mismatch_reasons = _diagnose_entry_order_ledger_mismatch(
+                                db, entry_order_ids, expected_symbol=symbol,
+                                expected_entry_side=entry_side,
+                                expected_position_side=position_side,
+                            )
+                            for reason, count in mismatch_reasons.items():
+                                attribution_diagnostics[reason] += count
                         else:
                             attribution_diagnostics["ambiguous_match"] += 1
                         continue
@@ -3079,6 +3162,10 @@ def _persist_report_history(
                 "history_rows=%s ledger_available=%s missing_open_time=%s "
                 "unsupported_side=%s no_entry_fill=%s no_ledger_match=%s "
                 "no_ledger_order_row=%s ledger_order_row_present_but_unmatched=%s "
+                "ledger_symbol_mismatch=%s ledger_side_mismatch=%s ledger_zero_execution=%s "
+                "protection_mapping_missing=%s protection_symbol_mismatch=%s "
+                "protection_side_mismatch=%s strategy_event_missing=%s "
+                "strategy_entry_not_submitted=%s ledger_row_otherwise_eligible=%s "
                 "ambiguous_match=%s invalid_realized_pnl=%s missing_position_id=%s "
                 "matched=%s journal_updated=%s journal_missing=%s close_reason_stop_loss=%s "
                 "close_reason_take_profit=%s close_reason_staged_profit=%s close_reason_unknown=%s"
@@ -3091,6 +3178,15 @@ def _persist_report_history(
                     attribution_diagnostics["no_ledger_match"],
                     attribution_diagnostics["no_ledger_order_row"],
                     attribution_diagnostics["ledger_order_row_present_but_unmatched"],
+                    attribution_diagnostics["ledger_symbol_mismatch"],
+                    attribution_diagnostics["ledger_side_mismatch"],
+                    attribution_diagnostics["ledger_zero_execution"],
+                    attribution_diagnostics["protection_mapping_missing"],
+                    attribution_diagnostics["protection_symbol_mismatch"],
+                    attribution_diagnostics["protection_side_mismatch"],
+                    attribution_diagnostics["strategy_event_missing"],
+                    attribution_diagnostics["strategy_entry_not_submitted"],
+                    attribution_diagnostics["ledger_row_otherwise_eligible"],
                     attribution_diagnostics["ambiguous_match"],
                     attribution_diagnostics["invalid_realized_pnl"],
                     attribution_diagnostics["missing_position_id"],

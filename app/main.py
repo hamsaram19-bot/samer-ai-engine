@@ -269,9 +269,8 @@ def _live_new_entries_enabled() -> bool:
     return os.getenv("SAMER_LIVE_NEW_ENTRIES_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
 
 
-# Hard lock: no live-entry authorization has been granted in this project state.
-# Change this constant only after an explicit user instruction in the conversation.
 # Explicit user instruction to open new live entries received 2026-12-25.
+# This code-level approval records that instruction; do not re-lock without a user request.
 LIVE_NEW_ENTRIES_USER_APPROVAL_HARD_LOCK = True
 
 

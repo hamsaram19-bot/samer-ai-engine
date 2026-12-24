@@ -2337,6 +2337,33 @@ async def protect_existing_positions_from_stored_intents(
     }
 
 
+async def _get_history_positions_with_retry(
+    http: httpx.AsyncClient, *, key: str, secret: str, params: dict[str, Any],
+    max_attempts: int = 3,
+) -> httpx.Response:
+    """Retry only transient transport/5xx failures for the idempotent history GET."""
+    for attempt in range(1, max_attempts + 1):
+        signed_params = dict(params)
+        signed_params["timestamp"] = int(datetime.now(timezone.utc).timestamp() * 1000)
+        query = _signed_v1_query(secret, signed_params)
+        try:
+            response = await http.get(
+                f"/api/v1/futures/historyPositions?{query}",
+                headers={"X-BB-APIKEY": key},
+            )
+        except httpx.RequestError:
+            if attempt >= max_attempts:
+                raise
+            await asyncio.sleep(0.15 * attempt)
+            continue
+        if response.status_code >= 500 and attempt < max_attempts:
+            await asyncio.sleep(0.15 * attempt)
+            continue
+        response.raise_for_status()
+        return response
+    raise RuntimeError("history_positions_retry_exhausted")
+
+
 async def _fetch_history_positions_range(
     http: httpx.AsyncClient, *, key: str, secret: str,
     start_ms: int, end_ms: int, limit: int, depth: int = 0,
@@ -2350,15 +2377,11 @@ async def _fetch_history_positions_range(
         raise HTTPException(status_code=502, detail="Toobit history pagination depth exceeded")
     params = {
         "startTime": start_ms, "endTime": end_ms, "limit": limit,
-        "timestamp": int(datetime.now(timezone.utc).timestamp() * 1000),
         "recvWindow": 5000,
     }
-    query = _signed_v1_query(secret, params)
-    result = await http.get(
-        f"/api/v1/futures/historyPositions?{query}",
-        headers={"X-BB-APIKEY": key},
+    result = await _get_history_positions_with_retry(
+        http, key=key, secret=secret, params=params,
     )
-    result.raise_for_status()
     payload = result.json()
     rows = payload if isinstance(payload, list) else (
         payload.get("data", []) if isinstance(payload, dict)

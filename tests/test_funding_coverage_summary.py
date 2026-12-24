@@ -61,7 +61,7 @@ class FundingCoverageSummaryTests(unittest.TestCase):
         result = funding_coverage_summary(bars, no_anchor)
         self.assertEqual(result["verification"]["reason"], "no_settlement_before_trade_window")
 
-        missing_terminal = events(start - 8 * HOUR, count=2)
+        missing_terminal = events(start - 4 * HOUR, period_hours=4, count=3)
         result = funding_coverage_summary(bars, missing_terminal)
         self.assertEqual(result["verification"]["reason"], "missing_terminal_settlement")
 

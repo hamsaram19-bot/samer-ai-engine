@@ -44,7 +44,11 @@ def evaluate_15m_trade_objective(
                 raise ValueError("invalid_objective_candle_value") from None
             if not math.isfinite(values[key]) or values[key] <= 0:
                 raise ValueError("invalid_objective_candle_value")
-        if values["high"] < values["low"]:
+        if (
+            values["high"] < values["low"]
+            or values["close"] < values["low"]
+            or values["close"] > values["high"]
+        ):
             raise ValueError("invalid_objective_candle_geometry")
         bars.append({"time": stamp, **values})
         previous_time = stamp

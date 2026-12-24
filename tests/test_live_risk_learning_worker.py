@@ -18,6 +18,17 @@ class LiveOutcomeSyncWindowTests(unittest.TestCase):
     def test_full_history_sync_timeout_is_bounded(self):
         self.assertEqual(main.LIVE_OUTCOME_SYNC_TIMEOUT_SECONDS, 180.0)
 
+    def test_funding_symbol_conflict_pairs_are_public_and_sanitized(self):
+        self.assertEqual(
+            main._safe_toobit_symbol_conflict_pairs([
+                "BTC-SWAP-USDT:balance_flow_page_symbol_conflict:"
+                "symbol=BTC-SWAP-USDT:symbolId=ETH-SWAP-USDT",
+                "invalid raw payload with key=secret",
+            ]),
+            "BTC-SWAP-USDT!=ETH-SWAP-USDT",
+        )
+        self.assertEqual(main._safe_toobit_symbol_conflict_pairs(["no-conflict"]), "none")
+
     def test_history_http_failures_are_classified_without_raw_details(self):
         self.assertEqual(
             main._safe_toobit_history_http_detail("Unable to fetch complete Toobit position history"),

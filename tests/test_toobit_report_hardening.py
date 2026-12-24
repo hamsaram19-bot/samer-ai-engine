@@ -161,8 +161,8 @@ class FundingCompletenessTests(_ReportCase):
             )
         self.assertEqual(client.calls, 1)
         self.assertTrue(client.assert_no_symbol)
-        self.assertTrue(observed)
         self.assertEqual(errors, [])
+        self.assertTrue(observed)
         self.assertEqual({row["id"] for row in rows}, {"11", "12"})
 
     async def test_operation_cap_marks_incomplete(self):

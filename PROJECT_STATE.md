@@ -521,3 +521,12 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - At pre-hardening head `00961891cdfa0d6c93270ae618a7f643126255ae`, GitHub Actions completed successfully: SAMER automated suite (899 tests), Toobit regression suite (53 tests), multi-agent compile/tests, and read-only production safety watch. The focused 15-minute objective, preflight and open-position tests were present in the 899-test suite and passed.
 - New gap-validation code and its regression test were committed after those runs; CI must be rerun against the latest branch head before this branch is considered fully validated.
 - Production was not merged or deployed. No live Toobit order was placed. The feature remains isolated in PR #242 and is not active in production.
+
+
+## 15. Final audit finding — reward/risk mismatch blocks release (2026-12-24)
+
+- Full code review found a material mismatch in the 15-minute objective: targets are 0.30–0.75 ATR, while both paper and live order adapters retain a 1.5 ATR stop distance. Gross reward/risk is therefore only 0.20–0.50 before costs. The live preflight currently checks positive net reward but does not impose a minimum net reward/risk threshold.
+- This is not proof the strategy loses, but it is insufficient evidence to call it profit-optimized. Break-even win rate before costs would range from about 83.3% at 0.30 ATR target to 66.7% at 0.75 ATR target. Actual required win rate is higher after costs.
+- Added an explicit release warning to operating documentation. Next required engineering step is a chronological, cost-inclusive walk-forward test of the exact 15m target/stop/funding/fee/slippage policy, then recalibrate stop/target geometry only from measured out-of-sample results. Avoid an arbitrary hard R:R gate that could suppress valid Toobit entries.
+- CI on exact code head `9f6a9b1ba2a0bdf6186a04e0564ddf2c544a3984` passed: 900 automated tests, 53 Toobit regression tests, multi-agent compile/tests, and read-only production safety watch. The new missing-candle-gap regression passed.
+- Release remains blocked pending the walk-forward expectancy validation and any resulting regression tests. PR #242 stays draft/unmerged; Railway production has not been changed and no live test order was placed.

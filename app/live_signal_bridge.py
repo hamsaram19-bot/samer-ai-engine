@@ -200,10 +200,7 @@ def _commission_rates(payload: Any) -> tuple[Decimal, Decimal]:
 
 
 def _signal_take_profit(signal: dict[str, Any], *, side: str, entry: Decimal, distance: Decimal) -> Decimal:
-    """Use a validated one-candle 15m target when supplied; retain legacy fallback otherwise."""
-    raw_target = signal.get("take_profit")
-    if raw_target is None:
-        return entry + distance * Decimal("2.5") if side == "LONG" else entry - distance * Decimal("2.5")
+    """Require the central 15m objective; no legacy multi-hour target fallback."""
     if signal.get("expected_horizon_minutes") != 15:
         raise LiveSignalPreflightError("invalid_trade_objective_horizon")
     objective = signal.get("trade_objective")
@@ -211,6 +208,9 @@ def _signal_take_profit(signal: dict[str, Any], *, side: str, entry: Decimal, di
         raise LiveSignalPreflightError("15m_trade_objective_not_favorable")
     if objective.get("side") != side or objective.get("horizon_minutes") != 15:
         raise LiveSignalPreflightError("15m_trade_objective_mismatch")
+    raw_target = signal.get("take_profit")
+    if raw_target is None:
+        raise LiveSignalPreflightError("15m_take_profit_target_required")
     target = _d(raw_target, "take_profit")
     if (side == "LONG" and target <= entry) or (side == "SHORT" and target >= entry):
         raise LiveSignalPreflightError("invalid_15m_take_profit_direction")

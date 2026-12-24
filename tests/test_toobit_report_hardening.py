@@ -298,7 +298,7 @@ class FundingCompletenessTests(_ReportCase):
         self.assertTrue(observed)
         self.assertEqual({row["id"] for row in rows}, {"11", "12"})
 
-    async def test_accountwide_symbol_conflict_preserves_valid_rows_and_marks_incomplete(self):
+    async def test_accountwide_symbol_conflict_preserves_funding_total_as_unattributed(self):
         now_ms = int(time.time() * 1000)
 
         class AccountWide:
@@ -306,7 +306,7 @@ class FundingCompletenessTests(_ReportCase):
                 return {"data": [
                     {
                         "id": "12", "symbol": "ID-SWAP-USDT",
-                        "symbolId": "BTC-SWAP-USDT", "coin": "USDT",
+                        "symbolId": "ID2-SWAP-USDT", "coin": "USDT",
                         "flowType": "FUNDING_SETTLEMENT", "change": "-0.02",
                         "created": str(now_ms - 30_000),
                     },
@@ -318,9 +318,34 @@ class FundingCompletenessTests(_ReportCase):
             start_ms=now_ms - DAY_MS, end_ms=now_ms,
         )
         self.assertTrue(observed)
-        self.assertEqual({row["id"] for row in rows}, {"11"})
-        self.assertEqual(len(errors), 1)
-        self.assertIn("balance_flow_page_symbol_conflict", errors[0])
+        self.assertEqual(errors, [])
+        self.assertEqual({row["id"] for row in rows}, {"11", "12"})
+        unresolved = next(row for row in rows if row["id"] == "12")
+        self.assertEqual(unresolved["symbol_identity_status"], "UNRESOLVED_CONFLICT")
+        self.assertEqual(unresolved["change"], "-0.02")
+
+    async def test_symbol_conflict_still_fails_symbol_specific_funding_lookup(self):
+        now_ms = int(time.time() * 1000)
+
+        class AccountWide:
+            async def get_futures_balance_flow(self, **kwargs):
+                return {"data": [
+                    {
+                        "id": "12", "symbol": "ID-SWAP-USDT",
+                        "symbolId": "ID2-SWAP-USDT", "coin": "USDT",
+                        "flowType": "FUNDING_SETTLEMENT", "change": "-0.02",
+                        "created": str(now_ms - 30_000),
+                    }
+                ]}
+
+        with self.assertRaisesRegex(
+            adapter.ToobitV2OrderError, "balance_flow_page_symbol_conflict"
+        ):
+            await adapter._fetch_complete_funding_settlements(
+                AccountWide(), target_symbol="BTC-SWAP-USDT",
+                start_time_ms=now_ms - DAY_MS, end_time_ms=now_ms,
+            )
+
 
     async def test_operation_cap_marks_incomplete(self):
         with patch.object(adapter, "FUNDING_MAX_FETCH_OPERATIONS", 1):

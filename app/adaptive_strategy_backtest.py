@@ -153,6 +153,20 @@ def run_regime_adaptive_backtest(
         applicable = [rate for stamp, rate in normalized_events if candles[entry_index]["time"] < stamp <= candles[exit_index]["time"]]
         funding_pnl_pct = sum((-rate if side == "LONG" else rate) * 100 for rate in applicable)
         net_pct = gross_pct - fees_pct + funding_pnl_pct
+
+        # Evaluate target and stop economics symmetrically with adverse fills and fees.
+        target_fill = target * (1 - slippage_rate if side == "LONG" else 1 + slippage_rate)
+        stop_fill = stop * (1 - slippage_rate if side == "LONG" else 1 + slippage_rate)
+        target_gross_pct = (target_fill / entry_fill - 1.0) * direction * 100
+        stop_gross_pct = (stop_fill / entry_fill - 1.0) * direction * 100
+        target_fees_pct = fee_rate * (entry_fill + target_fill) / entry_fill * 100
+        stop_fees_pct = fee_rate * (entry_fill + stop_fill) / entry_fill * 100
+        adverse_funding_pct = max(0.0, -funding_pnl_pct)
+        net_target_reward_pct = target_gross_pct - target_fees_pct - adverse_funding_pct
+        net_stop_loss_pct = abs(stop_gross_pct) + stop_fees_pct + adverse_funding_pct
+        net_reward_risk_ratio = (
+            net_target_reward_pct / net_stop_loss_pct if net_stop_loss_pct > 0 else None
+        )
         trades.append({
             "strategy_id": decision["strategy_id"],
             "strategy_version": decision["strategy_version"],
@@ -168,6 +182,9 @@ def run_regime_adaptive_backtest(
             "target_horizon_minutes": 15,
             "target_move_atr": objective["expected_move_atr"],
             "gross_reward_risk_ratio": round(gross_reward_risk, 5),
+            "net_target_reward_pct": round(net_target_reward_pct, 5),
+            "net_stop_loss_pct": round(net_stop_loss_pct, 5),
+            "net_reward_risk_ratio": round(net_reward_risk_ratio, 5) if net_reward_risk_ratio is not None else None,
             "target_hit_within_15m": bool(exit_reason == "TAKE_PROFIT" and exit_index == entry_index),
             "holding_candles": exit_index - entry_index + 1,
             "exit_reason": exit_reason,
@@ -259,6 +276,11 @@ def run_regime_adaptive_backtest(
             "mean_gross_reward_risk_ratio": round(
                 sum(trade["gross_reward_risk_ratio"] for trade in trades) / len(trades), 5
             ) if trades else None,
+            "mean_net_reward_risk_ratio": round(
+                sum(trade["net_reward_risk_ratio"] for trade in trades if trade["net_reward_risk_ratio"] is not None)
+                / max(1, sum(1 for trade in trades if trade["net_reward_risk_ratio"] is not None)), 5
+            ) if trades else None,
+            "trades_with_non_positive_net_target_reward": sum(1 for trade in trades if trade["net_target_reward_pct"] <= 0),
             "mean_holding_candles": round(
                 sum(trade["holding_candles"] for trade in trades) / len(trades), 3
             ) if trades else None,

@@ -1307,6 +1307,7 @@ async def _fetch_complete_funding_settlements(
     client: ToobitV2OrderClient, *, target_symbol: str | None,
     start_time_ms: int, end_time_ms: int,
     page_limit: int = 1000, max_pages: int = 100,
+    row_errors: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Read V1 futures flows account-wide or for one symbol; retain USDT funding rows.
 
@@ -1327,9 +1328,15 @@ async def _fetch_complete_funding_settlements(
         coin = str(row.get("coin") or row.get("coinId") or "").strip().upper()
         if coin != "USDT":
             raise ToobitV2OrderError("unexpected_funding_settlement_asset")
-        observed_symbol = _balance_flow_row_symbol(row)
-        if target is not None and observed_symbol != target:
-            raise ToobitV2OrderError("funding_settlement_symbol_mismatch")
+        try:
+            observed_symbol = _balance_flow_row_symbol(row)
+            if target is not None and observed_symbol != target:
+                raise ToobitV2OrderError("funding_settlement_symbol_mismatch")
+        except ToobitV2OrderError as exc:
+            if row_errors is None:
+                raise
+            row_errors.append(str(exc)[:160])
+            continue
         try:
             created = int(str(row.get("created")))
             flow_id = str(row.get("id") or "").strip()
@@ -2616,13 +2623,16 @@ async def _collect_funding_flows(
             return list(flows.values()), errors, observed_any
         operations += 1
         try:
+            row_errors: list[str] = []
             chunk = await asyncio.wait_for(
                 _fetch_complete_funding_settlements(
                     budgeted, target_symbol=None,
                     start_time_ms=window_start, end_time_ms=window_end,
+                    row_errors=row_errors,
                 ),
                 timeout=remaining,
             )
+            errors.extend(row_errors)
         except (asyncio.TimeoutError, TimeoutError):
             errors.append("funding_fetch_deadline_reached")
             return list(flows.values()), errors, observed_any

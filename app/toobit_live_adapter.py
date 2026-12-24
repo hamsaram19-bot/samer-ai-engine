@@ -2850,7 +2850,7 @@ def _persist_report_history(
                     if not entry_order_ids:
                         attribution_diagnostics["no_entry_fill"] += 1
                         continue
-                    matched = set()
+                    matched: dict[tuple[str, str], set[str]] = {}
                     for exchange_order_id in entry_order_ids:
                         candidates = db.execute(
                             """SELECT m.client_order_id,m.strategy_event_id
@@ -2864,13 +2864,17 @@ def _persist_report_history(
                                  AND m.strategy_entry_submitted=1""",
                             (exchange_order_id, symbol, entry_side, symbol, position_side),
                         ).fetchall()
-                        matched.update((client_order_id, event_id) for client_order_id, event_id in candidates)
+                        for client_order_id, strategy_event_id in candidates:
+                            matched.setdefault((client_order_id, strategy_event_id), set()).add(
+                                str(exchange_order_id)
+                            )
                     if len(matched) != 1:
                         attribution_diagnostics[
                             "no_ledger_match" if not matched else "ambiguous_match"
                         ] += 1
                         continue
-                    client_order_id, event_id = next(iter(matched))
+                    (client_order_id, event_id), verified_entry_order_ids = next(iter(matched.items()))
+                    verified_entry_order_id = sorted(verified_entry_order_ids)[0]
                     try:
                         pnl = Decimal(str(row.get("realizedPnL")))
                     except Exception:
@@ -2899,7 +2903,7 @@ def _persist_report_history(
                         journal_updated = record_exactly_attributed_strategy_outcome(
                             db, event_id=event_id, net_pnl=float(pnl),
                             outcome_status=status,
-                            verified_entry_order_id=sorted(entry_order_ids)[0],
+                            verified_entry_order_id=verified_entry_order_id,
                             recorded_at=attribution_now.isoformat(),
                         )
                         attribution_diagnostics[

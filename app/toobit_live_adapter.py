@@ -1245,10 +1245,15 @@ async def _fetch_complete_futures_balance_flow(
     cursor: str | None = None
     complete = False
     for _ in range(max_pages):
-        payload = await client.get_futures_balance_flow(
-            symbol=symbol, start_time_ms=start_time_ms,
-            end_time_ms=end_time_ms, limit=page_limit, from_id=cursor,
-        )
+        request_kwargs = {
+            "start_time_ms": start_time_ms,
+            "end_time_ms": end_time_ms,
+            "limit": page_limit,
+            "from_id": cursor,
+        }
+        if symbol is not None:
+            request_kwargs["symbol"] = symbol
+        payload = await client.get_futures_balance_flow(**request_kwargs)
         rows = payload.get("data") if isinstance(payload, dict) else None
         if not isinstance(rows, list) or len(rows) > page_limit or any(not isinstance(row, dict) for row in rows):
             raise ToobitV2OrderError("balance_flow_page_shape_invalid")
@@ -1267,13 +1272,13 @@ async def _fetch_complete_futures_balance_flow(
             if previous is not None and previous != row:
                 raise ToobitV2OrderError("conflicting_duplicate_balance_flow")
             if previous is None:
-                try:
-                    created = int(str(row.get("created")))
-                except (TypeError, ValueError):
-                    raise ToobitV2OrderError("balance_flow_page_invalid_timestamp") from None
-                if created < start_time_ms or created > end_time_ms:
-                    raise ToobitV2OrderError("balance_flow_page_outside_requested_time_range")
                 if is_target_symbol:
+                    try:
+                        created = int(str(row.get("created")))
+                    except (TypeError, ValueError):
+                        raise ToobitV2OrderError("balance_flow_page_invalid_timestamp") from None
+                    if created < start_time_ms or created > end_time_ms:
+                        raise ToobitV2OrderError("balance_flow_page_outside_requested_time_range")
                     by_id[flow_id] = dict(row)
                 new_ids += 1
         if any(

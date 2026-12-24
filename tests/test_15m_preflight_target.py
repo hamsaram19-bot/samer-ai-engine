@@ -40,11 +40,11 @@ class FifteenMinutePreflightTargetTests(unittest.TestCase):
                 "trade_objective": {"status": "WEAK_15M_DIRECTIONAL_EDGE"},
             }, side="LONG", entry=Decimal("100"), distance=Decimal("2"))
 
-    def test_legacy_callers_keep_existing_fallback(self):
-        self.assertEqual(
-            _signal_take_profit({}, side="LONG", entry=Decimal("100"), distance=Decimal("2")),
-            Decimal("105"),
-        )
+    def test_legacy_callers_without_15m_objective_are_rejected(self):
+        with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_trade_objective_horizon"):
+            _signal_take_profit(
+                {}, side="LONG", entry=Decimal("100"), distance=Decimal("2")
+            )
 
 
 if __name__ == "__main__":

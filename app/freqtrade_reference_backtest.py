@@ -250,6 +250,7 @@ def compare_samer_to_freqtrade_reference(
         "funding_coverage_verified": bool(funding_coverage_verified),
         "samer": {
             "strategy": samer["strategy_version"],
+            "funding_coverage_verified": samer["funding_coverage_verified"],
             "validation": samer["validation"],
             "sample_status": samer["sample_status"],
         },

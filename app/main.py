@@ -1700,7 +1700,7 @@ def chronological_holdout_evaluation(trades, candles, split_fraction=0.70, minim
 @app.get("/api/analysis/adaptive-backtest/{symbol}")
 async def adaptive_strategy_backtest(
     symbol: str,
-    interval: str = Query("15m", pattern="^(1m|3m|5m|15m|30m|1h|2h|4h|6h|8h|12h|1d)$"),
+    interval: str = Query("15m", pattern="^15m$"),
     limit: int = Query(500, ge=80, le=1000),
     fee_bps_per_side: float = Query(5.0, ge=0, le=100),
     slippage_bps_per_side: float = Query(2.0, ge=0, le=100),

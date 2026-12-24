@@ -38,8 +38,8 @@ class AdaptiveRiskPolicyTests(unittest.TestCase):
 
         soft_target = self.evaluate("10000", "200")
         self.assertTrue(soft_target.allowed)
-        self.assertEqual(soft_target.aggregate_size_multiplier, Decimal("0.50"))
-        self.assertEqual(soft_target.quantity_risk_budget_usdt, Decimal("25.000"))
+        self.assertEqual(soft_target.aggregate_size_multiplier, Decimal("0.80"))
+        self.assertEqual(soft_target.quantity_risk_budget_usdt, Decimal("40.000"))
 
         elevated = self.evaluate("10000", "300")
         self.assertTrue(elevated.allowed)

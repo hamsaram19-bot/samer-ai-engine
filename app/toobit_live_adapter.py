@@ -2598,8 +2598,15 @@ def _load_saved_tpsl_order_ids(path: str) -> set[str]:
 
 def _load_saved_tpsl_order_records_for_entries(
     path: str, user_trade_rows: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], str | None]:
-    """Select only TP/SL IDs linked to exact executed SAMER entry order IDs."""
+) -> tuple[list[dict[str, Any]], str | None, dict[str, int]]:
+    """Select TP/SL IDs through exact entry order IDs and expose safe selection counts."""
+    diagnostics = {
+        "entry_keys_seen": 0, "ledger_rows_found": 0, "protection_rows_found": 0,
+        "strategy_entry_rows": 0, "strategy_event_rows": 0, "context_rows": 0,
+        "positive_execution_rows": 0, "stop_id_present": 0, "take_profit_id_present": 0,
+        "stop_id_numeric": 0, "take_profit_id_numeric": 0,
+        "invalid_algo_ids": 0, "identity_conflicts": 0, "selected_ids": 0,
+    }
     try:
         _meta_db(path, busy_timeout_seconds=REPORT_SQLITE_BUSY_TIMEOUT_SECONDS)
         with closing(sqlite3.connect(path, timeout=REPORT_SQLITE_BUSY_TIMEOUT_SECONDS)) as db:
@@ -2607,7 +2614,7 @@ def _load_saved_tpsl_order_records_for_entries(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='samer_order_ledger'"
             ).fetchone() is not None
             if not ledger_exists:
-                return [], "order_ledger_unavailable"
+                return [], "order_ledger_unavailable", diagnostics
             records_by_id: dict[str, dict[str, Any]] = {}
             conflicts: set[str] = set()
             seen_entries: set[tuple[str, str, str]] = set()
@@ -2619,7 +2626,7 @@ def _load_saved_tpsl_order_records_for_entries(
                     continue
                 order_id = str(fill.get("orderId") or "").strip()
                 symbol = str(fill.get("symbol") or "").strip().upper()
-                if not re.fullmatch(r"[0-9]{1,32}", order_id):
+                if not order_id or len(order_id) > 128 or not re.fullmatch(r"[A-Z0-9_-]+", order_id):
                     continue
                 if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", symbol):
                     continue
@@ -2627,29 +2634,53 @@ def _load_saved_tpsl_order_records_for_entries(
                 if entry_key in seen_entries:
                     continue
                 seen_entries.add(entry_key)
+                diagnostics["entry_keys_seen"] += 1
                 position_side = "LONG" if entry_side == "BUY_OPEN" else "SHORT"
                 rows = db.execute(
-                    """SELECT m.symbol,m.position_side,m.stop_loss_order_id,m.take_profit_order_id
+                    """SELECT l.client_order_id,l.symbol,UPPER(l.side),
+                              CAST(COALESCE(l.executed_quantity,'0') AS REAL),
+                              m.client_order_id,m.symbol,UPPER(m.position_side),
+                              COALESCE(m.strategy_entry_submitted,0),m.strategy_event_id,
+                              m.stop_loss_order_id,m.take_profit_order_id
                        FROM samer_order_ledger AS l
-                       JOIN samer_live_order_protection AS m
+                       LEFT JOIN samer_live_order_protection AS m
                          ON m.client_order_id=l.client_order_id
-                       WHERE l.exchange_order_id=? AND UPPER(l.symbol)=? AND UPPER(l.side)=?
-                         AND CAST(l.executed_quantity AS REAL)>0
-                         AND UPPER(COALESCE(m.symbol,''))=?
-                         AND UPPER(m.position_side)=? AND m.strategy_entry_submitted=1
-                         AND m.strategy_event_id IS NOT NULL""",
-                    (order_id, symbol, entry_side, symbol, position_side),
+                       WHERE l.exchange_order_id=?""",
+                    (order_id,),
                 ).fetchall()
-                for protection_symbol, protection_side, stop_id, take_id in rows:
+                diagnostics["ledger_rows_found"] += len(rows)
+                for ledger_cid, ledger_symbol, ledger_side, executed_qty, protection_cid, protection_symbol, protection_side, submitted, event_id, stop_id, take_id in rows:
+                    if protection_cid is None:
+                        continue
+                    diagnostics["protection_rows_found"] += 1
+                    if int(submitted or 0) != 1:
+                        continue
+                    diagnostics["strategy_entry_rows"] += 1
+                    if event_id in (None, ""):
+                        continue
+                    diagnostics["strategy_event_rows"] += 1
                     if (
-                        str(protection_symbol or "").strip().upper() != symbol
+                        str(ledger_symbol or "").strip().upper() != symbol
+                        or str(ledger_side or "").strip().upper() != entry_side
+                        or str(protection_symbol or "").strip().upper() != symbol
                         or str(protection_side or "").strip().upper() != position_side
                     ):
                         continue
+                    diagnostics["context_rows"] += 1
+                    if float(executed_qty or 0) <= 0:
+                        continue
+                    diagnostics["positive_execution_rows"] += 1
                     for raw_id, leg in ((stop_id, "STOP_LOSS"), (take_id, "TAKE_PROFIT")):
                         algo_id = str(raw_id or "").strip()
-                        if not re.fullmatch(r"[0-9]{1,32}", algo_id):
+                        if not algo_id:
                             continue
+                        present_key = "stop_id_present" if leg == "STOP_LOSS" else "take_profit_id_present"
+                        numeric_key = "stop_id_numeric" if leg == "STOP_LOSS" else "take_profit_id_numeric"
+                        diagnostics[present_key] += 1
+                        if not re.fullmatch(r"[0-9]{1,32}", algo_id):
+                            diagnostics["invalid_algo_ids"] += 1
+                            continue
+                        diagnostics[numeric_key] += 1
                         record = {
                             "order_id": algo_id, "symbol": symbol,
                             "position_side": position_side, "stop_order_type": leg,
@@ -2658,14 +2689,14 @@ def _load_saved_tpsl_order_records_for_entries(
                         if previous is not None and previous != record:
                             records_by_id.pop(algo_id, None)
                             conflicts.add(algo_id)
+                            diagnostics["identity_conflicts"] += 1
                         elif algo_id not in conflicts:
                             records_by_id[algo_id] = record
-            records = sorted(
-                records_by_id.values(), key=lambda item: int(item["order_id"]),
-            )
-            return records, None
-    except (sqlite3.Error, OSError):
-        return [], "saved_tpsl_order_records_unavailable"
+            records = sorted(records_by_id.values(), key=lambda item: int(item["order_id"]))
+            diagnostics["selected_ids"] = len(records)
+            return records, None, diagnostics
+    except (sqlite3.Error, OSError, ValueError):
+        return [], "saved_tpsl_order_records_unavailable", diagnostics
 
 
 def _verified_close_reason_from_fills(
@@ -3758,15 +3789,17 @@ async def read_live_toobit_reports(
             await user_trade_client.aclose()
 
     history_order_saved_id_count = 0
+    history_order_selection_diagnostics: dict[str, int] = {}
 
     async def fetch_history_order_report(
         fills: list[dict[str, Any]],
     ) -> tuple[list[dict[str, Any]], list[str], bool]:
         nonlocal history_order_saved_id_count
-        saved_records, load_error = await asyncio.to_thread(
+        saved_records, load_error, selection_diagnostics = await asyncio.to_thread(
             _load_saved_tpsl_order_records_for_entries, _db_path(), fills,
         )
         history_order_saved_id_count = len(saved_records)
+        history_order_selection_diagnostics.update(selection_diagnostics)
         if load_error:
             return [], [load_error], False
         if not saved_records:
@@ -3938,6 +3971,7 @@ async def read_live_toobit_reports(
         "history_order_fetch_complete": history_order_observation_available and not history_order_errors,
         "history_order_count": len(history_order_rows),
         "history_order_saved_id_count": history_order_saved_id_count,
+        "history_order_selection_diagnostics": dict(history_order_selection_diagnostics),
         "history_order_error_count": len(history_order_errors),
         "history_order_execution_link_count": sum(
             1 for order in history_order_rows

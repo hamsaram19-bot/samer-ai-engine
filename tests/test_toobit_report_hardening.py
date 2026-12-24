@@ -80,6 +80,13 @@ class HistoryWindowValidationTests(unittest.TestCase):
 
 
 class FundingCompletenessTests(_ReportCase):
+    def test_full_history_read_budget_is_bounded_and_expanded(self):
+        self.assertEqual(adapter.FUNDING_MAX_FETCH_OPERATIONS, 400)
+        self.assertEqual(adapter.USER_TRADES_MAX_FETCH_OPERATIONS, 400)
+        self.assertEqual(adapter.FUNDING_FETCH_DEADLINE_SECONDS, 120.0)
+        self.assertEqual(adapter.USER_TRADES_FETCH_DEADLINE_SECONDS, 120.0)
+
+
     def test_history_fetch_deadlines_allow_bounded_retry_windows(self):
         self.assertEqual(adapter.FUNDING_FETCH_DEADLINE_SECONDS, 60.0)
         self.assertEqual(adapter.USER_TRADES_FETCH_DEADLINE_SECONDS, 60.0)

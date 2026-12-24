@@ -271,7 +271,8 @@ def _live_new_entries_enabled() -> bool:
 
 # Hard lock: no live-entry authorization has been granted in this project state.
 # Change this constant only after an explicit user instruction in the conversation.
-LIVE_NEW_ENTRIES_USER_APPROVAL_HARD_LOCK = False
+# Explicit user instruction to open new live entries received 2026-12-25.
+LIVE_NEW_ENTRIES_USER_APPROVAL_HARD_LOCK = True
 
 
 def _live_new_entries_user_approved() -> bool:

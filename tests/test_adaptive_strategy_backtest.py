@@ -18,6 +18,9 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
             minimum_oos_trades=1,
         )
         self.assertEqual(result["mode"], "REGIME_ADAPTIVE_NEXT_BAR_BACKTEST")
+        self.assertEqual(result["status"], "funding_coverage_unverified")
+        self.assertEqual(result["net_metrics_status"], "OBSERVED_FUNDING_ONLY_NOT_VALID_FOR_PROFITABILITY_CLAIMS")
+        self.assertFalse(result["funding_coverage_verified"])
         self.assertGreater(result["validation"]["in_sample"]["trades"], 0)
         self.assertGreater(result["validation"]["out_of_sample"]["trades"], 0)
         self.assertEqual(result["validation"]["sample_status"], "REQUIRES_WALK_FORWARD_AND_SHADOW_CONFIRMATION")
@@ -29,6 +32,7 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
         self.assertGreater(first["slippage_pct"], 0)
         self.assertLess(first["net_return_pct"], first["gross_return_pct"])
         self.assertEqual(first["target_horizon_minutes"], 15)
+        self.assertFalse(first["net_return_is_fully_cost_adjusted"])
         self.assertGreaterEqual(first["target_move_atr"], 0.30)
         self.assertLessEqual(first["target_move_atr"], 0.75)
         self.assertLess(first["gross_reward_risk_ratio"], 1.0)

@@ -3059,10 +3059,10 @@ def _persist_report_history(
 
 
 def _validate_history_report_query(days: int, limit: int) -> None:
-    if days not in (0, 1, 7, 30, 90) or limit < 1 or limit > 1000:
+    if days not in (0, 1, 7, 30, 89, 90) or limit < 1 or limit > 1000:
         raise HTTPException(
             status_code=422,
-            detail="days must be 0 (all available), 1, 7, 30 or 90 and limit 1..1000",
+            detail="days must be 0 (all available), 1, 7, 30, 89 or 90 and limit 1..1000",
         )
 
 

@@ -2450,6 +2450,44 @@ def _history_optional_decimal(value: Any, field: str) -> Decimal:
     return _history_decimal(value, field)
 
 
+def _verified_tpsl_execution_order_ids(
+    row: dict[str, Any], *, stop_loss_order_ids: set[str],
+    take_profit_order_ids: set[str], history_order_rows: list[dict[str, Any]],
+) -> tuple[set[str], set[str]]:
+    """Resolve saved TP/SL algo IDs to exact executed IDs from V2 algo history."""
+    symbol = str(row.get("symbol") or "").strip().upper()
+    position_side = str(row.get("side") or "").strip().upper()
+    if not symbol or position_side not in {"LONG", "SHORT"}:
+        return set(), set()
+    expected_stop = "STOP_LONG_LOSS" if position_side == "LONG" else "STOP_SHORT_LOSS"
+    expected_take = "STOP_LONG_PROFIT" if position_side == "LONG" else "STOP_SHORT_PROFIT"
+    stop_execution_ids: set[str] = set()
+    take_execution_ids: set[str] = set()
+    for order in history_order_rows:
+        if str(order.get("symbol") or "").strip().upper() != symbol:
+            continue
+        observed_position_side = str(order.get("positionSide") or "").strip().upper()
+        if observed_position_side and observed_position_side != position_side:
+            continue
+        closing_side = "SELL_CLOSE" if position_side == "LONG" else "BUY_CLOSE"
+        observed_close_side = str(order.get("side") or "").strip().upper()
+        if observed_close_side and observed_close_side != closing_side:
+            continue
+        observed_status = str(order.get("status") or "").strip().upper()
+        if observed_status and observed_status not in {"ORDER_FILLED", "FILLED"}:
+            continue
+        algo_order_id = str(order.get("orderId") or "").strip()
+        executed_order_id = str(order.get("executedOrderId") or "").strip()
+        if not re.fullmatch(r"[0-9]{1,32}", executed_order_id) or int(executed_order_id) <= 0:
+            continue
+        stop_type = str(order.get("stopOrderType") or order.get("orderType") or "").strip().upper()
+        if algo_order_id in stop_loss_order_ids and stop_type in {"STOP_LOSS", expected_stop}:
+            stop_execution_ids.add(executed_order_id)
+        if algo_order_id in take_profit_order_ids and stop_type in {"TAKE_PROFIT", expected_take}:
+            take_execution_ids.add(executed_order_id)
+    return stop_execution_ids, take_execution_ids
+
+
 def _verified_close_reason_from_fills(
     row: dict[str, Any],
     trade_fill_rows: list[dict[str, Any]],
@@ -2926,6 +2964,7 @@ def _classify_unmatched_toobit_ledger_rows(
 def _persist_report_history(
     history_rows: list[dict[str, Any]], funding_rows: list[dict[str, Any]],
     trade_fill_rows: list[dict[str, Any]],
+    history_order_rows: list[dict[str, Any]] | None = None,
 ) -> tuple[bool, str | None]:
     """Write one report to SQLite atomically. Blocking: call via asyncio.to_thread."""
     try:
@@ -3043,6 +3082,12 @@ def _persist_report_history(
                 "close_reason_evidence_invalid_window": 0,
                 "close_reason_evidence_not_closed": 0,
                 "close_reason_evidence_exact_match": 0,
+                "history_order_rows": len(history_order_rows or []),
+                "history_order_execution_links": sum(
+                    1 for order in (history_order_rows or [])
+                    if str(order.get("executedOrderId") or "").strip().isdigit()
+                    and int(str(order.get("executedOrderId") or "0")) > 0
+                ),
             }
             close_reason_by_position: dict[str, str] = {}
             has_staged_intents = db.execute(
@@ -3132,6 +3177,13 @@ def _persist_report_history(
                                     stop_loss_order_ids.add(str(prior_stop_id).strip())
                                 if prior_tp_id not in (None, ""):
                                     take_profit_order_ids.add(str(prior_tp_id).strip())
+                    stop_execution_ids, take_execution_ids = _verified_tpsl_execution_order_ids(
+                        row, stop_loss_order_ids=stop_loss_order_ids,
+                        take_profit_order_ids=take_profit_order_ids,
+                        history_order_rows=history_order_rows or [],
+                    )
+                    stop_loss_order_ids.update(stop_execution_ids)
+                    take_profit_order_ids.update(take_execution_ids)
                     close_reason_evidence = _close_reason_evidence_bucket(
                         row, trade_fill_rows,
                         stop_loss_order_ids=stop_loss_order_ids,
@@ -3208,7 +3260,8 @@ def _persist_report_history(
                 "close_reason_take_profit=%s close_reason_staged_profit=%s close_reason_unknown=%s "
                 "evidence_no_exit_fill=%s evidence_protection_ids_missing=%s "
                 "evidence_exit_fill_unmapped=%s evidence_ambiguous=%s "
-                "evidence_invalid_window=%s evidence_not_closed=%s evidence_exact_match=%s"
+                "evidence_invalid_window=%s evidence_not_closed=%s evidence_exact_match=%s "
+                "history_order_rows=%s history_order_execution_links=%s"
                 % (
                     attribution_diagnostics["history_rows"],
                     attribution_diagnostics["ledger_available"],
@@ -3241,6 +3294,8 @@ def _persist_report_history(
                     attribution_diagnostics["close_reason_evidence_invalid_window"],
                     attribution_diagnostics["close_reason_evidence_not_closed"],
                     attribution_diagnostics["close_reason_evidence_exact_match"],
+                    attribution_diagnostics["history_order_rows"],
+                    attribution_diagnostics["history_order_execution_links"],
                 ),
                 flush=True,
             )

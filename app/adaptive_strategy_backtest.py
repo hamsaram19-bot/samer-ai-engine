@@ -74,7 +74,7 @@ def run_regime_adaptive_backtest(
         (risk_fraction_pct, "risk_fraction_pct", 0.01, 2.0),
         (leverage_cap, "leverage_cap", 1.0, 20.0),
         (stop_atr_multiplier, "stop_atr_multiplier", 0.1, 3.0),
-        (target_move_multiplier, "target_move_multiplier", 0.5, 2.0),
+        (target_move_multiplier, "target_move_multiplier", 0.5, 3.0),
         (oos_split_fraction, "oos_split_fraction", 0.5, 0.9),
     ):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not minimum <= value <= maximum:

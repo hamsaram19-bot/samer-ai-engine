@@ -25,6 +25,9 @@ class LiveRiskLearningWorkerTests(unittest.TestCase):
                 "daily_drawdown_pct": 0.0, "peak_drawdown_pct": 0.0, "reason": "NORMAL"
             })(),
         ), patch.object(
+            main, "strategy_performance_summary",
+            return_value={"groups": [], "legacy_unverified_outcomes": 0},
+        ), patch.object(
             main, "read_live_toobit_reports",
             new=AsyncMock(return_value={
                 "returned_history_positions": 2,

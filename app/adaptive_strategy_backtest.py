@@ -269,6 +269,7 @@ def run_regime_adaptive_backtest(
         "target_horizon_minutes": 15,
         "stop_distance_policy": "fixed_atr_multiple_parameterized_for_out_of_sample_geometry_comparison",
         "stop_atr_multiplier": stop_atr_multiplier,
+        "target_move_multiplier": target_move_multiplier,
         "candles_used": len(candles),
         "split_time_ms": split_time,
         "validation": {
@@ -376,6 +377,22 @@ def compare_stop_geometry_out_of_sample(
                 and positive_folds >= 3
             ),
         })
+    return {
+        "mode": "STOP_GEOMETRY_OUT_OF_SAMPLE_COMPARISON",
+        "candles_used": len(candles),
+        "same_data_and_costs_for_all_candidates": True,
+        "automatic_parameter_promotion": False,
+        "live_execution_changed": False,
+        "live_stop_policy_changed": False,
+        "funding_coverage_verified": bool(funding_coverage_verified),
+        "comparisons": comparisons,
+        "warning": (
+            "A candidate is only eligible for shadow testing after adequate OOS and walk-forward results "
+            "with verified full funding coverage. No result authorizes live promotion by itself."
+        ),
+    }
+
+
 def compare_exit_geometry_out_of_sample(
     candles: list[dict[str, Any]], *,
     stop_atr_multipliers: tuple[float, ...] = (0.5, 0.75, 1.0, 1.5, 2.0),
@@ -466,18 +483,3 @@ def compare_exit_geometry_out_of_sample(
         ),
     }
 
-
-    return {
-        "mode": "STOP_GEOMETRY_OUT_OF_SAMPLE_COMPARISON",
-        "candles_used": len(candles),
-        "same_data_and_costs_for_all_candidates": True,
-        "automatic_parameter_promotion": False,
-        "live_execution_changed": False,
-        "live_stop_policy_changed": False,
-        "funding_coverage_verified": bool(funding_coverage_verified),
-        "comparisons": comparisons,
-        "warning": (
-            "A candidate is only eligible for shadow testing after adequate OOS and walk-forward results "
-            "with verified full funding coverage. No result authorizes live promotion by itself."
-        ),
-    }

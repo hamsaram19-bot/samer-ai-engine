@@ -43,6 +43,9 @@ class _Client:
     async def get_user_trades(self, **kwargs):
         return {"code": 200, "data": []}
 
+    async def list_history_tpsl_orders_v1_all(self, **kwargs):
+        return {"code": 200, "data": []}
+
 
 class _ReportCase(unittest.IsolatedAsyncioTestCase):
     def setUp(self):

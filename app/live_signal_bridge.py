@@ -798,6 +798,27 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         adaptive_risk.quantity_risk_budget_usdt / net_loss_per_underlying
     )
     if max_underlying_by_risk < minimum_for_filters:
+        # Emit a privacy-safe diagnostic so the operator can distinguish a
+        # minimum-order mismatch from exchange margin or contract-grid issues.
+        # Ratios and policy multipliers are logged; balances, budgets, and
+        # authenticated exchange payloads are deliberately omitted.
+        minimum_risk_to_budget_multiple = (
+            minimum_for_filters * net_loss_per_underlying
+            / adaptive_risk.quantity_risk_budget_usdt
+            if adaptive_risk.quantity_risk_budget_usdt > 0 else None
+        )
+        print(
+            "TOOBIT_ADAPTIVE_RISK_MINIMUM_REJECT "
+            f"symbol={symbol} "
+            f"minimum_risk_to_budget_multiple="
+            f"{format(minimum_risk_to_budget_multiple, '.4f') if minimum_risk_to_budget_multiple is not None else 'UNAVAILABLE'} "
+            f"aggregate_risk_pct={format(adaptive_risk.aggregate_risk_pct, '.4f')} "
+            f"aggregate_size_multiplier={format(adaptive_risk.aggregate_size_multiplier, '.4f')} "
+            f"drawdown_size_multiplier={format(adaptive_risk.drawdown_size_multiplier, '.4f')} "
+            f"correlation_risk_multiplier={format(adaptive_risk.correlation_risk_multiplier, '.4f')} "
+            "reason=adaptive_risk_budget_below_exchange_minimum",
+            flush=True,
+        )
         raise LiveSignalPreflightError("adaptive_risk_budget_below_exchange_minimum")
     quantity_ceiling = min(
         max_underlying_by_margin, exchange_max_underlying, max_underlying_by_risk

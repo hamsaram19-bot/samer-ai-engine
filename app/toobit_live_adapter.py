@@ -1203,9 +1203,8 @@ def _canonicalize_balance_flow_symbol(value: str) -> str:
     return normalized
 
 
-def _balance_flow_row_matches_symbol(row: dict[str, Any], symbol: str) -> bool:
-    """Resolve compact/full aliases; fail on missing or conflicting identities."""
-    target = _canonicalize_balance_flow_symbol(symbol)
+def _balance_flow_row_symbol(row: dict[str, Any]) -> str:
+    """Resolve the exchange's compact/full symbol aliases without guessing."""
     observed_by_field = {
         field: _canonicalize_balance_flow_symbol(str(row.get(field)))
         for field in ("symbol", "symbolId")
@@ -1215,8 +1214,6 @@ def _balance_flow_row_matches_symbol(row: dict[str, Any], symbol: str) -> bool:
     if not observed:
         raise ToobitV2OrderError("balance_flow_page_symbol_missing")
     if len(set(observed)) != 1:
-        # Keep the fail-closed behavior, but expose only sanitized symbol
-        # identifiers so a production mismatch can be diagnosed precisely.
         safe_values = {
             field: re.sub(r"[^A-Z0-9_-]", "", value.upper())[:64]
             for field, value in observed_by_field.items()
@@ -1226,15 +1223,20 @@ def _balance_flow_row_matches_symbol(row: dict[str, Any], symbol: str) -> bool:
             f"symbol={safe_values.get('symbol', 'MISSING')}:"
             f"symbolId={safe_values.get('symbolId', 'MISSING')}"
         )
-    return observed[0] == target
+    return observed[0]
+
+
+def _balance_flow_row_matches_symbol(row: dict[str, Any], symbol: str) -> bool:
+    """Resolve compact/full aliases; fail on missing or conflicting identities."""
+    return _balance_flow_row_symbol(row) == _canonicalize_balance_flow_symbol(symbol)
 
 
 async def _fetch_complete_futures_balance_flow(
-    client: ToobitV2OrderClient, *, symbol: str,
+    client: ToobitV2OrderClient, *, symbol: str | None,
     start_time_ms: int, end_time_ms: int,
     page_limit: int = 1000, max_pages: int = 100,
 ) -> list[dict[str, Any]]:
-    """Read complete V1 futures balance-flow pages and retain exact-symbol rows."""
+    """Read complete V1 futures balance-flow pages, optionally retaining one symbol."""
     if start_time_ms <= 0 or end_time_ms < start_time_ms:
         raise ValueError("invalid_balance_flow_range")
     if end_time_ms - start_time_ms > 90 * 24 * 60 * 60 * 1000:
@@ -1260,18 +1262,18 @@ async def _fetch_complete_futures_balance_flow(
             if not flow_id.isdigit() or int(flow_id) <= 0:
                 raise ToobitV2OrderError("balance_flow_page_missing_id")
             numeric_ids.append(int(flow_id))
-            is_target_symbol = _balance_flow_row_matches_symbol(row, symbol)
+            is_target_symbol = symbol is None or _balance_flow_row_matches_symbol(row, symbol)
             previous = by_id.get(flow_id)
             if previous is not None and previous != row:
                 raise ToobitV2OrderError("conflicting_duplicate_balance_flow")
             if previous is None:
+                try:
+                    created = int(str(row.get("created")))
+                except (TypeError, ValueError):
+                    raise ToobitV2OrderError("balance_flow_page_invalid_timestamp") from None
+                if created < start_time_ms or created > end_time_ms:
+                    raise ToobitV2OrderError("balance_flow_page_outside_requested_time_range")
                 if is_target_symbol:
-                    try:
-                        created = int(str(row.get("created")))
-                    except (TypeError, ValueError):
-                        raise ToobitV2OrderError("balance_flow_page_invalid_timestamp") from None
-                    if created < start_time_ms or created > end_time_ms:
-                        raise ToobitV2OrderError("balance_flow_page_outside_requested_time_range")
                     by_id[flow_id] = dict(row)
                 new_ids += 1
         if any(
@@ -1297,18 +1299,17 @@ async def _fetch_complete_futures_balance_flow(
 
 
 async def _fetch_complete_funding_settlements(
-    client: ToobitV2OrderClient, *, target_symbol: str,
+    client: ToobitV2OrderClient, *, target_symbol: str | None,
     start_time_ms: int, end_time_ms: int,
     page_limit: int = 1000, max_pages: int = 100,
 ) -> list[dict[str, Any]]:
-    """Read complete V1 futures flows and retain exact-symbol USDT funding rows.
+    """Read V1 futures flows account-wide or for one symbol; retain USDT funding rows.
 
-    The V2 account-wide balance-flow route is documented, but production has
-    repeatedly rejected its request with -1130. The V1 futures route is also
-    officially documented, accepts a symbol filter, and avoids attributing
-    account-wide rows to the wrong contract. This function remains read-only.
+    The V1 endpoint supports an optional symbol filter. Omitting it allows one
+    paginated account-wide read instead of one request series per contract.
+    Funding rows are still validated against their exact exchange symbol.
     """
-    target = target_symbol.upper()
+    target = None if target_symbol is None else _canonicalize_balance_flow_symbol(target_symbol)
     rows = await _fetch_complete_futures_balance_flow(
         client, symbol=target, start_time_ms=start_time_ms,
         end_time_ms=end_time_ms, page_limit=page_limit, max_pages=max_pages,
@@ -1321,7 +1322,8 @@ async def _fetch_complete_funding_settlements(
         coin = str(row.get("coin") or row.get("coinId") or "").strip().upper()
         if coin != "USDT":
             raise ToobitV2OrderError("unexpected_funding_settlement_asset")
-        if not _balance_flow_row_matches_symbol(row, target):
+        observed_symbol = _balance_flow_row_symbol(row)
+        if target is not None and observed_symbol != target:
             raise ToobitV2OrderError("funding_settlement_symbol_mismatch")
         try:
             created = int(str(row.get("created")))
@@ -2559,11 +2561,14 @@ def _funding_position_open_times(
 async def _collect_funding_flows(
     client: ToobitV2OrderClient, *, symbols: list[str], start_ms: int, end_ms: int,
 ) -> tuple[list[dict[str, Any]], list[str], bool]:
-    """Fetch overlapping windows under an operation cap and a total deadline.
+    """Fetch account-wide funding settlements under one shared cap and deadline.
 
-    Returns the de-duplicated observed flows and the reasons, if any, why the
-    observation is incomplete. A flow ID with conflicting payloads is dropped.
+    The symbols argument guards against running without a verified futures
+    symbol universe. The V1 endpoint's optional symbol filter is omitted here
+    to avoid hundreds of redundant requests.
     """
+    if not symbols:
+        return [], ["funding_symbol_universe_unavailable"], False
     budgeted = _BudgetedFundingClient(client, FUNDING_MAX_FETCH_OPERATIONS)
     deadline = time.monotonic() + FUNDING_FETCH_DEADLINE_SECONDS
     flows: dict[int, dict[str, Any]] = {}
@@ -2571,52 +2576,50 @@ async def _collect_funding_flows(
     errors: list[str] = []
     operations = 0
     observed_any = False
-    for symbol in symbols:
-        window_start = start_ms
-        while True:
-            window_end = min(end_ms, window_start + FUNDING_WINDOW_MS)
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                errors.append("funding_fetch_deadline_reached")
-                return list(flows.values()), errors, observed_any
-            if operations >= FUNDING_MAX_FETCH_OPERATIONS:
+    window_start = start_ms
+    while True:
+        window_end = min(end_ms, window_start + FUNDING_WINDOW_MS)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            errors.append("funding_fetch_deadline_reached")
+            return list(flows.values()), errors, observed_any
+        if operations >= FUNDING_MAX_FETCH_OPERATIONS:
+            errors.append("funding_fetch_operation_cap_reached")
+            return list(flows.values()), errors, observed_any
+        operations += 1
+        try:
+            chunk = await asyncio.wait_for(
+                _fetch_complete_funding_settlements(
+                    budgeted, target_symbol=None,
+                    start_time_ms=window_start, end_time_ms=window_end,
+                ),
+                timeout=remaining,
+            )
+        except (asyncio.TimeoutError, TimeoutError):
+            errors.append("funding_fetch_deadline_reached")
+            return list(flows.values()), errors, observed_any
+        except (ToobitV2OrderError, ValueError) as exc:
+            if budgeted.exhausted:
                 errors.append("funding_fetch_operation_cap_reached")
                 return list(flows.values()), errors, observed_any
-            operations += 1
-            try:
-                chunk = await asyncio.wait_for(
-                    _fetch_complete_funding_settlements(
-                        budgeted, target_symbol=symbol,
-                        start_time_ms=window_start, end_time_ms=window_end,
-                    ),
-                    timeout=remaining,
-                )
-            except (asyncio.TimeoutError, TimeoutError):
-                errors.append("funding_fetch_deadline_reached")
-                return list(flows.values()), errors, observed_any
-            except (ToobitV2OrderError, ValueError) as exc:
-                if budgeted.exhausted:
-                    errors.append("funding_fetch_operation_cap_reached")
-                    return list(flows.values()), errors, observed_any
-                errors.append(f"{symbol}:{str(exc)[:100]}")
-                break
-            observed_any = True
-            for flow in chunk:
-                flow_id = int(str(flow["id"]))
-                if flow_id in conflicts:
-                    continue
-                previous = flows.get(flow_id)
-                if previous is None:
-                    flows[flow_id] = flow
-                elif previous != flow:
-                    conflicts.add(flow_id)
-                    del flows[flow_id]
-                    errors.append(f"conflicting_duplicate_funding_flow:{flow_id}")
-            if window_end >= end_ms:
-                break
-            window_start = window_end - FUNDING_WINDOW_OVERLAP_MS
+            errors.append(str(exc)[:100])
+            return list(flows.values()), errors, observed_any
+        observed_any = True
+        for flow in chunk:
+            flow_id = int(str(flow["id"]))
+            if flow_id in conflicts:
+                continue
+            previous = flows.get(flow_id)
+            if previous is None:
+                flows[flow_id] = flow
+            elif previous != flow:
+                conflicts.add(flow_id)
+                del flows[flow_id]
+                errors.append(f"conflicting_duplicate_funding_flow:{flow_id}")
+        if window_end >= end_ms:
+            break
+        window_start = window_end - FUNDING_WINDOW_OVERLAP_MS
     return list(flows.values()), errors, observed_any
-
 
 USER_TRADES_MAX_FETCH_OPERATIONS = 300
 USER_TRADES_FETCH_DEADLINE_SECONDS = 90.0

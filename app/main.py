@@ -4949,6 +4949,34 @@ async def live_15m_position_monitor_background_worker():
                 )
         await asyncio.sleep(60)
 
+def _safe_toobit_error_categories(errors: Any) -> str:
+    """Return bounded error codes without symbols, order IDs, or raw messages."""
+    if not isinstance(errors, (list, tuple)):
+        return "none"
+    counts: dict[str, int] = {}
+    for raw in errors:
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        parts = raw.strip().split(":")
+        if not parts[0].startswith((
+            "funding_", "open_position_", "conflicting_duplicate_",
+            "user_trade_", "toobit_",
+        )):
+            parts = parts[1:]
+        if not parts:
+            category = "unknown"
+        elif parts[0] in {
+            "toobit_balance_flow_transport",
+            "toobit_funding_flow_transport",
+            "toobit_user_trades_transport",
+        } and len(parts) > 1:
+            category = f"{parts[0]}_{parts[1]}"
+        else:
+            category = parts[0]
+        counts[category] = counts.get(category, 0) + 1
+    return ",".join(f"{key}:{counts[key]}" for key in sorted(counts)) or "none"
+
+
 async def live_risk_learning_background_worker():
     """Refresh live equity drawdown and closed-trade attribution independently of market scanning."""
     started_at = datetime.now(timezone.utc).isoformat()
@@ -5055,11 +5083,17 @@ async def live_risk_learning_background_worker():
                         "funding_flows": report.get("funding_flow_count"),
                         "funding_full_lifecycle": report.get("funding_covers_full_lifecycle"),
                         "funding_error_count": len(report.get("funding_fetch_errors") or []),
+                        "funding_error_categories": _safe_toobit_error_categories(
+                            report.get("funding_fetch_errors")
+                        ),
                         "user_trade_fetch_complete": report.get("user_trade_fill_fetch_complete"),
                         "user_trade_data_complete": report.get("user_trade_fill_data_complete"),
                         "user_trade_fee_complete": report.get("user_trade_fill_fee_data_complete"),
                         "user_trade_full_lifecycle": report.get("user_trade_fills_cover_full_lifecycle"),
                         "user_trade_error_count": len(report.get("user_trade_fill_fetch_errors") or []),
+                        "user_trade_error_categories": _safe_toobit_error_categories(
+                            report.get("user_trade_fill_fetch_errors")
+                        ),
                         "reported_fee_data_complete": report.get("fee_data_complete"),
                         "fee_missing_rows": report.get("fee_missing_rows"),
                         "gross_pnl_complete": report.get("gross_pnl_complete"),

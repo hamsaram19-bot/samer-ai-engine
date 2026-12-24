@@ -618,6 +618,35 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["data"][0]["flowType"], "FUNDING_SETTLEMENT")
         self.assertEqual(len(seen), 1)
 
+    async def test_get_futures_balance_flow_reads_account_wide_page_without_symbol(self):
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(request.url.path, "/api/v1/futures/balanceFlow")
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertNotIn("symbol", query)
+            self.assertEqual(query["startTime"], ["1000"])
+            self.assertEqual(query["endTime"], ["2000"])
+            self.assertEqual(query["limit"], ["1000"])
+            self.assertEqual(query["category"], ["USDT"])
+            return httpx.Response(200, json=[{
+                "id": "123", "symbol": "BTC-SWAP-USDT",
+                "symbolId": "BTC-SWAP-USDT", "coin": "USDT",
+                "flowType": "FUNDING_SETTLEMENT", "change": "-0.01",
+                "created": "1500",
+            }])
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client.get_futures_balance_flow(
+                start_time_ms=1000, end_time_ms=2000, limit=1000,
+            )
+        self.assertEqual(result["data"][0]["id"], "123")
+        self.assertEqual(len(seen), 1)
+
     async def test_get_futures_balance_flow_rejects_invalid_cursor_before_io(self):
         seen = []
         transport = httpx.MockTransport(lambda request: seen.append(request))

@@ -2491,25 +2491,28 @@ def _verified_tpsl_execution_order_ids(
 
 async def _attach_tpsl_execution_order_ids(
     client: ToobitV2OrderClient,
-    history_order_rows: list[dict[str, Any]],
-    saved_protection_order_ids: set[str],
+    saved_protection_order_records: list[dict[str, Any]],
     *,
     request_spacing_seconds: float = 0.20,
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """Resolve only saved, triggered TP/SL IDs through V1; preserve rows on partial failure."""
-    enriched = [dict(row) for row in history_order_rows]
+    """Resolve exact saved strategy TP/SL IDs directly through V1; never infer execution."""
+    enriched: list[dict[str, Any]] = []
     errors: list[str] = []
-    requests_made = 0
-    for row in enriched:
-        algo_id = str(row.get("orderId") or "").strip()
-        status = str(row.get("status") or "").strip().upper()
-        if algo_id not in saved_protection_order_ids or status not in {"ORDER_FILLED", "FILLED"}:
+    for index, record in enumerate(saved_protection_order_records):
+        algo_id = str(record.get("order_id") or "").strip()
+        symbol = str(record.get("symbol") or "").strip().upper()
+        position_side = str(record.get("position_side") or "").strip().upper()
+        leg = str(record.get("stop_order_type") or "").strip().upper()
+        if (
+            not re.fullmatch(r"[0-9]{1,32}", algo_id)
+            or not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", symbol)
+            or position_side not in {"LONG", "SHORT"}
+            or leg not in {"STOP_LOSS", "TAKE_PROFIT"}
+        ):
+            errors.append("saved_tpsl_order_identity_invalid")
             continue
-        if str(row.get("stopOrderType") or "").strip().upper() not in {"STOP_LOSS", "TAKE_PROFIT"}:
-            continue
-        if requests_made and request_spacing_seconds > 0:
+        if index and request_spacing_seconds > 0:
             await asyncio.sleep(request_spacing_seconds)
-        requests_made += 1
         try:
             payload = await client.get_algo_execution_order(order_id=algo_id)
             detail = payload.get("data") if isinstance(payload, dict) else None
@@ -2519,35 +2522,42 @@ async def _attach_tpsl_execution_order_ids(
                 raise ToobitV2OrderError("algo_execution_order_id_mismatch")
             if str(detail.get("type") or "").strip().upper() not in {"STOP", "STOP_PROFIT_LOSS"}:
                 raise ToobitV2OrderError("algo_execution_type_missing")
-            detail_status = str(detail.get("status") or "").strip().upper()
-            if detail_status and detail_status not in {"ORDER_FILLED", "FILLED"}:
-                raise ToobitV2OrderError("algo_execution_not_triggered")
-            if str(detail.get("symbol") or "").strip().upper() != str(row.get("symbol") or "").strip().upper():
+            if str(detail.get("symbol") or "").strip().upper() != symbol:
                 raise ToobitV2OrderError("algo_execution_symbol_mismatch")
-            v2_side = str(row.get("side") or "").strip().upper()
-            v1_side = str(detail.get("side") or "").strip().upper()
-            allowed_sides = {
-                "SELL": {"SELL", "SELL_CLOSE"},
-                "BUY": {"BUY", "BUY_CLOSE"},
-                "SELL_CLOSE": {"SELL", "SELL_CLOSE"},
-                "BUY_CLOSE": {"BUY", "BUY_CLOSE"},
-            }.get(v2_side, set())
-            if v1_side not in allowed_sides:
+            expected_close_side = "SELL_CLOSE" if position_side == "LONG" else "BUY_CLOSE"
+            allowed_sides = {expected_close_side, "SELL" if position_side == "LONG" else "BUY"}
+            observed_side = str(detail.get("side") or "").strip().upper()
+            if observed_side not in allowed_sides:
                 raise ToobitV2OrderError("algo_execution_side_mismatch")
-            position_side = str(row.get("positionSide") or "").strip().upper()
-            stop_type = str(row.get("stopOrderType") or "").strip().upper()
             expected_order_type = (
                 ("STOP_LONG_LOSS" if position_side == "LONG" else "STOP_SHORT_LOSS")
-                if stop_type == "STOP_LOSS"
+                if leg == "STOP_LOSS"
                 else ("STOP_LONG_PROFIT" if position_side == "LONG" else "STOP_SHORT_PROFIT")
             )
             observed_order_type = str(detail.get("orderType") or "").strip().upper()
-            if observed_order_type and observed_order_type != expected_order_type:
-                raise ToobitV2OrderError("algo_execution_type_mismatch")
+            if observed_order_type != expected_order_type:
+                raise ToobitV2OrderError("algo_execution_order_type_mismatch")
             executed_id = str(detail.get("executedOrderId") or "").strip()
-            if not re.fullmatch(r"[0-9]{1,32}", executed_id) or int(executed_id) <= 0:
-                raise ToobitV2OrderError("algo_execution_id_not_available")
-            row["executedOrderId"] = executed_id
+            if not re.fullmatch(r"[0-9]{1,32}", executed_id):
+                raise ToobitV2OrderError("algo_execution_id_invalid")
+            if int(executed_id) == 0:
+                # A zero executedOrderId is the documented non-triggered state.
+                continue
+            observed_status = str(detail.get("status") or "").strip().upper()
+            if observed_status and observed_status not in {
+                "ORDER_FILLED", "FILLED", "ORDER_CANCELED", "CANCELED", "PARTIALLY_FILLED",
+            }:
+                raise ToobitV2OrderError("algo_execution_status_not_terminal")
+            enriched.append({
+                "orderId": algo_id,
+                "executedOrderId": executed_id,
+                "symbol": symbol,
+                "positionSide": position_side,
+                "side": observed_side,
+                "status": observed_status or "ORDER_FILLED",
+                "stopOrderType": leg,
+                "orderType": observed_order_type,
+            })
         except (ToobitV2OrderError, ValueError, KeyError, TypeError):
             errors.append("history_algo_execution_link_unavailable")
     return enriched, errors
@@ -2582,6 +2592,77 @@ def _load_saved_tpsl_order_ids(path: str) -> set[str]:
         }
     except (sqlite3.Error, OSError):
         return set()
+
+
+def _load_saved_tpsl_order_records_for_entries(
+    path: str, user_trade_rows: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Select only TP/SL IDs linked to exact executed SAMER entry order IDs."""
+    try:
+        _meta_db(path, busy_timeout_seconds=REPORT_SQLITE_BUSY_TIMEOUT_SECONDS)
+        with closing(sqlite3.connect(path, timeout=REPORT_SQLITE_BUSY_TIMEOUT_SECONDS)) as db:
+            ledger_exists = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='samer_order_ledger'"
+            ).fetchone() is not None
+            if not ledger_exists:
+                return [], "order_ledger_unavailable"
+            records_by_id: dict[str, dict[str, Any]] = {}
+            conflicts: set[str] = set()
+            seen_entries: set[tuple[str, str, str]] = set()
+            for fill in user_trade_rows:
+                if not isinstance(fill, dict):
+                    continue
+                entry_side = str(fill.get("side") or "").strip().upper()
+                if entry_side not in {"BUY_OPEN", "SELL_OPEN"}:
+                    continue
+                order_id = str(fill.get("orderId") or "").strip()
+                symbol = str(fill.get("symbol") or "").strip().upper()
+                if not re.fullmatch(r"[0-9]{1,32}", order_id):
+                    continue
+                if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", symbol):
+                    continue
+                entry_key = (order_id, symbol, entry_side)
+                if entry_key in seen_entries:
+                    continue
+                seen_entries.add(entry_key)
+                position_side = "LONG" if entry_side == "BUY_OPEN" else "SHORT"
+                rows = db.execute(
+                    """SELECT m.symbol,m.position_side,m.stop_loss_order_id,m.take_profit_order_id
+                       FROM samer_order_ledger AS l
+                       JOIN samer_live_order_protection AS m
+                         ON m.client_order_id=l.client_order_id
+                       WHERE l.exchange_order_id=? AND UPPER(l.symbol)=? AND UPPER(l.side)=?
+                         AND CAST(l.executed_quantity AS REAL)>0
+                         AND UPPER(COALESCE(m.symbol,''))=?
+                         AND UPPER(m.position_side)=? AND m.strategy_entry_submitted=1""",
+                    (order_id, symbol, entry_side, symbol, position_side),
+                ).fetchall()
+                for protection_symbol, protection_side, stop_id, take_id in rows:
+                    if (
+                        str(protection_symbol or "").strip().upper() != symbol
+                        or str(protection_side or "").strip().upper() != position_side
+                    ):
+                        continue
+                    for raw_id, leg in ((stop_id, "STOP_LOSS"), (take_id, "TAKE_PROFIT")):
+                        algo_id = str(raw_id or "").strip()
+                        if not re.fullmatch(r"[0-9]{1,32}", algo_id):
+                            continue
+                        record = {
+                            "order_id": algo_id, "symbol": symbol,
+                            "position_side": position_side, "stop_order_type": leg,
+                        }
+                        previous = records_by_id.get(algo_id)
+                        if previous is not None and previous != record:
+                            records_by_id.pop(algo_id, None)
+                            conflicts.add(algo_id)
+                        elif algo_id not in conflicts:
+                            records_by_id[algo_id] = record
+            records = sorted(
+                records_by_id.values(), key=lambda item: int(item["order_id"]),
+            )
+            return records, None
+    except (sqlite3.Error, OSError):
+        return [], "saved_tpsl_order_records_unavailable"
 
 
 def _verified_close_reason_from_fills(
@@ -3673,45 +3754,35 @@ async def read_live_toobit_reports(
         finally:
             await user_trade_client.aclose()
 
-    async def fetch_history_order_report() -> tuple[list[dict[str, Any]], list[str], bool]:
-        if not history_rows or user_trade_window_start_ms is None:
-            return [], [], False
+    async def fetch_history_order_report(
+        fills: list[dict[str, Any]],
+    ) -> tuple[list[dict[str, Any]], list[str], bool]:
+        saved_records, load_error = await asyncio.to_thread(
+            _load_saved_tpsl_order_records_for_entries, _db_path(), fills,
+        )
+        if load_error:
+            return [], [load_error], False
+        if not saved_records:
+            return [], [], True
         history_order_client = ToobitV2OrderClient(key, secret, mutations_enabled=False)
         try:
-            payload = await asyncio.wait_for(
-                history_order_client.list_history_algo_orders_v2_all(
-                    start_time_ms=user_trade_window_start_ms, end_time_ms=end_ms,
-                    stop_category="STOP_PROFIT_LOSS", page_size=1000, max_pages=20,
-                ),
-                timeout=30.0,
-            )
-            order_rows = payload.get("data") if isinstance(payload, dict) else None
-            if not isinstance(order_rows, list) or any(not isinstance(row, dict) for row in order_rows):
-                return [], ["history_algo_order_unexpected_response"], False
-            saved_ids = await asyncio.to_thread(_load_saved_tpsl_order_ids, _db_path())
-            enriched_rows, link_errors = await asyncio.wait_for(
-                _attach_tpsl_execution_order_ids(
-                    history_order_client, order_rows, saved_ids,
-                    request_spacing_seconds=0.20,
-                ),
-                timeout=60.0,
+            enriched_rows, link_errors = await _attach_tpsl_execution_order_ids(
+                history_order_client, saved_records, request_spacing_seconds=0.20,
             )
             return enriched_rows, link_errors, True
-        except (asyncio.TimeoutError, TimeoutError):
-            return [], ["history_algo_order_fetch_deadline_reached"], False
         except (ToobitV2OrderError, ValueError) as exc:
             return [], [str(exc)[:120]], False
         finally:
             await history_order_client.aclose()
 
-    # V2 history supplies the algo order's type, side, status and identity.
-    # V1 GET /api/v1/futures/order?type=STOP supplies its distinct executedOrderId.
+    # Exact userTrades entry IDs select SAMER-owned protection IDs from SQLite.
+    # V1 GET /api/v1/futures/order?type=STOP resolves each saved algo ID.
     (
         (funding_rows, funding_fetch_errors, funding_observation_available),
         (user_trade_rows, user_trade_errors, user_trade_observation_available),
-        (history_order_rows, history_order_errors, history_order_observation_available),
-    ) = await asyncio.gather(
-        fetch_funding_report(), fetch_user_trade_report(), fetch_history_order_report()
+    ) = await asyncio.gather(fetch_funding_report(), fetch_user_trade_report())
+    history_order_rows, history_order_errors, history_order_observation_available = (
+        await fetch_history_order_report(user_trade_rows)
     )
     funding_errors.extend(funding_fetch_errors)
     funding_fetch_complete = not funding_errors

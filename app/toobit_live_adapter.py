@@ -2517,6 +2517,11 @@ async def _attach_tpsl_execution_order_ids(
                 raise ToobitV2OrderError("algo_execution_detail_missing")
             if str(detail.get("orderId") or "").strip() != algo_id:
                 raise ToobitV2OrderError("algo_execution_order_id_mismatch")
+            if str(detail.get("type") or "").strip().upper() not in {"STOP", "STOP_PROFIT_LOSS"}:
+                raise ToobitV2OrderError("algo_execution_type_missing")
+            detail_status = str(detail.get("status") or "").strip().upper()
+            if detail_status and detail_status not in {"ORDER_FILLED", "FILLED"}:
+                raise ToobitV2OrderError("algo_execution_not_triggered")
             if str(detail.get("symbol") or "").strip().upper() != str(row.get("symbol") or "").strip().upper():
                 raise ToobitV2OrderError("algo_execution_symbol_mismatch")
             v2_side = str(row.get("side") or "").strip().upper()
@@ -2553,14 +2558,26 @@ def _load_saved_tpsl_order_ids(path: str) -> set[str]:
     try:
         _meta_db(path, busy_timeout_seconds=REPORT_SQLITE_BUSY_TIMEOUT_SECONDS)
         with closing(sqlite3.connect(path, timeout=REPORT_SQLITE_BUSY_TIMEOUT_SECONDS)) as db:
-            rows = db.execute(
+                rows = db.execute(
                 """SELECT stop_loss_order_id, take_profit_order_id
                    FROM samer_live_order_protection
                    WHERE stop_loss_order_id IS NOT NULL OR take_profit_order_id IS NOT NULL"""
             ).fetchall()
+            values = [value for row in rows for value in row]
+            staged_exists = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='samer_staged_profit_intents'"
+            ).fetchone() is not None
+            if staged_exists:
+                staged_rows = db.execute(
+                    """SELECT pre_close_stop_order_id, pre_close_take_profit_order_id
+                       FROM samer_staged_profit_intents
+                       WHERE pre_close_stop_order_id IS NOT NULL
+                          OR pre_close_take_profit_order_id IS NOT NULL"""
+                ).fetchall()
+                values.extend(value for row in staged_rows for value in row)
         return {
             str(value).strip()
-            for row in rows for value in row
+            for value in values
             if value not in (None, "") and re.fullmatch(r"[0-9]{1,32}", str(value).strip())
         }
     except (sqlite3.Error, OSError):

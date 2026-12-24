@@ -489,3 +489,15 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - Funding stays account-wide, symbol-level and unattributed. Close reason is null (NOT_PROVIDED_BY_EXCHANGE).
 - Report persistence is one SQLite transaction off the event loop; failure returns persistence_complete=false without failing the report.
 - PR #219 is rebased onto PR #220 and depends on it. Verified only with mocks and local tests; no live Toobit calls.
+
+
+## 12. 15-minute net-profit objective policy (2026-12-24)
+
+- User-approved objective: make the 15-minute interval the primary analysis/target horizon for each new candidate, with all-in net-profit evaluation; 15 minutes is not a mandatory liquidation timer.
+- Created implementation branch: `feature/15m-net-profit-horizon-policy`, based on verified main commit `7be8917cc0f961083faa9bcc864ef2f28bffbfc1`.
+- Added `app/short_horizon_objective.py`: closed 15m candle directional screen and bounded one-candle ATR target; scores are explicitly not win probabilities.
+- Wired scanner candidates and paper positions to use the 15m target; live entry intents carry the same target and 15m objective to the final order adapter.
+- Updated `app/live_signal_bridge.py` to validate target side/horizon and require positive modeled net reward after authenticated Toobit taker fees, adverse slippage and conservative funding assumptions. Existing fallback remains for non-scanner legacy callers without a supplied 15m target.
+- Added focused tests for the objective and Toobit target validation.
+- Status at this checkpoint: code changes committed to the feature branch; GitHub Actions, production deployment, and live exchange behavior have NOT yet been verified. Do not merge/deploy or claim the live policy is active until tests pass and a separate release decision is made. No live order was placed for testing.
+- No forced 15-minute close was added. Existing exchange TP/SL, risk controls, and emergency exits remain in force; positions may exceed 15 minutes while the thesis and protection remain valid.

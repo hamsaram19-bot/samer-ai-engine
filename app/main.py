@@ -503,7 +503,7 @@ async def status():
             "per_trade_pct": 0.5,
             "portfolio_open_risk_soft_target_pct": 2.0,
             "portfolio_open_risk_emergency_lock_pct": 5.0,
-            "aggregate_risk_size_scaling_pct": {"1.0": 0.75, "2.0": 0.50, "3.0": 0.25, "4.0": 0.10},
+            "aggregate_risk_size_scaling_pct": {"1.0": 0.90, "2.0": 0.80, "3.0": 0.65, "4.0": 0.50},
             "daily_drawdown_soft_reduction_pct": 1.0,
             "daily_drawdown_half_size_pct": 2.0,
             "daily_drawdown_quarter_size_pct": 4.0,

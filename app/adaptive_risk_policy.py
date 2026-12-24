@@ -34,7 +34,7 @@ def risk_policy_report() -> dict[str, Any]:
     """Single source of truth for live risk thresholds and sizing multipliers."""
     return {
         "policy_version": RISK_POLICY_VERSION,
-        "per_trade_risk_pct": str(PER_TRADE_RISK_PCT * 100),
+        "per_trade_risk_pct": format(PER_TRADE_RISK_PCT * 100, "f").rstrip("0").rstrip("."),
         "portfolio_open_risk_soft_target_pct": str(PORTFOLIO_OPEN_RISK_SOFT_TARGET_PCT),
         "portfolio_open_risk_emergency_lock_pct": str(PORTFOLIO_OPEN_RISK_EMERGENCY_LOCK_PCT),
         "aggregate_risk_size_scaling_pct": {

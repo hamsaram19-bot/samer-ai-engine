@@ -498,7 +498,7 @@ async def status():
             "max_leverage": PAPER_MAX_LEVERAGE,
         } if not live_mode_enabled else {
             "source": "LIVE_ADAPTIVE_RISK_POLICY",
-            "policy_version": "samer-adaptive-risk-v1",
+            "policy_version": "samer-adaptive-risk-v2",
             "per_trade_pct": 0.5,
             "portfolio_open_risk_soft_target_pct": 2.0,
             "portfolio_open_risk_emergency_lock_pct": 5.0,

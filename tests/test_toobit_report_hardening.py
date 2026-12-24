@@ -159,6 +159,32 @@ class VerifiedCloseReasonTests(unittest.TestCase):
             self.row, [self.fill] if fills is None else fills, **options,
         )
 
+    def test_algo_order_id_maps_to_exact_executed_fill_order_id(self):
+        stop_ids, tp_ids = adapter._verified_tpsl_execution_order_ids(
+            {"algo-sl"}, {"algo-tp"}, [
+                {"orderId": "algo-sl", "executedOrderId": "sl-fill", "symbol": "BTC-SWAP-USDT", "side": "SELL_CLOSE", "orderType": "STOP_LONG_LOSS"},
+                {"orderId": "algo-tp", "executedOrderId": "tp-fill", "symbol": "BTC-SWAP-USDT", "side": "SELL_CLOSE", "orderType": "STOP_LONG_PROFIT"},
+            ], symbol="BTC-SWAP-USDT", position_side="LONG", closing_side="SELL_CLOSE",
+        )
+        self.assertEqual(stop_ids, {"sl-fill"})
+        self.assertEqual(tp_ids, {"tp-fill"})
+        self.assertEqual(adapter._verified_close_reason_from_fills(
+            self.row, [dict(self.fill, orderId="sl-fill")],
+            stop_loss_order_ids=stop_ids, take_profit_order_ids=tp_ids,
+            staged_profit_order_ids=set(), end_ms=1700000010000,
+        ), "STOP_LOSS")
+
+    def test_algo_execution_mapping_rejects_wrong_side_symbol_and_zero_execution(self):
+        stop_ids, tp_ids = adapter._verified_tpsl_execution_order_ids(
+            {"algo-sl"}, set(), [
+                {"orderId": "algo-sl", "executedOrderId": "900", "symbol": "ETH-SWAP-USDT", "side": "SELL_CLOSE", "orderType": "STOP_LONG_LOSS"},
+                {"orderId": "algo-sl", "executedOrderId": "901", "symbol": "BTC-SWAP-USDT", "side": "BUY_CLOSE", "orderType": "STOP_LONG_LOSS"},
+                {"orderId": "algo-sl", "executedOrderId": "0", "symbol": "BTC-SWAP-USDT", "side": "SELL_CLOSE", "orderType": "STOP_LONG_LOSS"},
+            ], symbol="BTC-SWAP-USDT", position_side="LONG", closing_side="SELL_CLOSE",
+        )
+        self.assertEqual(stop_ids, set())
+        self.assertEqual(tp_ids, set())
+
     def test_exact_stop_loss_order_id_classifies_stop_loss(self):
         self.assertEqual(self.classify(stop_loss_order_ids={"sl-1"}), "STOP_LOSS")
 

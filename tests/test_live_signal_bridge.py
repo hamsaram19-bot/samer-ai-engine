@@ -22,6 +22,8 @@ from app.live_signal_bridge import (
     _verified_account_equity,
     _validate_symbol_leverage,
     _validate_exchange_minimum,
+    _minimum_order_fits_risk_budget,
+    _minimum_risk_to_budget_multiple,
     _margin_compliant_quantity,
     _build_exchange_minimum_advice,
     MIN_NET_REWARD_RISK_RATIO,
@@ -129,6 +131,36 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
             _floor_step(Decimal("1.239"), Decimal("0.01")),
             Decimal("1.23"),
         )
+
+    def test_exchange_minimum_must_fit_risk_budget_without_automatic_upscale(self):
+        minimum = Decimal("0.01")
+        loss_per_unit = Decimal("2")
+        self.assertTrue(_minimum_order_fits_risk_budget(
+            minimum_underlying=minimum,
+            net_loss_per_underlying=loss_per_unit,
+            quantity_risk_budget_usdt=Decimal("0.02"),
+        ))
+        self.assertFalse(_minimum_order_fits_risk_budget(
+            minimum_underlying=minimum,
+            net_loss_per_underlying=loss_per_unit,
+            quantity_risk_budget_usdt=Decimal("0.019"),
+        ))
+        self.assertEqual(_minimum_risk_to_budget_multiple(
+            minimum_underlying=minimum,
+            net_loss_per_underlying=loss_per_unit,
+            quantity_risk_budget_usdt=Decimal("0.01"),
+        ), Decimal("2"))
+        self.assertIsNone(_minimum_risk_to_budget_multiple(
+            minimum_underlying=minimum,
+            net_loss_per_underlying=loss_per_unit,
+            quantity_risk_budget_usdt=Decimal("0"),
+        ))
+        with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_minimum_order_risk_inputs"):
+            _minimum_order_fits_risk_budget(
+                minimum_underlying=minimum,
+                net_loss_per_underlying=loss_per_unit,
+                quantity_risk_budget_usdt=Decimal("-0.01"),
+            )
 
     def test_exchange_minimum_rejects_without_upscaling(self):
         with self.assertRaisesRegex(LiveSignalPreflightError, "quantity_below_exchange_minimum"):

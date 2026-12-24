@@ -359,6 +359,69 @@ class ClosedHistoryPersistenceTests(unittest.IsolatedAsyncioTestCase):
 
 
 
+    async def test_unmatched_toobit_fills_are_split_by_ledger_presence(self):
+        now_ms = int(time.time() * 1000)
+        btc_open_ms = now_ms - 100_000
+        eth_open_ms = now_ms - 120_000
+        closed = [
+            {
+                "id": "position-no-ledger-row", "symbol": "BTC-SWAP-USDT",
+                "side": "LONG", "status": "CLOSED", "openTime": str(btc_open_ms),
+                "closeTime": str(now_ms - 1_000), "realizedPnL": "1.0",
+                "realizedPnlWithoutFee": "1.1", "openFee": "0.05",
+                "closeFee": "0.05", "unrealizedPnL": "0",
+            },
+            {
+                "id": "position-unowned-ledger-row", "symbol": "ETH-SWAP-USDT",
+                "side": "LONG", "status": "CLOSED", "openTime": str(eth_open_ms),
+                "closeTime": str(now_ms - 1_000), "realizedPnL": "1.0",
+                "realizedPnlWithoutFee": "1.1", "openFee": "0.05",
+                "closeFee": "0.05", "unrealizedPnL": "0",
+            },
+        ]
+        fills = [
+            {
+                "id": "fill-no-ledger-row", "orderId": "missing-exchange-order",
+                "symbol": "BTC-SWAP-USDT", "time": str(btc_open_ms), "side": "BUY_OPEN",
+            },
+            {
+                "id": "fill-unowned-ledger-row", "orderId": "unowned-exchange-order",
+                "symbol": "ETH-SWAP-USDT", "time": str(eth_open_ms), "side": "BUY_OPEN",
+            },
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            database = str(Path(directory) / "samer.db")
+            snapshot = "2026-01-01T00:00:00+00:00"
+            adapter._save_meta(
+                database, "metadata-seed", "LONG", "95", "MARK_PRICE",
+                "SELL", "110", "MARK_PRICE",
+                pre_entry_position_contracts="0",
+                pre_entry_opposite_position_contracts="0",
+                pre_entry_snapshot_at=snapshot,
+                initial_net_risk_estimate_usdt="5",
+                initial_order_quantity="1",
+                symbol="ETH-SWAP-USDT",
+            )
+            order_ledger = SQLiteOrderLedger(database)
+            order_ledger.register_submission(PreparedOrder(
+                symbol="ETH-SWAP-USDT", side="BUY", order_type="MARKET",
+                quantity="1", price=None, client_order_id="unowned-client-order",
+            ))
+            order_ledger.acknowledge("unowned-client-order", "unowned-exchange-order")
+            order_ledger.apply_exchange_update(
+                "unowned-client-order", status="FILLED", executed_quantity="1",
+            )
+            output = StringIO()
+            with patch.object(adapter, "_db_path", return_value=database):
+                with redirect_stdout(output):
+                    persisted = adapter._persist_report_history(closed, [], fills)
+
+        self.assertEqual(persisted, (True, None))
+        diagnostic = output.getvalue()
+        self.assertIn("no_ledger_match=2", diagnostic)
+        self.assertIn("no_ledger_order_row=1", diagnostic)
+        self.assertIn("ledger_order_row_present_but_unmatched=1", diagnostic)
+
     async def test_legacy_time_matched_attribution_is_quarantined_once(self):
         from app.strategy_learning_journal import (
             record_strategy_signal, record_strategy_outcome, strategy_performance_summary,

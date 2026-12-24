@@ -249,6 +249,11 @@ def _live_strategy_execution_enabled() -> bool:
         return False
 
 
+def _live_new_entries_paused() -> bool:
+    """Pause only strategy-originated new entries; keep live position management online."""
+    return os.getenv("SAMER_LIVE_NEW_ENTRIES_PAUSED", "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def toobit_futures_symbol(symbol: str) -> str | None:
     """Normalize Toobit futures symbols; spot-style and TBV aliases must not hit futures APIs."""
     normalized = str(symbol or "").strip().upper()
@@ -473,6 +478,7 @@ async def status():
         "mode": "LIVE" if live_enabled else ("LIVE_ONLY_BLOCKED" if live_mode_enabled else "PAPER"),
         "live_execution_mode_enabled": live_mode_enabled,
         "live_trading_enabled": live_enabled,
+        "new_live_entries_paused": live_enabled and _live_new_entries_paused(),
         "market_data": "CONNECTED_ON_REQUEST",
         "news": (INTELLIGENCE_CACHE["news"] or {}).get("status", "INITIALIZING"),
         "whale_monitor": (INTELLIGENCE_CACHE["whales"] or {}).get("status", "INITIALIZING"),
@@ -3638,6 +3644,7 @@ async def _build_live_multi_agent_advisory(
 async def paper_scan_once():
     today=datetime.now(timezone.utc).date().isoformat()
     live_execution_enabled = _live_strategy_execution_enabled()
+    live_entries_paused = live_execution_enabled and _live_new_entries_paused()
     if not live_execution_enabled and PAPER["day"]!=today:
         PAPER["day"]=today; PAPER["day_start"]=PAPER["equity"]; PAPER["locked"]=False
         paper_event("daily_reset","سقف ضرر روزانه بازنشانی شد")
@@ -4284,6 +4291,12 @@ async def paper_scan_once():
             for symbol in live_selected_order
             if symbol in entries_by_futures_symbol
         ]
+        if live_entries_paused:
+            logger.warning(
+                "LIVE_NEW_ENTRIES_PAUSED candidates=%s selected=%s open_position_management=unchanged",
+                len(execution_entries), len(live_selected_order),
+            )
+            execution_entries = []
     for symbol,side,price,atr in execution_entries:
         market_context = contexts.get(symbol)
         if market_context is None:

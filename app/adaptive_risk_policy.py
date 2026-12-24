@@ -11,6 +11,46 @@ from typing import Any
 
 RISK_POLICY_VERSION = "samer-adaptive-risk-v2"
 
+PER_TRADE_RISK_PCT = Decimal("0.005")
+PORTFOLIO_OPEN_RISK_SOFT_TARGET_PCT = Decimal("2.0")
+PORTFOLIO_OPEN_RISK_EMERGENCY_LOCK_PCT = Decimal("5.0")
+DAILY_DRAWDOWN_SOFT_REDUCTION_PCT = Decimal("1.0")
+DAILY_DRAWDOWN_HALF_SIZE_PCT = Decimal("2.0")
+DAILY_DRAWDOWN_QUARTER_SIZE_PCT = Decimal("4.0")
+DAILY_DRAWDOWN_EMERGENCY_LOCK_PCT = Decimal("8.0")
+PEAK_DRAWDOWN_SOFT_REDUCTION_PCT = Decimal("3.0")
+PEAK_DRAWDOWN_HALF_SIZE_PCT = Decimal("5.0")
+PEAK_DRAWDOWN_QUARTER_SIZE_PCT = Decimal("8.0")
+PEAK_DRAWDOWN_EMERGENCY_LOCK_PCT = Decimal("15.0")
+AGGREGATE_RISK_SIZE_SCALING = (
+    (Decimal("4.0"), Decimal("0.50")),
+    (Decimal("3.0"), Decimal("0.65")),
+    (Decimal("2.0"), Decimal("0.80")),
+    (Decimal("1.0"), Decimal("0.90")),
+)
+
+
+def risk_policy_report() -> dict[str, Any]:
+    """Single source of truth for live risk thresholds and sizing multipliers."""
+    return {
+        "policy_version": RISK_POLICY_VERSION,
+        "per_trade_risk_pct": format(PER_TRADE_RISK_PCT * 100, "f").rstrip("0").rstrip("."),
+        "portfolio_open_risk_soft_target_pct": str(PORTFOLIO_OPEN_RISK_SOFT_TARGET_PCT),
+        "portfolio_open_risk_emergency_lock_pct": str(PORTFOLIO_OPEN_RISK_EMERGENCY_LOCK_PCT),
+        "aggregate_risk_size_scaling_pct": {
+            str(threshold): str(multiplier)
+            for threshold, multiplier in reversed(AGGREGATE_RISK_SIZE_SCALING)
+        },
+        "daily_drawdown_soft_reduction_pct": str(DAILY_DRAWDOWN_SOFT_REDUCTION_PCT),
+        "daily_drawdown_half_size_pct": str(DAILY_DRAWDOWN_HALF_SIZE_PCT),
+        "daily_drawdown_quarter_size_pct": str(DAILY_DRAWDOWN_QUARTER_SIZE_PCT),
+        "daily_drawdown_emergency_lock_pct": str(DAILY_DRAWDOWN_EMERGENCY_LOCK_PCT),
+        "peak_drawdown_soft_reduction_pct": str(PEAK_DRAWDOWN_SOFT_REDUCTION_PCT),
+        "peak_drawdown_half_size_pct": str(PEAK_DRAWDOWN_HALF_SIZE_PCT),
+        "peak_drawdown_quarter_size_pct": str(PEAK_DRAWDOWN_QUARTER_SIZE_PCT),
+        "peak_drawdown_emergency_lock_pct": str(PEAK_DRAWDOWN_EMERGENCY_LOCK_PCT),
+    }
+
 
 class AdaptiveRiskError(RuntimeError):
     pass
@@ -93,9 +133,9 @@ def evaluate_and_record_adaptive_risk(
         # The 2% portfolio figure is a soft target. Size scales down as
         # aggregate stop-risk rises; only severe drawdown or 5% aggregate risk
         # activates an emergency lock on new SAMER entries.
-        daily_emergency = daily_dd >= Decimal("8.0")
-        peak_emergency = peak_dd >= Decimal("15.0")
-        aggregate_emergency = aggregate_pct >= Decimal("5.0")
+        daily_emergency = daily_dd >= DAILY_DRAWDOWN_EMERGENCY_LOCK_PCT
+        peak_emergency = peak_dd >= PEAK_DRAWDOWN_EMERGENCY_LOCK_PCT
+        aggregate_emergency = aggregate_pct >= PORTFOLIO_OPEN_RISK_EMERGENCY_LOCK_PCT
         if daily_emergency or peak_emergency or aggregate_emergency:
             allowed = False
             drawdown_multiplier = Decimal("0")
@@ -108,28 +148,28 @@ def evaluate_and_record_adaptive_risk(
             budget = Decimal("0")
         else:
             drawdown_multiplier = Decimal("1")
-            if daily_dd >= Decimal("4.0") or peak_dd >= Decimal("8.0"):
+            if daily_dd >= DAILY_DRAWDOWN_QUARTER_SIZE_PCT or peak_dd >= PEAK_DRAWDOWN_QUARTER_SIZE_PCT:
                 drawdown_multiplier = Decimal("0.25")
-            elif daily_dd >= Decimal("2.0") or peak_dd >= Decimal("5.0"):
+            elif daily_dd >= DAILY_DRAWDOWN_HALF_SIZE_PCT or peak_dd >= PEAK_DRAWDOWN_HALF_SIZE_PCT:
                 drawdown_multiplier = Decimal("0.50")
-            elif daily_dd >= Decimal("1.0") or peak_dd >= Decimal("3.0"):
+            elif daily_dd >= DAILY_DRAWDOWN_SOFT_REDUCTION_PCT or peak_dd >= PEAK_DRAWDOWN_SOFT_REDUCTION_PCT:
                 drawdown_multiplier = Decimal("0.75")
 
             # Scale progressively rather than collapsing to 10% at 4% open
             # risk. The independent 5% emergency headroom remains the hard cap.
             aggregate_multiplier = Decimal("1")
-            if aggregate_pct >= Decimal("4.0"):
-                aggregate_multiplier = Decimal("0.50")
-            elif aggregate_pct >= Decimal("3.0"):
-                aggregate_multiplier = Decimal("0.65")
-            elif aggregate_pct >= Decimal("2.0"):
-                aggregate_multiplier = Decimal("0.80")
-            elif aggregate_pct >= Decimal("1.0"):
-                aggregate_multiplier = Decimal("0.90")
+            if aggregate_pct >= AGGREGATE_RISK_SIZE_SCALING[0][0]:
+                aggregate_multiplier = AGGREGATE_RISK_SIZE_SCALING[0][1]
+            elif aggregate_pct >= AGGREGATE_RISK_SIZE_SCALING[1][0]:
+                aggregate_multiplier = AGGREGATE_RISK_SIZE_SCALING[1][1]
+            elif aggregate_pct >= AGGREGATE_RISK_SIZE_SCALING[2][0]:
+                aggregate_multiplier = AGGREGATE_RISK_SIZE_SCALING[2][1]
+            elif aggregate_pct >= AGGREGATE_RISK_SIZE_SCALING[3][0]:
+                aggregate_multiplier = AGGREGATE_RISK_SIZE_SCALING[3][1]
 
             multiplier = min(drawdown_multiplier, aggregate_multiplier)
-            per_trade_budget = eq * Decimal("0.005") * multiplier * correlation_multiplier
-            emergency_headroom = max(Decimal("0"), eq * Decimal("5.0") / 100 - open_risk)
+            per_trade_budget = eq * PER_TRADE_RISK_PCT * multiplier * correlation_multiplier
+            emergency_headroom = max(Decimal("0"), eq * PORTFOLIO_OPEN_RISK_EMERGENCY_LOCK_PCT / 100 - open_risk)
             budget = min(per_trade_budget, emergency_headroom)
             allowed = budget > 0
             if aggregate_multiplier < drawdown_multiplier:

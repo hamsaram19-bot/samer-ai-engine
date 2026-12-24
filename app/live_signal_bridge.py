@@ -29,7 +29,11 @@ from app.live_risk_snapshot import (
 from app.risk_guard import RiskPolicy, RiskSnapshot, RiskRejected, require_risk_approval
 from app.live_kill_switch import DurableLiveKillSwitch, KillSwitchUnavailable
 from app.financial_advisor import build_financial_advice
-from app.adaptive_risk_policy import evaluate_and_record_adaptive_risk, AdaptiveRiskError
+from app.adaptive_risk_policy import (
+    evaluate_and_record_adaptive_risk, risk_policy_report, AdaptiveRiskError,
+    PER_TRADE_RISK_PCT, PORTFOLIO_OPEN_RISK_SOFT_TARGET_PCT,
+    PORTFOLIO_OPEN_RISK_EMERGENCY_LOCK_PCT,
+)
 
 
 def _build_financial_advice_safely(**inputs: Any) -> dict[str, Any]:
@@ -701,8 +705,8 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             # Adaptive SAMER limits complement, and never replace, Toobit's
             # exact contract/leverage/margin filters. Drawdown scaling is applied
             # separately from the verified account equity high-water ledger.
-            per_trade_risk_pct=Decimal("0.005"),
-            portfolio_open_risk_pct=Decimal("0.05"),
+            per_trade_risk_pct=PER_TRADE_RISK_PCT,
+            portfolio_open_risk_pct=PORTFOLIO_OPEN_RISK_EMERGENCY_LOCK_PCT / Decimal("100"),
             daily_loss_limit_pct=None,
             max_leverage=configured_leverage,
             max_single_position_notional_pct=None,
@@ -892,7 +896,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         equity_usdt=equity,
         per_trade_risk_budget_usdt=adaptive_risk.quantity_risk_budget_usdt,
         existing_open_risk_usdt=existing_open_risk,
-        portfolio_open_risk_limit_pct=Decimal("0.02"),
+        portfolio_open_risk_limit_pct=PORTFOLIO_OPEN_RISK_SOFT_TARGET_PCT / Decimal("100"),
         minimum_net_reward_risk_ratio=None,
     )
     _emit_financial_advice_log(
@@ -990,20 +994,8 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         "notional_usdt": format(notional, "f"),
         "required_margin_at_configured_leverage_usdt": format(required_margin, "f"),
         "risk_limits": {
-            "policy_version": adaptive_risk.policy_version,
+            **risk_policy_report(),
             "automatic_limits": "adaptive_per_trade_and_aggregate_risk_plus_durable_equity_drawdown",
-            "per_trade_risk_pct": "0.5",
-            "portfolio_open_risk_soft_target_pct": "2.0",
-            "portfolio_open_risk_emergency_lock_pct": "5.0",
-            "aggregate_risk_size_scaling_pct": {"1.0": "0.90", "2.0": "0.80", "3.0": "0.65", "4.0": "0.50"},
-            "daily_drawdown_soft_reduction_pct": "1.0",
-            "daily_drawdown_half_size_pct": "2.0",
-            "daily_drawdown_quarter_size_pct": "4.0",
-            "daily_drawdown_emergency_lock_pct": "8.0",
-            "peak_drawdown_soft_reduction_pct": "3.0",
-            "peak_drawdown_half_size_pct": "5.0",
-            "peak_drawdown_quarter_size_pct": "8.0",
-            "peak_drawdown_emergency_lock_pct": "15.0",
             "daily_drawdown_pct": format(adaptive_risk.daily_drawdown_pct, "f"),
             "peak_drawdown_pct": format(adaptive_risk.peak_drawdown_pct, "f"),
             "aggregate_open_risk_pct": format(adaptive_risk.aggregate_risk_pct, "f"),

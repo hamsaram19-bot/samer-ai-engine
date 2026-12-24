@@ -525,7 +525,7 @@ class ToobitTpslExecutionOrderIdTests(unittest.TestCase):
                     created_at TEXT NOT NULL, updated_at TEXT NOT NULL
                 )""")
                 db.execute("""INSERT INTO samer_order_ledger VALUES
-                    ('client-1','BTC-SWAP-USDT','BUY_OPEN','MARKET','1',NULL,'1','1','FILLED','100',0,'now','now')""")
+                    ('client-1','BTC-SWAP-USDT','BUY','MARKET','1',NULL,'1','1','FILLED','100',0,'now','now')""")
                 db.execute("""INSERT INTO samer_live_order_protection
                     (client_order_id,position_side,stop_price,trigger_by,close_side,created_at,
                      symbol,strategy_event_id,strategy_entry_submitted,stop_loss_order_id,take_profit_order_id)

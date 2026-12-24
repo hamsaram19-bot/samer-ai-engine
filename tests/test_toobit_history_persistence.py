@@ -13,6 +13,68 @@ from app.live_execution import PreparedOrder
 from app.order_ledger import SQLiteOrderLedger
 
 
+class EntryOrderLedgerMismatchDiagnosticsTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.db.execute("""CREATE TABLE samer_order_ledger (
+            client_order_id TEXT, symbol TEXT, side TEXT, executed_quantity TEXT,
+            exchange_order_id TEXT
+        )""")
+        self.db.execute("""CREATE TABLE samer_live_order_protection (
+            client_order_id TEXT, symbol TEXT, position_side TEXT,
+            strategy_event_id TEXT, strategy_entry_submitted INTEGER
+        )""")
+
+    def tearDown(self):
+        self.db.close()
+
+    def add_order(self, *, order_id="1", symbol="BTC-SWAP-USDT", side="BUY",
+                  qty="1", protection=True, protection_symbol="BTC-SWAP-USDT",
+                  position_side="LONG", event_id="event-1", submitted=1):
+        self.db.execute(
+            "INSERT INTO samer_order_ledger VALUES(?,?,?,?,?)",
+            ("client-1", symbol, side, qty, order_id),
+        )
+        if protection:
+            self.db.execute(
+                "INSERT INTO samer_live_order_protection VALUES(?,?,?,?,?)",
+                ("client-1", protection_symbol, position_side, event_id, submitted),
+            )
+
+    def test_exact_ledger_and_protection_metadata_is_eligible(self):
+        self.add_order()
+        result = adapter._diagnose_entry_order_ledger_mismatch(
+            self.db, {"1"}, expected_symbol="BTC-SWAP-USDT",
+            expected_entry_side="BUY", expected_position_side="LONG",
+        )
+        self.assertEqual(result["ledger_row_otherwise_eligible"], 1)
+
+    def test_missing_protection_mapping_is_reported_without_attribution(self):
+        self.add_order(protection=False)
+        result = adapter._diagnose_entry_order_ledger_mismatch(
+            self.db, {"1"}, expected_symbol="BTC-SWAP-USDT",
+            expected_entry_side="BUY", expected_position_side="LONG",
+        )
+        self.assertEqual(result["protection_mapping_missing"], 1)
+
+    def test_strategy_event_and_submission_gates_are_reported(self):
+        self.add_order(event_id=None, submitted=0)
+        result = adapter._diagnose_entry_order_ledger_mismatch(
+            self.db, {"1"}, expected_symbol="BTC-SWAP-USDT",
+            expected_entry_side="BUY", expected_position_side="LONG",
+        )
+        self.assertEqual(result["strategy_event_missing"], 1)
+
+    def test_symbol_side_and_zero_quantity_mismatches_are_separated(self):
+        self.add_order(symbol="ETH-SWAP-USDT")
+        result = adapter._diagnose_entry_order_ledger_mismatch(
+            self.db, {"1"}, expected_symbol="BTC-SWAP-USDT",
+            expected_entry_side="BUY", expected_position_side="LONG",
+        )
+        self.assertEqual(result["ledger_symbol_mismatch"], 1)
+
+
+
 class _ReadOnlyFundingClient:
     fill_time_ms = int(time.time() * 1000) - 10_000
 

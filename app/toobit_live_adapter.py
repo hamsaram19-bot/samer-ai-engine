@@ -3756,12 +3756,16 @@ async def read_live_toobit_reports(
         finally:
             await user_trade_client.aclose()
 
+    history_order_saved_id_count = 0
+
     async def fetch_history_order_report(
         fills: list[dict[str, Any]],
     ) -> tuple[list[dict[str, Any]], list[str], bool]:
+        nonlocal history_order_saved_id_count
         saved_records, load_error = await asyncio.to_thread(
             _load_saved_tpsl_order_records_for_entries, _db_path(), fills,
         )
+        history_order_saved_id_count = len(saved_records)
         if load_error:
             return [], [load_error], False
         if not saved_records:
@@ -3932,6 +3936,7 @@ async def read_live_toobit_reports(
         "records_complete": True,
         "history_order_fetch_complete": history_order_observation_available and not history_order_errors,
         "history_order_count": len(history_order_rows),
+        "history_order_saved_id_count": history_order_saved_id_count,
         "history_order_error_count": len(history_order_errors),
         "history_order_execution_link_count": sum(
             1 for order in history_order_rows

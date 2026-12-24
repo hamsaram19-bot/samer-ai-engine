@@ -4694,8 +4694,10 @@ async def live_15m_position_monitor_background_worker():
 async def live_risk_learning_background_worker():
     """Refresh live equity drawdown and closed-trade attribution independently of market scanning."""
     logger.info("LIVE_RISK_LEARNING_WORKER_STARTED interval_seconds=300")
+    print("LIVE_RISK_LEARNING_WORKER_STARTED interval_seconds=300", flush=True)
     while True:
         if _live_strategy_execution_enabled():
+            print("LIVE_RISK_LEARNING_CYCLE_START live_mode=true", flush=True)
             token = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
             if not internal_token_is_configured(token):
                 logger.warning("LIVE_RISK_AND_OUTCOME_SYNC_UNAVAILABLE reason=internal_api_token_unavailable")
@@ -4940,6 +4942,11 @@ async def start_paper_worker():
         PAPER_TASK = asyncio.create_task(paper_worker())
     if LIVE_RISK_LEARNING_TASK is None or LIVE_RISK_LEARNING_TASK.done():
         LIVE_RISK_LEARNING_TASK = asyncio.create_task(live_risk_learning_background_worker())
+        print(
+            "LIVE_RISK_LEARNING_TASK_SCHEDULED "
+            f"task_running={not LIVE_RISK_LEARNING_TASK.done()}",
+            flush=True,
+        )
     if LIVE_15M_POSITION_MONITOR_TASK is None or LIVE_15M_POSITION_MONITOR_TASK.done():
         LIVE_15M_POSITION_MONITOR_TASK = asyncio.create_task(
             live_15m_position_monitor_background_worker()

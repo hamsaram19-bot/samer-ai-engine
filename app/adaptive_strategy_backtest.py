@@ -61,6 +61,7 @@ def run_regime_adaptive_backtest(
     oos_split_fraction: float = 0.7,
     minimum_oos_trades: int = 20,
     funding_coverage_verified: bool = False,
+    stop_atr_multiplier: float = 1.5,
 ) -> dict[str, Any]:
     """Use only closed signal bars; fill at next open and conservatively resolve intrabar ties."""
     if not isinstance(candles, list) or len(candles) < 80:
@@ -70,6 +71,7 @@ def run_regime_adaptive_backtest(
         (slippage_bps_per_side, "slippage_bps_per_side", 0.0, 100.0),
         (risk_fraction_pct, "risk_fraction_pct", 0.01, 2.0),
         (leverage_cap, "leverage_cap", 1.0, 20.0),
+        (stop_atr_multiplier, "stop_atr_multiplier", 0.1, 3.0),
         (oos_split_fraction, "oos_split_fraction", 0.5, 0.9),
     ):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not minimum <= value <= maximum:
@@ -127,7 +129,7 @@ def run_regime_adaptive_backtest(
         if objective.get("status") != "15M_EDGE_PRESENT":
             i += 1
             continue
-        distance = max(float(decision["atr"]) * 1.5, entry_reference * 0.001)
+        distance = max(float(decision["atr"]) * stop_atr_multiplier, entry_reference * 0.001)
         stop = entry_reference - distance if side == "LONG" else entry_reference + distance
         target = float(objective["target_price"])
         target_distance = abs(target - entry_reference)
@@ -254,7 +256,8 @@ def run_regime_adaptive_backtest(
         "strategy_version": "samer-multi-model-v1",
         "trade_objective_policy": "samer-15m-net-objective-v1",
         "target_horizon_minutes": 15,
-        "stop_distance_policy": "existing_1.5_atr_stop_retained_for_comparison",
+        "stop_distance_policy": "fixed_atr_multiple_parameterized_for_out_of_sample_geometry_comparison",
+        "stop_atr_multiplier": stop_atr_multiplier,
         "candles_used": len(candles),
         "split_time_ms": split_time,
         "validation": {
@@ -282,6 +285,7 @@ def run_regime_adaptive_backtest(
             "funding": ("complete_history_verified" if funding_coverage_verified else "observed_settlement_events_only; coverage unverified; net metrics are screening-only"),
             "position_sizing": "0.5_percent_equity_risk_budget; 3x leverage cap",
             "automatic_live_parameter_promotion": False,
+            "stop_geometry_validation": "research_only; compare identical candles and costs; never auto-promote",
             "15m_target_hit_rate_pct": round(
                 sum(1 for trade in trades if trade["target_hit_within_15m"]) / len(trades) * 100, 2
             ) if trades else None,
@@ -298,4 +302,80 @@ def run_regime_adaptive_backtest(
             ) if trades else None,
         },
         "warning": "Historical simulation is not proof of future profitability. Validate with walk-forward, out-of-sample, and shadow results before promoting strategy changes.",
+    }
+
+
+def compare_stop_geometry_out_of_sample(
+    candles: list[dict[str, Any]], *,
+    stop_atr_multipliers: tuple[float, ...] = (0.25, 0.35, 0.5, 0.75, 1.0, 1.5),
+    fee_bps_per_side: float = 5.0,
+    slippage_bps_per_side: float = 2.0,
+    funding_events: list[dict[str, Any]] | None = None,
+    funding_coverage_verified: bool = False,
+    minimum_oos_trades: int = 20,
+) -> dict[str, Any]:
+    """Compare stop geometry on identical data/costs; research only, never promote automatically."""
+    if not isinstance(stop_atr_multipliers, tuple) or not stop_atr_multipliers:
+        raise ValueError("invalid_stop_geometry_grid")
+    normalized: list[float] = []
+    for value in stop_atr_multipliers:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("invalid_stop_geometry_grid")
+        candidate = float(value)
+        if not math.isfinite(candidate) or not 0.1 <= candidate <= 3.0:
+            raise ValueError("invalid_stop_geometry_grid")
+        if candidate in normalized:
+            raise ValueError("duplicate_stop_geometry_value")
+        normalized.append(candidate)
+    if 1.5 not in normalized:
+        normalized.append(1.5)
+    comparisons = []
+    for multiplier in sorted(normalized):
+        result = run_regime_adaptive_backtest(
+            candles,
+            fee_bps_per_side=fee_bps_per_side,
+            slippage_bps_per_side=slippage_bps_per_side,
+            funding_events=funding_events,
+            funding_coverage_verified=funding_coverage_verified,
+            minimum_oos_trades=minimum_oos_trades,
+            stop_atr_multiplier=multiplier,
+        )
+        oos = result["validation"]["out_of_sample"]
+        folds = result["validation"]["walk_forward"]["folds"]
+        folds_with_trades = [fold for fold in folds if fold["trades"] > 0]
+        positive_folds = sum(1 for fold in folds_with_trades if (fold["net_return_pct"] or 0) > 0)
+        enough_sample = oos["trades"] >= minimum_oos_trades
+        funding_verified = result["funding_coverage_verified"] is True
+        comparisons.append({
+            "stop_atr_multiplier": multiplier,
+            "status": result["status"],
+            "funding_coverage_verified": funding_verified,
+            "out_of_sample": oos,
+            "walk_forward": {
+                "folds_with_trades": len(folds_with_trades),
+                "positive_net_return_folds": positive_folds,
+                "folds": folds,
+            },
+            "sample_adequate": enough_sample,
+            "candidate_for_shadow_only": bool(
+                funding_verified and enough_sample
+                and (oos["net_return_pct"] or 0) > 0
+                and (oos["profit_factor"] or 0) > 1
+                and len(folds_with_trades) >= 3
+                and positive_folds >= 3
+            ),
+        })
+    return {
+        "mode": "STOP_GEOMETRY_OUT_OF_SAMPLE_COMPARISON",
+        "candles_used": len(candles),
+        "same_data_and_costs_for_all_candidates": True,
+        "automatic_parameter_promotion": False,
+        "live_execution_changed": False,
+        "live_stop_policy_changed": False,
+        "funding_coverage_verified": bool(funding_coverage_verified),
+        "comparisons": comparisons,
+        "warning": (
+            "A candidate is only eligible for shadow testing after adequate OOS and walk-forward results "
+            "with verified full funding coverage. No result authorizes live promotion by itself."
+        ),
     }

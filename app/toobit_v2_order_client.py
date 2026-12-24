@@ -496,6 +496,122 @@ class ToobitV2OrderClient:
             cursor = next_cursor
         raise ToobitV2OrderError("toobit_history_order_page_limit_reached")
 
+    async def _list_v2_history_pages(
+        self, *, path: str, operation: str, params: dict[str, Any],
+        page_size: int, max_pages: int,
+    ) -> dict[str, Any]:
+        rows_by_id: dict[str, dict[str, Any]] = {}
+        cursor: str | None = None
+        seen_cursors: set[str] = set()
+        for _ in range(int(max_pages)):
+            page_params = dict(params)
+            if cursor is not None:
+                page_params["orderId"] = cursor
+            response = await self._readonly_get_with_retry(
+                path, page_params, operation=operation,
+            )
+            payload = self._decode(response)
+            page = payload.get("data")
+            if not isinstance(page, list) or len(page) > int(page_size) or any(
+                not isinstance(item, dict) for item in page
+            ):
+                raise ToobitV2OrderError(f"{operation}_unexpected_shape")
+            numeric_ids: list[int] = []
+            for item in page:
+                order_id = str(item.get("orderId") or "").strip()
+                symbol = str(item.get("symbol") or "").strip().upper()
+                if not re.fullmatch(r"[0-9]{1,32}", order_id):
+                    raise ToobitV2OrderError(f"{operation}_order_id_invalid")
+                if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", symbol):
+                    raise ToobitV2OrderError(f"{operation}_symbol_invalid")
+                try:
+                    created_ms = int(str(item.get("time")))
+                except (TypeError, ValueError, OverflowError):
+                    raise ToobitV2OrderError(f"{operation}_time_invalid") from None
+                if created_ms < int(params["startTime"]) or created_ms > int(params["endTime"]):
+                    raise ToobitV2OrderError(f"{operation}_outside_requested_window")
+                numeric_id = int(order_id)
+                if cursor is not None and numeric_id >= int(cursor):
+                    raise ToobitV2OrderError(f"{operation}_cursor_not_exclusive")
+                if order_id in rows_by_id:
+                    raise ToobitV2OrderError(f"{operation}_duplicate_order_id")
+                rows_by_id[order_id] = item
+                numeric_ids.append(numeric_id)
+            if numeric_ids != sorted(numeric_ids, reverse=True):
+                raise ToobitV2OrderError(f"{operation}_page_order_invalid")
+            if len(page) < int(page_size):
+                rows = sorted(rows_by_id.values(), key=lambda item: int(str(item["orderId"])), reverse=True)
+                return {"code": 200, "data": rows, "source": operation.upper() + "_PAGED"}
+            if not numeric_ids:
+                raise ToobitV2OrderError(f"{operation}_empty_full_page")
+            next_cursor = str(min(numeric_ids))
+            if next_cursor in seen_cursors or next_cursor == cursor:
+                raise ToobitV2OrderError(f"{operation}_cursor_stalled")
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+        raise ToobitV2OrderError(f"{operation}_page_limit_reached")
+
+    async def list_history_orders_v2_all(
+        self, *, start_time_ms: int, end_time_ms: int,
+        page_size: int = 1000, max_pages: int = 20,
+        symbol: str | None = None,
+    ) -> dict[str, Any]:
+        """Read account-wide V2 regular order history with exclusive orderId pagination."""
+        if isinstance(start_time_ms, bool) or int(start_time_ms) <= 0:
+            raise ValueError("invalid_history_order_start_time")
+        if isinstance(end_time_ms, bool) or int(end_time_ms) < int(start_time_ms):
+            raise ValueError("invalid_history_order_end_time")
+        if isinstance(page_size, bool) or not 1 <= int(page_size) <= 1000:
+            raise ValueError("invalid_history_order_page_size")
+        if isinstance(max_pages, bool) or not 1 <= int(max_pages) <= 100:
+            raise ValueError("invalid_history_order_max_pages")
+        params: dict[str, Any] = {
+            "category": "USDT", "startTime": int(start_time_ms),
+            "endTime": int(end_time_ms), "limit": int(page_size),
+        }
+        if symbol is not None:
+            normalized = str(symbol).upper()
+            if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
+                raise ValueError("invalid_futures_symbol")
+            params["symbol"] = normalized
+        return await self._list_v2_history_pages(
+            path="/api/v2/futures/history-orders", operation="toobit_history_orders_v2",
+            params=params, page_size=page_size, max_pages=max_pages,
+        )
+
+    async def list_history_algo_orders_v2_all(
+        self, *, start_time_ms: int, end_time_ms: int, stop_category: str,
+        page_size: int = 1000, max_pages: int = 20,
+        symbol: str | None = None,
+    ) -> dict[str, Any]:
+        """Read account-wide V2 terminal conditional orders, including TP/SL execution IDs."""
+        normalized_category = str(stop_category).upper()
+        if normalized_category not in {"STOP", "STOP_PROFIT_LOSS"}:
+            raise ValueError("invalid_history_algo_stop_category")
+        if isinstance(start_time_ms, bool) or int(start_time_ms) <= 0:
+            raise ValueError("invalid_algo_history_start_time")
+        if isinstance(end_time_ms, bool) or int(end_time_ms) < int(start_time_ms):
+            raise ValueError("invalid_algo_history_end_time")
+        if isinstance(page_size, bool) or not 1 <= int(page_size) <= 1000:
+            raise ValueError("invalid_algo_page_size")
+        if isinstance(max_pages, bool) or not 1 <= int(max_pages) <= 100:
+            raise ValueError("invalid_algo_max_pages")
+        params: dict[str, Any] = {
+            "stopCategory": normalized_category, "category": "USDT",
+            "startTime": int(start_time_ms), "endTime": int(end_time_ms),
+            "limit": int(page_size),
+        }
+        if symbol is not None:
+            normalized = str(symbol).upper()
+            if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
+                raise ValueError("invalid_futures_symbol")
+            params["symbol"] = normalized
+        return await self._list_v2_history_pages(
+            path="/api/v2/futures/history-algo-orders",
+            operation=f"toobit_history_algo_orders_{normalized_category.lower()}",
+            params=params, page_size=page_size, max_pages=max_pages,
+        )
+
     async def list_open_orders(self, *, symbol: str) -> dict[str, Any]:
         if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", str(symbol).upper()):
             raise ValueError("invalid_futures_symbol")

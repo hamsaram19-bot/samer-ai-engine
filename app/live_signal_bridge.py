@@ -29,7 +29,7 @@ from app.live_risk_snapshot import (
 from app.risk_guard import RiskPolicy, RiskSnapshot, RiskRejected, require_risk_approval
 from app.live_kill_switch import DurableLiveKillSwitch, KillSwitchUnavailable
 from app.financial_advisor import build_financial_advice
-from app.adaptive_risk_policy import evaluate_and_record_adaptive_risk, AdaptiveRiskError
+from app.adaptive_risk_policy import evaluate_and_record_adaptive_risk, risk_policy_report, AdaptiveRiskError
 
 
 def _build_financial_advice_safely(**inputs: Any) -> dict[str, Any]:
@@ -990,20 +990,8 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         "notional_usdt": format(notional, "f"),
         "required_margin_at_configured_leverage_usdt": format(required_margin, "f"),
         "risk_limits": {
-            "policy_version": adaptive_risk.policy_version,
+            **risk_policy_report(),
             "automatic_limits": "adaptive_per_trade_and_aggregate_risk_plus_durable_equity_drawdown",
-            "per_trade_risk_pct": "0.5",
-            "portfolio_open_risk_soft_target_pct": "2.0",
-            "portfolio_open_risk_emergency_lock_pct": "5.0",
-            "aggregate_risk_size_scaling_pct": {"1.0": "0.90", "2.0": "0.80", "3.0": "0.65", "4.0": "0.50"},
-            "daily_drawdown_soft_reduction_pct": "1.0",
-            "daily_drawdown_half_size_pct": "2.0",
-            "daily_drawdown_quarter_size_pct": "4.0",
-            "daily_drawdown_emergency_lock_pct": "8.0",
-            "peak_drawdown_soft_reduction_pct": "3.0",
-            "peak_drawdown_half_size_pct": "5.0",
-            "peak_drawdown_quarter_size_pct": "8.0",
-            "peak_drawdown_emergency_lock_pct": "15.0",
             "daily_drawdown_pct": format(adaptive_risk.daily_drawdown_pct, "f"),
             "peak_drawdown_pct": format(adaptive_risk.peak_drawdown_pct, "f"),
             "aggregate_open_risk_pct": format(adaptive_risk.aggregate_risk_pct, "f"),
@@ -1016,8 +1004,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             "max_leverage": format(policy.max_leverage, "f"),
             "max_single_position_notional_pct": None,
             "quantity_policy": "minimum_exchange_quantity_only_if_within_adaptive_risk_budget_available_margin_and_exchange_limits",
-            "margin_headroom_reserve_multiple": format(LIVE_MARGIN_HEADROOM_MULTIPLE, "f"),
-        },
+            "margin_headroom_reserve_multiple": format(LIVE_MARGIN_HEADROOM_MULTIPLE, "f"),,
         "snapshot_age_seconds": format(fetch_duration, "f"),
         "snapshot_fetch_duration_seconds": format(fetch_duration, "f"),
         "snapshot_freshness_basis": "fresh_exchange_reads_completed_on_this_request",

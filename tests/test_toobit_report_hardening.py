@@ -43,6 +43,9 @@ class _Client:
     async def get_user_trades(self, **kwargs):
         return {"code": 200, "data": []}
 
+    async def list_history_orders(self, **kwargs):
+        return {"code": 200, "data": []}
+
 
 class _ReportCase(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -344,7 +347,7 @@ class ReportPersistenceHardeningTests(_ReportCase):
             ("0.1", "0.1", "2", None),
         )
         self.assertIsNone(result["positions"][0]["close_reason"])
-        self.assertEqual(result["positions"][0]["close_reason_status"], "NOT_PROVIDED_BY_EXCHANGE")
+        self.assertEqual(result["positions"][0]["close_reason_status"], "CLOSE_FILL_WINDOW_UNVERIFIED")
         self.assertTrue(result["persistence_complete"])
 
     async def test_failed_write_rolls_back_funding_and_history_together(self):
@@ -410,6 +413,76 @@ class ReportPersistenceHardeningTests(_ReportCase):
             result = await self.report([_position_row()])
         self.assertFalse(result["persistence_complete"])
         self.assertEqual(result["persistence_error"], "sqlite_error:OperationalError")
+
+
+class ExactToobitCloseReasonTests(unittest.TestCase):
+    def test_tp_execution_order_id_maps_to_take_profit(self):
+        fill = {"orderId": "501", "symbol": "BTC-SWAP-USDT", "side": "SELL_CLOSE"}
+        orders = [{
+            "orderId": "400", "executedOrderId": "501", "symbol": "BTC-SWAP-USDT",
+            "side": "SELL_CLOSE", "type": "STOP_PROFIT_LOSS", "orderType": "STOP_LONG_PROFIT",
+        }]
+        self.assertEqual(
+            adapter._classify_toobit_close_order(fill, orders),
+            ("TAKE_PROFIT", "EXACT_EXCHANGE_EXECUTION_ORDER_MATCH"),
+        )
+
+    def test_sl_execution_order_id_maps_to_stop_loss(self):
+        fill = {"orderId": "502", "symbol": "BTC-SWAP-USDT", "side": "SELL_CLOSE"}
+        orders = [{
+            "orderId": "401", "executedOrderId": "502", "symbol": "BTC-SWAP-USDT",
+            "side": "SELL_CLOSE", "type": "STOP_PROFIT_LOSS", "orderType": "STOP_LONG_LOSS",
+        }]
+        self.assertEqual(adapter._classify_toobit_close_order(fill, orders)[0], "STOP_LOSS")
+
+    def test_symbol_or_side_mismatch_never_classifies(self):
+        fill = {"orderId": "501", "symbol": "BTC-SWAP-USDT", "side": "SELL_CLOSE"}
+        orders = [{"orderId": "400", "executedOrderId": "501", "symbol": "ETH-SWAP-USDT",
+                   "side": "SELL_CLOSE", "orderType": "STOP_LONG_PROFIT"}]
+        self.assertEqual(adapter._classify_toobit_close_order(fill, orders)[0], None)
+
+    def test_ambiguous_execution_order_id_is_not_classified(self):
+        fill = {"orderId": "501", "symbol": "BTC-SWAP-USDT", "side": "SELL_CLOSE"}
+        orders = [
+            {"orderId": "400", "executedOrderId": "501", "symbol": "BTC-SWAP-USDT",
+             "side": "SELL_CLOSE", "orderType": "STOP_LONG_PROFIT"},
+            {"orderId": "401", "executedOrderId": "501", "symbol": "BTC-SWAP-USDT",
+             "side": "SELL_CLOSE", "orderType": "STOP_LONG_LOSS"},
+        ]
+        self.assertEqual(adapter._classify_toobit_close_order(fill, orders)[1], "CLOSE_ORDER_AMBIGUOUS")
+
+    def test_position_close_reason_requires_unique_position_window_and_exact_order_id(self):
+        row = {
+            "id": "p-1", "symbol": "BTC-SWAP-USDT", "side": "LONG", "status": "CLOSED",
+            "openTime": "1700000000000", "closeTime": "1700000005000",
+        }
+        fills = [{"id": "t-1", "orderId": "501", "symbol": "BTC-SWAP-USDT",
+                  "side": "SELL_CLOSE", "time": "1700000005000"}]
+        orders = [{"orderId": "400", "executedOrderId": "501", "symbol": "BTC-SWAP-USDT",
+                   "side": "SELL_CLOSE", "orderType": "STOP_LONG_PROFIT"}]
+        result = adapter._attribute_toobit_position_close_reasons(
+            [row], fills, orders, history_orders_complete=True,
+            user_trades_complete=True, end_ms=1700000006000,
+        )
+        self.assertEqual(result["p-1"]["close_reason"], "TAKE_PROFIT")
+        self.assertEqual(result["p-1"]["close_reason_status"], "EXACT_EXCHANGE_ORDER_ID_MATCH")
+
+    def test_overlapping_position_windows_remain_unclassified(self):
+        row = {
+            "id": "p-1", "symbol": "BTC-SWAP-USDT", "side": "LONG", "status": "CLOSED",
+            "openTime": "1700000000000", "closeTime": "1700000005000",
+        }
+        other = dict(row, id="p-2", openTime="1700000001000", closeTime="1700000006000")
+        fills = [{"id": "t-1", "orderId": "501", "symbol": "BTC-SWAP-USDT",
+                  "side": "SELL_CLOSE", "time": "1700000005000"}]
+        orders = [{"orderId": "400", "executedOrderId": "501", "symbol": "BTC-SWAP-USDT",
+                   "side": "SELL_CLOSE", "orderType": "STOP_LONG_PROFIT"}]
+        result = adapter._attribute_toobit_position_close_reasons(
+            [row, other], fills, orders, history_orders_complete=True,
+            user_trades_complete=True, end_ms=1700000007000,
+        )
+        self.assertEqual(result["p-1"]["close_reason"], None)
+        self.assertEqual(result["p-1"]["close_reason_status"], "POSITION_FILL_SCOPE_AMBIGUOUS")
 
 
 if __name__ == "__main__":

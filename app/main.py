@@ -518,7 +518,8 @@ async def status():
                 and not LIVE_RISK_LEARNING_TASK.done()
             ),
             "live_outcome_sync_health": dict(LIVE_RISK_LEARNING_STATUS),
-            "live_attribution": "UNIQUE_SYMBOL_SIDE_OPEN_TIME_MATCH",
+            "live_attribution": "EXACT_TOOBIT_ENTRY_ORDER_ID_MATCH_ONLY",
+            "pnl_scope": "REALIZED_PNL_AFTER_TRADING_FEES_FUNDING_UNATTRIBUTED",
             "automatic_live_parameter_promotion": False,
         },
         "risk": ({

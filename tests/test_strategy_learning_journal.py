@@ -32,6 +32,7 @@ class StrategyLearningJournalTests(unittest.TestCase):
         summary = strategy_performance_summary(path=self.path)
         self.assertEqual(summary["groups"][0]["closed_trades"], 1)
         self.assertEqual(summary["groups"][0]["realized_pnl_after_fees_ex_funding"], 12.5)
+        self.assertEqual(summary["live_attribution"], "EXACT_TOOBIT_ENTRY_ORDER_ID_MATCH_ONLY")
         self.assertEqual(summary["pnl_scope"], "TOOBIT_REALIZED_PNL_AFTER_TRADING_FEES_FUNDING_UNATTRIBUTED")
         self.assertEqual(summary["funding_attribution"], "NOT_LINKED_TO_INDIVIDUAL_POSITIONS")
         self.assertEqual(summary["pending_signals"], 0)

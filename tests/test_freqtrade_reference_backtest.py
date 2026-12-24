@@ -78,6 +78,23 @@ class FreqtradeReferenceBacktestTests(unittest.TestCase):
         self.assertIn("freqtrade_futures_sample_reference", result)
         self.assertIn("FSampleStrategy", result["freqtrade_futures_sample_reference"]["strategy"])
 
+    def test_verified_funding_coverage_propagates_to_all_reference_results(self):
+        candles = falling_then_rising_candles()
+        result = compare_samer_to_freqtrade_reference(
+            candles,
+            funding_events=[{"time": candles[20]["time"], "rate": 0.0001, "period": "8H"}],
+            funding_coverage_verified=True,
+            minimum_oos_trades=1,
+        )
+        self.assertTrue(result["funding_coverage_verified"])
+        self.assertTrue(result["samer"]["validation"]["funding_coverage_verified"])
+        self.assertTrue(result["freqtrade_reference"]["validation"]["funding_coverage_verified"])
+        self.assertTrue(result["freqtrade_futures_sample_reference"]["validation"]["funding_coverage_verified"])
+        self.assertEqual(
+            result["comparison_validity"],
+            "SCREENING_ONLY_UNTIL_ADEQUATE_OOS_SAMPLE",
+        )
+
     def test_rejects_bad_candle_time_sequence(self):
         candles = falling_then_rising_candles()
         candles[30]["time"] += 900000

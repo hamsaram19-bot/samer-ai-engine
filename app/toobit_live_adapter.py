@@ -2599,7 +2599,7 @@ def _load_saved_tpsl_order_ids(path: str) -> set[str]:
 def _load_saved_tpsl_order_records_for_entries(
     path: str, user_trade_rows: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], str | None]:
-    """Select only TP/SL IDs linked to exact executed SAMER entry order IDs."""
+    """Select TP/SL IDs linked to exact executed SAMER entry fills, including legacy rows."""
     try:
         _meta_db(path, busy_timeout_seconds=REPORT_SQLITE_BUSY_TIMEOUT_SECONDS)
         with closing(sqlite3.connect(path, timeout=REPORT_SQLITE_BUSY_TIMEOUT_SECONDS)) as db:
@@ -2636,8 +2636,7 @@ def _load_saved_tpsl_order_records_for_entries(
                        WHERE l.exchange_order_id=? AND UPPER(l.symbol)=? AND UPPER(l.side)=?
                          AND CAST(l.executed_quantity AS REAL)>0
                          AND UPPER(COALESCE(m.symbol,''))=?
-                         AND UPPER(m.position_side)=? AND m.strategy_entry_submitted=1
-                         AND m.strategy_event_id IS NOT NULL""",
+                         AND UPPER(m.position_side)=? AND m.strategy_event_id IS NOT NULL""",
                     (order_id, symbol, entry_side, symbol, position_side),
                 ).fetchall()
                 for protection_symbol, protection_side, stop_id, take_id in rows:

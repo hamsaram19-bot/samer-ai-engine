@@ -2816,8 +2816,6 @@ def _verified_close_reason_from_fills(
             matched_reasons.add("TAKE_PROFIT")
         if order_id in staged_profit_order_ids:
             matched_reasons.add("STAGED_PROFIT_TAKE")
-        if order_id in strategy_exit_ids:
-            matched_reasons.add("SAMER_MANAGED_EXIT")
     for fill in trade_fill_rows:
         if (
             str(fill.get("symbol") or "").strip().upper() != symbol

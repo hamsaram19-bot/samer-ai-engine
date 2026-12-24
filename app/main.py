@@ -75,6 +75,7 @@ from app.strategy_learning_journal import record_strategy_signal, record_strateg
 from app.market_candle_history import (
     market_candle_history_count, persist_market_candles,
     load_market_candle_history, merge_market_candle_history,
+    mark_market_history_backfill_attempted,
 )
 from app.adaptive_paper_management import manage_paper_position
 from app.paper_sample_quality import assess_paper_sample
@@ -5272,8 +5273,9 @@ async def market_candle_history_background_worker():
             # The requested full 90-day window is 8,640 15-minute candles.
             # A typo here previously prevented successful backfills from being
             # marked complete, causing repeated full-history exchange paging.
-            if fetch_limit == 8640:
-                MARKET_HISTORY_BACKFILL_ATTEMPTED.add(symbol)
+            mark_market_history_backfill_attempted(
+                symbol, fetch_limit, MARKET_HISTORY_BACKFILL_ATTEMPTED
+            )
             return {
                 "upserted": persisted["upserted"],
                 "stored_candles": persisted["stored_candles"],

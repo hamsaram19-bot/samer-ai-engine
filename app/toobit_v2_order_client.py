@@ -551,6 +551,91 @@ class ToobitV2OrderClient:
             cursor = next_cursor
         raise ToobitV2OrderError(f"{operation}_page_limit_reached")
 
+    async def list_history_tpsl_orders_v1_all(
+        self, *, start_time_ms: int, end_time_ms: int,
+        page_size: int = 1000, max_pages: int = 20,
+    ) -> dict[str, Any]:
+        """Read V1 STOP/TP-SL history account-wide, preserving executedOrderId."""
+        if isinstance(start_time_ms, bool) or int(start_time_ms) <= 0:
+            raise ValueError("invalid_tpsl_history_start_time")
+        if isinstance(end_time_ms, bool) or int(end_time_ms) < int(start_time_ms):
+            raise ValueError("invalid_tpsl_history_end_time")
+        if int(end_time_ms) - int(start_time_ms) > 90 * 24 * 60 * 60 * 1000:
+            raise ValueError("tpsl_history_window_exceeds_90_days")
+        if isinstance(page_size, bool) or not 1 <= int(page_size) <= 1000:
+            raise ValueError("invalid_tpsl_history_page_size")
+        if isinstance(max_pages, bool) or not 1 <= int(max_pages) <= 100:
+            raise ValueError("invalid_tpsl_history_max_pages")
+        base_params: dict[str, Any] = {
+            "type": "STOP", "category": "USDT",
+            "startTime": int(start_time_ms), "endTime": int(end_time_ms),
+            "limit": int(page_size),
+        }
+        rows_by_id: dict[str, dict[str, Any]] = {}
+        cursor: str | None = None
+        seen_cursors: set[str] = set()
+        for _ in range(int(max_pages)):
+            params = dict(base_params)
+            if cursor is not None:
+                params["orderId"] = cursor
+            response = await self._readonly_get_with_retry(
+                "/api/v1/futures/historyOrders", params,
+                operation="toobit_history_tpsl_orders_v1",
+            )
+            if response.is_error:
+                self._decode(response)
+            try:
+                payload = response.json()
+            except ValueError:
+                raise ToobitV2OrderError("toobit_history_tpsl_orders_v1_invalid_json") from None
+            if isinstance(payload, dict):
+                if payload.get("code") not in (None, 0, "0", "SUCCESS", 200, "200"):
+                    raise ToobitV2OrderError("toobit_history_tpsl_orders_v1_rejected")
+                page = payload.get("data")
+            else:
+                page = payload
+            if not isinstance(page, list) or len(page) > int(page_size) or any(
+                not isinstance(item, dict) for item in page
+            ):
+                raise ToobitV2OrderError("toobit_history_tpsl_orders_v1_unexpected_shape")
+            numeric_ids: list[int] = []
+            for item in page:
+                order_id = str(item.get("orderId") or "").strip()
+                symbol = str(item.get("symbol") or "").strip().upper()
+                if not re.fullmatch(r"[0-9]{1,32}", order_id):
+                    raise ToobitV2OrderError("toobit_history_tpsl_order_id_invalid")
+                if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", symbol):
+                    raise ToobitV2OrderError("toobit_history_tpsl_symbol_invalid")
+                try:
+                    created_ms = int(str(item.get("time")))
+                except (TypeError, ValueError, OverflowError):
+                    raise ToobitV2OrderError("toobit_history_tpsl_time_invalid") from None
+                if created_ms < int(start_time_ms) or created_ms > int(end_time_ms):
+                    raise ToobitV2OrderError("toobit_history_tpsl_outside_requested_window")
+                numeric_id = int(order_id)
+                if cursor is not None and numeric_id >= int(cursor):
+                    raise ToobitV2OrderError("toobit_history_tpsl_cursor_not_exclusive")
+                if order_id in rows_by_id:
+                    raise ToobitV2OrderError("toobit_history_tpsl_duplicate_order_id")
+                executed_id = str(item.get("executedOrderId") or "0").strip()
+                if not re.fullmatch(r"[0-9]{1,32}", executed_id):
+                    raise ToobitV2OrderError("toobit_history_tpsl_executed_order_id_invalid")
+                rows_by_id[order_id] = dict(item)
+                numeric_ids.append(numeric_id)
+            if numeric_ids != sorted(numeric_ids, reverse=True):
+                raise ToobitV2OrderError("toobit_history_tpsl_page_order_invalid")
+            if len(page) < int(page_size):
+                rows = sorted(rows_by_id.values(), key=lambda item: int(str(item["orderId"])), reverse=True)
+                return {"code": 200, "data": rows, "source": "V1_HISTORY_TPSL_ORDERS_PAGED"}
+            if not numeric_ids:
+                raise ToobitV2OrderError("toobit_history_tpsl_empty_full_page")
+            next_cursor = str(min(numeric_ids))
+            if next_cursor in seen_cursors or next_cursor == cursor:
+                raise ToobitV2OrderError("toobit_history_tpsl_cursor_stalled")
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+        raise ToobitV2OrderError("toobit_history_tpsl_page_limit_reached")
+
     async def list_history_orders_v2_all(
         self, *, start_time_ms: int, end_time_ms: int,
         page_size: int = 1000, max_pages: int = 20,

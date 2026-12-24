@@ -1577,6 +1577,26 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 2)
         self.assertNotEqual(calls[0].url.query, calls[1].url.query)
 
+    async def test_live_v1_funding_history_retries_rate_limit_with_retry_after(self):
+        calls = []
+
+        def handler(request):
+            calls.append(request)
+            if len(calls) == 1:
+                return httpx.Response(429, headers={"Retry-After": "0.15"}, json={"code": "RATE_LIMIT"})
+            return httpx.Response(200, json=[{"id": "900", "symbol": "BTC-SWAP-USDT", "flowType": "FUNDING_SETTLEMENT", "change": "-0.1", "created": "1500"}])
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), base_url="https://api.toobit.com"
+        ) as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            result = await client.get_futures_balance_flow(
+                symbol="BTC-SWAP-USDT", start_time_ms=1000, end_time_ms=2000,
+            )
+        self.assertEqual(result["data"][0]["id"], "900")
+        self.assertEqual(len(calls), 2)
+        self.assertNotEqual(calls[0].url.query, calls[1].url.query)
+
     async def test_live_v1_funding_history_does_not_retry_authentication_failure(self):
         calls = []
         def handler(request):

@@ -43,6 +43,9 @@ class _Client:
     async def get_user_trades(self, **kwargs):
         return {"code": 200, "data": []}
 
+    async def list_history_algo_orders_v2_all(self, **kwargs):
+        return {"code": 200, "data": []}
+
 
 class _ReportCase(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -490,6 +493,62 @@ class ReportPersistenceHardeningTests(_ReportCase):
             result = await self.report([_position_row()])
         self.assertFalse(result["persistence_complete"])
         self.assertEqual(result["persistence_error"], "sqlite_error:OperationalError")
+
+
+class ToobitTpslExecutionOrderIdTests(unittest.TestCase):
+    def test_long_stop_and_take_profit_algo_ids_resolve_to_exact_execution_ids(self):
+        row = {"symbol": "BTC-SWAP-USDT", "side": "LONG"}
+        orders = [
+            {"orderId": "sl-algo", "executedOrderId": "501", "symbol": "BTC-SWAP-USDT",
+             "positionSide": "LONG", "status": "ORDER_FILLED", "stopOrderType": "STOP_LOSS"},
+            {"orderId": "tp-algo", "executedOrderId": "502", "symbol": "BTC-SWAP-USDT",
+             "positionSide": "LONG", "status": "ORDER_FILLED", "stopOrderType": "TAKE_PROFIT"},
+        ]
+        self.assertEqual(
+            adapter._verified_tpsl_execution_order_ids(
+                row, stop_loss_order_ids={"sl-algo"}, take_profit_order_ids={"tp-algo"},
+                history_order_rows=orders,
+            ),
+            ({"501"}, {"502"}),
+        )
+
+    def test_short_tpsl_resolves_with_short_position_side(self):
+        row = {"symbol": "ETH-SWAP-USDT", "side": "SHORT"}
+        orders = [
+            {"orderId": "sl-algo", "executedOrderId": "601", "symbol": "ETH-SWAP-USDT",
+             "positionSide": "SHORT", "status": "ORDER_FILLED", "stopOrderType": "STOP_LOSS"},
+            {"orderId": "tp-algo", "executedOrderId": "602", "symbol": "ETH-SWAP-USDT",
+             "positionSide": "SHORT", "status": "ORDER_FILLED", "stopOrderType": "TAKE_PROFIT"},
+        ]
+        self.assertEqual(
+            adapter._verified_tpsl_execution_order_ids(
+                row, stop_loss_order_ids={"sl-algo"}, take_profit_order_ids={"tp-algo"},
+                history_order_rows=orders,
+            ),
+            ({"601"}, {"602"}),
+        )
+
+    def test_wrong_symbol_side_status_type_and_zero_execution_id_are_ignored(self):
+        row = {"symbol": "BTC-SWAP-USDT", "side": "LONG"}
+        orders = [
+            {"orderId": "sl-algo", "executedOrderId": "701", "symbol": "ETH-SWAP-USDT",
+             "positionSide": "LONG", "status": "ORDER_FILLED", "stopOrderType": "STOP_LOSS"},
+            {"orderId": "sl-algo", "executedOrderId": "702", "symbol": "BTC-SWAP-USDT",
+             "positionSide": "SHORT", "status": "ORDER_FILLED", "stopOrderType": "STOP_LOSS"},
+            {"orderId": "sl-algo", "executedOrderId": "703", "symbol": "BTC-SWAP-USDT",
+             "positionSide": "LONG", "status": "ORDER_CANCELED", "stopOrderType": "STOP_LOSS"},
+            {"orderId": "sl-algo", "executedOrderId": "0", "symbol": "BTC-SWAP-USDT",
+             "positionSide": "LONG", "status": "ORDER_FILLED", "stopOrderType": "STOP_LOSS"},
+            {"orderId": "sl-algo", "executedOrderId": "704", "symbol": "BTC-SWAP-USDT",
+             "positionSide": "LONG", "status": "ORDER_FILLED", "stopOrderType": "TAKE_PROFIT"},
+        ]
+        self.assertEqual(
+            adapter._verified_tpsl_execution_order_ids(
+                row, stop_loss_order_ids={"sl-algo"}, take_profit_order_ids=set(),
+                history_order_rows=orders,
+            ),
+            (set(), set()),
+        )
 
 
 if __name__ == "__main__":

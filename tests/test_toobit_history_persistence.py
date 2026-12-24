@@ -23,6 +23,9 @@ class _ReadOnlyFundingClient:
     async def aclose(self):
         return None
 
+    async def list_history_algo_orders_v2_all(self, **kwargs):
+        return {"code": 200, "data": []}
+
     async def get_user_trades(self, *, symbol, **kwargs):
         if symbol != "BTC-SWAP-USDT":
             return {"code": 200, "data": []}

@@ -1036,17 +1036,23 @@ async def fetch_closed_futures_mark_price_candles(symbol: str, interval: str, li
     cursor = start_ms
     received: dict[int, dict[str, Any]] = {}
     page_number = 0
-    max_pages = min(10, max(1, (target_rows + 1999) // 2000 + 1))
+    # Toobit mark-price kline reads are bounded to 1,000 rows per request.
+    # Keep each time window within that cap and advance from the last returned
+    # closed candle; a larger limit parameter can be silently truncated and
+    # leave an apparently valid but incomplete history.
+    page_limit = 1000
+    page_span_ms = page_limit * candle_ms
+    max_pages = min(10, max(1, (target_rows + page_limit - 1) // page_limit + 1))
     while cursor < now_ms and len(received) < target_rows and page_number < max_pages:
-        end_ms = min(now_ms, cursor + 2000 * candle_ms)
+        end_ms = min(now_ms, cursor + page_span_ms)
         raw = await toobit_get(
             f"/quote/v1/markPrice/klines?symbol={contract_symbol}&interval={interval}"
-            f"&from={cursor}&to={end_ms}&limit=2000"
+            f"&from={cursor}&to={end_ms}&limit={page_limit}"
         )
         page_number += 1
         try:
             page = normalize_toobit_mark_price_klines(
-                raw, interval_ms=candle_ms, now_ms=now_ms, limit=2000
+                raw, interval_ms=candle_ms, now_ms=now_ms, limit=page_limit
             )
         except ValueError as exc:
             logger.warning(
@@ -1750,9 +1756,8 @@ def chronological_holdout_evaluation(trades, candles, split_fraction=0.70, minim
 async def adaptive_strategy_backtest(
     symbol: str,
     interval: str = Query("15m", pattern="^15m$"),
-    # The Toobit mark-price endpoint supports up to 2000 rows per request.
-    # Leave three rows for closed-candle normalization and use the larger
-    # historical window for more meaningful out-of-sample reference samples.
+    # Fetch the larger historical window through Toobit's 1,000-row pages.
+    # Leave three rows for closed-candle normalization.
     limit: int = Query(1000, ge=80, le=8500),
     fee_bps_per_side: float = Query(5.0, ge=0, le=100),
     slippage_bps_per_side: float = Query(2.0, ge=0, le=100),

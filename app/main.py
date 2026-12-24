@@ -66,7 +66,7 @@ from app.adaptive_audit_worker import adaptive_readonly_audit_background_worker
 from app.adaptive_shadow_worker import adaptive_shadow_background_worker
 from app.adaptive_strategy_engine import select_regime_aware_strategy
 from app.short_horizon_objective import evaluate_15m_trade_objective, evaluate_open_position_15m_monitor
-from app.adaptive_strategy_backtest import run_regime_adaptive_backtest
+from app.adaptive_strategy_backtest import run_regime_adaptive_backtest, compare_stop_geometry_out_of_sample
 from app.correlation_risk import close_returns, assess_candidate_correlation
 from app.adaptive_risk_policy import evaluate_and_record_adaptive_risk
 from app.live_portfolio_analytics import verified_equity_from_analytics
@@ -1717,6 +1717,7 @@ async def adaptive_strategy_backtest(
     limit: int = Query(500, ge=80, le=1000),
     fee_bps_per_side: float = Query(5.0, ge=0, le=100),
     slippage_bps_per_side: float = Query(2.0, ge=0, le=100),
+    compare_stop_geometry: bool = Query(False),
 ):
     """Cost-aware adaptive strategy backtest with chronological holdout; no exchange mutations."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{3,40}", symbol):
@@ -1762,12 +1763,21 @@ async def adaptive_strategy_backtest(
     if funding_events:
         funding_status = "AVAILABLE_PARTIAL_POSSIBLE"
     try:
-        result = run_regime_adaptive_backtest(
-            candles,
-            fee_bps_per_side=fee_bps_per_side,
-            slippage_bps_per_side=slippage_bps_per_side,
-            funding_events=funding_events,
-        )
+        if compare_stop_geometry:
+            result = compare_stop_geometry_out_of_sample(
+                candles,
+                fee_bps_per_side=fee_bps_per_side,
+                slippage_bps_per_side=slippage_bps_per_side,
+                funding_events=funding_events,
+                funding_coverage_verified=False,
+            )
+        else:
+            result = run_regime_adaptive_backtest(
+                candles,
+                fee_bps_per_side=fee_bps_per_side,
+                slippage_bps_per_side=slippage_bps_per_side,
+                funding_events=funding_events,
+            )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=f"adaptive_backtest_invalid:{str(exc)[:100]}") from None
     return {

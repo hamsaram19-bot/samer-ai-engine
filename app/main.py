@@ -1169,7 +1169,11 @@ async def fetch_closed_futures_mark_price_candles(symbol: str, interval: str, li
         if not page:
             cursor = end_ms
             continue
-        next_cursor = max(int(candle["time"]) for candle in page) + candle_ms
+        # Toobit treats the `from` boundary as exclusive. Resume from the
+        # last returned candle timestamp (not the next candle timestamp) so
+        # the next page begins with the immediately following candle. If an
+        # inclusive response ever occurs, deduplication below handles overlap.
+        next_cursor = max(int(candle["time"]) for candle in page)
         if next_cursor <= cursor:
             # Toobit may return the latest retained page again when the
             # requested start predates its available mark-price history.

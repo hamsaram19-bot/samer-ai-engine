@@ -2450,6 +2450,56 @@ def _history_optional_decimal(value: Any, field: str) -> Decimal:
     return _history_decimal(value, field)
 
 
+def _verified_close_reason_from_fills(
+    row: dict[str, Any],
+    trade_fill_rows: list[dict[str, Any]],
+    *,
+    stop_loss_order_ids: set[str],
+    take_profit_order_ids: set[str],
+    staged_profit_order_ids: set[str],
+    end_ms: int,
+) -> str | None:
+    """Classify only a close whose exact executed order ID is in SAMER's protection ledger."""
+    if str(row.get("status") or "").upper() != "CLOSED":
+        return None
+    symbol = str(row.get("symbol") or "").strip().upper()
+    position_side = str(row.get("side") or "").strip().upper()
+    closing_side = "SELL_CLOSE" if position_side == "LONG" else "BUY_CLOSE" if position_side == "SHORT" else ""
+    if not symbol or not closing_side:
+        return None
+    open_ms = _history_open_time(row, end_ms)
+    if open_ms is None:
+        return None
+    try:
+        close_ms = _history_close_time(row)
+    except HTTPException:
+        return None
+    if close_ms < open_ms:
+        return None
+    matched_reasons: set[str] = set()
+    for fill in trade_fill_rows:
+        if (
+            str(fill.get("symbol") or "").strip().upper() != symbol
+            or str(fill.get("side") or "").strip().upper() != closing_side
+            or fill.get("orderId") in (None, "")
+        ):
+            continue
+        try:
+            fill_time_ms = int(str(fill.get("time")))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if fill_time_ms < open_ms or fill_time_ms > close_ms + 5000:
+            continue
+        order_id = str(fill.get("orderId") or "").strip()
+        if order_id in stop_loss_order_ids:
+            matched_reasons.add("STOP_LOSS")
+        if order_id in take_profit_order_ids:
+            matched_reasons.add("TAKE_PROFIT")
+        if order_id in staged_profit_order_ids:
+            matched_reasons.add("STAGED_PROFIT_TAKE")
+    return next(iter(matched_reasons)) if len(matched_reasons) == 1 else None
+
+
 def _history_close_time(row: dict[str, Any]) -> int:
     raw = row.get("closeTime")
     if isinstance(raw, bool) or raw in (None, ""):
@@ -2869,7 +2919,15 @@ def _persist_report_history(
                 "matched": 0,
                 "journal_updated": 0,
                 "journal_missing": 0,
+                "close_reason_stop_loss": 0,
+                "close_reason_take_profit": 0,
+                "close_reason_staged_profit": 0,
+                "close_reason_unknown": 0,
             }
+            close_reason_by_position: dict[str, str] = {}
+            has_staged_intents = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='samer_staged_profit_intents'"
+            ).fetchone() is not None
             if has_order_ledger:
                 for row in history_rows:
                     open_ms = _history_open_time(row, attribution_end_ms)
@@ -2925,6 +2983,45 @@ def _persist_report_history(
                         continue
                     (client_order_id, event_id), verified_entry_order_ids = next(iter(matched.items()))
                     verified_entry_order_id = sorted(verified_entry_order_ids)[0]
+                    protection_ids = db.execute(
+                        "SELECT stop_loss_order_id,take_profit_order_id FROM samer_live_order_protection WHERE client_order_id=?",
+                        (client_order_id,),
+                    ).fetchone()
+                    stop_loss_order_ids = {str(protection_ids[0]).strip()} if protection_ids and protection_ids[0] else set()
+                    take_profit_order_ids = {str(protection_ids[1]).strip()} if protection_ids and protection_ids[1] else set()
+                    staged_profit_order_ids: set[str] = set()
+                    if has_staged_intents:
+                        for entry_order_id in verified_entry_order_ids:
+                            position_key = f"toobit-entry:{client_order_id}:{entry_order_id}"
+                            staged_rows = db.execute(
+                                """SELECT exchange_order_id,pre_close_stop_order_id,pre_close_take_profit_order_id
+                                   FROM samer_staged_profit_intents WHERE position_key=?""",
+                                (position_key,),
+                            ).fetchall()
+                            for staged_order_id, prior_stop_id, prior_tp_id in staged_rows:
+                                if staged_order_id not in (None, ""):
+                                    staged_profit_order_ids.add(str(staged_order_id).strip())
+                                if prior_stop_id not in (None, ""):
+                                    stop_loss_order_ids.add(str(prior_stop_id).strip())
+                                if prior_tp_id not in (None, ""):
+                                    take_profit_order_ids.add(str(prior_tp_id).strip())
+                    close_reason = _verified_close_reason_from_fills(
+                        row, trade_fill_rows,
+                        stop_loss_order_ids=stop_loss_order_ids,
+                        take_profit_order_ids=take_profit_order_ids,
+                        staged_profit_order_ids=staged_profit_order_ids,
+                        end_ms=attribution_end_ms,
+                    )
+                    position_id = str(row.get("id") or "").strip()
+                    if close_reason and position_id:
+                        close_reason_by_position[position_id] = close_reason
+                        attribution_diagnostics[{
+                            "STOP_LOSS": "close_reason_stop_loss",
+                            "TAKE_PROFIT": "close_reason_take_profit",
+                            "STAGED_PROFIT_TAKE": "close_reason_staged_profit",
+                        }[close_reason]] += 1
+                    else:
+                        attribution_diagnostics["close_reason_unknown"] += 1
                     try:
                         pnl = Decimal(str(row.get("realizedPnL")))
                     except Exception:
@@ -2968,7 +3065,8 @@ def _persist_report_history(
                 "history_rows=%s ledger_available=%s missing_open_time=%s "
                 "unsupported_side=%s no_entry_fill=%s no_ledger_match=%s "
                 "ambiguous_match=%s invalid_realized_pnl=%s missing_position_id=%s "
-                "matched=%s journal_updated=%s journal_missing=%s"
+                "matched=%s journal_updated=%s journal_missing=%s close_reason_stop_loss=%s "
+                "close_reason_take_profit=%s close_reason_staged_profit=%s close_reason_unknown=%s"
                 % (
                     attribution_diagnostics["history_rows"],
                     attribution_diagnostics["ledger_available"],
@@ -2982,6 +3080,10 @@ def _persist_report_history(
                     attribution_diagnostics["matched"],
                     attribution_diagnostics["journal_updated"],
                     attribution_diagnostics["journal_missing"],
+                    attribution_diagnostics["close_reason_stop_loss"],
+                    attribution_diagnostics["close_reason_take_profit"],
+                    attribution_diagnostics["close_reason_staged_profit"],
+                    attribution_diagnostics["close_reason_unknown"],
                 ),
                 flush=True,
             )
@@ -2994,7 +3096,7 @@ def _persist_report_history(
                         leverage, realized_pnl_usdt, realized_pnl_without_fee_usdt,
                         open_fee_usdt, close_fee_usdt, funding_cost_usdt, close_reason,
                         source_payload_json, first_recorded_at, last_seen_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
                     ON CONFLICT(exchange_position_id) DO UPDATE SET
                         symbol=excluded.symbol, side=excluded.side,
                         status=CASE WHEN samer_closed_trade_history.status='CLOSED'
@@ -3037,6 +3139,7 @@ def _persist_report_history(
                     None if row.get("realizedPnlWithoutFee") in (None, "") else str(row.get("realizedPnlWithoutFee")),
                     None if row.get("openFee") in (None, "") else str(_history_decimal(row.get("openFee"), "openFee")),
                     None if row.get("closeFee") in (None, "") else str(_history_decimal(row.get("closeFee"), "closeFee")),
+                    close_reason_by_position.get(str(row.get("id") or "")),
                     json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str),
                     recorded_at, recorded_at,
                 ))

@@ -4962,7 +4962,1250 @@ async def live_15m_position_monitor_background_worker():
                 )
         await asyncio.sleep(60)
 
+def _safe_toobit_symbol_conflict_samples(errors: Any) -> str:
+    """Expose bounded symbol identity samples for diagnosing fail-closed conflicts."""
+    if not isinstance(errors, (list, tuple)):
+        return "none"
+    samples = []
+    marker = "balance_flow_page_symbol_conflict:"
+    for raw in errors:
+        if not isinstance(raw, str) or marker not in raw:
+            continue
+        detail = raw.split(marker, 1)[1]
+        safe = re.sub(r"[^A-Za-z0-9_=-]", "_", detail)[:160]
+        if safe:
+            samples.append(safe)
+    return "|".join(samples[:5]) or "none"
+
+
 def _safe_toobit_error_categories(errors: Any) -> str:
+    """Return bounded error codes without symbols, order IDs, or raw messages."""
+    if not isinstance(errors, (list, tuple)):
+        return "none"
+    counts: dict[str, int] = {}
+    for raw in errors:
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        parts = raw.strip().split(":")
+        if not parts[0].startswith((
+            "funding_", "open_position_", "conflicting_duplicate_",
+            "user_trade_", "toobit_",
+        )):
+            parts = parts[1:]
+        if not parts:
+            category = "unknown"
+        elif parts[0] in {
+            "toobit_balance_flow_transport",
+            "toobit_funding_flow_transport",
+            "toobit_user_trades_transport",
+        } and len(parts) > 1:
+            category = f"{parts[0]}_{parts[1]}"
+        else:
+            category = parts[0]
+        counts[category] = counts.get(category, 0) + 1
+    return ",".join(f"{key}:{counts[key]}" for key in sorted(counts)) or "none"
+
+
+def _safe_toobit_history_http_detail(detail: Any) -> str:
+    """Map known report HTTP details to safe codes; never log raw payloads or IDs."""
+    value = str(detail or "").strip()
+    exact = {
+        "Toobit history pagination depth exceeded": "history_pagination_depth_exceeded",
+        "Unexpected Toobit history-position response": "unexpected_history_position_response",
+        "Unable to fetch complete Toobit position history": "history_fetch_failed",
+        "Conflicting duplicate Toobit history position": "conflicting_duplicate_history_position",
+        "Toobit history response contains a non-object row": "non_object_history_row",
+        "Toobit history row is missing its stable position ID": "missing_position_id",
+        "Toobit API credentials unavailable": "credentials_unavailable",
+        "Toobit API credentials invalid": "credentials_invalid",
+        "Unauthorized": "unauthorized",
+        "Persisted Toobit trade-fill history unavailable": "trade_fill_storage_unavailable",
+    }
+    if value in exact:
+        return exact[value]
+    if value.startswith("days must be"):
+        return "invalid_days"
+    if value.startswith("limit must be"):
+        return "invalid_limit"
+    if value.startswith("Toobit history row is missing "):
+        return "missing_history_field"
+    if value.startswith("Toobit history row has invalid "):
+        return "invalid_history_field"
+    if value.startswith("Toobit history row has non-finite "):
+        return "non_finite_history_field"
+    return "unclassified_http_exception"
+
+
+async def live_risk_learning_background_worker():
+    """Refresh live equity drawdown and closed-trade attribution independently of market scanning."""
+    started_at = datetime.now(timezone.utc).isoformat()
+    LIVE_RISK_LEARNING_STATUS.update({
+        "worker_started_at": started_at,
+        "cycle_in_progress": False,
+        "last_cycle_error": None,
+    })
+    logger.info("LIVE_RISK_LEARNING_WORKER_STARTED interval_seconds=300")
+    print("LIVE_RISK_LEARNING_WORKER_STARTED interval_seconds=300", flush=True)
+    while True:
+        if _live_strategy_execution_enabled():
+            cycle_started_at = datetime.now(timezone.utc).isoformat()
+            LIVE_RISK_LEARNING_STATUS.update({
+                "cycle_started_at": cycle_started_at,
+                "cycle_in_progress": True,
+                "last_cycle_error": None,
+            })
+            print("LIVE_RISK_LEARNING_CYCLE_START live_mode=true", flush=True)
+            sync_days = _live_outcome_sync_days(
+                LIVE_RISK_LEARNING_STATUS.get("cycles_completed")
+            )
+            sync_cycle = int(LIVE_RISK_LEARNING_STATUS.get("cycles_completed") or 0) + 1
+            token = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
+            if not internal_token_is_configured(token):
+                error = "internal_api_token_unavailable"
+                LIVE_RISK_LEARNING_STATUS["last_cycle_error"] = error
+                logger.warning("LIVE_RISK_AND_OUTCOME_SYNC_UNAVAILABLE reason=%s", error)
+                print("LIVE_RISK_AND_OUTCOME_SYNC_UNAVAILABLE reason=%s" % error, flush=True)
+            else:
+                try:
+                    print("LIVE_RISK_EQUITY_READ_START", flush=True)
+                    portfolio_report = await asyncio.wait_for(
+                        read_live_portfolio_analytics(
+                            Response(), authorization=f"Bearer {token}"
+                        ),
+                        timeout=35.0,
+                    )
+                    equity = verified_equity_from_analytics(portfolio_report)
+                    risk_snapshot = evaluate_and_record_adaptive_risk(
+                        equity=equity, existing_open_risk="0",
+                        candidate_risk_per_unit="1",
+                    )
+                    equity_checked_at = datetime.now(timezone.utc).isoformat()
+                    LIVE_RISK_LEARNING_STATUS["last_equity_snapshot_at"] = equity_checked_at
+                    logger.info(
+                        "LIVE_ADAPTIVE_RISK_EQUITY_SNAPSHOT status=verified daily_drawdown_pct=%s peak_drawdown_pct=%s reason=%s",
+                        format(risk_snapshot.daily_drawdown_pct, "f"),
+                        format(risk_snapshot.peak_drawdown_pct, "f"),
+                        risk_snapshot.reason,
+                    )
+                    print(
+                        "LIVE_RISK_EQUITY_READ_OK daily_drawdown_pct=%s peak_drawdown_pct=%s" % (
+                            format(risk_snapshot.daily_drawdown_pct, "f"),
+                            format(risk_snapshot.peak_drawdown_pct, "f"),
+                        ),
+                        flush=True,
+                    )
+                except Exception as risk_snapshot_exc:
+                    error = type(risk_snapshot_exc).__name__
+                    LIVE_RISK_LEARNING_STATUS["last_cycle_error"] = "equity_snapshot:" + error
+                    logger.warning(
+                        "LIVE_ADAPTIVE_RISK_EQUITY_SNAPSHOT_UNAVAILABLE error=%s", error,
+                    )
+                    print("LIVE_RISK_EQUITY_READ_FAILED error=%s" % error, flush=True)
+                try:
+                    print(f"LIVE_STRATEGY_OUTCOME_SYNC_START history_days={sync_days} cycle={sync_cycle}", flush=True)
+                    report = await asyncio.wait_for(
+                        read_live_toobit_reports(
+                            Response(), days=sync_days, limit=500,
+                            authorization=f"Bearer {token}",
+                        ),
+                        timeout=LIVE_OUTCOME_SYNC_TIMEOUT_SECONDS,
+                    )
+                    outcome_checked_at = datetime.now(timezone.utc).isoformat()
+                    # The Toobit history endpoint is account-wide. Only the
+                    # adapter's exact pre-entry snapshot + symbol/side/time
+                    # attribution may enter the strategy journal; never infer
+                    # bot ownership from symbol or PnL alone.
+                    journal_summary = strategy_performance_summary()
+                    attribution = _strategy_attribution_health(journal_summary)
+                    counts = {
+                        "positions": report.get("returned_history_positions"),
+                        "closed": report.get("returned_closed_positions"),
+                        "partial": report.get("returned_partial_close_positions"),
+                        "fills": report.get("user_trade_fill_count"),
+                        "persistence_complete": report.get("persistence_complete"),
+                        "strategy_attribution": attribution,
+                    }
+                    LIVE_RISK_LEARNING_STATUS["last_outcome_sync_at"] = outcome_checked_at
+                    LIVE_RISK_LEARNING_STATUS["last_outcome_counts"] = counts
+                    logger.info(
+                        "LIVE_STRATEGY_OUTCOME_SYNC positions=%s closed=%s partial=%s fills=%s persistence_complete=%s strategy_attributed_closed=%s strategy_groups=%s",
+                        counts["positions"], counts["closed"], counts["partial"],
+                        counts["fills"], counts["persistence_complete"],
+                        attribution["closed_trades"], attribution["groups"],
+                    )
+                    print(
+                        "LIVE_STRATEGY_OUTCOME_SYNC_COMPLETE positions=%s closed=%s partial=%s fills=%s persistence_complete=%s strategy_attributed_closed=%s strategy_groups=%s" % (
+                            counts["positions"], counts["closed"], counts["partial"],
+                            counts["fills"], counts["persistence_complete"],
+                            attribution["closed_trades"], attribution["groups"],
+                        ),
+                        flush=True,
+                    )
+                    quality = {
+                        "history_days": sync_days,
+                        "funding_complete": report.get("funding_fetch_complete"),
+                        "funding_flows": report.get("funding_flow_count"),
+                        "funding_full_lifecycle": report.get("funding_covers_full_lifecycle"),
+                        "funding_error_count": len(report.get("funding_fetch_errors") or []),
+                        "funding_error_categories": _safe_toobit_error_categories(
+                            report.get("funding_fetch_errors")
+                        ),
+                        "funding_symbol_conflict_samples": _safe_toobit_symbol_conflict_samples(
+                            report.get("funding_fetch_errors")
+                        ),
+                        "user_trade_fetch_complete": report.get("user_trade_fill_fetch_complete"),
+                        "user_trade_data_complete": report.get("user_trade_fill_data_complete"),
+                        "user_trade_fee_complete": report.get("user_trade_fill_fee_data_complete"),
+                        "user_trade_full_lifecycle": report.get("user_trade_fills_cover_full_lifecycle"),
+                        "user_trade_error_count": len(report.get("user_trade_fill_fetch_errors") or []),
+                        "user_trade_error_categories": _safe_toobit_error_categories(
+                            report.get("user_trade_fill_fetch_errors")
+                        ),
+                        "reported_fee_data_complete": report.get("fee_data_complete"),
+                        "fee_missing_rows": report.get("fee_missing_rows"),
+                        "gross_pnl_complete": report.get("gross_pnl_complete"),
+                        "persistence_complete": report.get("persistence_complete"),
+                    }
+                    print(
+                        "LIVE_TOOBIT_HISTORY_QUALITY "
+                        + " ".join(f"{key}={value}" for key, value in quality.items()),
+                        flush=True,
+                    )
+                except Exception as outcome_sync_exc:
+                    error = type(outcome_sync_exc).__name__
+                    if isinstance(outcome_sync_exc, HTTPException):
+                        status_code = int(outcome_sync_exc.status_code)
+                        detail_code = _safe_toobit_history_http_detail(outcome_sync_exc.detail)
+                        LIVE_RISK_LEARNING_STATUS["last_cycle_error"] = (
+                            f"outcome_sync:HTTPException:{status_code}:{detail_code}"
+                        )
+                        logger.warning(
+                            "LIVE_STRATEGY_OUTCOME_SYNC_UNAVAILABLE error=HTTPException "
+                            "status_code=%s detail_code=%s",
+                            status_code, detail_code,
+                        )
+                        print(
+                            "LIVE_STRATEGY_OUTCOME_SYNC_FAILED error=HTTPException "
+                            "status_code=%s detail_code=%s" % (status_code, detail_code),
+                            flush=True,
+                        )
+                    else:
+                        LIVE_RISK_LEARNING_STATUS["last_cycle_error"] = "outcome_sync:" + error
+                        logger.warning("LIVE_STRATEGY_OUTCOME_SYNC_UNAVAILABLE error=%s", error)
+                        print("LIVE_STRATEGY_OUTCOME_SYNC_FAILED error=%s" % error, flush=True)
+            LIVE_RISK_LEARNING_STATUS["cycle_in_progress"] = False
+            LIVE_RISK_LEARNING_STATUS["last_cycle_completed_at"] = datetime.now(timezone.utc).isoformat()
+            LIVE_RISK_LEARNING_STATUS["cycles_completed"] = int(
+                LIVE_RISK_LEARNING_STATUS.get("cycles_completed") or 0
+            ) + 1
+            print(
+                "LIVE_RISK_LEARNING_CYCLE_COMPLETE cycles_completed=%s error=%s" % (
+                    LIVE_RISK_LEARNING_STATUS["cycles_completed"],
+                    LIVE_RISK_LEARNING_STATUS["last_cycle_error"] or "NONE",
+                ),
+                flush=True,
+            )
+        await asyncio.sleep(300)
+
+
+async def paper_worker():
+    if _live_strategy_execution_enabled():
+        # The first live scan waits for a complete news-source attempt. If that
+        # attempt times out or providers are unavailable, the normal news gate
+        # still rejects entries rather than treating startup as clean news.
+        await wait_for_initial_intelligence_refresh(INTELLIGENCE_INITIAL_REFRESH_DONE)
+    while True:
+        try:
+            await paper_scan_once()
+        except Exception as exc:
+            PAPER["last_error"] = type(exc).__name__
+            logger.exception("Paper scan failed: %s", type(exc).__name__)
+        if os.getenv("SAMER_TOOBIT_ADAPTIVE_PROFIT_PROTECTION_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}:
+            print("ADAPTIVE_PROFIT_PROTECTION_CYCLE_START", flush=True)
+            try:
+                api_key = os.getenv("TOOBIT_LIVE_API_KEY", "")
+                api_secret = os.getenv("TOOBIT_LIVE_API_SECRET", "")
+                if not api_key or not api_secret:
+                    raise RuntimeError("toobit_credentials_unavailable")
+                adaptive_result = await run_adaptive_profit_protection_cycle(
+                    audit_reader=lambda: toobit_adaptive_position_audit_readonly(
+                        authorization=f"Bearer {os.getenv('SAMER_INTERNAL_API_TOKEN', '')}"
+                    ),
+                    positions_reader=get_live_open_positions_readonly,
+                    protection_reader=lambda: audit_live_position_protection(
+                        authorization=f"Bearer {os.getenv('SAMER_INTERNAL_API_TOKEN', '')}"
+                    ),
+                    contract_filters_reader=_contract_filters,
+                    client_factory=lambda: ToobitV2OrderClient(
+                        api_key, api_secret, mutations_enabled=True
+                    ),
+                    submit_lock=_SUBMIT_LOCK,
+                    begin_intent=lambda key, detail: _begin_protection_intent(key),
+                    finish_intent=_finish_protection_intent,
+                )
+                print(
+                    "ADAPTIVE_PROFIT_PROTECTION "
+                    f"candidates={adaptive_result.get('candidates')} "
+                    f"verified={adaptive_result.get('verified')} "
+                    f"skipped={adaptive_result.get('skipped')} "
+                    f"skip_reasons={adaptive_result.get('skip_reasons')}",
+                    flush=True,
+                )
+            except Exception as exc:
+                print(
+                    f"ADAPTIVE_PROFIT_PROTECTION_FAILED error={type(exc).__name__}",
+                    flush=True,
+                )
+        staged_profit_enabled = os.getenv(
+            "SAMER_TOOBIT_STAGED_PROFIT_TAKING_ENABLED", "false"
+        ).strip().lower() in {"1", "true", "yes", "on"}
+        staged_profit_armed = os.getenv(
+            "SAMER_TOOBIT_STAGED_PROFIT_TAKING_ARMED", "false"
+        ).strip().lower() in {"1", "true", "yes", "on"}
+        staged_db_path = os.getenv("SAMER_SQLITE_PATH", "/data/samer.db")
+        staged_ledger = SQLiteStagedProfitLedger(staged_db_path)
+        staged_pending = staged_ledger.list_pending(limit=1)
+        if should_run_staged_profit_executor(
+            enabled=staged_profit_enabled,
+            armed=staged_profit_armed,
+            pending_intent=bool(staged_pending),
+        ):
+            print("STAGED_NET_PROFIT_TAKING_CYCLE_START", flush=True)
+            try:
+                api_key = os.getenv("TOOBIT_LIVE_API_KEY", "")
+                api_secret = os.getenv("TOOBIT_LIVE_API_SECRET", "")
+                if not api_key or not api_secret:
+                    raise RuntimeError("toobit_credentials_unavailable")
+                token = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
+                if not token:
+                    raise RuntimeError("internal_api_token_unavailable")
+                staged_result = await run_staged_profit_taking_cycle(
+                    audit_reader=lambda: read_staged_profit_lifecycle_audit(
+                        Response(), authorization=f"Bearer {token}"
+                    ),
+                    client_factory=lambda: ToobitV2OrderClient(
+                        api_key, api_secret, mutations_enabled=True
+                    ),
+                    ledger=staged_ledger,
+                    submit_lock=_SUBMIT_LOCK,
+                    protection_metadata_writer=persist_staged_protection_metadata,
+                    submission_allowed=lambda: (
+                        staged_profit_enabled
+                        and staged_profit_armed
+                        and _live_strategy_execution_enabled()
+                        and not live_execution_must_be_blocked()
+                    ),
+                )
+                print(
+                    "STAGED_NET_PROFIT_TAKING "
+                    f"candidates={staged_result.get('candidates')} "
+                    f"verified={staged_result.get('verified')} "
+                    f"partial_fills={staged_result.get('partial_fills')} "
+                    f"pending_protection={staged_result.get('pending_protection')} "
+                    f"ambiguous={staged_result.get('ambiguous')}",
+                    flush=True,
+                )
+            except Exception as exc:
+                print(
+                    f"STAGED_NET_PROFIT_TAKING_FAILED error={type(exc).__name__}",
+                    flush=True,
+                )
+        else:
+            # Keep lifecycle discovery running even while live staged execution
+            # is disabled. This path is strictly read-only and never creates,
+            # cancels, or amends exchange orders.
+            print(
+                "STAGED_PROFIT_READ_ONLY_AUDIT_START "
+                f"enabled={staged_profit_enabled} armed={staged_profit_armed}",
+                flush=True,
+            )
+            try:
+                token = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
+                if not token:
+                    raise RuntimeError("internal_api_token_unavailable")
+                audit = await read_staged_profit_lifecycle_audit(
+                    Response(), authorization=f"Bearer {token}"
+                )
+                print(
+                    "STAGED_PROFIT_READ_ONLY_AUDIT "
+                    f"positions_seen={audit.get('positions_seen')} "
+                    f"mapped_positions={audit.get('mapped_positions')} "
+                    f"unresolved_positions={audit.get('unresolved_positions')} "
+                    "live_order_submission=False positions_closed=False",
+                    flush=True,
+                )
+            except Exception as exc:
+                print(
+                    f"STAGED_PROFIT_READ_ONLY_AUDIT_FAILED error={type(exc).__name__}",
+                    flush=True,
+                )
+        if _live_strategy_execution_enabled():
+            try:
+                protection_stats = await reconcile_live_protection_growth_once(limit=50)
+                if protection_stats["growth_detected"]:
+                    logger.info(
+                        "Automatic TP/SL growth reconciliation scanned=%s growth=%s verified=%s attention=%s",
+                        protection_stats["scanned"], protection_stats["growth_detected"],
+                        protection_stats["verified"], protection_stats["attention"],
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "Automatic TP/SL growth worker unavailable error=%s",
+                    type(exc).__name__,
+                )
+        await asyncio.sleep(60)
+
+async def market_candle_history_background_worker():
+    """Read-only 15m benchmark candle collector; never touches exchange orders."""
+    symbols_raw = os.getenv(
+        "SAMER_BACKTEST_HISTORY_SYMBOLS",
+        "BTC-SWAP-USDT,ETH-SWAP-USDT,SOL-SWAP-USDT,XRP-SWAP-USDT",
+    )
+    symbols = []
+    for value in symbols_raw.split(","):
+        symbol = value.strip().upper()
+        if re.fullmatch(r"[A-Z0-9]{2,20}-SWAP-USDT", symbol) and symbol not in symbols:
+            symbols.append(symbol)
+    if not symbols:
+        symbols = ["BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT", "XRP-SWAP-USDT"]
+    MARKET_HISTORY_HEALTH.update({
+        "worker_started_at": datetime.now(timezone.utc).isoformat(),
+        "symbols": list(symbols),
+        "last_error": None,
+    })
+    print(
+        "MARKET_CANDLE_HISTORY_WORKER_STARTED "
+        f"symbols={len(symbols)} interval=15m retention_days=90 read_only=True",
+        flush=True,
+    )
+    while True:
+        async def sync_symbol(symbol: str):
+            existing = await asyncio.to_thread(market_candle_history_count, symbol, "15m")
+            fetch_limit = 8640 if symbol not in MARKET_HISTORY_BACKFILL_ATTEMPTED else 80
+            candles = await asyncio.wait_for(
+                fetch_closed_futures_mark_price_candles(symbol, "15m", limit=fetch_limit),
+                timeout=45.0,
+            )
+            if not isinstance(candles, list) or len(candles) < 80:
+                raise RuntimeError("insufficient_closed_mark_price_candles")
+            quality = candle_sequence_quality(
+                candles, 900_000, int(datetime.now(timezone.utc).timestamp() * 1000)
+            )
+            if quality.get("status") != "ok":
+                raise RuntimeError(
+                    "market_history_candle_quality_not_ok:"
+                    f"gaps={quality.get('gap_count')} "
+                    f"misaligned={quality.get('misaligned_candle_count')} "
+                    f"stale={quality.get('stale')} "
+                    f"candles={quality.get('candles')}"
+                )
+            persisted = await asyncio.to_thread(
+                persist_market_candles, symbol, "15m", candles
+            )
+            # The requested full 90-day window is 8,640 15-minute candles.
+            # A typo here previously prevented successful backfills from being
+            # marked complete, causing repeated full-history exchange paging.
+            mark_market_history_backfill_attempted(
+                symbol, fetch_limit, MARKET_HISTORY_BACKFILL_ATTEMPTED
+            )
+            return {
+                "upserted": persisted["upserted"],
+                "stored_candles": persisted["stored_candles"],
+                "fetch_limit": fetch_limit,
+            }
+
+        results = await asyncio.gather(
+            *(sync_symbol(symbol) for symbol in symbols),
+            return_exceptions=True,
+        )
+        counts = {}
+        errors = []
+        for symbol, result in zip(symbols, results):
+            if isinstance(result, Exception):
+                reason = str(result).strip().replace("\\n", " ")[:160]
+                errors.append(f"{symbol}:{type(result).__name__}:{reason}")
+                counts[symbol] = {
+                    "error": type(result).__name__,
+                    "reason": reason,
+                }
+                continue
+            counts[symbol] = result
+        MARKET_HISTORY_HEALTH["last_sync_at"] = datetime.now(timezone.utc).isoformat()
+        MARKET_HISTORY_HEALTH["last_counts"] = counts
+        MARKET_HISTORY_HEALTH["last_error"] = ";".join(errors) if errors else None
+        MARKET_HISTORY_HEALTH["cycles_completed"] = int(
+            MARKET_HISTORY_HEALTH.get("cycles_completed") or 0
+        ) + 1
+        print(
+            "MARKET_CANDLE_HISTORY_SYNC_COMPLETE "
+            f"symbols={len(symbols)} succeeded={len(symbols) - len(errors)} "
+            f"failed={len(errors)} read_only=True",
+            flush=True,
+        )
+        if errors:
+            print(
+                "MARKET_CANDLE_HISTORY_SYNC_PARTIAL "
+                f"errors={'|'.join(errors[:4])}",
+                flush=True,
+            )
+        await asyncio.sleep(900)
+
+
+@app.on_event("startup")
+async def start_paper_worker():
+    global PAPER_TASK, LIVE_RISK_LEARNING_TASK, LIVE_15M_POSITION_MONITOR_TASK, MARKET_HISTORY_TASK
+    adaptive_profit_protection_enabled = os.getenv(
+        "SAMER_TOOBIT_ADAPTIVE_PROFIT_PROTECTION_ENABLED", "false"
+    ).strip().lower() in {"1", "true", "yes", "on"}
+    print(
+        f"ADAPTIVE_PROFIT_PROTECTION_FLAG enabled={adaptive_profit_protection_enabled}",
+        flush=True,
+    )
+    staged_profit_taking_enabled = os.getenv(
+        "SAMER_TOOBIT_STAGED_PROFIT_TAKING_ENABLED", "false"
+    ).strip().lower() in {"1", "true", "yes", "on"}
+    staged_profit_taking_armed = os.getenv(
+        "SAMER_TOOBIT_STAGED_PROFIT_TAKING_ARMED", "false"
+    ).strip().lower() in {"1", "true", "yes", "on"}
+    print(
+        f"STAGED_NET_PROFIT_TAKING_FLAG enabled={staged_profit_taking_enabled} "
+        f"armed={staged_profit_taking_armed}",
+        flush=True,
+    )
+    if _live_strategy_execution_enabled():
+        # Production live-only mode: never restore or resume virtual positions.
+        # Restore only public OI observations from their isolated SQLite table.
+        PAPER.update({
+            "enabled": False, "positions": {}, "trades": [], "events": [],
+            "balance": 0.0, "equity": 0.0, "initial_balance": 0.0,
+            "day_start": 0.0, "locked": False,
+        })
+        PAPER["state_restored"] = False
+        PAPER["storage_backend"] = "LIVE_ONLY_NO_PAPER_LEDGER"
+        PAPER["oi_history_persistence_ready"] = False
+        try:
+            if not persistence.sqlite_enabled():
+                raise RuntimeError("persistent_sqlite_storage_not_configured")
+            PAPER["oi_history"] = persistence.load_oi_history()
+            PAPER["oi_history_persistence_ready"] = True
+            print(
+                "OI_HISTORY_RESTORED "
+                f"symbols={len(PAPER['oi_history'])} "
+                f"samples={sum(len(items) for items in PAPER['oi_history'].values())}",
+                flush=True,
+            )
+        except Exception as exc:
+            PAPER["oi_history"] = {}
+            print(f"OI_HISTORY_RESTORE_FAILED error={type(exc).__name__}", flush=True)
+        logger.info("LIVE_ONLY mode: paper ledger restore and simulated trading are disabled")
+    else:
+        await paper_restore()
+    if PAPER_TASK is None or PAPER_TASK.done():
+        PAPER_TASK = asyncio.create_task(paper_worker())
+    if LIVE_RISK_LEARNING_TASK is None or LIVE_RISK_LEARNING_TASK.done():
+        LIVE_RISK_LEARNING_TASK = asyncio.create_task(live_risk_learning_background_worker())
+        print(
+            "LIVE_RISK_LEARNING_TASK_SCHEDULED "
+            f"task_running={not LIVE_RISK_LEARNING_TASK.done()}",
+            flush=True,
+        )
+    if LIVE_15M_POSITION_MONITOR_TASK is None or LIVE_15M_POSITION_MONITOR_TASK.done():
+        LIVE_15M_POSITION_MONITOR_TASK = asyncio.create_task(
+            live_15m_position_monitor_background_worker()
+        )
+    if MARKET_HISTORY_TASK is None or MARKET_HISTORY_TASK.done():
+        MARKET_HISTORY_TASK = asyncio.create_task(market_candle_history_background_worker())
+        print(
+            "MARKET_CANDLE_HISTORY_TASK_SCHEDULED "
+            f"task_running={not MARKET_HISTORY_TASK.done()}",
+            flush=True,
+        )
+
+@app.on_event("shutdown")
+async def stop_paper_worker():
+    global PAPER_TASK, LIVE_RISK_LEARNING_TASK, LIVE_15M_POSITION_MONITOR_TASK, MARKET_HISTORY_TASK
+    if PAPER_TASK:
+        PAPER_TASK.cancel()
+        try:await PAPER_TASK
+        except asyncio.CancelledError:pass
+        PAPER_TASK=None
+    if LIVE_RISK_LEARNING_TASK:
+        LIVE_RISK_LEARNING_TASK.cancel()
+        try:
+            await LIVE_RISK_LEARNING_TASK
+        except asyncio.CancelledError:
+            pass
+        LIVE_RISK_LEARNING_TASK = None
+    if LIVE_15M_POSITION_MONITOR_TASK:
+        LIVE_15M_POSITION_MONITOR_TASK.cancel()
+        try:
+            await LIVE_15M_POSITION_MONITOR_TASK
+        except asyncio.CancelledError:
+            pass
+        LIVE_15M_POSITION_MONITOR_TASK = None
+    if MARKET_HISTORY_TASK:
+        MARKET_HISTORY_TASK.cancel()
+        try:
+            await MARKET_HISTORY_TASK
+        except asyncio.CancelledError:
+            pass
+        MARKET_HISTORY_TASK = None
+    # LIVE_ONLY has a separate durable OI table; never write a paper ledger
+    # snapshot on shutdown or overwrite an older paper-state record.
+    if not _live_strategy_execution_enabled():
+        paper_persist()
+
+def _require_internal_admin(authorization: str | None) -> None:
+    configured = os.getenv("SAMER_INTERNAL_API_TOKEN", "")
+    if not valid_internal_bearer(configured, authorization):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+@app.get("/api/private/strategy-performance")
+async def private_strategy_performance(authorization: str | None = Header(default=None)):
+    """Authenticated, aggregate strategy outcomes; no credentials or account secrets."""
+    _require_internal_admin(authorization)
+    try:
+        return strategy_performance_summary()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"strategy_journal_unavailable:{type(exc).__name__}") from None
+
+
+@app.get("/api/private/storage/paper-state-check")
+async def private_paper_state_storage_check(authorization: str | None = Header(default=None)):
+    """Report SQLite paper-ledger presence and runtime restore source without exposing ledger contents."""
+    _require_internal_admin(authorization)
+    persisted = persistence.inspect_paper_state_storage()
+    live_mode = _live_strategy_execution_enabled()
+    return {
+        "mode": "LIVE_ONLY" if live_mode else "PAPER_ONLY",
+        "live_trading_enabled": False,
+        "runtime_restore_source": "LIVE_ONLY_NO_PAPER_LEDGER" if live_mode else PAPER.get("storage_backend", "UNKNOWN"),
+        "runtime_snapshot_restored": False if live_mode else bool(PAPER.get("state_restored", False)),
+        "sqlite": persisted,
+    }
+
+
+@app.post("/api/private/storage/volume-check")
+async def private_storage_volume_check(authorization: str | None = Header(default=None)):
+    """Run an isolated SQLite write/read/delete probe beside the configured database."""
+    _require_internal_admin(authorization)
+    result = persistence.verify_volume_round_trip()
+    if not result["configured"] or not result["round_trip"] or not result["cleaned"]:
+        raise HTTPException(status_code=503, detail="persistent_volume_check_failed")
+    return result
+
+
+@app.post("/api/private/storage/restart-marker")
+async def private_storage_restart_marker(
+    authorization: str | None = Header(default=None),
+    action: str = Query(..., pattern="^(create|verify|cleanup)$"),
+    marker_id: str | None = Query(default=None, pattern="^[a-f0-9]{32}$"),
+):
+    """Manage one fixed, authenticated marker file for a controlled volume restart test."""
+    _require_internal_admin(authorization)
+    if action == "create":
+        if marker_id is not None:
+            raise HTTPException(status_code=400, detail="marker_id_not_allowed_for_create")
+        try:
+            return {"status": "created", "marker_id": persistence.create_volume_restart_marker()}
+        except FileExistsError as exc:
+            raise HTTPException(status_code=409, detail="volume_restart_marker_already_exists") from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail="persistent_storage_not_configured") from exc
+        except OSError as exc:
+            raise HTTPException(status_code=503, detail="volume_restart_marker_write_failed") from exc
+    if action == "verify":
+        if not persistence.verify_volume_restart_marker(marker_id):
+            raise HTTPException(status_code=409, detail="volume_restart_marker_not_found")
+        return {"status": "verified", "persisted": True}
+    if not persistence.cleanup_volume_restart_marker(marker_id):
+        raise HTTPException(status_code=409, detail="volume_restart_marker_cleanup_failed")
+    return {"status": "cleaned", "cleaned": True}
+
+
+@app.post("/api/private/live/kill-switch/start")
+async def live_kill_switch_start(
+    authorization: str | None = Header(default=None),
+    reason: str = Query(default="OPERATOR_ARMED", max_length=120),
+):
+    _require_internal_admin(authorization)
+    # The operator must be able to release a previously stopped kill switch
+    # after explicit opt-in; full readiness is checked by the strategy loop
+    # before it can leave Paper mode.
+    if not live_trading_environment_enabled() or not live_release_gates_satisfied():
+        raise HTTPException(status_code=409, detail="live_trading_environment_disabled")
+    try:
+        return {"status": "armed", **DurableLiveKillSwitch().start(reason)}
+    except KillSwitchUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/api/private/live/kill-switch")
+async def live_kill_switch_status(authorization: str | None = Header(default=None)):
+    _require_internal_admin(authorization)
+    try:
+        return {"status": "ok", **DurableLiveKillSwitch().status()}
+    except KillSwitchUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/private/live/kill-switch/stop")
+async def live_kill_switch_stop(
+    authorization: str | None = Header(default=None),
+    reason: str = Query(default="MANUAL_EMERGENCY_STOP", max_length=120),
+):
+    _require_internal_admin(authorization)
+    try:
+        return {"status": "stopped", **DurableLiveKillSwitch().stop(reason)}
+    except KillSwitchUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+def live_trading_readiness_report():
+    """Report concrete execution gates; never infer live readiness from route presence."""
+    try:
+        kill_switch_state = DurableLiveKillSwitch().status()
+        kill_switch_available = True
+        kill_switch_stopped = bool(kill_switch_state["stopped"])
+    except KillSwitchUnavailable:
+        kill_switch_available = False
+        kill_switch_stopped = True
+
+    checks = {
+        "live_exchange_api_key_present": bool(os.getenv("TOOBIT_LIVE_API_KEY", "").strip()),
+        "live_exchange_api_secret_present": bool(os.getenv("TOOBIT_LIVE_API_SECRET", "").strip()),
+        "internal_api_token_present": internal_token_is_configured(os.getenv("SAMER_INTERNAL_API_TOKEN", "")),
+        "persistent_order_storage_configured": persistence.sqlite_enabled(),
+        "live_order_router_registered": any(
+            route.path == "/api/private/toobit/order" and "POST" in (route.methods or set())
+            for route in app.routes
+        ),
+        "live_order_reconciliation_registered": any(
+            route.path == "/api/private/toobit/order/{client_order_id}" and "GET" in (route.methods or set())
+            for route in app.routes
+        ),
+        "live_signal_account_sizing_wired": callable(prepare_live_signal),
+        "live_strategy_loop_wired": callable(submit_toobit_live_order),
+        "live_trading_environment_enabled": live_trading_environment_enabled(),
+        "kill_switch_storage_available": kill_switch_available,
+        "kill_switch_stopped": kill_switch_stopped,
+        "live_submission_implemented": bool(LIVE_SUBMISSION_IMPLEMENTED),
+        "live_risk_controls_enforced": bool(LIVE_RISK_CONTROLS_ENFORCED),
+    }
+    blockers = []
+    for key in ("live_exchange_api_key_present", "live_exchange_api_secret_present",
+                "internal_api_token_present", "persistent_order_storage_configured",
+                "live_order_router_registered", "live_order_reconciliation_registered",
+                "live_signal_account_sizing_wired", "live_strategy_loop_wired",
+                "live_trading_environment_enabled", "kill_switch_storage_available",
+                "live_submission_implemented", "live_risk_controls_enforced"):
+        if not checks[key]:
+            blockers.append({"code": key.upper(), "message": "پیش‌نیاز فنی این بخش هنوز برقرار نیست."})
+    if not checks["live_exchange_api_key_present"] or not checks["live_exchange_api_secret_present"]:
+        blockers.append({
+            "code": "LIVE_TRADE_API_CREDENTIALS_REQUIRED",
+            "message": "کلید مستقل توبیت با مجوز معامله برای اجرای زنده تنظیم نشده است؛ کلید فقط‌خواندنی برای سفارش‌گذاری کافی نیست."
+        })
+    if not checks["live_submission_implemented"]:
+        blockers.append({
+            "code": "LIVE_ORDER_SUBMISSION_NOT_ENABLED",
+            "message": "ارسال سفارش زنده هنوز فعال نشده است."
+        })
+    if checks["kill_switch_stopped"]:
+        blockers.append({
+            "code": "LIVE_KILL_SWITCH_STOPPED",
+            "message": "کلید توقف اضطراری فعال است؛ اجرای زنده متوقف می‌ماند."
+        })
+    ready = not blockers
+    return {
+        "status": "READY" if ready else "BLOCKED",
+        "mode": "TOOBIT_V2_EXECUTION_PREFLIGHT",
+        "ready_for_live_trading": ready,
+        "live_trading_enabled": ready,
+        "live_orders_supported": checks["live_order_router_registered"],
+        "exchange": "TOOBIT",
+        "market": "USDT_M_FUTURES",
+        "checks": checks,
+        "blockers": blockers,
+        "secrets_returned": False,
+        "testnet_available": False,
+        "note": "Toobit محیط تست‌نت خارجی اختصاصی ارائه نمی‌کند؛ آمادگی بر اساس پیاده‌سازی واقعی مسیر سفارش و کنترل‌های عملیاتی سنجیده می‌شود. این گزارش هیچ سفارش واقعی ارسال نمی‌کند."
+    }
+
+@app.get("/api/live/readiness")
+async def live_trading_readiness():
+    return live_trading_readiness_report()
+
+
+@app.get("/api/push/config")
+async def push_config():
+    enabled = persistence.push_is_configured()
+    return {
+        "enabled": enabled,
+        "public_key": os.getenv("VAPID_PUBLIC_KEY", "").strip() if enabled else None,
+        "requires_home_screen_install_on_ios": True,
+        "reason": None if enabled else "برای اعلان پوش، دیتابیس SQLite روی Volume و کلیدهای VAPID لازم است.",
+    }
+
+
+@app.put("/api/push/subscriptions")
+async def push_subscribe(subscription: dict[str, Any]):
+    if not persistence.push_is_configured():
+        raise HTTPException(status_code=503, detail="Web push is not configured; persistent storage and VAPID keys are required.")
+    try:
+        count = persistence.save_push_subscription(subscription)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"saved": True, "subscription_count": count}
+
+
+@app.delete("/api/push/subscriptions")
+async def push_unsubscribe(payload: dict[str, Any]):
+    endpoint = payload.get("endpoint")
+    if not isinstance(endpoint, str) or not endpoint.startswith("https://") or len(endpoint) > 2048:
+        raise HTTPException(status_code=422, detail="invalid_push_endpoint")
+    return {"removed": persistence.delete_push_subscription(endpoint)}
+
+
+@app.get("/api/paper/status")
+async def paper_status():
+    live_mode_enabled = _live_strategy_execution_enabled()
+    if not live_mode_enabled:
+        paper_equity()
+    last_scan = PAPER.get("last_scan")
+    try:
+        scan_age = max(0, int((datetime.now(timezone.utc) - datetime.fromisoformat(last_scan)).total_seconds())) if last_scan else None
+    except (TypeError, ValueError):
+        scan_age = None
+    worker_running = PAPER_TASK is not None and not PAPER_TASK.done()
+    open_risk_amount = 0.0 if live_mode_enabled else round(sum(float(p.get("risk_amount",0)) for p in PAPER["positions"].values()), 4)
+    portfolio_risk_cap_amount = 0.0 if live_mode_enabled else round(PAPER["equity"] * PAPER_MAX_PORTFOLIO_RISK_PCT / 100, 4)
+    portfolio_risk_over_cap = False if live_mode_enabled else open_risk_amount > portfolio_risk_cap_amount
+    live_ready = bool(live_trading_readiness_report()["ready_for_live_trading"]) if live_mode_enabled else False
+    return {"mode":"LIVE_ONLY" if live_mode_enabled else "AUTOMATED_PAPER_ONLY","enabled":PAPER["enabled"],"live_trading_enabled":bool(live_mode_enabled and live_ready),"live_execution_mode_enabled":live_mode_enabled,
+            "live_15m_position_monitor":PAPER.get("live_15m_position_monitor") if live_mode_enabled else None,
+            "balance":None if live_mode_enabled else PAPER["balance"],"equity":None if live_mode_enabled else PAPER["equity"],"initial_balance":None if live_mode_enabled else PAPER["initial_balance"],
+            "open_positions":0 if live_mode_enabled else len(PAPER["positions"]),"closed_trades":0 if live_mode_enabled else len(PAPER["trades"]),"paper_trading_enabled":not live_mode_enabled,
+            "scanned_last_cycle":PAPER["scanned"],"scan_skipped_insufficient_history":PAPER.get("scan_skipped",0),"last_scan":last_scan,"last_scan_age_seconds":scan_age,
+            "worker_running":worker_running,"worker_stale":scan_age is None or scan_age > 180,
+            "scan_quality":PAPER.get("scan_quality","unknown"),"scan_errors":PAPER.get("scan_errors",[]),
+            "universe_count":PAPER.get("universe_count",0),"scan_cursor":PAPER.get("scan_cursor",0),"scan_after_symbol":PAPER.get("scan_after_symbol",""),
+            "rotation_batch_size":PAPER_SCAN_LIMIT,"rotation_estimated_minutes":math.ceil(PAPER.get("universe_count",0)/PAPER_SCAN_LIMIT) if PAPER.get("universe_count",0) else None,"oi_scan_batch_size":OI_SCAN_LIMIT,"oi_history_refresh_rotation_estimated_minutes":paper_oi_refresh_rotation_minutes(PAPER.get("universe_count",0),PAPER.get("oi_scan_samples_last_cycle",0)),"oi_scan_samples_last_cycle":PAPER.get("oi_scan_samples_last_cycle",0),"oi_scan_unavailable_last_cycle":PAPER.get("oi_scan_unavailable_last_cycle",0),"oi_scan_unavailable_symbols_last_cycle":PAPER.get("oi_scan_unavailable_symbols_last_cycle",[]),"oi_history_persistence_ready":bool(PAPER.get("oi_history_persistence_ready",False)),"signals_considered":PAPER.get("signals_considered",0),"signals_rejected":PAPER.get("signals_rejected",0),"confirmation_errors":PAPER.get("confirmation_errors",0),"news_blocked":PAPER.get("news_blocked",0),"flow_confirmed":PAPER.get("flow_confirmed",0),"funding_settlements":PAPER.get("funding_settlements",0),"funding_pnl":PAPER.get("funding_pnl",0.0),"oi_history_symbols":len(PAPER.get("oi_history",{})),"oi_history_samples":sum(len(v) for v in PAPER.get("oi_history",{}).values()),
+            "simulated_slippage_bps":PAPER_SLIPPAGE_BPS,"last_error":PAPER["last_error"],"risk_per_trade_pct":PAPER_RISK_PCT,
+            "daily_loss_limit_pct":PAPER_DAILY_LOSS_PCT,"portfolio_open_risk_cap_pct":PAPER_MAX_PORTFOLIO_RISK_PCT,"open_risk_amount":open_risk_amount,"portfolio_open_risk_cap_amount":portfolio_risk_cap_amount,"portfolio_risk_over_cap":portfolio_risk_over_cap,"new_entries_blocked_by_portfolio_risk":portfolio_risk_over_cap,"daily_locked":PAPER["locked"],
+            "max_leverage":PAPER_MAX_LEVERAGE,
+            "state_storage":"LIVE_ONLY_NO_PAPER_LEDGER" if live_mode_enabled else ("SQLITE_PERSISTENT_VOLUME" if PAPER_SQLITE_PATH else (PAPER.get("storage_backend") or ("LOCAL_VOLUME_FILE" if PAPER_STATE_PATH else "GITHUB_ACTIONS_FREE_SNAPSHOT_PENDING"))),
+            "snapshot_restored":False if live_mode_enabled else PAPER.get("state_restored",False),
+            "state_restore_required":False if live_mode_enabled else not PAPER.get("state_restored",False),
+            "warning":"Live-only mode: simulated trading and paper-ledger persistence are disabled." if live_mode_enabled else "Paper only; 2 bps adverse slippage and 5 bps fees per side are modeled. Available historical Funding settlements are applied once to open paper positions; gaps in the public history feed remain possible. Funding is also an entry input; historical order-book execution impact is not modeled. A 1.5% aggregate open-risk cap is active. No live orders."}
+
+@app.get("/api/paper/state")
+async def paper_state_export():
+    if _live_strategy_execution_enabled():
+        raise HTTPException(status_code=409, detail="paper_state_export_disabled_in_live_only_mode")
+    if not PAPER.get("state_restored", False):
+        raise HTTPException(status_code=503, detail="Refusing to overwrite the last good snapshot because state restoration failed.")
+    paper_equity()
+    return paper_state_payload()
+
+
+def paper_performance_metrics():
+    trades = sorted(
+        [x for x in PAPER.get("trades", []) if isinstance(x, dict) and isinstance(x.get("net_pnl"), (int, float))],
+        key=lambda x: x.get("exit_time") or ""
+    )
+    wins = [float(x["net_pnl"]) for x in trades if float(x["net_pnl"]) > 0]
+    losses = [float(x["net_pnl"]) for x in trades if float(x["net_pnl"]) < 0]
+    net_pnl = sum(float(x["net_pnl"]) for x in trades)
+    gross_wins = sum(wins)
+    gross_losses = abs(sum(losses))
+    equity = peak = float(PAPER.get("initial_balance", 0.0))
+    max_drawdown = 0.0
+    for trade in trades:
+        equity += float(trade["net_pnl"])
+        peak = max(peak, equity)
+        if peak > 0:
+            max_drawdown = max(max_drawdown, (peak - equity) / peak * 100)
+    return {
+        "closed_trades": len(trades),
+        "wins": len(wins),
+        "losses": len(losses),
+        "win_rate_pct": round(len(wins) / len(trades) * 100, 2) if trades else 0.0,
+        "realized_net_pnl": round(net_pnl, 6),
+        "average_net_pnl_per_trade": round(net_pnl / len(trades), 6) if trades else 0.0,
+        "profit_factor": round(gross_wins / gross_losses, 4) if gross_losses else None,
+        "max_drawdown_pct_closed_trade_path": round(max_drawdown, 4),
+        "fees_paid": round(sum(float(x.get("fees", 0.0)) for x in trades), 6),
+        "funding_pnl": round(sum(float(x.get("funding_pnl", 0.0)) for x in trades), 6),
+        "sample_limit": len(PAPER.get("trades", [])),
+        "note": "Metrics use the retained closed-trade history only; max drawdown is closed-trade path, not intratrade drawdown.",
+    }
+
+
+@app.get("/api/paper/metrics")
+async def paper_metrics():
+    if _live_strategy_execution_enabled():
+        return {"mode": "LIVE_ONLY", "paper_trading_enabled": False, "metrics_available": False}
+    metrics = paper_performance_metrics()
+    return {
+        "mode": "PAPER_ONLY",
+        **metrics,
+        "sample_assessment": assess_paper_sample(metrics["closed_trades"]),
+    }
+
+
+def summarize_symbol_risk(trades, positions, equity):
+    """Build read-only per-symbol realized performance and current exposure."""
+    grouped = {}
+    for trade in trades if isinstance(trades, list) else []:
+        if not isinstance(trade, dict):
+            continue
+        symbol = trade.get("symbol")
+        if not isinstance(symbol, str) or not re.fullmatch(r"[A-Za-z0-9_-]{3,80}", symbol):
+            continue
+        net = finite_report_number(trade.get("net_pnl"), default=float("nan"))
+        if not math.isfinite(net):
+            continue
+        row = grouped.setdefault(symbol, {"closed_trades": 0, "wins": 0, "losses": 0,
+            "realized_net_pnl": 0.0, "gross_wins": 0.0, "gross_losses": 0.0,
+            "fees_paid": 0.0, "funding_pnl": 0.0})
+        row["closed_trades"] += 1
+        row["wins"] += int(net > 0)
+        row["losses"] += int(net < 0)
+        row["realized_net_pnl"] += net
+        row["gross_wins"] += max(0.0, net)
+        row["gross_losses"] += abs(min(0.0, net))
+        row["fees_paid"] += finite_report_number(trade.get("fees", 0.0))
+        row["funding_pnl"] += finite_report_number(trade.get("funding_pnl", 0.0))
+
+    open_by_symbol = {}
+    for symbol, position in (positions.items() if isinstance(positions, dict) else []):
+        if not isinstance(symbol, str) or not isinstance(position, dict):
+            continue
+        row = open_by_symbol.setdefault(symbol, {"open_positions": 0, "open_risk_amount": 0.0,
+            "open_notional": 0.0, "unrealized_pnl": 0.0})
+        row["open_positions"] += 1
+        row["open_risk_amount"] += max(0.0, finite_report_number(position.get("risk_amount", 0.0)))
+        row["open_notional"] += max(0.0, finite_report_number(position.get("notional", 0.0)))
+        row["unrealized_pnl"] += finite_report_number(position.get("unrealized_pnl", 0.0))
+
+    symbols = set(grouped) | set(open_by_symbol)
+    safe_equity = max(0.0, finite_report_number(equity))
+    result = []
+    for symbol in symbols:
+        row = grouped.get(symbol, {"closed_trades": 0, "wins": 0, "losses": 0,
+            "realized_net_pnl": 0.0, "gross_wins": 0.0, "gross_losses": 0.0,
+            "fees_paid": 0.0, "funding_pnl": 0.0})
+        exposure = open_by_symbol.get(symbol, {"open_positions": 0, "open_risk_amount": 0.0,
+            "open_notional": 0.0, "unrealized_pnl": 0.0})
+        count = row["closed_trades"]
+        risk = exposure["open_risk_amount"]
+        result.append({
+            "symbol": symbol, "closed_trades": count, "wins": row["wins"], "losses": row["losses"],
+            "win_rate_pct": round(row["wins"] / count * 100, 2) if count else 0.0,
+            "realized_net_pnl": round(row["realized_net_pnl"], 6),
+            "average_net_pnl_per_trade": round(row["realized_net_pnl"] / count, 6) if count else 0.0,
+            "profit_factor": round(row["gross_wins"] / row["gross_losses"], 4) if row["gross_losses"] else None,
+            "fees_paid": round(row["fees_paid"], 6), "funding_pnl": round(row["funding_pnl"], 6),
+            "open_positions": exposure["open_positions"], "open_risk_amount": round(risk, 6),
+            "open_risk_pct_equity": round(risk / safe_equity * 100, 4) if safe_equity else None,
+            "open_notional": round(exposure["open_notional"], 6),
+            "unrealized_pnl": round(exposure["unrealized_pnl"], 6),
+        })
+    return sorted(result, key=lambda item: (item["open_risk_amount"], abs(item["realized_net_pnl"])), reverse=True)
+
+
+@app.get("/api/paper/risk-monitor")
+async def paper_risk_monitor():
+    """Read-only symbol-level exposure and realized-performance monitor."""
+    if _live_strategy_execution_enabled():
+        raise HTTPException(status_code=409, detail="paper_risk_monitor_disabled_in_live_only_mode")
+    paper_equity()
+    rows = summarize_symbol_risk(PAPER.get("trades", []), PAPER.get("positions", {}), PAPER.get("equity", 0.0))
+    total_open_risk = sum(row["open_risk_amount"] for row in rows)
+    cap = max(0.0, finite_report_number(PAPER.get("equity", 0.0))) * PAPER_MAX_PORTFOLIO_RISK_PCT / 100
+    return {
+        "status": "ok", "mode": "PAPER_ONLY", "live_trading_enabled": False,
+        "equity": round(finite_report_number(PAPER.get("equity", 0.0)), 6),
+        "portfolio_open_risk_amount": round(total_open_risk, 6),
+        "portfolio_open_risk_cap_amount": round(cap, 6),
+        "portfolio_risk_over_cap": total_open_risk > cap,
+        "new_entries_blocked_by_portfolio_risk": total_open_risk > cap,
+        "symbols": rows,
+        "warning": "آمار عملکرد فقط معاملات بسته‌شده نگهداری‌شده را پوشش می‌دهد؛ سود/زیان تحقق‌نیافته موقعیت‌های باز جداگانه نمایش داده می‌شود. این پایش فقط آزمایشی است.",
+    }
+
+
+def finite_report_number(value, default=0.0):
+    """Return a finite numeric report value; ignore malformed persisted legacy fields."""
+    if isinstance(value, bool):
+        return float(default)
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return float(default)
+    return number if math.isfinite(number) else float(default)
+
+
+def summarize_paper_period(trades, start, end):
+    """Aggregate finite closed-trade results over a UTC half-open interval."""
+    selected = []
+    by_day = {}
+    for trade in trades if isinstance(trades, list) else []:
+        if not isinstance(trade, dict):
+            continue
+        try:
+            stamp = datetime.fromisoformat(str(trade.get("exit_time")).replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            stamp = stamp.astimezone(timezone.utc)
+        except (TypeError, ValueError):
+            continue
+        if not start <= stamp < end:
+            continue
+        raw = trade.get("net_pnl", 0.0)
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            continue
+        pnl = finite_report_number(raw, default=float("nan"))
+        if not math.isfinite(pnl):
+            continue
+        selected.append((stamp, pnl, finite_report_number(trade.get("fees", 0.0)),
+                         finite_report_number(trade.get("funding_pnl", 0.0))))
+        key = stamp.date().isoformat()
+        day = by_day.setdefault(key, {"closed_trades": 0, "wins": 0, "losses": 0,
+            "realized_net_pnl": 0.0, "fees_paid": 0.0, "funding_pnl": 0.0})
+        day["closed_trades"] += 1
+        day["wins"] += int(pnl > 0)
+        day["losses"] += int(pnl < 0)
+        day["realized_net_pnl"] += pnl
+        day["fees_paid"] += finite_report_number(trade.get("fees", 0.0))
+        day["funding_pnl"] += finite_report_number(trade.get("funding_pnl", 0.0))
+    values = [item[1] for item in selected]
+    wins = sum(value > 0 for value in values)
+    losses = sum(value < 0 for value in values)
+    fees = sum(item[2] for item in selected)
+    funding = sum(item[3] for item in selected)
+    count = len(values)
+    daily = []
+    for key in sorted(by_day):
+        item = by_day[key]
+        item["realized_net_pnl"] = round(item["realized_net_pnl"], 6)
+        item["fees_paid"] = round(item["fees_paid"], 6)
+        item["funding_pnl"] = round(item["funding_pnl"], 6)
+        item["win_rate_pct"] = round(item["wins"] / item["closed_trades"] * 100, 2)
+        daily.append({"date_utc": key, **item})
+    return {
+        "closed_trades": count, "wins": wins, "losses": losses,
+        "win_rate_pct": round(wins / count * 100, 2) if count else 0.0,
+        "realized_net_pnl": round(sum(values), 6),
+        "fees_paid": round(fees, 6), "funding_pnl": round(funding, 6),
+        "average_net_pnl_per_trade": round(sum(values) / count, 6) if count else 0.0,
+        "daily_breakdown": daily,
+    }
+
+
+@app.get("/api/paper/weekly-report")
+async def paper_weekly_report(report_date: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$")):
+    """Read-only rolling seven-day UTC paper performance report."""
+    if _live_strategy_execution_enabled():
+        raise HTTPException(status_code=409, detail="paper_weekly_report_disabled_in_live_only_mode")
+    try:
+        end_day = date.fromisoformat(report_date) if report_date else datetime.now(timezone.utc).date()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid report date") from exc
+    if end_day > datetime.now(timezone.utc).date():
+        raise HTTPException(status_code=400, detail="Future report dates are not available")
+    end = datetime.combine(end_day + timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc)
+    start = end - timedelta(days=7)
+    paper_equity()
+    summary = summarize_paper_period(PAPER.get("trades", []), start, end)
+    return {
+        "status": "ok", "mode": "AUTOMATED_PAPER_ONLY",
+        "period": {"start": start.isoformat(), "end_exclusive": end.isoformat(), "days": 7},
+        "summary": summary,
+        "account": {
+            "balance": round(finite_report_number(PAPER.get("balance", 0.0)), 6),
+            "equity": round(finite_report_number(PAPER.get("equity", 0.0)), 6),
+            "open_positions": len(PAPER.get("positions", {})),
+            "daily_loss_locked": bool(PAPER.get("locked", False)),
+        },
+        "live_trading_enabled": False,
+        "warning": "گزارش بر اساس معاملات آزمایشی بسته‌شده و تاریخچه نگهداری‌شده است؛ سود تحقق‌نیافته موقعیت‌های باز در سود تحقق‌یافته محاسبه نمی‌شود.",
+    }
+
+
+@app.get("/api/paper/daily-report")
+async def paper_daily_report(report_date: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$")):
+    """Read-only UTC daily paper performance report; never places or changes orders."""
+    if _live_strategy_execution_enabled():
+        raise HTTPException(status_code=409, detail="paper_daily_report_disabled_in_live_only_mode")
+    try:
+        selected_day = date.fromisoformat(report_date) if report_date else datetime.now(timezone.utc).date()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid report date") from exc
+    if selected_day > datetime.now(timezone.utc).date():
+        raise HTTPException(status_code=400, detail="Future report dates are not available")
+    day_start = datetime.combine(selected_day, datetime.min.time(), tzinfo=timezone.utc)
+    next_day = day_start + timedelta(days=1)
+    daily_trades = []
+    for trade in PAPER.get("trades", []):
+        if not isinstance(trade, dict):
+            continue
+        stamp = trade.get("exit_time")
+        try:
+            exited_at = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+            if exited_at.tzinfo is None:
+                exited_at = exited_at.replace(tzinfo=timezone.utc)
+            exited_at = exited_at.astimezone(timezone.utc)
+        except (TypeError, ValueError):
+            continue
+        if day_start <= exited_at < next_day:
+            daily_trades.append(trade)
+    pnl_values = [
+        value for trade in daily_trades
+        if isinstance(trade.get("net_pnl", 0.0), (int, float))
+        and math.isfinite(value := finite_report_number(trade.get("net_pnl", 0.0), default=float("nan")))
+    ]
+    wins = sum(1 for value in pnl_values if value > 0)
+    losses = sum(1 for value in pnl_values if value < 0)
+    net_pnl = sum(pnl_values)
+    fees = sum(finite_report_number(trade.get("fees", 0.0)) for trade in daily_trades)
+    funding = sum(finite_report_number(trade.get("funding_pnl", 0.0)) for trade in daily_trades)
+    paper_equity()
+    return {
+        "status": "ok",
+        "mode": "AUTOMATED_PAPER_ONLY",
+        "report_date_utc": selected_day.isoformat(),
+        "period": {"start": day_start.isoformat(), "end_exclusive": next_day.isoformat()},
+        "daily": {
+            "closed_trades": len(pnl_values),
+            "wins": wins,
+            "losses": losses,
+            "win_rate_pct": round(wins / len(pnl_values) * 100, 2) if pnl_values else 0.0,
+            "realized_net_pnl": round(net_pnl, 6),
+            "fees_paid": round(fees, 6),
+            "funding_pnl": round(funding, 6),
+            "average_net_pnl_per_trade": round(net_pnl / len(pnl_values), 6) if pnl_values else 0.0,
+        },
+        "account": {
+            "balance": round(finite_report_number(PAPER.get("balance", 0.0)), 6),
+            "equity": round(finite_report_number(PAPER.get("equity", 0.0)), 6),
+            "open_positions": len(PAPER.get("positions", {})),
+            "daily_loss_locked": bool(PAPER.get("locked", False)),
+        },
+        "live_trading_enabled": False,
+        "warning": "گزارش فقط از معاملات آزمایشی بسته‌شده و تاریخچه نگهداری‌شده ساخته شده است؛ سود تحقق‌نیافته موقعیت‌های باز در PnL روزانه نیست.",
+    }
+
+
+@app.get("/api/paper/daily-report/ai")
+async def paper_daily_report_ai(report_date: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$")):
+    """Read-only Groq commentary over aggregate daily paper metrics; never places orders."""
+    if _live_strategy_execution_enabled():
+        raise HTTPException(status_code=409, detail="paper_daily_report_ai_disabled_in_live_only_mode")
+    api_key = os.getenv("GROQ_API_KEY", "").strip()
+    if not api_key:
+        raise HTTPException(status_code=503, detail="AI provider key is not configured")
+    report = await paper_daily_report(report_date)
+    safe_report = {
+        "report_date_utc": report["report_date_utc"],
+        "daily": report["daily"],
+        "account": report["account"],
+        "mode": report["mode"],
+        "live_trading_enabled": False,
+    }
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "You are a cautious paper-trading performance analyst. Analyze only the supplied "
+                "aggregate report. Do not invent trades, prices, causes, or missing metrics. "
+                "If the sample is small or there are no closed trades, explicitly say evidence is "
+                "insufficient. Distinguish realized PnL from open-position unrealized PnL. "
+                "Do not recommend real-money execution or leverage. Respond in Persian using "
+                "sections: خلاصه عملکرد، نکات مثبت، ریسک‌ها و محدودیت داده، اقدام آزمایشی بعدی. "
+                "State that this is not financial advice."
+            ),
+        },
+        {"role": "user", "content": json.dumps(safe_report, ensure_ascii=False, allow_nan=False)},
+    ]
+    model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile").strip()
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(25.0, connect=5.0)) as client:
+            response = await client.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                json={"model": model, "messages": messages, "temperature": 0.2, "max_tokens": 700},
+            )
+            response.raise_for_status()
+            payload = response.json()
+            content = payload["choices"][0]["message"]["content"]
+            if not isinstance(content, str) or not content.strip():
+                raise ValueError("empty_ai_response")
+    except httpx.HTTPStatusError as exc:
+        status_code = exc.response.status_code
+        error_excerpt = exc.response.text[:240].replace(api_key, "[redacted]")
+        logger.warning("Groq daily report failed status=%s provider_error=%s", status_code, error_excerpt)
+        raise HTTPException(status_code=502, detail="AI provider request failed") from exc
+    except (httpx.RequestError, ValueError, KeyError, IndexError, TypeError) as exc:
+        logger.warning("Groq daily report unavailable error=%s", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="AI provider response unavailable") from exc
+    return {
+        "status": "ok",
+        "mode": "READ_ONLY_PAPER_REPORT_COMMENTARY",
+        "provider": "Groq",
+        "model": model,
+        "report": safe_report,
+        "analysis_fa": content.strip(),
+        "live_trading_enabled": False,
+        "warning": "تحلیل صرفاً توضیحی و مبتنی بر آمار معاملات آزمایشی است؛ سفارش واقعی ثبت نمی‌کند.",
+    }
+
+
+@app.get("/api/intelligence/news/risk/{symbol}")
+async def news_risk_endpoint(symbol: str):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{3,40}", symbol):
+        raise HTTPException(status_code=400, detail="Invalid futures symbol")
+    return {"symbol": symbol, **news_risk_for_symbol(symbol)}
+
+
+@app.get("/api/paper/positions")
+async def paper_positions():
+    if _live_strategy_execution_enabled():
+        return {"mode": "LIVE_ONLY", "paper_trading_enabled": False, "positions": []}
+    paper_equity()
+    return {"mode":"PAPER_ONLY","positions":list(PAPER["positions"].values())}
+
+@app.get("/api/paper/trades")
+async def paper_trades(limit:int=Query(50,ge=1,le=500)):
+    if _live_strategy_execution_enabled():
+        return {"mode": "LIVE_ONLY", "paper_trading_enabled": False, "trades": []}
+    return {"mode":"PAPER_ONLY","trades":PAPER["trades"][:limit]}
+
+@app.get("/api/paper/events")
+async def paper_events(limit:int=Query(50,ge=1,le=200)):
+    if _live_strategy_execution_enabled():
+        return {"mode": "LIVE_ONLY", "paper_trading_enabled": False, "events": []}
+    return {"events":PAPER["events"][:limit]}
+
+@app.post("/api/paper/pause")
+async def paper_pause():
+    if _live_strategy_execution_enabled():
+        return {"mode": "LIVE_ONLY", "paper_trading_enabled": False}
+    PAPER["enabled"]=False; paper_event("paused","موتور معاملات آزمایشی متوقف شد")
+    return {"enabled":False,"live_trading_enabled":bool(live_trading_readiness_report()["ready_for_live_trading"])}
+
+@app.post("/api/paper/resume")
+async def paper_resume():
+    if _live_strategy_execution_enabled():
+        raise HTTPException(status_code=409, detail="paper_trading_disabled_in_live_only_mode")
+    if not PAPER.get("state_restored", False):
+        raise HTTPException(status_code=503, detail="A valid paper-state snapshot must be restored before resuming.")
+    PAPER["enabled"]=True
+    paper_event("resumed","موتور معاملات آزمایشی فعال شد")
+    return {"enabled":True,"live_trading_enabled":bool(live_trading_readiness_report()["ready_for_live_trading"])}
     """Return bounded error codes without symbols, order IDs, or raw messages."""
     if not isinstance(errors, (list, tuple)):
         return "none"

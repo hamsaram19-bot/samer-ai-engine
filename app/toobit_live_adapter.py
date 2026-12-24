@@ -3283,6 +3283,32 @@ def _persist_report_history(
     return True, None
 
 
+def _load_persisted_close_reasons(path: str, position_ids: list[str]) -> dict[str, str]:
+    """Read only verified SAMER close reasons persisted by the exact-order matcher."""
+    ids = [str(value).strip() for value in position_ids if str(value).strip()]
+    if not ids:
+        return {}
+    result: dict[str, str] = {}
+    try:
+        with closing(sqlite3.connect(path, timeout=5)) as db:
+            db.execute("PRAGMA busy_timeout=5000")
+            for offset in range(0, len(ids), 400):
+                chunk = ids[offset:offset + 400]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = db.execute(
+                    "SELECT exchange_position_id,close_reason FROM samer_closed_trade_history "
+                    f"WHERE exchange_position_id IN ({placeholders}) AND close_reason IS NOT NULL",
+                    chunk,
+                ).fetchall()
+                for position_id, reason in rows:
+                    normalized = str(reason or "").strip().upper()
+                    if normalized in {"STOP_LOSS", "TAKE_PROFIT", "STAGED_PROFIT_TAKE"}:
+                        result[str(position_id)] = normalized
+    except (sqlite3.Error, OSError):
+        return {}
+    return result
+
+
 def _validate_history_report_query(days: int, limit: int) -> None:
     if days not in (0, 1, 7, 30, 89, 90) or limit < 1 or limit > 1000:
         raise HTTPException(
@@ -3516,6 +3542,11 @@ async def read_live_toobit_reports(
     persistence_complete, persistence_error = await asyncio.to_thread(
         _persist_report_history, history_rows, funding_rows, user_trade_rows,
     )
+    persisted_close_reasons = await asyncio.to_thread(
+        _load_persisted_close_reasons,
+        _db_path(),
+        [str(row.get("id") or "") for row in history_rows],
+    )
     funding_total = sum((Decimal(str(row["change"])) for row in funding_rows), Decimal("0"))
     funding_paid = abs(sum((min(Decimal(str(row["change"])), Decimal("0")) for row in funding_rows), Decimal("0")))
     funding_received = sum((max(Decimal(str(row["change"])), Decimal("0")) for row in funding_rows), Decimal("0"))
@@ -3536,9 +3567,12 @@ async def read_live_toobit_reports(
             "realized_pnl_usdt": str(_history_decimal(row.get("realizedPnL"), "realizedPnL")),
             "realized_pnl_without_fee_usdt": row.get("realizedPnlWithoutFee"),
             "unrealized_pnl_usdt": str(_history_unrealized_pnl(row)),
-            # historyPositions documents no close-reason field.
-            "close_reason": None,
-            "close_reason_status": "NOT_PROVIDED_BY_EXCHANGE",
+            "close_reason": persisted_close_reasons.get(str(row["id"])),
+            "close_reason_status": (
+                "EXACT_SAMER_PROTECTION_ORDER_ID_MATCH"
+                if persisted_close_reasons.get(str(row["id"])) is not None
+                else "NOT_EXACTLY_ATTRIBUTED"
+            ),
             "open_fee": None if row.get("openFee") in (None, "") else str(_history_decimal(row.get("openFee"), "openFee")),
             "close_fee": None if row.get("closeFee") in (None, "") else str(_history_decimal(row.get("closeFee"), "closeFee")),
             "fee_status": "EXCHANGE_REPORTED" if row.get("openFee") not in (None, "") and row.get("closeFee") not in (None, "") else "INCOMPLETE_EXCHANGE_DATA",
@@ -3556,6 +3590,9 @@ async def read_live_toobit_reports(
         "records_complete": True,
         "returned_history_positions": len(safe_rows),
         "returned_closed_positions": summary["closed_count"],
+        "close_reason_classified_positions": len(persisted_close_reasons),
+        "close_reason_unclassified_positions": max(0, len(safe_rows) - len(persisted_close_reasons)),
+        "close_reason_scope": "Only SAMER-owned positions with exact saved Toobit protection or staged-profit order IDs are classified; other or ambiguous records remain unclassified.",
         "returned_partial_close_positions": summary["partial_close_count"],
         "win_count": summary["win_count"],
         "loss_count": summary["loss_count"],

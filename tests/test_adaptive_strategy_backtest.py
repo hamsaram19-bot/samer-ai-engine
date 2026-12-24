@@ -1,6 +1,6 @@
 import unittest
 
-from app.adaptive_strategy_backtest import run_regime_adaptive_backtest
+from app.adaptive_strategy_backtest import run_regime_adaptive_backtest, compare_stop_geometry_out_of_sample
 
 
 def rising_candles(count=220):
@@ -39,6 +39,39 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
         self.assertLess(first["net_reward_risk_ratio"], first["gross_reward_risk_ratio"])
         self.assertIn("net_target_reward_pct", first)
         self.assertIn("mean_net_reward_risk_ratio", result["assumptions"])
+
+    def test_stop_geometry_parameter_changes_stop_distance_without_live_promotion(self):
+        candles = rising_candles()
+        baseline = run_regime_adaptive_backtest(candles, minimum_oos_trades=1)
+        tighter = run_regime_adaptive_backtest(
+            candles, minimum_oos_trades=1, stop_atr_multiplier=0.5
+        )
+        self.assertEqual(baseline["stop_atr_multiplier"], 1.5)
+        self.assertEqual(tighter["stop_atr_multiplier"], 0.5)
+        self.assertLess(
+            abs(tighter["trades_detail"][0]["entry_price"] - tighter["trades_detail"][0]["stop_price"]),
+            abs(baseline["trades_detail"][0]["entry_price"] - baseline["trades_detail"][0]["stop_price"]),
+        )
+        self.assertFalse(tighter["assumptions"]["automatic_live_parameter_promotion"])
+
+    def test_stop_geometry_grid_keeps_live_policy_unchanged_and_requires_full_funding(self):
+        result = compare_stop_geometry_out_of_sample(
+            rising_candles(), stop_atr_multipliers=(0.5, 1.0), minimum_oos_trades=1,
+            funding_coverage_verified=False,
+        )
+        self.assertEqual(result["mode"], "STOP_GEOMETRY_OUT_OF_SAMPLE_COMPARISON")
+        self.assertTrue(result["same_data_and_costs_for_all_candidates"])
+        self.assertFalse(result["live_execution_changed"])
+        self.assertFalse(result["live_stop_policy_changed"])
+        self.assertEqual(
+            [row["stop_atr_multiplier"] for row in result["comparisons"]],
+            [0.5, 1.0, 1.5],
+        )
+        self.assertTrue(all(not row["candidate_for_shadow_only"] for row in result["comparisons"]))
+
+    def test_rejects_invalid_stop_geometry_grid(self):
+        with self.assertRaisesRegex(ValueError, "invalid_stop_geometry_grid"):
+            compare_stop_geometry_out_of_sample(rising_candles(), stop_atr_multipliers=(0.05,))
 
     def test_funding_settlements_are_applied_with_side_sign(self):
         candles = rising_candles()

@@ -68,6 +68,7 @@ from app.adaptive_strategy_engine import select_regime_aware_strategy
 from app.short_horizon_objective import evaluate_15m_trade_objective, evaluate_open_position_15m_monitor
 from app.adaptive_strategy_backtest import run_regime_adaptive_backtest, compare_stop_geometry_out_of_sample, compare_exit_geometry_out_of_sample
 from app.freqtrade_reference_backtest import compare_samer_to_freqtrade_reference
+from app.funding_history_quality import assess_funding_history_coverage
 from app.correlation_risk import close_returns, assess_candidate_correlation
 from app.adaptive_risk_policy import evaluate_and_record_adaptive_risk, risk_policy_report
 from app.live_portfolio_analytics import verified_equity_from_analytics
@@ -1851,12 +1852,16 @@ async def adaptive_strategy_backtest(
             if row.get("symbol") == futures_symbol:
                 stamp, rate = int(row.get("settleTime")), float(row.get("settleRate"))
                 if stamp > 0 and math.isfinite(rate):
-                    funding_events.append({"time": stamp, "rate": rate})
+                    funding_events.append({"time": stamp, "rate": rate, "period": str(row.get("period") or "")})
         except (AttributeError, TypeError, ValueError, OverflowError):
             continue
     funding_events.sort(key=lambda item: item["time"])
     if funding_events:
         funding_status = "AVAILABLE_PARTIAL_POSSIBLE"
+    funding_coverage = assess_funding_history_coverage(candles, funding_events)
+    funding_coverage_verified = funding_coverage.get("verified") is True
+    if funding_coverage_verified:
+        funding_status = "AVAILABLE_COMPLETE_VERIFIED"
     try:
         if compare_freqtrade_reference:
             result = compare_samer_to_freqtrade_reference(
@@ -1864,6 +1869,7 @@ async def adaptive_strategy_backtest(
                 fee_bps_per_side=fee_bps_per_side,
                 slippage_bps_per_side=slippage_bps_per_side,
                 funding_events=funding_events,
+                funding_coverage_verified=funding_coverage_verified,
             )
         elif compare_exit_geometry:
             result = compare_exit_geometry_out_of_sample(
@@ -1871,7 +1877,7 @@ async def adaptive_strategy_backtest(
                 fee_bps_per_side=fee_bps_per_side,
                 slippage_bps_per_side=slippage_bps_per_side,
                 funding_events=funding_events,
-                funding_coverage_verified=False,
+                funding_coverage_verified=funding_coverage_verified,
             )
         elif compare_stop_geometry:
             result = compare_stop_geometry_out_of_sample(
@@ -1887,6 +1893,7 @@ async def adaptive_strategy_backtest(
                 fee_bps_per_side=fee_bps_per_side,
                 slippage_bps_per_side=slippage_bps_per_side,
                 funding_events=funding_events,
+                funding_coverage_verified=funding_coverage_verified,
             )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=f"adaptive_backtest_invalid:{str(exc)[:100]}") from None

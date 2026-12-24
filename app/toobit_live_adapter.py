@@ -2678,6 +2678,44 @@ def _persist_report_history(
         _meta_db(db_path, busy_timeout_seconds=REPORT_SQLITE_BUSY_TIMEOUT_SECONDS)
         recorded_at = datetime.now(timezone.utc).isoformat()
         with closing(sqlite3.connect(db_path, timeout=REPORT_SQLITE_BUSY_TIMEOUT_SECONDS)) as db, db:
+            # One-time quarantine of outcomes attributed by the superseded
+            # symbol/side/time heuristic. Preserve the old PnL and identity for
+            # audit, but exclude it from strategy performance until an exact
+            # Toobit entry order ID is proven.
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS samer_strategy_attribution_migrations (
+                    version TEXT PRIMARY KEY, applied_at TEXT NOT NULL
+                )
+            """)
+            migration_version = "exact_toobit_entry_order_id_v1"
+            migrated = db.execute(
+                "SELECT 1 FROM samer_strategy_attribution_migrations WHERE version=?",
+                (migration_version,),
+            ).fetchone()
+            if migrated is None:
+                journal_exists = db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='samer_strategy_journal'"
+                ).fetchone() is not None
+                if journal_exists:
+                    db.execute("""
+                        UPDATE samer_strategy_journal
+                        SET event_type='LEGACY_UNVERIFIED',
+                            outcome_status='LEGACY_UNVERIFIED'
+                        WHERE event_type='OUTCOME'
+                          AND event_id IN (
+                              SELECT strategy_event_id FROM samer_strategy_live_attribution
+                              WHERE attribution_status IN ('CLOSED','PARTIAL')
+                          )
+                    """)
+                db.execute("""
+                    UPDATE samer_strategy_live_attribution
+                    SET attribution_status='LEGACY_UNVERIFIED'
+                    WHERE attribution_status IN ('CLOSED','PARTIAL')
+                """)
+                db.execute(
+                    "INSERT INTO samer_strategy_attribution_migrations(version,applied_at) VALUES(?,?)",
+                    (migration_version, recorded_at),
+                )
             for flow in funding_rows:
                 symbol = str(flow.get("symbol") or flow.get("symbolId") or "").strip().upper()
                 flow_id = str(flow["id"])

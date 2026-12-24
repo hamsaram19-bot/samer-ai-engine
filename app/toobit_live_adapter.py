@@ -2500,6 +2500,66 @@ def _verified_close_reason_from_fills(
     return next(iter(matched_reasons)) if len(matched_reasons) == 1 else None
 
 
+def _close_reason_evidence_bucket(
+    row: dict[str, Any],
+    trade_fill_rows: list[dict[str, Any]],
+    *,
+    stop_loss_order_ids: set[str],
+    take_profit_order_ids: set[str],
+    staged_profit_order_ids: set[str],
+    end_ms: int,
+) -> str:
+    """Explain why a close cannot be assigned to an exact protected order ID."""
+    if str(row.get("status") or "").upper() != "CLOSED":
+        return "not_closed"
+    symbol = str(row.get("symbol") or "").strip().upper()
+    position_side = str(row.get("side") or "").strip().upper()
+    closing_side = "SELL_CLOSE" if position_side == "LONG" else "BUY_CLOSE" if position_side == "SHORT" else ""
+    if not symbol or not closing_side:
+        return "invalid_window"
+    open_ms = _history_open_time(row, end_ms)
+    if open_ms is None:
+        return "invalid_window"
+    try:
+        close_ms = _history_close_time(row)
+    except HTTPException:
+        return "invalid_window"
+    if close_ms < open_ms:
+        return "invalid_window"
+    exit_fills = []
+    for fill in trade_fill_rows:
+        if (
+            str(fill.get("symbol") or "").strip().upper() != symbol
+            or str(fill.get("side") or "").strip().upper() != closing_side
+            or fill.get("orderId") in (None, "")
+        ):
+            continue
+        try:
+            fill_time_ms = int(str(fill.get("time")))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if open_ms <= fill_time_ms <= close_ms + 5000:
+            exit_fills.append(str(fill.get("orderId") or "").strip())
+    if not exit_fills:
+        return "no_exit_fill"
+    known_ids = stop_loss_order_ids | take_profit_order_ids | staged_profit_order_ids
+    if not known_ids:
+        return "protection_ids_missing"
+    matched_reasons: set[str] = set()
+    for order_id in exit_fills:
+        if order_id in stop_loss_order_ids:
+            matched_reasons.add("STOP_LOSS")
+        if order_id in take_profit_order_ids:
+            matched_reasons.add("TAKE_PROFIT")
+        if order_id in staged_profit_order_ids:
+            matched_reasons.add("STAGED_PROFIT_TAKE")
+    if not matched_reasons:
+        return "exit_fill_unmapped"
+    if len(matched_reasons) > 1:
+        return "ambiguous"
+    return "exact_match"
+
+
 def _history_close_time(row: dict[str, Any]) -> int:
     raw = row.get("closeTime")
     if isinstance(raw, bool) or raw in (None, ""):
@@ -2976,6 +3036,13 @@ def _persist_report_history(
                 "close_reason_take_profit": 0,
                 "close_reason_staged_profit": 0,
                 "close_reason_unknown": 0,
+                "close_reason_evidence_no_exit_fill": 0,
+                "close_reason_evidence_protection_ids_missing": 0,
+                "close_reason_evidence_exit_fill_unmapped": 0,
+                "close_reason_evidence_ambiguous": 0,
+                "close_reason_evidence_invalid_window": 0,
+                "close_reason_evidence_not_closed": 0,
+                "close_reason_evidence_exact_match": 0,
             }
             close_reason_by_position: dict[str, str] = {}
             has_staged_intents = db.execute(
@@ -3065,6 +3132,14 @@ def _persist_report_history(
                                     stop_loss_order_ids.add(str(prior_stop_id).strip())
                                 if prior_tp_id not in (None, ""):
                                     take_profit_order_ids.add(str(prior_tp_id).strip())
+                    close_reason_evidence = _close_reason_evidence_bucket(
+                        row, trade_fill_rows,
+                        stop_loss_order_ids=stop_loss_order_ids,
+                        take_profit_order_ids=take_profit_order_ids,
+                        staged_profit_order_ids=staged_profit_order_ids,
+                        end_ms=attribution_end_ms,
+                    )
+                    attribution_diagnostics[f"close_reason_evidence_{close_reason_evidence}"] += 1
                     close_reason = _verified_close_reason_from_fills(
                         row, trade_fill_rows,
                         stop_loss_order_ids=stop_loss_order_ids,
@@ -3130,7 +3205,10 @@ def _persist_report_history(
                 "ledger_row_no_execution=%s ledger_row_other=%s "
                 "ambiguous_match=%s invalid_realized_pnl=%s missing_position_id=%s "
                 "matched=%s journal_updated=%s journal_missing=%s close_reason_stop_loss=%s "
-                "close_reason_take_profit=%s close_reason_staged_profit=%s close_reason_unknown=%s"
+                "close_reason_take_profit=%s close_reason_staged_profit=%s close_reason_unknown=%s "
+                "evidence_no_exit_fill=%s evidence_protection_ids_missing=%s "
+                "evidence_exit_fill_unmapped=%s evidence_ambiguous=%s "
+                "evidence_invalid_window=%s evidence_not_closed=%s evidence_exact_match=%s"
                 % (
                     attribution_diagnostics["history_rows"],
                     attribution_diagnostics["ledger_available"],
@@ -3156,6 +3234,13 @@ def _persist_report_history(
                     attribution_diagnostics["close_reason_take_profit"],
                     attribution_diagnostics["close_reason_staged_profit"],
                     attribution_diagnostics["close_reason_unknown"],
+                    attribution_diagnostics["close_reason_evidence_no_exit_fill"],
+                    attribution_diagnostics["close_reason_evidence_protection_ids_missing"],
+                    attribution_diagnostics["close_reason_evidence_exit_fill_unmapped"],
+                    attribution_diagnostics["close_reason_evidence_ambiguous"],
+                    attribution_diagnostics["close_reason_evidence_invalid_window"],
+                    attribution_diagnostics["close_reason_evidence_not_closed"],
+                    attribution_diagnostics["close_reason_evidence_exact_match"],
                 ),
                 flush=True,
             )

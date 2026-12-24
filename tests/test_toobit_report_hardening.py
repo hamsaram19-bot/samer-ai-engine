@@ -171,6 +171,24 @@ class VerifiedCloseReasonTests(unittest.TestCase):
             stop_loss_order_ids={"sl-1"}, take_profit_order_ids={"sl-1"},
         ))
 
+    def test_close_reason_evidence_distinguishes_missing_exit_fill_and_protection_ids(self):
+        self.assertEqual(adapter._close_reason_evidence_bucket(
+            self.row, [], stop_loss_order_ids=set(), take_profit_order_ids=set(),
+            staged_profit_order_ids=set(), end_ms=1700000010000,
+        ), "no_exit_fill")
+        self.assertEqual(adapter._close_reason_evidence_bucket(
+            self.row, [self.fill], stop_loss_order_ids=set(), take_profit_order_ids=set(),
+            staged_profit_order_ids=set(), end_ms=1700000010000,
+        ), "protection_ids_missing")
+        self.assertEqual(adapter._close_reason_evidence_bucket(
+            self.row, [self.fill], stop_loss_order_ids={"different"}, take_profit_order_ids=set(),
+            staged_profit_order_ids=set(), end_ms=1700000010000,
+        ), "exit_fill_unmapped")
+        self.assertEqual(adapter._close_reason_evidence_bucket(
+            self.row, [self.fill], stop_loss_order_ids={"sl-1"}, take_profit_order_ids=set(),
+            staged_profit_order_ids=set(), end_ms=1700000010000,
+        ), "exact_match")
+
     def test_partial_wrong_side_or_out_of_window_fill_remains_unclassified(self):
         self.row["status"] = "PARTIAL_CLOSE"
         self.assertIsNone(self.classify(stop_loss_order_ids={"sl-1"}))

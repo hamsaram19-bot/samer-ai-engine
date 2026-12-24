@@ -530,7 +530,7 @@ class ToobitTpslExecutionOrderIdTests(unittest.TestCase):
                     (client_order_id,position_side,stop_price,trigger_by,close_side,created_at,
                      symbol,strategy_event_id,strategy_entry_submitted,stop_loss_order_id,take_profit_order_id)
                     VALUES ('client-1','LONG','90','MARK_PRICE','SELL_CLOSE','now',
-                            'BTC-SWAP-USDT','event-1',1,'200','201')""")
+                            'BTC-SWAP-USDT','event-1',0,'200','201')""")
                 db.commit()
             records, error = adapter._load_saved_tpsl_order_records_for_entries(database, [
                 {"orderId": "100", "symbol": "BTC-SWAP-USDT", "side": "BUY_OPEN"},

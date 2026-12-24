@@ -555,3 +555,10 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - A Railway PR verifier was attached to PR #242 to run the real read-only adaptive backtest against fresh Toobit BTC 15m candles after merge/deploy. It is intentionally waiting for the PR to be merged; it has not yet run.
 - Railway production checked: service latest deployment `7e1b6ad1-fe64-492b-954b-ff5cefa4d809` SUCCESS, no staged changes, no pending work. Production remains on main and does not contain this branch.
 - No live orders were placed. PR #242 remains draft/unmerged. The actual-market-data verifier and out-of-sample results are still outstanding; no stop/target calibration or production activation has been performed.
+
+## 17. Independent 15-minute open-position monitoring cadence (2026-12-24)
+- Added a dedicated background task that refreshes Toobit open positions and validates closed 15m candles independently of the full strategy scan.
+- The task sleeps for 60 seconds after its own read cycle; practical cadence is exchange/data-read duration plus 60 seconds, not a hard real-time guarantee. The scanner's existing monitor remains as an additional refresh.
+- The independent monitor publishes the latest process-local snapshot to `/api/paper/status` under `live_15m_position_monitor`, and reports unavailable/stale market data instead of treating it as a valid directional assessment.
+- The monitor is read-only: it does not change exchange orders, close positions, or introduce a 15-minute forced exit. Existing exchange TP/SL and separately verified net-profit staged executor remain authoritative.
+- The background task is created at application startup and cancelled cleanly at shutdown. CI verification is pending for this head; this feature branch is still not deployed to Railway.

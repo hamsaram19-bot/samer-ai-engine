@@ -66,7 +66,7 @@ from app.adaptive_audit_worker import adaptive_readonly_audit_background_worker
 from app.adaptive_shadow_worker import adaptive_shadow_background_worker
 from app.adaptive_strategy_engine import select_regime_aware_strategy
 from app.short_horizon_objective import evaluate_15m_trade_objective, evaluate_open_position_15m_monitor
-from app.adaptive_strategy_backtest import run_regime_adaptive_backtest, compare_stop_geometry_out_of_sample
+from app.adaptive_strategy_backtest import run_regime_adaptive_backtest, compare_stop_geometry_out_of_sample, compare_exit_geometry_out_of_sample
 from app.freqtrade_reference_backtest import compare_samer_to_freqtrade_reference
 from app.correlation_risk import close_returns, assess_candidate_correlation
 from app.adaptive_risk_policy import evaluate_and_record_adaptive_risk, risk_policy_report
@@ -1757,6 +1757,7 @@ async def adaptive_strategy_backtest(
     fee_bps_per_side: float = Query(5.0, ge=0, le=100),
     slippage_bps_per_side: float = Query(2.0, ge=0, le=100),
     compare_stop_geometry: bool = Query(False),
+    compare_exit_geometry: bool = Query(False),
     compare_freqtrade_reference: bool = Query(False),
 ):
     """Cost-aware adaptive strategy backtest with chronological holdout; no exchange mutations."""
@@ -1809,6 +1810,14 @@ async def adaptive_strategy_backtest(
                 fee_bps_per_side=fee_bps_per_side,
                 slippage_bps_per_side=slippage_bps_per_side,
                 funding_events=funding_events,
+            )
+        elif compare_exit_geometry:
+            result = compare_exit_geometry_out_of_sample(
+                candles,
+                fee_bps_per_side=fee_bps_per_side,
+                slippage_bps_per_side=slippage_bps_per_side,
+                funding_events=funding_events,
+                funding_coverage_verified=False,
             )
         elif compare_stop_geometry:
             result = compare_stop_geometry_out_of_sample(

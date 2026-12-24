@@ -54,3 +54,8 @@ Toobit contract precision, minimum/maximum quantity, per-symbol leverage configu
 - No strategy score is represented as a probability of profit.
 - No automatic strategy parameter changes are promoted to live execution.
 - Risk controls size or reject an individual SAMER candidate; they do not impose an exchange-wide trading restriction.
+
+
+## Open-position monitoring
+
+The existing live worker cycle (60-second interval) now takes a fresh read-only Toobit position snapshot and evaluates every open position against validated closed 15-minute candles. It reports the current directional evidence and a projected target from the current mark price in `/api/paper/status` under `live_15m_position_monitor`. This monitor does not alter exchange orders, close positions, or force liquidation at 15 minutes. It is an informational reassessment, not a calibrated probability or guarantee of profit.

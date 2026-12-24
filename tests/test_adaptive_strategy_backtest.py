@@ -68,8 +68,8 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
         )
         first_base = baseline["trades_detail"][0]
         first_wider = wider["trades_detail"][0]
-        base_distance = abs(first_base["target_price"] - first_base["entry_price"])
-        wider_distance = abs(first_wider["target_price"] - first_wider["entry_price"])
+        base_distance = abs(first_base["target_price"] - first_base["entry_reference_price"])
+        wider_distance = abs(first_wider["target_price"] - first_wider["entry_reference_price"])
         self.assertAlmostEqual(wider_distance / base_distance, 1.5, places=5)
         self.assertEqual(wider["target_move_multiplier"], 1.5)
         self.assertFalse(wider["assumptions"]["automatic_live_parameter_promotion"])

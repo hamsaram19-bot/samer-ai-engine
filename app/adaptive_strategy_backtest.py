@@ -63,6 +63,7 @@ def run_regime_adaptive_backtest(
     funding_coverage_verified: bool = False,
     stop_atr_multiplier: float = 1.5,
     target_move_multiplier: float = 1.0,
+    _signal_cache: dict[int, tuple[dict[str, Any], dict[str, Any] | None]] | None = None,
 ) -> dict[str, Any]:
     """Use only closed signal bars; fill at next open and conservatively resolve intrabar ties."""
     if not isinstance(candles, list) or len(candles) < 80:
@@ -111,8 +112,27 @@ def run_regime_adaptive_backtest(
     trades = []
     i = 59
     while i < len(candles) - 1:
-        decision = select_regime_aware_strategy(candles[:i + 1])
-        side = decision["side"]
+        cached = _signal_cache.get(i) if _signal_cache is not None else None
+        if cached is None:
+            decision = select_regime_aware_strategy(candles[:i + 1])
+            side = decision["side"]
+            objective = None
+            if side in {"LONG", "SHORT"}:
+                entry_index = i + 1
+                entry_reference = float(candles[entry_index]["open"])
+                if math.isfinite(entry_reference) and entry_reference > 0:
+                    try:
+                        objective = evaluate_15m_trade_objective(
+                            candles[:i + 1], side=side, entry_price=entry_reference,
+                            strategy_id=decision["strategy_id"], setup_score=decision["setup_score"],
+                        )
+                    except ValueError as exc:
+                        raise ValueError(f"invalid_15m_objective_history:{exc}") from None
+            if _signal_cache is not None:
+                _signal_cache[i] = (decision, objective)
+        else:
+            decision, objective = cached
+            side = decision["side"]
         if side not in {"LONG", "SHORT"}:
             i += 1
             continue
@@ -121,14 +141,7 @@ def run_regime_adaptive_backtest(
         if not math.isfinite(entry_reference) or entry_reference <= 0:
             i += 1
             continue
-        try:
-            objective = evaluate_15m_trade_objective(
-                candles[:i + 1], side=side, entry_price=entry_reference,
-                strategy_id=decision["strategy_id"], setup_score=decision["setup_score"],
-            )
-        except ValueError as exc:
-            raise ValueError(f"invalid_15m_objective_history:{exc}") from None
-        if objective.get("status") != "15M_EDGE_PRESENT":
+        if objective is None or objective.get("status") != "15M_EDGE_PRESENT":
             i += 1
             continue
         distance = max(float(decision["atr"]) * stop_atr_multiplier, entry_reference * 0.001)
@@ -342,6 +355,7 @@ def compare_stop_geometry_out_of_sample(
     if 1.5 not in normalized:
         normalized.append(1.5)
     comparisons = []
+    signal_cache: dict[int, tuple[dict[str, Any], dict[str, Any] | None]] = {}
     for multiplier in sorted(normalized):
         result = run_regime_adaptive_backtest(
             candles,
@@ -351,6 +365,7 @@ def compare_stop_geometry_out_of_sample(
             funding_coverage_verified=funding_coverage_verified,
             minimum_oos_trades=minimum_oos_trades,
             stop_atr_multiplier=multiplier,
+            _signal_cache=signal_cache,
         )
         oos = result["validation"]["out_of_sample"]
         folds = result["validation"]["walk_forward"]["folds"]
@@ -426,6 +441,7 @@ def compare_exit_geometry_out_of_sample(
         targets.append(1.0)
 
     comparisons = []
+    signal_cache: dict[int, tuple[dict[str, Any], dict[str, Any] | None]] = {}
     for stop_multiplier in sorted(stops):
         for target_multiplier in sorted(targets):
             result = run_regime_adaptive_backtest(
@@ -437,6 +453,7 @@ def compare_exit_geometry_out_of_sample(
                 minimum_oos_trades=minimum_oos_trades,
                 stop_atr_multiplier=stop_multiplier,
                 target_move_multiplier=target_multiplier,
+                _signal_cache=signal_cache,
             )
             oos = result["validation"]["out_of_sample"]
             folds = result["validation"]["walk_forward"]["folds"]

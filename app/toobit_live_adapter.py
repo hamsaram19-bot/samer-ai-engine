@@ -2636,7 +2636,8 @@ def _load_saved_tpsl_order_records_for_entries(
                        WHERE l.exchange_order_id=? AND UPPER(l.symbol)=? AND UPPER(l.side)=?
                          AND CAST(l.executed_quantity AS REAL)>0
                          AND UPPER(COALESCE(m.symbol,''))=?
-                         AND UPPER(m.position_side)=? AND m.strategy_entry_submitted=1""",
+                         AND UPPER(m.position_side)=? AND m.strategy_entry_submitted=1
+                         AND m.strategy_event_id IS NOT NULL""",
                     (order_id, symbol, entry_side, symbol, position_side),
                 ).fetchall()
                 for protection_symbol, protection_side, stop_id, take_id in rows:

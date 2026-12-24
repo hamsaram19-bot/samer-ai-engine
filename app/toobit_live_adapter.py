@@ -2755,38 +2755,38 @@ def _persist_report_history(
                     if len(matched) != 1:
                         continue
                     client_order_id, event_id = next(iter(matched))
-                try:
-                    pnl = Decimal(str(row.get("realizedPnL")))
-                except Exception:
-                    continue
-                if not pnl.is_finite():
-                    continue
-                status = "CLOSED" if str(row.get("status") or "").upper() == "CLOSED" else "PARTIAL"
-                position_id = str(row.get("id") or "").strip()
-                if not position_id:
-                    continue
-                db.execute(
-                    """INSERT INTO samer_strategy_live_attribution
-                       (exchange_position_id,client_order_id,strategy_event_id,attribution_status,
-                        realized_pnl_usdt,matched_at,updated_at)
-                       VALUES(?,?,?,?,?,?,?)
-                       ON CONFLICT(exchange_position_id) DO UPDATE SET
-                       attribution_status=excluded.attribution_status,
-                       realized_pnl_usdt=excluded.realized_pnl_usdt,updated_at=excluded.updated_at""",
-                    (position_id, client_order_id, event_id, status, str(pnl),
-                     attribution_now.isoformat(), attribution_now.isoformat()),
-                )
-                try:
+                    try:
+                        pnl = Decimal(str(row.get("realizedPnL")))
+                    except Exception:
+                        continue
+                    if not pnl.is_finite():
+                        continue
+                    status = "CLOSED" if str(row.get("status") or "").upper() == "CLOSED" else "PARTIAL"
+                    position_id = str(row.get("id") or "").strip()
+                    if not position_id:
+                        continue
                     db.execute(
-                        """UPDATE samer_strategy_journal SET event_type='OUTCOME',
-                           outcome_net_pnl=?,outcome_status=?,outcome_at=?
-                           WHERE event_id=? AND event_type IN ('SIGNAL','OUTCOME')""",
-                        (float(pnl), status, attribution_now.isoformat(), event_id),
+                        """INSERT INTO samer_strategy_live_attribution
+                           (exchange_position_id,client_order_id,strategy_event_id,attribution_status,
+                            realized_pnl_usdt,matched_at,updated_at)
+                           VALUES(?,?,?,?,?,?,?)
+                           ON CONFLICT(exchange_position_id) DO UPDATE SET
+                           attribution_status=excluded.attribution_status,
+                           realized_pnl_usdt=excluded.realized_pnl_usdt,updated_at=excluded.updated_at""",
+                        (position_id, client_order_id, event_id, status, str(pnl),
+                         attribution_now.isoformat(), attribution_now.isoformat()),
                     )
-                except sqlite3.OperationalError:
-                    # Strategy journaling may not have been enabled at order time.
-                    pass
-            # Unknown funding and close reason remain NULL, never zero or guessed.
+                    try:
+                        db.execute(
+                            """UPDATE samer_strategy_journal SET event_type='OUTCOME',
+                               outcome_net_pnl=?,outcome_status=?,outcome_at=?
+                               WHERE event_id=? AND event_type IN ('SIGNAL','OUTCOME')""",
+                            (float(pnl), status, attribution_now.isoformat(), event_id),
+                        )
+                    except sqlite3.OperationalError:
+                        # Strategy journaling may not have been enabled at order time.
+                        pass
+                # Unknown funding and close reason remain NULL, never zero or guessed.
             for row in history_rows:
                 db.execute("""
                     INSERT INTO samer_closed_trade_history (

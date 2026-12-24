@@ -269,9 +269,14 @@ def _live_new_entries_enabled() -> bool:
     return os.getenv("SAMER_LIVE_NEW_ENTRIES_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
 
 
+# Hard lock: no live-entry authorization has been granted in this project state.
+# Change this constant only after an explicit user instruction in the conversation.
+LIVE_NEW_ENTRIES_USER_APPROVAL_HARD_LOCK = False
+
+
 def _live_new_entries_user_approved() -> bool:
-    """Require a separate explicit user-approval gate in addition to the enable flag."""
-    return os.getenv("SAMER_LIVE_NEW_ENTRIES_APPROVED_BY_USER", "false").strip().lower() in {"1", "true", "yes", "on"}
+    """Require code-level user approval; environment variables cannot bypass this lock."""
+    return LIVE_NEW_ENTRIES_USER_APPROVAL_HARD_LOCK
 
 
 def _live_new_entries_authorized() -> bool:

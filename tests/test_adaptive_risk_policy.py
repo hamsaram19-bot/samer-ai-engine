@@ -33,27 +33,33 @@ class AdaptiveRiskPolicyTests(unittest.TestCase):
     def test_aggregate_soft_target_scales_size_without_blocking_until_emergency(self):
         one_pct = self.evaluate("10000", "100")
         self.assertTrue(one_pct.allowed)
-        self.assertEqual(one_pct.aggregate_size_multiplier, Decimal("0.75"))
-        self.assertEqual(one_pct.quantity_risk_budget_usdt, Decimal("37.500"))
+        self.assertEqual(one_pct.aggregate_size_multiplier, Decimal("0.90"))
+        self.assertEqual(one_pct.quantity_risk_budget_usdt, Decimal("45.000"))
 
         soft_target = self.evaluate("10000", "200")
         self.assertTrue(soft_target.allowed)
-        self.assertEqual(soft_target.aggregate_size_multiplier, Decimal("0.50"))
-        self.assertEqual(soft_target.quantity_risk_budget_usdt, Decimal("25.000"))
+        self.assertEqual(soft_target.aggregate_size_multiplier, Decimal("0.80"))
+        self.assertEqual(soft_target.quantity_risk_budget_usdt, Decimal("40.000"))
 
         elevated = self.evaluate("10000", "300")
         self.assertTrue(elevated.allowed)
-        self.assertEqual(elevated.aggregate_size_multiplier, Decimal("0.25"))
-        self.assertEqual(elevated.quantity_risk_budget_usdt, Decimal("12.500"))
+        self.assertEqual(elevated.aggregate_size_multiplier, Decimal("0.65"))
+        self.assertEqual(elevated.quantity_risk_budget_usdt, Decimal("32.500"))
 
         severe = self.evaluate("10000", "400")
         self.assertTrue(severe.allowed)
-        self.assertEqual(severe.aggregate_size_multiplier, Decimal("0.10"))
-        self.assertEqual(severe.quantity_risk_budget_usdt, Decimal("5.000"))
+        self.assertEqual(severe.aggregate_size_multiplier, Decimal("0.50"))
+        self.assertEqual(severe.quantity_risk_budget_usdt, Decimal("25.000"))
 
         emergency = self.evaluate("10000", "500")
         self.assertFalse(emergency.allowed)
         self.assertEqual(emergency.reason, "AGGREGATE_OPEN_RISK_EMERGENCY_LOCK")
+
+    def test_near_emergency_headroom_caps_scaled_budget_without_locking_early(self):
+        result = self.evaluate("10000", "490")
+        self.assertTrue(result.allowed)
+        self.assertEqual(result.aggregate_size_multiplier, Decimal("0.50"))
+        self.assertEqual(result.quantity_risk_budget_usdt, Decimal("10.00"))
 
     def test_daily_drawdown_soft_scales_then_emergency_locks(self):
         self.evaluate("10000")

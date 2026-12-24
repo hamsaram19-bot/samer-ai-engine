@@ -43,6 +43,26 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
         self._risk_env.stop()
         self._risk_temp.cleanup()
 
+    def test_live_take_profit_requires_central_15m_objective(self):
+        with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_trade_objective_horizon"):
+            bridge._signal_take_profit(
+                {"take_profit": "50500"}, side="LONG",
+                entry=Decimal("50000"), distance=Decimal("1000"),
+            )
+        with self.assertRaisesRegex(LiveSignalPreflightError, "15m_take_profit_target_required"):
+            bridge._signal_take_profit(
+                {
+                    "expected_horizon_minutes": 15,
+                    "trade_objective": {
+                        "policy_version": "samer-15m-net-objective-v1",
+                        "status": "15M_EDGE_PRESENT", "side": "LONG",
+                        "horizon_minutes": 15, "expected_move_atr": 0.5,
+                        "target_price": 50500,
+                    },
+                },
+                side="LONG", entry=Decimal("50000"), distance=Decimal("1000"),
+            )
+
     def test_equity_includes_isolated_unrealized_pnl(self):
         equity = _verified_account_equity(
             Decimal("10000"), Decimal("0"),
@@ -303,8 +323,16 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                 "symbol": "BTC-SWAP-USDT",
                 "side": "LONG",
                 "entry_price": "50000",
-                # The live target is 2.5R gross so the net result can clear
-                # the 2.0 reward/risk floor after fees, slippage and funding.
+                "expected_horizon_minutes": 15,
+                "take_profit": "50500",
+                "trade_objective": {
+                    "policy_version": "samer-15m-net-objective-v1",
+                    "status": "15M_EDGE_PRESENT",
+                    "side": "LONG",
+                    "horizon_minutes": 15,
+                    "expected_move_atr": 0.5,
+                    "target_price": 50500,
+                },
                 "atr": "1000",
                 "funding_rate": "0.00001",
                 "funding_observed_at_ms": int(__import__("time").time() * 1000),

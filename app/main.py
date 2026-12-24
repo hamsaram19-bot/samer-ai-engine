@@ -65,6 +65,7 @@ from app.adaptive_shadow_evaluator import record_adaptive_shadow_audit_result
 from app.adaptive_audit_worker import adaptive_readonly_audit_background_worker
 from app.adaptive_shadow_worker import adaptive_shadow_background_worker
 from app.adaptive_strategy_engine import select_regime_aware_strategy
+from app.short_horizon_objective import evaluate_15m_trade_objective, evaluate_open_position_15m_monitor
 from app.adaptive_strategy_backtest import run_regime_adaptive_backtest
 from app.correlation_risk import close_returns, assess_candidate_correlation
 from app.adaptive_risk_policy import evaluate_and_record_adaptive_risk
@@ -1699,7 +1700,7 @@ def chronological_holdout_evaluation(trades, candles, split_fraction=0.70, minim
 @app.get("/api/analysis/adaptive-backtest/{symbol}")
 async def adaptive_strategy_backtest(
     symbol: str,
-    interval: str = Query("15m", pattern="^(1m|3m|5m|15m|30m|1h|2h|4h|6h|8h|12h|1d)$"),
+    interval: str = Query("15m", pattern="^15m$"),
     limit: int = Query(500, ge=80, le=1000),
     fee_bps_per_side: float = Query(5.0, ge=0, le=100),
     slippage_bps_per_side: float = Query(2.0, ge=0, le=100),
@@ -3084,7 +3085,55 @@ def paper_open(symbol,side,entry,atr,market_context=None):
     if qty<=0:
         return
     stop=entry-distance if side=="LONG" else entry+distance
-    target=entry+2*distance if side=="LONG" else entry-2*distance
+    strategy_meta=(market_context or {}).get("strategy") or {}
+    objective=strategy_meta.get("trade_objective") or {}
+    # Paper entries must obey the same 15m contract as live entries; never
+    # silently fall back to the legacy 2R target when objective metadata is absent.
+    if (
+        strategy_meta.get("expected_horizon_minutes") != 15
+        or objective.get("policy_version") != "samer-15m-net-objective-v1"
+        or objective.get("status") != "15M_EDGE_PRESENT"
+        or objective.get("side") != side
+        or objective.get("horizon_minutes") != 15
+    ):
+        return
+    raw_target=strategy_meta.get("take_profit")
+    if raw_target is None or objective.get("target_price") is None:
+        return
+    try:
+        target=float(raw_target)
+        objective_target=float(objective["target_price"])
+    except (TypeError, ValueError, OverflowError):
+        return
+    if (
+        not math.isfinite(target) or not math.isfinite(objective_target)
+        or target != objective_target or target <= 0
+        or (side=="LONG" and target <= entry)
+        or (side=="SHORT" and target >= entry)
+    ):
+        return
+    funding_rate = 0.0
+    try:
+        raw_funding = (market_context or {}).get("funding_rate")
+        if raw_funding is not None:
+            funding_rate = float(raw_funding)
+        if not math.isfinite(funding_rate) or abs(funding_rate) >= 1:
+            return
+    except (TypeError, ValueError, OverflowError):
+        return
+    direction = 1.0 if side=="LONG" else -1.0
+    estimated_target_cost = (
+        entry * 0.0005 + target * 0.0005
+        + (entry + target) * PAPER_SLIPPAGE_BPS / 10000
+        + max(0.0, funding_rate * direction) * entry
+    )
+    if abs(target-entry) <= estimated_target_cost:
+        paper_event(
+            "entry_skipped_net_profit",
+            f"ورود آزمایشی {symbol} به دلیل سود خالص ناکافی پس از هزینه‌ها رد شد",
+            symbol=symbol, estimated_target_cost=round(estimated_target_cost, 10),
+        )
+        return
     entry_fee=qty*entry_fee_per_unit
     PAPER["balance"]=round(PAPER["balance"]-entry_fee,8)
     p={"symbol":symbol,"side":side,"entry_price":round(entry,10),"reference_entry_price":round(entry/(1+(PAPER_SLIPPAGE_BPS/10000 if side=="LONG" else -PAPER_SLIPPAGE_BPS/10000)),10),"quantity":round(qty,10),"notional":round(qty*entry,8),"risk_amount":round(qty*effective_risk_per_unit,8),"stop_loss":round(stop,10),"take_profit":round(target,10),"opened_at":datetime.now(timezone.utc).isoformat(),"unrealized_pnl":0.0,"fee_bps":5.0,"entry_fee":round(entry_fee,8),"slippage_bps":PAPER_SLIPPAGE_BPS,"leverage_cap":PAPER_MAX_LEVERAGE,"funding_pnl":0.0,"funding_applied_ids":[],"market_confirmation":market_context or {},"strategy_metadata":(market_context or {}).get("strategy") or {}}
@@ -3729,8 +3778,30 @@ async def paper_scan_once():
             continue
         side = strategy_decision["side"] if strategy_decision["side"] != "NEUTRAL" else None
         if side:
+            try:
+                objective = evaluate_15m_trade_objective(
+                    candles, side=side, entry_price=price,
+                    strategy_id=strategy_decision.get("strategy_id", "UNKNOWN"),
+                    setup_score=strategy_decision.get("setup_score", 0.0),
+                )
+            except (ValueError, TypeError, OverflowError) as objective_exc:
+                scan_errors.append({"symbol": symbol, "error": "15M_OBJECTIVE_" + type(objective_exc).__name__})
+                side = None
+            else:
+                strategy_decision["trade_objective"] = objective
+                if objective.get("status") != "15M_EDGE_PRESENT":
+                    logger.info(
+                        "15M_OBJECTIVE_REJECT symbol=%s side=%s reason=%s score=%s",
+                        symbol, side, objective.get("status"), objective.get("directional_score"),
+                    )
+                    side = None
+                else:
+                    strategy_decision["take_profit"] = objective["target_price"]
+        if side:
             strategy_metadata_by_symbol[symbol] = {
-                **strategy_decision, "event_id": uuid.uuid4().hex,
+                **strategy_decision,
+                "expected_horizon_minutes": 15,
+                "event_id": uuid.uuid4().hex,
                 "journal_persisted": False,
             }
         current=None if live_execution_enabled else PAPER["positions"].get(symbol)
@@ -3992,6 +4063,9 @@ async def paper_scan_once():
                     "strategy_event_id": (strategy_metadata_by_symbol.get(candidate_symbol) or {}).get("event_id"),
                     "market_regime": (strategy_metadata_by_symbol.get(candidate_symbol) or {}).get("regime"),
                     "setup_score": (strategy_metadata_by_symbol.get(candidate_symbol) or {}).get("setup_score"),
+                    "take_profit": (strategy_metadata_by_symbol.get(candidate_symbol) or {}).get("take_profit"),
+                    "expected_horizon_minutes": 15,
+                    "trade_objective": (strategy_metadata_by_symbol.get(candidate_symbol) or {}).get("trade_objective"),
                 },
                 "gate": candidate_gate,
                 "market_context": market_context,
@@ -4002,22 +4076,66 @@ async def paper_scan_once():
                 str(getattr(position, "symbol", None) or (position.get("symbol") if isinstance(position, dict) else "")).upper()
                 for position in existing_live_positions
             }
-            missing_position_symbols = sorted(
-                symbol for symbol in open_position_symbols
-                if symbol and symbol not in market_returns_by_symbol
+            # Re-evaluate every open live position against fresh, closed 15m
+            # candles on each worker cycle. This is read-only: it never changes
+            # exchange orders or closes a position because a clock elapsed.
+            live_position_candles = {}
+            live_position_monitor_rows = []
+            position_symbols = sorted(symbol for symbol in open_position_symbols if symbol)
+            position_candle_results = await asyncio.gather(
+                *(fetch_closed_futures_mark_price_candles(symbol, "15m", limit=80)
+                  for symbol in position_symbols),
+                return_exceptions=True,
+            ) if position_symbols else []
+            positions_by_identity = {
+                (str(getattr(position, "symbol", "")).upper(), str(getattr(position, "side", "")).upper()): position
+                for position in existing_live_positions
+            }
+            for position_symbol, position_candles in zip(position_symbols, position_candle_results):
+                if isinstance(position_candles, Exception):
+                    live_position_monitor_rows.append({
+                        "symbol": position_symbol, "status": "MARKET_DATA_UNAVAILABLE",
+                        "error": type(position_candles).__name__,
+                    })
+                    continue
+                position_quality = candle_sequence_quality(position_candles, 900_000, now_ms)
+                if position_quality.get("status") != "ok" or len(position_candles) < 60:
+                    live_position_monitor_rows.append({
+                        "symbol": position_symbol, "status": "15M_CANDLE_QUALITY_DEGRADED",
+                    })
+                    continue
+                live_position_candles[position_symbol] = position_candles
+                market_returns_by_symbol[position_symbol] = close_returns(position_candles)
+                market_last_candle_time_by_symbol[position_symbol] = int(position_candles[-1]["time"])
+                for (held_symbol, held_side), held_position in positions_by_identity.items():
+                    if held_symbol != position_symbol:
+                        continue
+                    try:
+                        monitor_row = evaluate_open_position_15m_monitor(
+                            position_candles, held_position,
+                        )
+                        live_position_monitor_rows.append(monitor_row)
+                    except (ValueError, TypeError, OverflowError) as monitor_exc:
+                        live_position_monitor_rows.append({
+                            "symbol": held_symbol, "side": held_side,
+                            "status": "15M_OBJECTIVE_UNAVAILABLE",
+                            "error": type(monitor_exc).__name__,
+                        })
+            PAPER["live_15m_position_monitor"] = {
+                "checked_at": datetime.now(timezone.utc).isoformat(),
+                "positions_seen": len(existing_live_positions),
+                "positions_evaluated": sum(1 for row in live_position_monitor_rows if row.get("status") in {"15M_EDGE_PRESENT", "WEAK_15M_DIRECTIONAL_EDGE"}),
+                "positions_unavailable": sum(1 for row in live_position_monitor_rows if row.get("status") not in {"15M_EDGE_PRESENT", "WEAK_15M_DIRECTIONAL_EDGE"}),
+                "rows": live_position_monitor_rows[:100],
+                "read_only": True,
+                "forced_time_exit": False,
+            }
+            logger.info(
+                "LIVE_15M_POSITION_MONITOR positions=%s evaluated=%s unavailable=%s read_only=true forced_time_exit=false",
+                len(existing_live_positions),
+                PAPER["live_15m_position_monitor"]["positions_evaluated"],
+                PAPER["live_15m_position_monitor"]["positions_unavailable"],
             )
-            if missing_position_symbols:
-                position_candle_results = await asyncio.gather(
-                    *(fetch_closed_futures_mark_price_candles(symbol, "15m", limit=80)
-                      for symbol in missing_position_symbols),
-                    return_exceptions=True,
-                )
-                for position_symbol, position_candles in zip(missing_position_symbols, position_candle_results):
-                    if not isinstance(position_candles, Exception) and len(position_candles) >= 31:
-                        position_quality = candle_sequence_quality(position_candles, 900_000, now_ms)
-                        if position_quality.get("status") == "ok":
-                            market_returns_by_symbol[position_symbol] = close_returns(position_candles)
-                            market_last_candle_time_by_symbol[position_symbol] = int(position_candles[-1]["time"])
             before_filter_count = len(selector_candidates)
             selector_candidates = exclude_candidates_with_open_positions(
                 selector_candidates, existing_live_positions
@@ -4215,6 +4333,7 @@ async def paper_scan_once():
                         regime=strategy_meta["regime"], setup_score=strategy_meta["setup_score"],
                         payload={
                             "execution_mode": "LIVE", "features": strategy_meta.get("features"),
+                            "trade_objective": strategy_meta.get("trade_objective"),
                             "reasons": strategy_meta.get("reasons"), "market_gate": gate,
                             "orderbook_imbalance": market_context.get("orderbook_imbalance"),
                             "funding_rate": market_context.get("funding_rate"),
@@ -4251,6 +4370,9 @@ async def paper_scan_once():
                         "strategy_event_id": (strategy_metadata_by_symbol.get(symbol) or {}).get("event_id"),
                         "market_regime": (strategy_metadata_by_symbol.get(symbol) or {}).get("regime"),
                         "setup_score": (strategy_metadata_by_symbol.get(symbol) or {}).get("setup_score"),
+                        "take_profit": (strategy_metadata_by_symbol.get(symbol) or {}).get("take_profit"),
+                        "expected_horizon_minutes": 15,
+                        "trade_objective": (strategy_metadata_by_symbol.get(symbol) or {}).get("trade_objective"),
                         "correlation_risk_multiplier": (market_context.get("correlation_risk") or {}).get("multiplier", 1.0),
                         "correlation_risk": market_context.get("correlation_risk"),
                     },
@@ -4307,6 +4429,9 @@ async def paper_scan_once():
                     "funding_rate": market_context.get("funding_rate"),
                     "funding_observed_at_ms": market_context.get("funding_observed_at_ms"),
                     "signal_time": datetime.now(timezone.utc).isoformat(),
+                    "take_profit": (strategy_meta or {}).get("take_profit"),
+                    "expected_horizon_minutes": 15,
+                    "trade_objective": (strategy_meta or {}).get("trade_objective"),
                 })
                 logger.info(
                     "Toobit live signal preflight prepared symbol=%s side=%s qty_contracts=%s notional_usdt=%s risk_usdt=%s",
@@ -4326,6 +4451,7 @@ async def paper_scan_once():
                         regime=strategy_meta["regime"], setup_score=strategy_meta["setup_score"],
                         payload={
                             "execution_mode": "PAPER", "features": strategy_meta.get("features"),
+                            "trade_objective": strategy_meta.get("trade_objective"),
                             "reasons": strategy_meta.get("reasons"), "market_gate": gate,
                             "orderbook_imbalance": market_context.get("orderbook_imbalance"),
                             "funding_rate": market_context.get("funding_rate"),
@@ -4385,7 +4511,122 @@ async def wait_for_initial_intelligence_refresh(
 
 
 LIVE_RISK_LEARNING_TASK = None
+LIVE_15M_POSITION_MONITOR_TASK = None
 
+
+async def live_15m_position_monitor_background_worker():
+    """Refresh open-position 15m directional state independently of full scans."""
+    logger.info("LIVE_15M_POSITION_MONITOR_WORKER_STARTED interval_seconds=60")
+    while True:
+        if _live_strategy_execution_enabled():
+            cycle_started_at = datetime.now(timezone.utc).isoformat()
+            previous_snapshot = PAPER.get("live_15m_position_monitor")
+            previous_success_at = (
+                previous_snapshot.get("last_successful_checked_at")
+                or previous_snapshot.get("checked_at")
+                if isinstance(previous_snapshot, dict) else None
+            )
+            try:
+                positions = await get_live_open_positions_readonly()
+                if not isinstance(positions, (list, tuple)):
+                    raise RuntimeError("live_positions_snapshot_invalid")
+                symbols = sorted({
+                    str(getattr(position, "symbol", "") or "").upper()
+                    for position in positions
+                    if str(getattr(position, "symbol", "") or "").strip()
+                })
+                candle_results = await asyncio.gather(
+                    *(fetch_closed_futures_mark_price_candles(symbol, "15m", limit=80)
+                      for symbol in symbols),
+                    return_exceptions=True,
+                ) if symbols else []
+                candles_by_symbol = {}
+                unavailable_symbols = set()
+                now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+                for symbol, candles in zip(symbols, candle_results):
+                    try:
+                        if isinstance(candles, Exception):
+                            raise RuntimeError(type(candles).__name__)
+                        quality = candle_sequence_quality(candles, 900_000, now_ms)
+                        if quality.get("status") != "ok" or len(candles) < 60:
+                            raise ValueError("15m_candle_quality_degraded")
+                        candles_by_symbol[symbol] = candles
+                    except Exception as candle_exc:
+                        unavailable_symbols.add(symbol)
+                        logger.warning(
+                            "LIVE_15M_POSITION_MONITOR_SYMBOL_UNAVAILABLE symbol=%s error=%s",
+                            symbol, type(candle_exc).__name__,
+                        )
+
+                rows = []
+                for position in positions:
+                    symbol = str(getattr(position, "symbol", "") or "").upper()
+                    side = str(getattr(position, "side", "") or "").upper()
+                    if symbol not in candles_by_symbol:
+                        rows.append({
+                            "symbol": symbol, "side": side,
+                            "status": "15M_MARKET_DATA_UNAVAILABLE",
+                        })
+                        continue
+                    try:
+                        rows.append(evaluate_open_position_15m_monitor(
+                            candles_by_symbol[symbol], position,
+                        ))
+                    except Exception as exc:
+                        # One malformed exchange position must not abort the
+                        # whole portfolio monitor cycle or hide other positions.
+                        rows.append({
+                            "symbol": symbol, "side": side,
+                            "status": "15M_OBJECTIVE_UNAVAILABLE",
+                            "error": type(exc).__name__,
+                        })
+                unavailable_count = sum(
+                    row.get("status") not in {"15M_EDGE_PRESENT", "WEAK_15M_DIRECTIONAL_EDGE"}
+                    for row in rows
+                )
+                snapshot = {
+                    "status": "DEGRADED" if unavailable_count else "OK",
+                    "checked_at": datetime.now(timezone.utc).isoformat(),
+                    "last_successful_checked_at": datetime.now(timezone.utc).isoformat(),
+                    "positions_seen": len(positions),
+                    "positions_evaluated": len(rows) - unavailable_count,
+                    "positions_unavailable": unavailable_count,
+                    "unavailable_symbols": sorted(unavailable_symbols)[:100],
+                    "rows": rows[:100],
+                    "read_only": True,
+                    "forced_time_exit": False,
+                    "independent_interval_seconds": 60,
+                }
+                PAPER["live_15m_position_monitor"] = snapshot
+                logger.info(
+                    "LIVE_15M_POSITION_MONITOR_INDEPENDENT status=%s positions=%s evaluated=%s unavailable=%s read_only=true forced_time_exit=false",
+                    snapshot["status"], snapshot["positions_seen"],
+                    snapshot["positions_evaluated"], snapshot["positions_unavailable"],
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                # Replace the visible snapshot with an explicit failed-cycle marker.
+                # This prevents an old successful read from looking current after an outage.
+                PAPER["live_15m_position_monitor"] = {
+                    "status": "UNAVAILABLE",
+                    "checked_at": datetime.now(timezone.utc).isoformat(),
+                    "cycle_started_at": cycle_started_at,
+                    "last_successful_checked_at": previous_success_at,
+                    "positions_seen": None,
+                    "positions_evaluated": 0,
+                    "positions_unavailable": None,
+                    "rows": [],
+                    "read_only": True,
+                    "forced_time_exit": False,
+                    "independent_interval_seconds": 60,
+                    "error": type(exc).__name__,
+                }
+                logger.warning(
+                    "LIVE_15M_POSITION_MONITOR_UNAVAILABLE error=%s",
+                    type(exc).__name__,
+                )
+        await asyncio.sleep(60)
 
 async def live_risk_learning_background_worker():
     """Refresh live equity drawdown and closed-trade attribution independently of market scanning."""
@@ -4423,7 +4664,7 @@ async def live_risk_learning_background_worker():
                     )
                     logger.info(
                         "LIVE_STRATEGY_OUTCOME_SYNC positions=%s closed=%s partial=%s fills=%s",
-                        report.get("history_position_count"),
+                        report.get("returned_history_positions"),
                         report.get("returned_closed_positions"),
                         report.get("returned_partial_close_positions"),
                         report.get("user_trade_fill_count"),
@@ -4585,7 +4826,7 @@ async def paper_worker():
 
 @app.on_event("startup")
 async def start_paper_worker():
-    global PAPER_TASK, LIVE_RISK_LEARNING_TASK
+    global PAPER_TASK, LIVE_RISK_LEARNING_TASK, LIVE_15M_POSITION_MONITOR_TASK
     adaptive_profit_protection_enabled = os.getenv(
         "SAMER_TOOBIT_ADAPTIVE_PROFIT_PROTECTION_ENABLED", "false"
     ).strip().lower() in {"1", "true", "yes", "on"}
@@ -4636,10 +4877,14 @@ async def start_paper_worker():
         PAPER_TASK = asyncio.create_task(paper_worker())
     if LIVE_RISK_LEARNING_TASK is None or LIVE_RISK_LEARNING_TASK.done():
         LIVE_RISK_LEARNING_TASK = asyncio.create_task(live_risk_learning_background_worker())
+    if LIVE_15M_POSITION_MONITOR_TASK is None or LIVE_15M_POSITION_MONITOR_TASK.done():
+        LIVE_15M_POSITION_MONITOR_TASK = asyncio.create_task(
+            live_15m_position_monitor_background_worker()
+        )
 
 @app.on_event("shutdown")
 async def stop_paper_worker():
-    global PAPER_TASK, LIVE_RISK_LEARNING_TASK
+    global PAPER_TASK, LIVE_RISK_LEARNING_TASK, LIVE_15M_POSITION_MONITOR_TASK
     if PAPER_TASK:
         PAPER_TASK.cancel()
         try:await PAPER_TASK
@@ -4652,6 +4897,13 @@ async def stop_paper_worker():
         except asyncio.CancelledError:
             pass
         LIVE_RISK_LEARNING_TASK = None
+    if LIVE_15M_POSITION_MONITOR_TASK:
+        LIVE_15M_POSITION_MONITOR_TASK.cancel()
+        try:
+            await LIVE_15M_POSITION_MONITOR_TASK
+        except asyncio.CancelledError:
+            pass
+        LIVE_15M_POSITION_MONITOR_TASK = None
     # LIVE_ONLY has a separate durable OI table; never write a paper ledger
     # snapshot on shutdown or overwrite an older paper-state record.
     if not _live_strategy_execution_enabled():
@@ -4887,6 +5139,7 @@ async def paper_status():
     portfolio_risk_over_cap = False if live_mode_enabled else open_risk_amount > portfolio_risk_cap_amount
     live_ready = bool(live_trading_readiness_report()["ready_for_live_trading"]) if live_mode_enabled else False
     return {"mode":"LIVE_ONLY" if live_mode_enabled else "AUTOMATED_PAPER_ONLY","enabled":PAPER["enabled"],"live_trading_enabled":bool(live_mode_enabled and live_ready),"live_execution_mode_enabled":live_mode_enabled,
+            "live_15m_position_monitor":PAPER.get("live_15m_position_monitor") if live_mode_enabled else None,
             "balance":None if live_mode_enabled else PAPER["balance"],"equity":None if live_mode_enabled else PAPER["equity"],"initial_balance":None if live_mode_enabled else PAPER["initial_balance"],
             "open_positions":0 if live_mode_enabled else len(PAPER["positions"]),"closed_trades":0 if live_mode_enabled else len(PAPER["trades"]),"paper_trading_enabled":not live_mode_enabled,
             "scanned_last_cycle":PAPER["scanned"],"scan_skipped_insufficient_history":PAPER.get("scan_skipped",0),"last_scan":last_scan,"last_scan_age_seconds":scan_age,

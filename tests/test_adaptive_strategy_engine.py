@@ -45,10 +45,21 @@ class AdaptiveStrategyEngineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid_ohlc_geometry"):
             select_regime_aware_strategy(invalid)
 
+    def test_non_15m_and_gapped_candles_are_rejected(self):
+        misaligned = bars_trending_up()
+        misaligned[-1]["time"] += 60_000
+        with self.assertRaisesRegex(ValueError, "invalid_or_non_15m_candle_time"):
+            select_regime_aware_strategy(misaligned)
+
+        gapped = bars_trending_up()
+        gapped[-1]["time"] += 900_000
+        with self.assertRaisesRegex(ValueError, "incomplete_15m_candle_history"):
+            select_regime_aware_strategy(gapped)
+
     def test_duplicate_or_reversed_timestamps_are_rejected(self):
         invalid = bars_trending_up()
         invalid[-1]["time"] = invalid[-2]["time"]
-        with self.assertRaisesRegex(ValueError, "invalid_or_non_chronological_candle_time"):
+        with self.assertRaisesRegex(ValueError, "invalid_or_non_15m_candle_time"):
             select_regime_aware_strategy(invalid)
 
 

@@ -115,15 +115,17 @@ def evaluate_and_record_adaptive_risk(
             elif daily_dd >= Decimal("1.0") or peak_dd >= Decimal("3.0"):
                 drawdown_multiplier = Decimal("0.75")
 
+            # Scale progressively rather than collapsing to 10% at 4% open
+            # risk. The independent 5% emergency headroom remains the hard cap.
             aggregate_multiplier = Decimal("1")
             if aggregate_pct >= Decimal("4.0"):
-                aggregate_multiplier = Decimal("0.10")
-            elif aggregate_pct >= Decimal("3.0"):
-                aggregate_multiplier = Decimal("0.25")
-            elif aggregate_pct >= Decimal("2.0"):
                 aggregate_multiplier = Decimal("0.50")
+            elif aggregate_pct >= Decimal("3.0"):
+                aggregate_multiplier = Decimal("0.65")
+            elif aggregate_pct >= Decimal("2.0"):
+                aggregate_multiplier = Decimal("0.80")
             elif aggregate_pct >= Decimal("1.0"):
-                aggregate_multiplier = Decimal("0.75")
+                aggregate_multiplier = Decimal("0.90")
 
             multiplier = min(drawdown_multiplier, aggregate_multiplier)
             per_trade_budget = eq * Decimal("0.005") * multiplier * correlation_multiplier

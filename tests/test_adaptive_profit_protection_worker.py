@@ -110,5 +110,46 @@ class AdaptiveProfitWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.amendments, [])
 
 
+    async def test_malformed_position_isolated_and_valid_candidate_still_processed(self):
+        client = FakeClient()
+        audit = {
+            "mode": "READ_ONLY_ADAPTIVE_AUDIT", "exchange_mutations": 0,
+            "results": [
+                {"symbol": "ETH-SWAP-USDT", "side": "LONG",
+                 "action": "UPDATE_PROTECTION", "mark_price": "102",
+                 "proposed_stop_loss": "100.5"},
+                {"symbol": "BTC-SWAP-USDT", "side": "LONG",
+                 "action": "UPDATE_PROTECTION", "mark_price": "102",
+                 "proposed_stop_loss": "100.5"},
+            ],
+        }
+        positions = [
+            SimpleNamespace(symbol="ETH-SWAP-USDT", side="LONG",
+                            contracts="not-a-number", available_contracts="2"),
+            SimpleNamespace(symbol="BTC-SWAP-USDT", side="LONG",
+                            contracts=Decimal("2"), available_contracts=Decimal("2")),
+        ]
+        protection = {"results": [
+            {"symbol": symbol, "side": "LONG", "contracts": "2",
+             "status": "FULLY_PROTECTED", "stop_loss_full_coverage_count": 1,
+             "take_profit_full_coverage_count": 1,
+             "stop_loss_price": "98", "take_profit_price": "110"}
+            for symbol in ("ETH-SWAP-USDT", "BTC-SWAP-USDT")
+        ]}
+        result = await run_adaptive_profit_protection_cycle(
+            audit_reader=lambda: async_value(audit),
+            positions_reader=lambda: async_value(positions),
+            protection_reader=lambda: async_value(protection),
+            contract_filters_reader=lambda symbol: async_value(SimpleNamespace(tick_size=Decimal("0.1"))),
+            client_factory=lambda: client, submit_lock=asyncio.Lock(),
+            begin_intent=lambda key, detail: True,
+            finish_intent=lambda key, state, detail: None,
+        )
+        self.assertEqual(result["verified"], 1)
+        self.assertEqual(result["skipped"], 1)
+        self.assertEqual(result["results"][0]["reason"], "invalid_position_or_protection_quantity")
+        self.assertEqual(len(client.amendments), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

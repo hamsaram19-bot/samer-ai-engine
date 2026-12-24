@@ -489,3 +489,76 @@ Last consolidated: 2026-12-22 (UTC); Project chat migration confirmed by user. F
 - Funding stays account-wide, symbol-level and unattributed. Close reason is null (NOT_PROVIDED_BY_EXCHANGE).
 - Report persistence is one SQLite transaction off the event loop; failure returns persistence_complete=false without failing the report.
 - PR #219 is rebased onto PR #220 and depends on it. Verified only with mocks and local tests; no live Toobit calls.
+
+
+## 12. 15-minute net-profit objective policy (2026-12-24)
+
+- User-approved objective: make the 15-minute interval the primary analysis/target horizon for each new candidate, with all-in net-profit evaluation; 15 minutes is not a mandatory liquidation timer.
+- Created implementation branch: `feature/15m-net-profit-horizon-policy`, based on verified main commit `7be8917cc0f961083faa9bcc864ef2f28bffbfc1`.
+- Added `app/short_horizon_objective.py`: closed 15m candle directional screen and bounded one-candle ATR target; scores are explicitly not win probabilities.
+- Wired scanner candidates and paper positions to use the 15m target; live entry intents carry the same target and 15m objective to the final order adapter.
+- Updated `app/live_signal_bridge.py` to validate target side/horizon and require positive modeled net reward after authenticated Toobit taker fees, adverse slippage and conservative funding assumptions. Existing fallback remains for non-scanner legacy callers without a supplied 15m target.
+- Added a paper-entry net-target check against configured round-trip taker fees, slippage and adverse funding, and included the 15m objective in strategy journal payloads.
+- Added focused tests for the objective and Toobit target validation.
+- Status at this checkpoint: entry-side code changes committed to the feature branch; GitHub Actions, production deployment, and live exchange behavior have NOT yet been verified. A separate minute-by-minute monitor for all already-open live positions is still outstanding; this PR does not claim that existing-position monitoring has been fully wired. Do not merge/deploy or claim the live policy is active until tests pass, existing-position monitoring is completed/reviewed, and a separate release decision is made. No live order was placed for testing.
+- No forced 15-minute close was added. Existing exchange TP/SL, risk controls, and emergency exits remain in force; positions may exceed 15 minutes while the thesis and protection remain valid.
+
+
+## 13. Open live-position 15-minute monitoring extension (2026-12-24)
+
+- Added a read-only monitor inside the existing 60-second live worker cycle. Every cycle it obtains a fresh Toobit open-position snapshot and fetches validated closed 15m candles for each open position.
+- Each open position is re-evaluated in its actual LONG/SHORT direction using current mark price, average entry and reported unrealized PnL. The monitor emits status, directional score (explicitly not a probability), and a projected target from the current mark.
+- The monitor is read-only and explicitly reports no exchange order mutations and no position close. No automatic exit or forced time-based liquidation was added.
+- The latest snapshot is exposed under `/api/paper/status` as `live_15m_position_monitor` in LIVE_ONLY mode; it is process-local and refreshes on the next successful worker cycle.
+- Added unit tests for aligned-direction, opposed-direction and invalid-position cases.
+- Remaining validation: CI has not yet been observed for the latest PR head; no production deployment or live account test has occurred.
+
+
+## 14. 15-minute objective hardening and CI verification (2026-12-24)
+
+- A code review found that the objective evaluator accepted aligned timestamps with missing 15-minute intervals. It now rejects non-contiguous 15-minute history with `incomplete_15m_objective_history`; a regression test covers the gap.
+- Corrected the operating documentation: the monitor runs as part of the live worker after each scan/management pass, followed by a 60-second sleep. Actual cadence is therefore scan + management duration + 60 seconds, not an exact once-per-minute timer.
+- At pre-hardening head `00961891cdfa0d6c93270ae618a7f643126255ae`, GitHub Actions completed successfully: SAMER automated suite (899 tests), Toobit regression suite (53 tests), multi-agent compile/tests, and read-only production safety watch. The focused 15-minute objective, preflight and open-position tests were present in the 899-test suite and passed.
+- New gap-validation code and its regression test were committed after those runs; CI must be rerun against the latest branch head before this branch is considered fully validated.
+- Production was not merged or deployed. No live Toobit order was placed. The feature remains isolated in PR #242 and is not active in production.
+
+
+## 15. Final audit finding — reward/risk mismatch blocks release (2026-12-24)
+
+- Full code review found a material mismatch in the 15-minute objective: targets are 0.30–0.75 ATR, while both paper and live order adapters retain a 1.5 ATR stop distance. Gross reward/risk is therefore only 0.20–0.50 before costs. The live preflight currently checks positive net reward but does not impose a minimum net reward/risk threshold.
+- This is not proof the strategy loses, but it is insufficient evidence to call it profit-optimized. Break-even win rate before costs would range from about 83.3% at 0.30 ATR target to 66.7% at 0.75 ATR target. Actual required win rate is higher after costs.
+- Added an explicit release warning to operating documentation. Next required engineering step is a chronological, cost-inclusive walk-forward test of the exact 15m target/stop/funding/fee/slippage policy, then recalibrate stop/target geometry only from measured out-of-sample results. Avoid an arbitrary hard R:R gate that could suppress valid Toobit entries.
+- CI on exact code head `9f6a9b1ba2a0bdf6186a04e0564ddf2c544a3984` passed: 900 automated tests, 53 Toobit regression tests, multi-agent compile/tests, and read-only production safety watch. The new missing-candle-gap regression passed.
+- Release remains blocked pending the walk-forward expectancy validation and any resulting regression tests. PR #242 stays draft/unmerged; Railway production has not been changed and no live test order was placed.
+
+
+## 16. Exact 15-minute objective backtest implementation (2026-12-24)
+
+- Audit found the existing regime-adaptive backtest did not test the live 15-minute objective at all: it used a 1.5 ATR stop and 2R target. The legacy generic backtest also remains EMA/RSI-only and is not the correct validation for the new live policy.
+- Updated `app/adaptive_strategy_backtest.py` to call the same `evaluate_15m_trade_objective` used by live scanner candidates, require aligned contiguous 15m candles, retain the existing 1.5 ATR stop for measurement, and report gross reward/risk, first-15m target hit rate, actual simulated holding duration, costs, funding, holdout and walk-forward folds.
+- Restricted the adaptive backtest endpoint to 15m so it cannot silently test a different interval.
+- Added regression assertions for target range, reward/risk, and rejection of gapped/non-15m data.
+- CI must complete on the updated head. Historical exchange data execution is still required before changing stop geometry or enabling production.
+
+
+- Added symmetric net target-versus-stop reward/risk accounting to the exact-policy backtest. It applies adverse entry/exit fills, both-side taker fees and adverse observed funding to both target reward and stop loss; it reports per-trade net R:R, mean net R:R and count of non-positive net target rewards. Added a regression assertion that net R:R is lower than gross R:R under positive costs.
+
+
+## 17. Exact-policy backtest CI and production boundary (2026-12-24)
+
+- Exact code head `6e43539210f02c3707866b9914c6010ae991d971` passed the complete GitHub Actions set:
+  - SAMER automated suite: 901 tests, OK.
+  - Toobit regression suite: 53 tests, OK.
+  - Multi-agent research compile/tests: SUCCESS.
+  - Supplementary read-only production safety watch: SUCCESS.
+- The corrected funding-settlement fixture passed; exact-policy backtest target geometry and non-15m/gapped candle rejection tests passed. Net target-to-stop R:R accounting was included in this passing run.
+- A Railway PR verifier was attached to PR #242 to run the real read-only adaptive backtest against fresh Toobit BTC 15m candles after merge/deploy. It is intentionally waiting for the PR to be merged; it has not yet run.
+- Railway production checked: service latest deployment `7e1b6ad1-fe64-492b-954b-ff5cefa4d809` SUCCESS, no staged changes, no pending work. Production remains on main and does not contain this branch.
+- No live orders were placed. PR #242 remains draft/unmerged. The actual-market-data verifier and out-of-sample results are still outstanding; no stop/target calibration or production activation has been performed.
+
+## 17. Independent 15-minute open-position monitoring cadence (2026-12-24)
+- Added a dedicated background task that refreshes Toobit open positions and validates closed 15m candles independently of the full strategy scan.
+- The task sleeps for 60 seconds after its own read cycle; practical cadence is exchange/data-read duration plus 60 seconds, not a hard real-time guarantee. The scanner's existing monitor remains as an additional refresh.
+- The independent monitor publishes the latest process-local snapshot to `/api/paper/status` under `live_15m_position_monitor`, and reports unavailable/stale market data instead of treating it as a valid directional assessment.
+- The monitor is read-only: it does not change exchange orders, close positions, or introduce a 15-minute forced exit. Existing exchange TP/SL and separately verified net-profit staged executor remain authoritative.
+- The background task is created at application startup and cancelled cleanly at shutdown. CI verification is pending for this head; this feature branch is still not deployed to Railway.

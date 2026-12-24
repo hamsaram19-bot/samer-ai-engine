@@ -199,6 +199,34 @@ def _commission_rates(payload: Any) -> tuple[Decimal, Decimal]:
     return open_rate, close_rate
 
 
+def _signal_take_profit(signal: dict[str, Any], *, side: str, entry: Decimal, distance: Decimal) -> Decimal:
+    """Require the central 15m objective; no legacy multi-hour target fallback."""
+    if signal.get("expected_horizon_minutes") != 15:
+        raise LiveSignalPreflightError("invalid_trade_objective_horizon")
+    objective = signal.get("trade_objective")
+    if not isinstance(objective, dict) or objective.get("status") != "15M_EDGE_PRESENT":
+        raise LiveSignalPreflightError("15m_trade_objective_not_favorable")
+    if (
+        objective.get("policy_version") != "samer-15m-net-objective-v1"
+        or objective.get("side") != side
+        or objective.get("horizon_minutes") != 15
+    ):
+        raise LiveSignalPreflightError("15m_trade_objective_mismatch")
+    raw_target = signal.get("take_profit")
+    if raw_target is None:
+        raise LiveSignalPreflightError("15m_take_profit_target_required")
+    target = _d(raw_target, "take_profit")
+    objective_target = _d(objective.get("target_price"), "objective_target_price")
+    if target != objective_target:
+        raise LiveSignalPreflightError("15m_take_profit_objective_target_mismatch")
+    if (side == "LONG" and target <= entry) or (side == "SHORT" and target >= entry):
+        raise LiveSignalPreflightError("invalid_15m_take_profit_direction")
+    move_atr = _d(objective.get("expected_move_atr"), "expected_move_atr")
+    if move_atr < Decimal("0.30") or move_atr > Decimal("0.75"):
+        raise LiveSignalPreflightError("invalid_15m_expected_move")
+    return target
+
+
 def _net_trade_cost_estimates(
     *,
     side: str,
@@ -515,17 +543,17 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         raise LiveSignalPreflightError("non_positive_signal_price_or_atr")
     distance = max(atr * Decimal("1.5"), entry * Decimal("0.001"))
     stop = entry - distance if side == "LONG" else entry + distance
-    # Strategy target is 2.5R gross; actual net reward is recalculated from fees, slippage and funding.
-    target = entry + distance * Decimal("2.5") if side == "LONG" else entry - distance * Decimal("2.5")
-    if stop <= 0 or target <= 0:
-        raise LiveSignalPreflightError("invalid_signal_protection_prices")
-
-    # Reject missing/stale funding before opening authenticated account reads.
-    # Revalidate later as well, because the account snapshot itself may take time.
+    # Reject missing/stale funding before objective evaluation and before any
+    # authenticated account reads. Revalidate later because the account snapshot
+    # itself may take time.
     _validated_funding_observation_age(
         signal.get("funding_observed_at_ms"),
         int(datetime.now(timezone.utc).timestamp() * 1000),
     )
+
+    target = _signal_take_profit(signal, side=side, entry=entry, distance=distance)
+    if stop <= 0 or target <= 0:
+        raise LiveSignalPreflightError("invalid_signal_protection_prices")
 
     key, secret = _credentials()
     headers = {"X-BB-APIKEY": key}
@@ -770,6 +798,27 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         adaptive_risk.quantity_risk_budget_usdt / net_loss_per_underlying
     )
     if max_underlying_by_risk < minimum_for_filters:
+        # Emit a privacy-safe diagnostic so the operator can distinguish a
+        # minimum-order mismatch from exchange margin or contract-grid issues.
+        # Ratios and policy multipliers are logged; balances, budgets, and
+        # authenticated exchange payloads are deliberately omitted.
+        minimum_risk_to_budget_multiple = (
+            minimum_for_filters * net_loss_per_underlying
+            / adaptive_risk.quantity_risk_budget_usdt
+            if adaptive_risk.quantity_risk_budget_usdt > 0 else None
+        )
+        print(
+            "TOOBIT_ADAPTIVE_RISK_MINIMUM_REJECT "
+            f"symbol={symbol} "
+            f"minimum_risk_to_budget_multiple="
+            f"{format(minimum_risk_to_budget_multiple, '.4f') if minimum_risk_to_budget_multiple is not None else 'UNAVAILABLE'} "
+            f"aggregate_risk_pct={format(adaptive_risk.aggregate_risk_pct, '.4f')} "
+            f"aggregate_size_multiplier={format(adaptive_risk.aggregate_size_multiplier, '.4f')} "
+            f"drawdown_size_multiplier={format(adaptive_risk.drawdown_size_multiplier, '.4f')} "
+            f"correlation_risk_multiplier={format(adaptive_risk.correlation_risk_multiplier, '.4f')} "
+            "reason=adaptive_risk_budget_below_exchange_minimum",
+            flush=True,
+        )
         raise LiveSignalPreflightError("adaptive_risk_budget_below_exchange_minimum")
     quantity_ceiling = min(
         max_underlying_by_margin, exchange_max_underlying, max_underlying_by_risk
@@ -893,6 +942,9 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         "entry_reference": format(entry, "f"),
         "stop_loss": format(stop, "f"),
         "take_profit": format(target, "f"),
+        "expected_horizon_minutes": signal.get("expected_horizon_minutes", 15),
+        "trade_objective": signal.get("trade_objective"),
+        "net_profit_validation": "POSITIVE_AFTER_AUTHENTICATED_TOOBIT_FEES_FUNDING_AND_SLIPPAGE",
         "quantity_contracts": intent.quantity,
         "contract_multiplier": format(multiplier, "f"),
         "equity_usdt": format(equity, "f"),

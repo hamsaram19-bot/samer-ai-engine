@@ -87,30 +87,51 @@ async def run_adaptive_profit_protection_cycle(
             ):
                 results.append({"symbol": symbol, "side": side, "status": "SKIPPED", "reason": "both_legs_not_verified"})
                 continue
-            quantity = _decimal(getattr(position, "contracts", None))
-            available = _decimal(getattr(position, "available_contracts", None))
-            if quantity != available or quantity != _decimal(verified.get("contracts")):
+            try:
+                quantity = _decimal(getattr(position, "contracts", None))
+                available = _decimal(getattr(position, "available_contracts", None))
+                verified_quantity = _decimal(verified.get("contracts"))
+            except (ValueError, TypeError, ArithmeticError, AttributeError) as exc:
+                results.append({
+                    "symbol": symbol, "side": side, "status": "SKIPPED",
+                    "reason": "invalid_position_or_protection_quantity",
+                    "error": type(exc).__name__,
+                })
+                continue
+            if quantity != available or quantity != verified_quantity:
                 results.append({"symbol": symbol, "side": side, "status": "SKIPPED", "reason": "position_quantity_changed"})
                 continue
             proposed_stop = candidate.get("proposed_stop_loss")
             current_tp = verified.get("take_profit_price")
-            filters = await contract_filters_reader(symbol)
-            tick = _decimal(getattr(filters, "tick_size", None))
-            rounding = ROUND_FLOOR if side == "LONG" else ROUND_CEILING
-            rounded_stop = (
-                (_decimal(proposed_stop) / tick).to_integral_value(rounding=rounding) * tick
-                if tick > 0 else Decimal("0")
-            )
-            if rounded_stop <= 0:
-                results.append({"symbol": symbol, "side": side, "status": "SKIPPED", "reason": "invalid_exchange_tick"})
-                continue
-            proposed_stop = format(rounded_stop, "f")
             if proposed_stop is None or current_tp is None:
                 results.append({"symbol": symbol, "side": side, "status": "SKIPPED", "reason": "missing_stop_or_existing_tp_state"})
                 continue
+            try:
+                filters = await contract_filters_reader(symbol)
+                tick = _decimal(getattr(filters, "tick_size", None))
+                rounding = ROUND_FLOOR if side == "LONG" else ROUND_CEILING
+                rounded_stop = (_decimal(proposed_stop) / tick).to_integral_value(rounding=rounding) * tick
+                if rounded_stop <= 0:
+                    raise ValueError("invalid_exchange_tick")
+                proposed_stop = format(rounded_stop, "f")
+            except (ValueError, TypeError, ArithmeticError, AttributeError) as exc:
+                results.append({
+                    "symbol": symbol, "side": side, "status": "SKIPPED",
+                    "reason": "invalid_stop_or_exchange_tick",
+                    "error": type(exc).__name__,
+                })
+                continue
             async with submit_lock:
                 # Read exact active orders again inside the global submission lock.
-                snapshot = await client.list_open_algo_orders(symbol=symbol)
+                try:
+                    snapshot = await client.list_open_algo_orders(symbol=symbol)
+                except Exception as exc:
+                    results.append({
+                        "symbol": symbol, "side": side, "status": "SKIPPED",
+                        "reason": "exchange_order_snapshot_unavailable",
+                        "error": type(exc).__name__,
+                    })
+                    continue
                 rows = snapshot.get("data") if isinstance(snapshot, Mapping) else None
                 if not isinstance(rows, list):
                     results.append({"symbol": symbol, "side": side, "status": "SKIPPED", "reason": "exchange_order_snapshot_invalid"})

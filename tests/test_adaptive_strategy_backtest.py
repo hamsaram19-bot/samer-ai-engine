@@ -18,6 +18,9 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
             minimum_oos_trades=1,
         )
         self.assertEqual(result["mode"], "REGIME_ADAPTIVE_NEXT_BAR_BACKTEST")
+        self.assertEqual(result["status"], "funding_coverage_unverified")
+        self.assertEqual(result["net_metrics_status"], "OBSERVED_FUNDING_ONLY_NOT_VALID_FOR_PROFITABILITY_CLAIMS")
+        self.assertFalse(result["funding_coverage_verified"])
         self.assertGreater(result["validation"]["in_sample"]["trades"], 0)
         self.assertGreater(result["validation"]["out_of_sample"]["trades"], 0)
         self.assertEqual(result["validation"]["sample_status"], "REQUIRES_WALK_FORWARD_AND_SHADOW_CONFIRMATION")
@@ -28,17 +31,44 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
         self.assertGreater(first["fees_pct"], 0)
         self.assertGreater(first["slippage_pct"], 0)
         self.assertLess(first["net_return_pct"], first["gross_return_pct"])
+        self.assertEqual(first["target_horizon_minutes"], 15)
+        self.assertFalse(first["net_return_is_fully_cost_adjusted"])
+        self.assertGreaterEqual(first["target_move_atr"], 0.30)
+        self.assertLessEqual(first["target_move_atr"], 0.75)
+        self.assertLess(first["gross_reward_risk_ratio"], 1.0)
+        self.assertLess(first["net_reward_risk_ratio"], first["gross_reward_risk_ratio"])
+        self.assertIn("net_target_reward_pct", first)
+        self.assertIn("mean_net_reward_risk_ratio", result["assumptions"])
 
     def test_funding_settlements_are_applied_with_side_sign(self):
         candles = rising_candles()
-        event_time = candles[62]["time"]
+        baseline = run_regime_adaptive_backtest(candles, minimum_oos_trades=1)
+        held_trade = next(
+            trade for trade in baseline["trades_detail"]
+            if trade["exit_time"] > trade["entry_time"] and trade["side"] == "LONG"
+        )
+        event_time = held_trade["exit_time"]
         result = run_regime_adaptive_backtest(
             candles, funding_events=[{"time": event_time, "rate": 0.001}],
             minimum_oos_trades=1,
         )
-        first = result["trades_detail"][0]
-        self.assertEqual(first["funding_events"], 1)
-        self.assertLess(first["funding_pnl_pct"], 0)
+        matched = next(
+            trade for trade in result["trades_detail"]
+            if trade["entry_time"] == held_trade["entry_time"]
+        )
+        self.assertEqual(matched["funding_events"], 1)
+        self.assertLess(matched["funding_pnl_pct"], 0)
+
+    def test_rejects_non_15m_or_gapped_candles(self):
+        candles = rising_candles()
+        candles[80]["time"] += 900000
+        with self.assertRaisesRegex(ValueError, "backtest_requires_contiguous_15m_candles"):
+            run_regime_adaptive_backtest(candles)
+        candles = rising_candles()
+        for row in candles:
+            row["time"] = row["time"] // 3
+        with self.assertRaisesRegex(ValueError, "backtest_requires_aligned_15m_candles"):
+            run_regime_adaptive_backtest(candles)
 
     def test_invalid_inputs_fail_closed(self):
         with self.assertRaisesRegex(ValueError, "insufficient_backtest_candles"):

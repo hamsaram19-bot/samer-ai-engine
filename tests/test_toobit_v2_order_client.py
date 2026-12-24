@@ -4,7 +4,7 @@ import json
 import re
 # Read-only API contract tests for the paginated open-algo snapshot.
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs
 
 import httpx
@@ -1490,6 +1490,56 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ToobitV2OrderError, "snapshot_may_be_truncated"):
                 await client.list_open_orders_all()
 
+
+    async def test_balance_flow_retries_http_429_with_bounded_retry_after(self):
+        calls = []
+
+        def handler(request):
+            calls.append(request)
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(request.url.path, "/api/v1/futures/balanceFlow")
+            if len(calls) == 1:
+                return httpx.Response(
+                    429, headers={"Retry-After": "0.2"},
+                    json={"code": 429, "msg": "rate limited"},
+                )
+            return httpx.Response(200, json=[])
+
+        transport = httpx.MockTransport(handler)
+        with patch("app.toobit_v2_order_client.asyncio.sleep", new_callable=AsyncMock) as sleep:
+            async with httpx.AsyncClient(
+                transport=transport, base_url="https://api.toobit.com"
+            ) as http:
+                client = ToobitV2OrderClient("key", "secret", http_client=http)
+                result = await client.get_futures_balance_flow(
+                    symbol="BTC-SWAP-USDT", start_time_ms=1000, end_time_ms=2000,
+                )
+        self.assertEqual(result["data"], [])
+        self.assertEqual(len(calls), 2)
+        sleep.assert_awaited_once_with(0.2)
+
+    async def test_balance_flow_429_retries_stop_after_three_attempts(self):
+        calls = []
+
+        def handler(request):
+            calls.append(request)
+            return httpx.Response(
+                429, headers={"Retry-After": "0"},
+                json={"code": 429, "msg": "rate limited"},
+            )
+
+        transport = httpx.MockTransport(handler)
+        with patch("app.toobit_v2_order_client.asyncio.sleep", new_callable=AsyncMock) as sleep:
+            async with httpx.AsyncClient(
+                transport=transport, base_url="https://api.toobit.com"
+            ) as http:
+                client = ToobitV2OrderClient("key", "secret", http_client=http)
+                with self.assertRaisesRegex(ToobitV2OrderError, "toobit_http_429"):
+                    await client.get_futures_balance_flow(
+                        symbol="BTC-SWAP-USDT", start_time_ms=1000, end_time_ms=2000,
+                    )
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(sleep.await_count, 2)
 
     async def test_user_trade_history_retries_one_transient_transport_failure(self):
         calls = []

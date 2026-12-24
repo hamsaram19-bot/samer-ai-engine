@@ -512,7 +512,7 @@ class ToobitTpslExecutionOrderIdTests(unittest.TestCase):
             ({"501"}, {"502"}),
         )
 
-    def test_saved_entry_ledger_selects_only_exact_strategy_protection_ids(self):
+    def test_saved_entry_ledger_selects_exact_strategy_and_staged_prior_ids(self):
         with tempfile.TemporaryDirectory() as directory:
             database = str(Path(directory) / "samer.db")
             adapter._meta_db(database)
@@ -534,6 +534,14 @@ class ToobitTpslExecutionOrderIdTests(unittest.TestCase):
                             'BTC-SWAP-USDT','event-1',0,'200','201'),
                            ('client-2','SHORT','110','MARK_PRICE','BUY_CLOSE','now',
                             'ETH-SWAP-USDT','event-2',0,'202','203')""")
+                db.execute("""CREATE TABLE samer_staged_profit_intents (
+                    position_key TEXT NOT NULL, stage TEXT NOT NULL,
+                    pre_close_stop_order_id TEXT, pre_close_take_profit_order_id TEXT
+                )""")
+                db.execute("""INSERT INTO samer_staged_profit_intents VALUES
+                    ('toobit-entry:client-1:100','1','300','301'),
+                    ('toobit-entry:client-1:999','1','400','401'),
+                    ('toobit-entry:client-2:101','1','310','311')""")
                 db.commit()
             records, error = adapter._load_saved_tpsl_order_records_for_entries(database, [
                 {"orderId": "100", "symbol": "BTC-SWAP-USDT", "side": "BUY_OPEN"},
@@ -542,11 +550,16 @@ class ToobitTpslExecutionOrderIdTests(unittest.TestCase):
                 {"orderId": "999", "symbol": "BTC-SWAP-USDT", "side": "BUY_OPEN"},
             ])
         self.assertIsNone(error)
-        self.assertEqual({row["order_id"] for row in records}, {"200", "201", "202", "203"})
+        self.assertEqual(
+            {row["order_id"] for row in records},
+            {"200", "201", "202", "203", "300", "301", "310", "311"},
+        )
         self.assertEqual(
             {row["order_id"]: row["position_side"] for row in records},
-            {"200": "LONG", "201": "LONG", "202": "SHORT", "203": "SHORT"},
+            {"200": "LONG", "201": "LONG", "202": "SHORT", "203": "SHORT",
+             "300": "LONG", "301": "LONG", "310": "SHORT", "311": "SHORT"},
         )
+
 
     def test_direct_v1_execution_lookup_uses_exact_saved_ids_and_validates_details(self):
         class FakeClient:

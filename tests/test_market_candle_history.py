@@ -8,6 +8,7 @@ from app.market_candle_history import (
     market_candle_history_count,
     merge_market_candle_history,
     persist_market_candles,
+    mark_market_history_backfill_attempted,
 )
 
 
@@ -79,6 +80,20 @@ class MarketCandleHistoryTests(unittest.TestCase):
         self.assertEqual([row["time"] for row in merged], [stamp - self.interval, stamp, stamp + self.interval])
         self.assertEqual(merged[1]["close"], "101")
         self.assertEqual(merged[-1]["close"], "102")
+
+    def test_only_exact_90_day_window_marks_backfill_attempted(self):
+        attempted = set()
+        self.assertTrue(mark_market_history_backfill_attempted(
+            "BTC-SWAP-USDT", 8640, attempted
+        ))
+        self.assertEqual(attempted, {"BTC-SWAP-USDT"})
+        self.assertFalse(mark_market_history_backfill_attempted(
+            "ETH-SWAP-USDT", 8500, attempted
+        ))
+        self.assertFalse(mark_market_history_backfill_attempted(
+            "SOL-SWAP-USDT", 80, attempted
+        ))
+        self.assertEqual(attempted, {"BTC-SWAP-USDT"})
 
     def test_requires_durable_storage_and_rejects_invalid_limits(self):
         with self.assertRaises(MarketCandleHistoryError):

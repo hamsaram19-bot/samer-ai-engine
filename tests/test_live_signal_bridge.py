@@ -342,7 +342,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                     "expected_move_atr": 0.5,
                     "target_price": 50500,
                 },
-                "atr": "50",
+                "atr": "40",
                 "funding_rate": "0.00001",
                 "funding_observed_at_ms": int(__import__("time").time() * 1000),
             })

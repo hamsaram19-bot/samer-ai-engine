@@ -55,6 +55,19 @@ class _ReadOnlyFundingClient:
         ]}
 
 
+class HistoryOrderErrorCategoryTests(unittest.TestCase):
+    def test_history_order_error_categories_do_not_expose_raw_details(self):
+        self.assertEqual(
+            adapter._safe_history_order_error_categories([
+                "toobit_http_429:GET /api/v2/futures/history-algo-orders",
+                "toobit_v2_history_algo_page_transport:ConnectTimeout",
+                "",
+            ]),
+            "toobit_http_429,toobit_v2_history_algo_page_transport",
+        )
+        self.assertEqual(adapter._safe_history_order_error_categories([]), "none")
+
+
 class UnmatchedLedgerClassificationTests(unittest.TestCase):
     def test_unmatched_order_ledger_reasons_are_distinguished(self):
         db = sqlite3.connect(":memory:")

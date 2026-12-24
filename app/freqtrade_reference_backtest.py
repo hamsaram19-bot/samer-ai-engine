@@ -65,6 +65,7 @@ def run_freqtrade_rsi_reference_backtest(
     max_holding_candles: int = 20,
     roi_pct: float = 1.0,
     stoploss_pct: float = 10.0,
+    funding_coverage_verified: bool = False,
 ) -> dict[str, Any]:
     """Run Freqtrade's documented RSI<30 / RSI>70 example on the same OHLCV bars."""
     if not isinstance(candles, list) or len(candles) < 80:
@@ -190,7 +191,7 @@ def run_freqtrade_rsi_reference_backtest(
         "timeframe": "15m",
         "candles_used": len(candles),
         "fees_slippage_funding_applied": True,
-        "funding_coverage_verified": False,
+        "funding_coverage_verified": bool(funding_coverage_verified),
         "roi_pct": roi_pct,
         "stoploss_pct": stoploss_pct,
         "max_holding_candles": max_holding_candles,
@@ -204,7 +205,12 @@ def run_freqtrade_rsi_reference_backtest(
             "sample_status": "SCREENING_ONLY" if len(out_of_sample) < minimum_oos_trades else "REQUIRES_WALK_FORWARD_AND_SHADOW_CONFIRMATION",
         },
         "trades": trades[-200:],
-        "warning": "Reference reproduction only. Not a native Freqtrade engine run; funding coverage is unverified and profitability is not established.",
+        "warning": (
+            "Reference reproduction only. Not a native Freqtrade engine run; "
+            + ("funding settlement coverage was verified for this candle window, but profitability is not established."
+               if funding_coverage_verified else
+               "funding coverage is unverified and profitability is not established.")
+        ),
     }
     return result
 
@@ -215,30 +221,33 @@ def compare_samer_to_freqtrade_reference(
     slippage_bps_per_side: float = 2.0,
     funding_events: list[dict[str, Any]] | None = None,
     minimum_oos_trades: int = 20,
+    funding_coverage_verified: bool = False,
 ) -> dict[str, Any]:
     """Run SAMER and the Freqtrade RSI reference on exactly the same market/cost inputs."""
     samer = run_regime_adaptive_backtest(
         candles, fee_bps_per_side=fee_bps_per_side,
         slippage_bps_per_side=slippage_bps_per_side,
-        funding_events=funding_events, funding_coverage_verified=False,
+        funding_events=funding_events, funding_coverage_verified=funding_coverage_verified,
         minimum_oos_trades=minimum_oos_trades,
     )
     reference = run_freqtrade_rsi_reference_backtest(
         candles, fee_bps_per_side=fee_bps_per_side,
         slippage_bps_per_side=slippage_bps_per_side,
         funding_events=funding_events, minimum_oos_trades=minimum_oos_trades,
+        funding_coverage_verified=funding_coverage_verified,
     )
     futures_reference = run_freqtrade_futures_sample_reference_backtest(
         candles, fee_bps_per_side=fee_bps_per_side,
         slippage_bps_per_side=slippage_bps_per_side,
         funding_events=funding_events, minimum_oos_trades=minimum_oos_trades,
+        funding_coverage_verified=funding_coverage_verified,
     )
     return {
         "mode": "SAME_DATA_SAMER_VS_FREQTRADE_REFERENCE",
         "same_candles": True,
         "same_fee_and_slippage_inputs": True,
         "same_funding_events": True,
-        "funding_coverage_verified": False,
+        "funding_coverage_verified": bool(funding_coverage_verified),
         "samer": {
             "strategy": samer["strategy_version"],
             "validation": samer["validation"],
@@ -256,7 +265,10 @@ def compare_samer_to_freqtrade_reference(
             "validation": futures_reference["validation"],
             "timeframe": futures_reference["timeframe"],
         },
-        "comparison_validity": "SCREENING_ONLY_UNTIL_FULL_FUNDING_COVERAGE_AND_ADEQUATE_OOS_SAMPLE",
+        "comparison_validity": (
+            "SCREENING_ONLY_UNTIL_ADEQUATE_OOS_SAMPLE" if funding_coverage_verified
+            else "SCREENING_ONLY_UNTIL_FULL_FUNDING_COVERAGE_AND_ADEQUATE_OOS_SAMPLE"
+        ),
         "automatic_live_parameter_promotion": False,
         "live_execution_changed": False,
         "warning": "This compares SAMER with a transparent reproduction of Freqtrade's documented RSI example, not with the native Freqtrade engine. Neither result proves future profitability.",
@@ -288,6 +300,7 @@ def run_freqtrade_futures_sample_reference_backtest(
     minimum_oos_trades: int = 20,
     max_holding_candles: int = 20,
     stoploss_pct: float = 5.0,
+    funding_coverage_verified: bool = False,
 ) -> dict[str, Any]:
     """Reproduce official Freqtrade FSampleStrategy long/short signals on 15m candles."""
     # Reuse the documented reference's strict OHLCV/time validation.
@@ -298,6 +311,7 @@ def run_freqtrade_futures_sample_reference_backtest(
         leverage_cap=leverage_cap, oos_split_fraction=oos_split_fraction,
         minimum_oos_trades=minimum_oos_trades,
         max_holding_candles=max_holding_candles,
+        funding_coverage_verified=funding_coverage_verified,
     )
     if isinstance(stoploss_pct, bool) or not isinstance(stoploss_pct, (int, float)) or not math.isfinite(stoploss_pct) or not 0.1 <= stoploss_pct <= 50:
         raise ValueError("invalid_stoploss_pct")

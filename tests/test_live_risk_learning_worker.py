@@ -1,4 +1,6 @@
 import asyncio
+from contextlib import redirect_stdout
+from io import StringIO
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -30,11 +32,31 @@ class LiveRiskLearningWorkerTests(unittest.TestCase):
                 "returned_partial_close_positions": 1,
                 "user_trade_fill_count": 3,
                 "persistence_complete": True,
+                "funding_fetch_complete": True,
+                "funding_flow_count": 5,
+                "funding_covers_full_lifecycle": False,
+                "funding_fetch_errors": [],
+                "user_trade_fill_fetch_complete": True,
+                "user_trade_fill_data_complete": True,
+                "user_trade_fill_fee_data_complete": True,
+                "user_trade_fills_cover_full_lifecycle": True,
+                "user_trade_fill_fetch_errors": [],
+                "fee_data_complete": False,
+                "fee_missing_rows": 2,
+                "gross_pnl_complete": False,
             }),
         ) as reports, patch.object(main.asyncio, "sleep", new=stop_after_first_cycle):
-            with self.assertRaises(asyncio.CancelledError):
-                asyncio.run(main.live_risk_learning_background_worker())
+            output = StringIO()
+            with redirect_stdout(output):
+                with self.assertRaises(asyncio.CancelledError):
+                    asyncio.run(main.live_risk_learning_background_worker())
 
+        self.assertIn("LIVE_TOOBIT_HISTORY_QUALITY", output.getvalue())
+        self.assertIn("funding_complete=True", output.getvalue())
+        self.assertIn("funding_flows=5", output.getvalue())
+        self.assertIn("funding_full_lifecycle=False", output.getvalue())
+        self.assertIn("fee_missing_rows=2", output.getvalue())
+        self.assertIn("gross_pnl_complete=False", output.getvalue())
         portfolio.assert_awaited_once()
         reports.assert_awaited_once()
         self.assertEqual(reports.await_args.kwargs["days"], 1)

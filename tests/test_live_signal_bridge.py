@@ -25,6 +25,7 @@ from app.live_signal_bridge import (
     _margin_compliant_quantity,
     _build_exchange_minimum_advice,
     MIN_NET_REWARD_RISK_RATIO,
+    _require_min_net_reward_risk_ratio,
     _commission_rates,
     _net_trade_cost_estimates,
     prepare_live_signal,
@@ -42,6 +43,14 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
     def tearDown(self):
         self._risk_env.stop()
         self._risk_temp.cleanup()
+
+    def test_net_reward_risk_ratio_must_clear_configured_floor(self):
+        self.assertEqual(MIN_NET_REWARD_RISK_RATIO, Decimal("2.0"))
+        self.assertEqual(_require_min_net_reward_risk_ratio("2.0"), Decimal("2.0"))
+        with self.assertRaisesRegex(LiveSignalPreflightError, "net_reward_risk_ratio_below_minimum"):
+            _require_min_net_reward_risk_ratio("1.999")
+        with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_net_reward_risk_ratio"):
+            _require_min_net_reward_risk_ratio("NaN")
 
     def test_live_take_profit_requires_central_15m_objective(self):
         with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_trade_objective_horizon"):

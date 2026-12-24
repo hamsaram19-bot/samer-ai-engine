@@ -4795,8 +4795,13 @@ def _strategy_attribution_health(summary: Any) -> dict[str, Any]:
         status = group.get("sample_status")
         if isinstance(status, str) and status:
             statuses.add(status)
+    try:
+        legacy_unverified = max(0, int(summary.get("legacy_unverified_outcomes") or 0))
+    except (TypeError, ValueError, OverflowError):
+        legacy_unverified = 0
     return {
         "closed_trades": closed,
+        "legacy_unverified_outcomes": legacy_unverified,
         "groups": len(valid_groups),
         "sample_statuses": sorted(statuses),
         "mode": summary.get("mode"),

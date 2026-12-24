@@ -1027,24 +1027,48 @@ async def fetch_closed_futures_mark_price_candles(symbol: str, interval: str, li
     contract_symbol = toobit_futures_symbol(symbol)
     if not contract_symbol or interval not in interval_ms or not isinstance(limit, int) or limit < 1:
         raise HTTPException(status_code=400, detail="Invalid futures mark-price candle request")
+    if limit > 8640:
+        raise HTTPException(status_code=400, detail="Historical mark-price candle limit exceeds 90-day 15m research window")
     candle_ms = interval_ms[interval]
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-    start_ms = max(0, ((now_ms // candle_ms) - limit - 3) * candle_ms)
-    request_limit = min(limit + 3, 2000)
-    raw = await toobit_get(
-        f"/quote/v1/markPrice/klines?symbol={contract_symbol}&interval={interval}"
-        f"&from={start_ms}&to={now_ms}&limit={request_limit}"
-    )
-    try:
-        candles = normalize_toobit_mark_price_klines(
-            raw, interval_ms=candle_ms, now_ms=now_ms, limit=limit
+    target_rows = limit + 3
+    start_ms = max(0, ((now_ms // candle_ms) - target_rows - 20) * candle_ms)
+    cursor = start_ms
+    received: dict[int, dict[str, Any]] = {}
+    page_number = 0
+    max_pages = min(10, max(1, (target_rows + 1999) // 2000 + 1))
+    while cursor < now_ms and len(received) < target_rows and page_number < max_pages:
+        end_ms = min(now_ms, cursor + 2000 * candle_ms)
+        raw = await toobit_get(
+            f"/quote/v1/markPrice/klines?symbol={contract_symbol}&interval={interval}"
+            f"&from={cursor}&to={end_ms}&limit=2000"
         )
-    except ValueError as exc:
+        page_number += 1
+        try:
+            page = normalize_toobit_mark_price_klines(
+                raw, interval_ms=candle_ms, now_ms=now_ms, limit=2000
+            )
+        except ValueError as exc:
+            logger.warning(
+                "Toobit futures mark-price candle page rejected symbol=%s interval=%s page=%s reason=%s",
+                contract_symbol, interval, page_number, str(exc)
+            )
+            raise HTTPException(status_code=502, detail="Invalid Toobit futures mark-price candles") from exc
+        if not page:
+            cursor = end_ms
+            continue
+        for candle in page:
+            received[int(candle["time"])] = candle
+        next_cursor = max(int(candle["time"]) for candle in page) + candle_ms
+        if next_cursor <= cursor:
+            raise HTTPException(status_code=502, detail="Toobit mark-price candle pagination did not advance")
+        cursor = next_cursor
+    candles = [received[stamp] for stamp in sorted(received)][-limit:]
+    if len(candles) < limit:
         logger.warning(
-            "Toobit futures mark-price candles rejected symbol=%s interval=%s reason=%s",
-            contract_symbol, interval, str(exc)
+            "Toobit mark-price history shorter than requested symbol=%s interval=%s requested=%s received=%s pages=%s",
+            contract_symbol, interval, limit, len(candles), page_number
         )
-        raise HTTPException(status_code=502, detail="Invalid Toobit futures mark-price candles") from exc
     return candles
 
 
@@ -1726,7 +1750,7 @@ def chronological_holdout_evaluation(trades, candles, split_fraction=0.70, minim
 async def adaptive_strategy_backtest(
     symbol: str,
     interval: str = Query("15m", pattern="^15m$"),
-    limit: int = Query(500, ge=80, le=1000),
+    limit: int = Query(500, ge=80, le=8640),
     fee_bps_per_side: float = Query(5.0, ge=0, le=100),
     slippage_bps_per_side: float = Query(2.0, ge=0, le=100),
     compare_stop_geometry: bool = Query(False),

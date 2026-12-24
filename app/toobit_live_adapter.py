@@ -2473,6 +2473,9 @@ def _verified_tpsl_execution_order_ids(
         observed_close_side = str(order.get("side") or "").strip().upper()
         if observed_close_side and observed_close_side != closing_side:
             continue
+        observed_status = str(order.get("status") or "").strip().upper()
+        if observed_status and observed_status not in {"ORDER_FILLED", "FILLED"}:
+            continue
         algo_order_id = str(order.get("orderId") or "").strip()
         executed_order_id = str(order.get("executedOrderId") or "").strip()
         if not re.fullmatch(r"[0-9]{1,32}", executed_order_id) or int(executed_order_id) <= 0:

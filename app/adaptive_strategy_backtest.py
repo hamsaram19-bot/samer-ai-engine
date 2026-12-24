@@ -62,6 +62,7 @@ def run_regime_adaptive_backtest(
     minimum_oos_trades: int = 20,
     funding_coverage_verified: bool = False,
     stop_atr_multiplier: float = 1.5,
+    target_move_multiplier: float = 1.0,
 ) -> dict[str, Any]:
     """Use only closed signal bars; fill at next open and conservatively resolve intrabar ties."""
     if not isinstance(candles, list) or len(candles) < 80:
@@ -72,6 +73,7 @@ def run_regime_adaptive_backtest(
         (risk_fraction_pct, "risk_fraction_pct", 0.01, 2.0),
         (leverage_cap, "leverage_cap", 1.0, 20.0),
         (stop_atr_multiplier, "stop_atr_multiplier", 0.1, 3.0),
+        (target_move_multiplier, "target_move_multiplier", 0.5, 2.0),
         (oos_split_fraction, "oos_split_fraction", 0.5, 0.9),
     ):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not minimum <= value <= maximum:
@@ -131,7 +133,14 @@ def run_regime_adaptive_backtest(
             continue
         distance = max(float(decision["atr"]) * stop_atr_multiplier, entry_reference * 0.001)
         stop = entry_reference - distance if side == "LONG" else entry_reference + distance
-        target = float(objective["target_price"])
+        # Research-only scaling of the model's directional target. The
+        # default 1.0 preserves the production objective; comparison grids
+        # evaluate alternative distances without changing live parameters.
+        target = entry_reference + (
+            float(objective["target_price"]) - entry_reference
+        ) * target_move_multiplier
+        if not math.isfinite(target) or target <= 0:
+            raise ValueError("invalid_scaled_15m_target")
         target_distance = abs(target - entry_reference)
         gross_reward_risk = target_distance / distance if distance > 0 else 0.0
         exit_index = min(entry_index + max_holding_candles, len(candles) - 1)
@@ -181,9 +190,11 @@ def run_regime_adaptive_backtest(
             "entry_time": candles[entry_index]["time"],
             "exit_time": candles[exit_index]["time"],
             "entry_price": round(entry_fill, 10),
+            "entry_reference_price": round(entry_reference, 10),
             "exit_price": round(exit_fill, 10),
             "stop_price": round(stop, 10),
             "target_price": round(target, 10),
+            "target_move_multiplier": target_move_multiplier,
             "target_horizon_minutes": 15,
             "target_move_atr": objective["expected_move_atr"],
             "gross_reward_risk_ratio": round(gross_reward_risk, 5),
@@ -258,6 +269,7 @@ def run_regime_adaptive_backtest(
         "target_horizon_minutes": 15,
         "stop_distance_policy": "fixed_atr_multiple_parameterized_for_out_of_sample_geometry_comparison",
         "stop_atr_multiplier": stop_atr_multiplier,
+        "target_move_multiplier": target_move_multiplier,
         "candles_used": len(candles),
         "split_time_ms": split_time,
         "validation": {
@@ -379,3 +391,95 @@ def compare_stop_geometry_out_of_sample(
             "with verified full funding coverage. No result authorizes live promotion by itself."
         ),
     }
+
+
+def compare_exit_geometry_out_of_sample(
+    candles: list[dict[str, Any]], *,
+    stop_atr_multipliers: tuple[float, ...] = (0.5, 0.75, 1.0, 1.5, 2.0),
+    target_move_multipliers: tuple[float, ...] = (0.75, 1.0, 1.25, 1.5),
+    fee_bps_per_side: float = 5.0,
+    slippage_bps_per_side: float = 2.0,
+    funding_events: list[dict[str, Any]] | None = None,
+    funding_coverage_verified: bool = False,
+    minimum_oos_trades: int = 20,
+) -> dict[str, Any]:
+    """Research a joint stop/target grid on identical data and costs; never promote automatically."""
+    if not isinstance(stop_atr_multipliers, tuple) or not stop_atr_multipliers:
+        raise ValueError("invalid_exit_geometry_stop_grid")
+    if not isinstance(target_move_multipliers, tuple) or not target_move_multipliers:
+        raise ValueError("invalid_exit_geometry_target_grid")
+    stops: list[float] = []
+    targets: list[float] = []
+    for value, destination, lower, upper, error in (
+        *((value, stops, 0.1, 3.0, "invalid_exit_geometry_stop_grid") for value in stop_atr_multipliers),
+        *((value, targets, 0.5, 2.0, "invalid_exit_geometry_target_grid") for value in target_move_multipliers),
+    ):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(error)
+        number = float(value)
+        if not math.isfinite(number) or not lower <= number <= upper or number in destination:
+            raise ValueError(error)
+        destination.append(number)
+    if 1.5 not in stops:
+        stops.append(1.5)
+    if 1.0 not in targets:
+        targets.append(1.0)
+
+    comparisons = []
+    for stop_multiplier in sorted(stops):
+        for target_multiplier in sorted(targets):
+            result = run_regime_adaptive_backtest(
+                candles,
+                fee_bps_per_side=fee_bps_per_side,
+                slippage_bps_per_side=slippage_bps_per_side,
+                funding_events=funding_events,
+                funding_coverage_verified=funding_coverage_verified,
+                minimum_oos_trades=minimum_oos_trades,
+                stop_atr_multiplier=stop_multiplier,
+                target_move_multiplier=target_multiplier,
+            )
+            oos = result["validation"]["out_of_sample"]
+            folds = result["validation"]["walk_forward"]["folds"]
+            active_folds = [fold for fold in folds if fold["trades"] > 0]
+            positive_folds = sum(
+                1 for fold in active_folds if (fold["net_return_pct"] or 0) > 0
+            )
+            enough_sample = oos["trades"] >= minimum_oos_trades
+            funding_verified = result["funding_coverage_verified"] is True
+            comparisons.append({
+                "stop_atr_multiplier": stop_multiplier,
+                "target_move_multiplier": target_multiplier,
+                "status": result["status"],
+                "funding_coverage_verified": funding_verified,
+                "out_of_sample": oos,
+                "walk_forward": {
+                    "folds_with_trades": len(active_folds),
+                    "positive_net_return_folds": positive_folds,
+                    "folds": folds,
+                },
+                "sample_adequate": enough_sample,
+                "candidate_for_shadow_only": bool(
+                    funding_verified and enough_sample
+                    and (oos["net_return_pct"] or 0) > 0
+                    and (oos["profit_factor"] or 0) > 1
+                    and len(active_folds) >= 3 and positive_folds >= 3
+                ),
+            })
+    return {
+        "mode": "JOINT_STOP_TARGET_GEOMETRY_OUT_OF_SAMPLE_COMPARISON",
+        "candles_used": len(candles),
+        "same_data_and_costs_for_all_candidates": True,
+        "automatic_parameter_promotion": False,
+        "live_execution_changed": False,
+        "live_stop_policy_changed": False,
+        "live_target_policy_changed": False,
+        "funding_coverage_verified": bool(funding_coverage_verified),
+        "stop_multipliers_tested": sorted(stops),
+        "target_move_multipliers_tested": sorted(targets),
+        "comparisons": comparisons,
+        "warning": (
+            "A candidate is only eligible for shadow testing after adequate OOS and walk-forward results "
+            "with verified full funding coverage. No result authorizes live promotion by itself."
+        ),
+    }
+

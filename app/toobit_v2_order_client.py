@@ -366,17 +366,17 @@ class ToobitV2OrderClient:
         ) from None
 
     async def list_history_orders(
-        self, *, symbol: str, start_time_ms: int, end_time_ms: int,
+        self, *, symbol: str | None, start_time_ms: int, end_time_ms: int,
         page_size: int = 1000, max_pages: int = 20,
     ) -> dict[str, Any]:
-        """Read complete V1 historyOrders pages in a bounded time window.
+        """Read complete V1 historyOrders pages account-wide or for one symbol.
 
-        The documented no-cursor response may return only the latest order.
-        Read that order as an anchor, then use its exclusive orderId cursor
-        (anchor + 1) to retrieve the bounded descending page sequence.
+        Toobit may return only the latest order when no orderId cursor is sent.
+        Read one anchor, then page the descending orderId sequence. An omitted
+        symbol deliberately requests the whole USDT-M account history.
         """
-        normalized = str(symbol).upper()
-        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
+        normalized = None if symbol is None else str(symbol).strip().upper()
+        if normalized is not None and not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
             raise ValueError("invalid_futures_symbol")
         if isinstance(start_time_ms, bool) or int(start_time_ms) <= 0:
             raise ValueError("invalid_history_order_start_time")
@@ -389,21 +389,17 @@ class ToobitV2OrderClient:
 
         async def fetch_page(*, cursor: str | None, limit: int) -> list[dict[str, Any]]:
             params: dict[str, Any] = {
-                "symbol": normalized, "startTime": int(start_time_ms),
-                "endTime": int(end_time_ms), "limit": int(limit),
-                "category": "USDT",
+                "startTime": int(start_time_ms), "endTime": int(end_time_ms),
+                "limit": int(limit), "category": "USDT",
             }
+            if normalized is not None:
+                params["symbol"] = normalized
             if cursor is not None:
                 params["orderId"] = cursor
-            query = self._signed_query(params)
-            try:
-                response = await self._http.get(
-                    f"/api/v1/futures/historyOrders?{query}", headers=self._headers()
-                )
-            except httpx.RequestError as exc:
-                raise ToobitV2OrderError(
-                    f"toobit_history_orders_transport:{type(exc).__name__}"
-                ) from None
+            response = await self._readonly_get_with_retry(
+                "/api/v1/futures/historyOrders", params,
+                operation="toobit_history_orders",
+            )
             if response.is_error:
                 self._decode(response)
             try:
@@ -431,7 +427,10 @@ class ToobitV2OrderClient:
             order_id = str(row.get("orderId") or "").strip()
             if not re.fullmatch(r"[0-9]{1,32}", order_id):
                 raise ToobitV2OrderError("toobit_history_order_id_invalid")
-            if str(row.get("symbol") or "").upper() != normalized:
+            row_symbol = str(row.get("symbol") or "").strip().upper()
+            if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", row_symbol):
+                raise ToobitV2OrderError("toobit_history_order_symbol_invalid")
+            if normalized is not None and row_symbol != normalized:
                 raise ToobitV2OrderError("toobit_history_order_symbol_mismatch")
             try:
                 created_ms = int(str(row.get("time")))
@@ -456,7 +455,6 @@ class ToobitV2OrderClient:
         rows_by_id: dict[str, dict[str, Any]] = {anchor_id: anchor}
         cursor = str(anchor_numeric + 1)
         seen_cursors: set[str] = {cursor}
-
         anchor_duplicate_allowed = True
         for _ in range(int(max_pages)):
             page = await fetch_page(cursor=cursor, limit=int(page_size))
@@ -470,10 +468,7 @@ class ToobitV2OrderClient:
                 numeric_ids.append(int(order_id))
                 previous = rows_by_id.get(order_id)
                 if previous is not None:
-                    if (
-                        anchor_duplicate_allowed and order_id == anchor_id
-                        and previous == item
-                    ):
+                    if anchor_duplicate_allowed and order_id == anchor_id and previous == item:
                         continue
                     if previous != item:
                         raise ToobitV2OrderError("toobit_history_order_conflicting_duplicate")
@@ -483,11 +478,7 @@ class ToobitV2OrderClient:
             if numeric_ids != sorted(numeric_ids, reverse=True):
                 raise ToobitV2OrderError("toobit_history_order_page_order_invalid")
             if len(page) < int(page_size):
-                rows = sorted(
-                    rows_by_id.values(),
-                    key=lambda item: int(str(item["orderId"])),
-                    reverse=True,
-                )
+                rows = sorted(rows_by_id.values(), key=lambda item: int(str(item["orderId"])), reverse=True)
                 return {"code": 200, "data": rows, "source": "V1_HISTORY_ORDERS_PAGED"}
             next_cursor = str(min(numeric_ids))
             if next_cursor in seen_cursors or next_cursor == cursor:

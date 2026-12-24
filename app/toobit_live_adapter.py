@@ -2614,8 +2614,8 @@ def _load_saved_tpsl_order_records_for_entries(
             for fill in user_trade_rows:
                 if not isinstance(fill, dict):
                     continue
-                entry_side = str(fill.get("side") or "").strip().upper()
-                if entry_side not in {"BUY_OPEN", "SELL_OPEN"}:
+                trade_side = str(fill.get("side") or "").strip().upper()
+                if trade_side not in {"BUY_OPEN", "SELL_OPEN"}:
                     continue
                 order_id = str(fill.get("orderId") or "").strip()
                 symbol = str(fill.get("symbol") or "").strip().upper()
@@ -2623,11 +2623,12 @@ def _load_saved_tpsl_order_records_for_entries(
                     continue
                 if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", symbol):
                     continue
-                entry_key = (order_id, symbol, entry_side)
+                entry_key = (order_id, symbol, trade_side)
                 if entry_key in seen_entries:
                     continue
                 seen_entries.add(entry_key)
-                position_side = "LONG" if entry_side == "BUY_OPEN" else "SHORT"
+                position_side = "LONG" if trade_side == "BUY_OPEN" else "SHORT"
+                ledger_side = "BUY" if trade_side == "BUY_OPEN" else "SELL"
                 rows = db.execute(
                     """SELECT m.symbol,m.position_side,m.stop_loss_order_id,m.take_profit_order_id
                        FROM samer_order_ledger AS l
@@ -2638,7 +2639,7 @@ def _load_saved_tpsl_order_records_for_entries(
                          AND UPPER(COALESCE(m.symbol,''))=?
                          AND UPPER(m.position_side)=? AND m.strategy_entry_submitted=1
                          AND m.strategy_event_id IS NOT NULL""",
-                    (order_id, symbol, entry_side, symbol, position_side),
+                    (order_id, symbol, ledger_side, symbol, position_side),
                 ).fetchall()
                 for protection_symbol, protection_side, stop_id, take_id in rows:
                     if (

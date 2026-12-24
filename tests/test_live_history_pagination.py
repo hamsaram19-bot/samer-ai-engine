@@ -16,6 +16,7 @@ from app.toobit_live_adapter import (
 
 class _Response:
     def __init__(self, rows):
+        self.status_code = 200
         self._rows = rows
 
     def raise_for_status(self):

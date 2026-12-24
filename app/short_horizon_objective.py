@@ -34,6 +34,8 @@ def evaluate_15m_trade_objective(
         stamp = row.get("time")
         if isinstance(stamp, bool) or not isinstance(stamp, int) or stamp <= previous_time or stamp % 900_000:
             raise ValueError("invalid_objective_candle_time")
+        if previous_time >= 0 and stamp - previous_time != 900_000:
+            raise ValueError("incomplete_15m_objective_history")
         values = {}
         for key in ("high", "low", "close"):
             try:

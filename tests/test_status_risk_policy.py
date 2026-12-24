@@ -16,7 +16,7 @@ class LiveStatusRiskPolicyTests(unittest.TestCase):
         canonical = risk_policy_report()
         self.assertEqual(risk["policy_version"], canonical["policy_version"])
         self.assertEqual(risk["per_trade_risk_pct"], canonical["per_trade_risk_pct"])
-        self.assertEqual(risk["portfolio_open_risk_soft_target_pct"], canonical["portfolio_open_risk_soft_target_pct"])
+        self.assertEqual(risk["portfolio_open_risk_soft_target_pct"], float(canonical["portfolio_open_risk_soft_target_pct"]))
         self.assertEqual(
             risk["aggregate_risk_size_scaling_pct"],
             {key: float(value) for key, value in canonical["aggregate_risk_size_scaling_pct"].items()},

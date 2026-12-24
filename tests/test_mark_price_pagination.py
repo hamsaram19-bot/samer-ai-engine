@@ -12,9 +12,15 @@ from app import main
 class FuturesMarkPricePaginationTests(unittest.TestCase):
     def test_long_history_is_fetched_in_multiple_exchange_pages(self):
         interval_ms = 900000
-        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        fixed_now = datetime.now(timezone.utc)
+        now_ms = int(fixed_now.timestamp() * 1000)
         now_floor = (now_ms // interval_ms) * interval_ms
         calls = []
+
+        class FixedDatetime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return fixed_now
 
         async def fake_toobit_get(url):
             calls.append(url)
@@ -40,7 +46,9 @@ class FuturesMarkPricePaginationTests(unittest.TestCase):
                 ],
             }
 
-        with patch.object(main, "toobit_get", new=fake_toobit_get):
+        with patch.object(main, "datetime", FixedDatetime), patch.object(
+            main, "toobit_get", new=fake_toobit_get
+        ):
             candles = asyncio.run(
                 main.fetch_closed_futures_mark_price_candles(
                     "BTC-SWAP-USDT", "15m", limit=2500

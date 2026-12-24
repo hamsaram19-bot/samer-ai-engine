@@ -36,14 +36,22 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
 
     def test_funding_settlements_are_applied_with_side_sign(self):
         candles = rising_candles()
-        event_time = candles[62]["time"]
+        baseline = run_regime_adaptive_backtest(candles, minimum_oos_trades=1)
+        held_trade = next(
+            trade for trade in baseline["trades_detail"]
+            if trade["exit_time"] > trade["entry_time"] and trade["side"] == "LONG"
+        )
+        event_time = held_trade["exit_time"]
         result = run_regime_adaptive_backtest(
             candles, funding_events=[{"time": event_time, "rate": 0.001}],
             minimum_oos_trades=1,
         )
-        first = result["trades_detail"][0]
-        self.assertEqual(first["funding_events"], 1)
-        self.assertLess(first["funding_pnl_pct"], 0)
+        matched = next(
+            trade for trade in result["trades_detail"]
+            if trade["entry_time"] == held_trade["entry_time"]
+        )
+        self.assertEqual(matched["funding_events"], 1)
+        self.assertLess(matched["funding_pnl_pct"], 0)
 
     def test_rejects_non_15m_or_gapped_candles(self):
         candles = rising_candles()

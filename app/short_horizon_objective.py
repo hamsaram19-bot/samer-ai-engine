@@ -121,3 +121,36 @@ def evaluate_15m_trade_objective(
         "score_is_probability": False,
         "cost_validation": "REQUIRED_IN_TOOBIT_PREFLIGHT",
     }
+
+
+
+def evaluate_open_position_15m_monitor(candles: list[dict[str, Any]], position: Any) -> dict[str, Any]:
+    """Read-only 15m directional reassessment for an already-open exchange position."""
+    symbol = str(getattr(position, "symbol", "") or "").upper()
+    side = str(getattr(position, "side", "") or "").upper()
+    if not symbol or side not in {"LONG", "SHORT"}:
+        raise ValueError("invalid_open_position_identity")
+    mark = float(getattr(position, "mark_price"))
+    average = float(getattr(position, "average_price"))
+    unrealized = float(getattr(position, "unrealized_pnl"))
+    if not all(math.isfinite(value) for value in (mark, average, unrealized)) or mark <= 0 or average <= 0:
+        raise ValueError("invalid_open_position_mark")
+    objective = evaluate_15m_trade_objective(
+        candles, side=side, entry_price=mark,
+        strategy_id="OPEN_POSITION_MONITOR", setup_score=0.0,
+    )
+    return {
+        "symbol": symbol,
+        "side": side,
+        "status": objective.get("status"),
+        "horizon_minutes": HORIZON_MINUTES,
+        "directional_score": objective.get("directional_score"),
+        "score_is_probability": False,
+        "mark_price": str(mark),
+        "average_entry_price": str(average),
+        "unrealized_pnl_usdt": str(unrealized),
+        "projected_target_price_from_current_mark": objective.get("target_price"),
+        "projection_is_new_target": True,
+        "exchange_orders_mutated": False,
+        "position_closed": False,
+    }

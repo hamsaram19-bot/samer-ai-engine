@@ -1,8 +1,7 @@
 """Durable, exchange-agnostic ledger for the independent Toobit Spot engine.
 
-This module records intents and exchange observations only. It never submits,
-cancels, or amends orders. Ambiguous submissions are quarantined as UNKNOWN and
-must be reconciled by exchange order/client ID before any retry is considered.
+Persistence and exchange-observation logic only; no order transport. Ambiguous
+submissions are quarantined as UNKNOWN until reconciled by an exchange read.
 """
 from __future__ import annotations
 
@@ -45,10 +44,6 @@ class SpotOrderRecord:
 
 
 class SQLiteSpotOrderLedger:
-    """SQLite ledger. Pass the configured persistent DB path explicitly."""
-
-    _STATES = {"INTENT", "SUBMITTING", "UNKNOWN", "OPEN", "PARTIALLY_FILLED",
-               "FILLED", "CANCELED", "REJECTED"}
     _TERMINAL = {"FILLED", "CANCELED", "REJECTED"}
 
     def __init__(self, database_path: str):
@@ -121,26 +116,32 @@ class SQLiteSpotOrderLedger:
     def register_intent(self, *, idempotency_key: str, client_order_id: str,
                         symbol: str, side: str, order_type: str, quantity: Any,
                         quote_quantity: Any = None, price: Any = None) -> SpotOrderRecord:
+        side_value, type_value = str(side).upper().strip(), str(order_type).upper().strip()
+        qty = self._positive(quantity, "quantity")
+        quote_qty = self._positive(quote_quantity, "quote_quantity") if quote_quantity is not None else None
+        # Toobit MARKET BUY sends quote spend in the API quantity field.
+        if side_value == "BUY" and type_value == "MARKET":
+            if quote_qty is not None and Decimal(quote_qty) != Decimal(qty):
+                raise SpotLedgerError("market_buy_quote_quantity_must_match_api_quantity")
+            quote_qty = qty
         values = {
             "idempotency_key": str(idempotency_key).strip(),
             "client_order_id": str(client_order_id).strip(),
             "symbol": str(symbol).upper().strip(),
-            "side": str(side).upper().strip(),
-            "order_type": str(order_type).upper().strip(),
-            "quantity": self._positive(quantity, "quantity"),
-            "quote_quantity": self._positive(quote_quantity, "quote_quantity") if quote_quantity is not None else None,
+            "side": side_value,
+            "order_type": type_value,
+            "quantity": qty,
+            "quote_quantity": quote_qty,
             "price": self._positive(price, "price") if price is not None else None,
         }
         if not values["idempotency_key"] or not values["client_order_id"] or not values["symbol"]:
             raise SpotLedgerError("spot_intent_identifiers_required")
         if values["side"] not in {"BUY", "SELL"} or values["order_type"] not in {"MARKET", "LIMIT", "LIMIT_MAKER"}:
             raise SpotLedgerError("unsupported_spot_intent")
-        if values["order_type"] == "LIMIT" and values["price"] is None:
+        if values["order_type"] in {"LIMIT", "LIMIT_MAKER"} and values["price"] is None:
             raise SpotLedgerError("limit_price_required")
         if values["order_type"] == "MARKET" and values["price"] is not None:
             raise SpotLedgerError("market_price_forbidden")
-        if values["side"] == "BUY" and values["order_type"] == "MARKET" and values["quote_quantity"] is None:
-            raise SpotLedgerError("market_buy_quote_quantity_required")
         if values["side"] == "SELL" and values["quote_quantity"] is not None:
             raise SpotLedgerError("sell_quote_quantity_forbidden")
         canonical = json.dumps(values, sort_keys=True, separators=(",", ":"))
@@ -164,7 +165,7 @@ class SQLiteSpotOrderLedger:
                 """, (values["idempotency_key"], values["client_order_id"], digest,
                       values["symbol"], values["side"], values["order_type"], values["quantity"],
                       values["quote_quantity"], values["price"], now, now))
-            except sqlite3.IntegrityError as exc:
+            except sqlite3.IntegrityError:
                 conn.rollback()
                 raise SpotIdempotencyConflict("client_order_id_already_used") from None
             row = conn.execute("SELECT * FROM samer_spot_order_intents WHERE idempotency_key=?", (values["idempotency_key"],)).fetchone()
@@ -212,9 +213,7 @@ class SQLiteSpotOrderLedger:
             if not exchange_order_id:
                 conn.rollback()
                 raise SpotLedgerError("exchange_order_id_required")
-            old_qty = Decimal(row["executed_quantity"])
-            new_qty = Decimal(executed)
-            total = Decimal(row["quantity"])
+            old_qty, new_qty, total = Decimal(row["executed_quantity"]), Decimal(executed), Decimal(row["quantity"])
             if new_qty < old_qty or new_qty > total:
                 conn.rollback()
                 raise SpotStateConflict("spot_cumulative_fill_regression_or_overfill")
@@ -232,8 +231,7 @@ class SQLiteSpotOrderLedger:
                 raise SpotStateConflict("open_state_requires_zero_fill")
             try:
                 conn.execute("""
-                    UPDATE samer_spot_order_intents
-                    SET state=?,exchange_order_id=?,executed_quantity=?,updated_at=?
+                    UPDATE samer_spot_order_intents SET state=?,exchange_order_id=?,executed_quantity=?,updated_at=?
                     WHERE idempotency_key=?
                 """, (target, exchange_order_id, executed, now, idempotency_key))
             except sqlite3.IntegrityError:

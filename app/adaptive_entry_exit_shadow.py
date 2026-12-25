@@ -397,7 +397,7 @@ def process_forward_closed_candles(
     symbol: str, candles: list[dict[str, Any]], *,
     candidates: tuple[dict[str, Any], ...] | None = None,
     funding_events: list[dict[str, Any]] | None = None,
-    fee_bps_per_side: float = 5.0, slippage_bps_per_side: float = 2.0,
+    fee_bps_per_side: float = 5.0, slippage_bps_per_side: float = 10.0,
     max_holding_candles: int = 20, funding_coverage_verified: bool = False,
     db_path: str | None = None,
 ) -> dict[str, Any]:

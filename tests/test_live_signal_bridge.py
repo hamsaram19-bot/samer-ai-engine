@@ -95,6 +95,31 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                 side="LONG", entry=Decimal("50000"), distance=Decimal("1000"),
             )
 
+    def test_research_15m_stop_geometry_is_reward_aligned_and_read_only(self):
+        signal = {"trade_objective": {
+            "policy_version": "samer-15m-net-objective-v1",
+            "status": "15M_EDGE_PRESENT", "expected_move_atr": 0.5,
+        }}
+        long_stop, long_atr = bridge._research_15m_stop_geometry(
+            signal, side="LONG", entry=Decimal("100"),
+            atr=Decimal("2"), tick_size=Decimal("0.01"),
+        )
+        short_stop, short_atr = bridge._research_15m_stop_geometry(
+            signal, side="SHORT", entry=Decimal("100"),
+            atr=Decimal("2"), tick_size=Decimal("0.01"),
+        )
+        self.assertEqual(long_stop, Decimal("99.67"))
+        self.assertEqual(short_stop, Decimal("100.33"))
+        self.assertLessEqual(long_atr, Decimal("0.17"))
+        self.assertLessEqual(short_atr, Decimal("0.17"))
+
+    def test_research_15m_stop_geometry_fails_closed_for_invalid_objective(self):
+        with self.assertRaisesRegex(LiveSignalPreflightError, "research_15m_objective_unavailable"):
+            bridge._research_15m_stop_geometry(
+                {}, side="LONG", entry=Decimal("100"),
+                atr=Decimal("2"), tick_size=Decimal("0.01"),
+            )
+
     def test_equity_includes_isolated_unrealized_pnl(self):
         equity = _verified_account_equity(
             Decimal("10000"), Decimal("0"),

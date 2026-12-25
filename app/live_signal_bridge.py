@@ -231,6 +231,35 @@ def _signal_take_profit(signal: dict[str, Any], *, side: str, entry: Decimal, di
     return target
 
 
+
+
+def _research_15m_stop_geometry(
+    signal: dict[str, Any], *, side: str, entry: Decimal,
+    atr: Decimal, tick_size: Decimal,
+) -> tuple[Decimal, Decimal]:
+    """Return a diagnostic-only 15m stop sized at one third of the target move.
+
+    This is deliberately not the execution stop. It lets production preflight
+    compare the current 1.5-ATR stop with a reward-aligned candidate using the
+    same live fee, funding and slippage observations, without changing orders.
+    """
+    if side not in {"LONG", "SHORT"} or entry <= 0 or atr <= 0 or tick_size <= 0:
+        raise LiveSignalPreflightError("invalid_research_15m_stop_inputs")
+    objective = signal.get("trade_objective")
+    if not isinstance(objective, dict) or objective.get("status") != "15M_EDGE_PRESENT":
+        raise LiveSignalPreflightError("research_15m_objective_unavailable")
+    if objective.get("policy_version") != "samer-15m-net-objective-v1":
+        raise LiveSignalPreflightError("research_15m_objective_mismatch")
+    move_atr = _d(objective.get("expected_move_atr"), "research_expected_move_atr")
+    if move_atr < Decimal("0.30") or move_atr > Decimal("0.75"):
+        raise LiveSignalPreflightError("invalid_research_15m_expected_move")
+    distance = max(atr * move_atr / Decimal("3"), entry * Decimal("0.001"))
+    raw_stop = entry - distance if side == "LONG" else entry + distance
+    stop = _ceil_step(raw_stop, tick_size) if side == "LONG" else _floor_step(raw_stop, tick_size)
+    if stop <= 0 or (side == "LONG" and stop >= entry) or (side == "SHORT" and stop <= entry):
+        raise LiveSignalPreflightError("invalid_research_15m_stop_after_tick_alignment")
+    return stop, abs(entry - stop) / atr
+
 def _net_trade_cost_estimates(
     *,
     side: str,
@@ -940,6 +969,46 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         funding_rate=funding_rate, funding_periods=funding_periods,
         slippage_rate=slippage_rate,
     )
+    # Read-only diagnostic: compare a reward-aligned 15m stop with the
+    # current execution stop using identical live fees, funding and slippage.
+    # The candidate is never used for sizing or order submission.
+    try:
+        research_stop, research_stop_atr = _research_15m_stop_geometry(
+            signal, side=side, entry=entry, atr=atr,
+            tick_size=tick_size,
+        )
+        research_economics = _net_trade_cost_estimates(
+            side=side, entry=entry, stop=research_stop, target=target,
+            quantity=Decimal("1"), open_fee_rate=open_taker_fee_rate,
+            close_fee_rate=close_taker_fee_rate, funding_rate=funding_rate,
+            funding_periods=funding_periods, slippage_rate=slippage_rate,
+        )
+        research_net_reward = research_economics["net_reward_usdt"]
+        research_net_loss = research_economics["net_loss_usdt"]
+        research_net_rr = (
+            research_net_reward / research_net_loss if research_net_loss > 0 else Decimal("0")
+        )
+        logger.info(
+            "LIVE_STOP_GEOMETRY_RESEARCH symbol=%s side=%s mode=DIAGNOSTIC_ONLY "
+            "current_stop_distance_atr=%s candidate_stop_distance_atr=%s "
+            "target_move_atr=%s current_net_rr=%s candidate_net_reward=%s "
+            "candidate_net_loss=%s candidate_net_rr=%s candidate_clears_min_net_rr=%s "
+            "execution_stop_unchanged=true",
+            symbol, side, format(distance / atr, "f"),
+            format(research_stop_atr, "f"),
+            format(_d(signal["trade_objective"].get("expected_move_atr"), "research_expected_move_atr"), "f"),
+            format(unit_economics["net_reward_usdt"] / unit_economics["net_loss_usdt"], "f")
+            if unit_economics["net_loss_usdt"] > 0 else "0",
+            format(research_net_reward, "f"), format(research_net_loss, "f"),
+            format(research_net_rr, "f"),
+            str(research_net_reward > 0 and research_net_rr >= MIN_NET_REWARD_RISK_RATIO).lower(),
+        )
+    except (LiveSignalPreflightError, ArithmeticError, KeyError, TypeError, ValueError) as research_exc:
+        logger.info(
+            "LIVE_STOP_GEOMETRY_RESEARCH symbol=%s side=%s mode=DIAGNOSTIC_ONLY "
+            "status=UNAVAILABLE reason=%s execution_stop_unchanged=true",
+            symbol, side, str(research_exc)[:100],
+        )
     # Economics are quantity-invariant in this linear fee/funding/slippage model.
     # Log derived per-unit components on rejection without exposing account data.
     try:

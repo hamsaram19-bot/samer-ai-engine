@@ -523,14 +523,26 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
         long = _net_trade_cost_estimates(side="LONG", **common)
         short = _net_trade_cost_estimates(side="SHORT", **common)
         self.assertGreater(long["funding_cost_usdt"], Decimal("0"))
-        self.assertLess(short["funding_cost_usdt"], Decimal("0"))
+        self.assertEqual(short["funding_cost_usdt"], Decimal("0"))
+        self.assertLess(short["funding_cashflow_signed_usdt"], Decimal("0"))
         self.assertLess(long["net_reward_usdt"], long["gross_reward_usdt"])
         self.assertGreater(long["net_loss_usdt"], long["gross_loss_usdt"])
         short_without_funding = _net_trade_cost_estimates(
             side="SHORT", **{**common, "funding_rate": Decimal("0")}
         )
-        self.assertGreater(short["net_reward_usdt"], short_without_funding["net_reward_usdt"])
-        self.assertLess(short["net_reward_usdt"], short["gross_reward_usdt"])
+        # Favorable funding is not guaranteed income and must not inflate expected RR.
+        self.assertEqual(short["net_reward_usdt"], short_without_funding["net_reward_usdt"])
+        long_with_favorable_funding = _net_trade_cost_estimates(
+            side="LONG", **{**common, "funding_rate": Decimal("-0.0001")}
+        )
+        long_without_funding = _net_trade_cost_estimates(
+            side="LONG", **{**common, "funding_rate": Decimal("0")}
+        )
+        self.assertEqual(
+            long_with_favorable_funding["net_reward_usdt"],
+            long_without_funding["net_reward_usdt"],
+        )
+        self.assertEqual(long_with_favorable_funding["funding_cost_usdt"], Decimal("0"))
 
     def test_net_trade_cost_estimates_reject_invalid_funding_and_slippage(self):
         common = dict(

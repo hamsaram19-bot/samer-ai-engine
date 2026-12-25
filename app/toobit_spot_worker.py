@@ -217,7 +217,7 @@ async def run_spot_readonly_cycle() -> dict[str, Any]:
             raise SpotWorkerError("spot_exchange_clock_skew")
         pairs = _symbols_by_pair(exchange_info)
         balances = _balance_map(account)
-        equity, exposures, existing_open_risk = await _value_balances(
+        equity, exposures, portfolio_holdings_exposure = await _value_balances(
             balances, pairs, quote_asset, exchange_ms,
         )
         quote_balance = balances.get(quote_asset, {}).get("free", Decimal(0))
@@ -264,7 +264,7 @@ async def run_spot_readonly_cycle() -> dict[str, Any]:
             candidate = evaluate_spot_candidate(
                 candles=market["candles"], now_ms=market["exchange_time_ms"],
                 quote_balance=quote_balance, equity=equity,
-                existing_open_risk=existing_open_risk,
+                existing_open_risk=Decimal(0),
                 orderbook_imbalance=market["orderbook_imbalance"],
                 trade_flow_imbalance=market["trade_flow_imbalance"],
                 spread_bps=market["spread_bps"],
@@ -287,6 +287,7 @@ async def run_spot_readonly_cycle() -> dict[str, Any]:
             "state": "READ_ONLY_EVALUATED", "cycle_started_at_ms": started_ms,
             "exchange_time_ms": exchange_ms, "quote_asset": quote_asset,
             "equity_quote": str(equity), "free_quote_balance": str(quote_balance),
+            "portfolio_holdings_exposure_quote": str(portfolio_holdings_exposure),
             "valued_asset_count": len(balances), "risk": risk,
             "symbols_evaluated": len(candidates), "candidates": candidates,
             "exchange_order_submitted": False,

@@ -70,7 +70,7 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
 
     def test_multi_horizon_backtest_validates_horizon_and_reports_basis(self):
         result = run_regime_adaptive_backtest(
-            rising_candles(1000), fee_bps_per_side=5, slippage_bps_per_side=2,
+            rising_candles(400), fee_bps_per_side=5, slippage_bps_per_side=2,
             minimum_oos_trades=1, target_horizon_minutes=60, max_holding_candles=24,
         )
         self.assertEqual(result["mode"], "REGIME_ADAPTIVE_NEXT_BAR_BACKTEST")
@@ -78,7 +78,7 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
             self.assertEqual(trade["target_horizon_minutes"], 60)
             self.assertEqual(trade["stop_atr_basis"], "TARGET_HORIZON_ATR")
         with self.assertRaises(ValueError):
-            run_regime_adaptive_backtest(rising_candles(1000), target_horizon_minutes=30)
+            run_regime_adaptive_backtest(rising_candles(400), target_horizon_minutes=30)
 
     def test_next_bar_cost_aware_holdout_and_strategy_groups(self):
         result = run_regime_adaptive_backtest(

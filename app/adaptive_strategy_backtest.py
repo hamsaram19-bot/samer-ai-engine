@@ -80,7 +80,7 @@ def run_regime_adaptive_backtest(
     ):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not minimum <= value <= maximum:
             raise ValueError(f"invalid_{name}")
-    if strategy_id_filter is not None and strategy_id_filter not in {'TREND_FOLLOWING', 'MOMENTUM', 'MEAN_REVERSION'}:
+    if strategy_id_filter is not None and strategy_id_filter not in {'TREND_FOLLOWING', 'MOMENTUM', 'MEAN_REVERSION', 'BREAKOUT'}:
         raise ValueError('invalid_strategy_id_filter')
     if isinstance(max_holding_candles, bool) or not isinstance(max_holding_candles, int) or not 1 <= max_holding_candles <= 200:
         raise ValueError("invalid_max_holding_candles")
@@ -442,7 +442,7 @@ def compare_exit_geometry_out_of_sample(
     strategy_id_filter: str | None = None,
 ) -> dict[str, Any]:
     """Research a joint stop/target grid on identical data and costs; never promote automatically."""
-    if strategy_id_filter is not None and strategy_id_filter not in {"TREND_FOLLOWING", "MOMENTUM", "MEAN_REVERSION"}:
+    if strategy_id_filter is not None and strategy_id_filter not in {"TREND_FOLLOWING", "MOMENTUM", "MEAN_REVERSION", "BREAKOUT"}:
         raise ValueError("invalid_strategy_id_filter")
     if not isinstance(stop_atr_multipliers, tuple) or not stop_atr_multipliers:
         raise ValueError("invalid_exit_geometry_stop_grid")
@@ -541,7 +541,7 @@ def compare_strategy_exit_geometry_out_of_sample(
     minimum_oos_trades: int = 20,
 ) -> dict[str, Any]:
     """Compare exit grids independently for each strategy; research only."""
-    strategy_ids = ("TREND_FOLLOWING", "MOMENTUM", "MEAN_REVERSION")
+    strategy_ids = ("TREND_FOLLOWING", "MOMENTUM", "MEAN_REVERSION", "BREAKOUT")
     results = {}
     for strategy_id in strategy_ids:
         results[strategy_id] = compare_exit_geometry_out_of_sample(

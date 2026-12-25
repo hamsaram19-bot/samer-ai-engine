@@ -206,11 +206,13 @@ def _allocate_candidate_risk(
     allocated: list[dict[str, Any]] = []
     for source in candidates:
         candidate = dict(source)
-        step = _d(candidate.pop("_quantity_step"), "spot_quantity_step")
-        minimum = _d(candidate.pop("_minimum_notional"), "spot_minimum_notional")
         if not candidate.get("eligible"):
+            candidate.pop("_quantity_step", None)
+            candidate.pop("_minimum_notional", None)
             allocated.append(candidate)
             continue
+        step = _d(candidate.pop("_quantity_step"), "spot_quantity_step")
+        minimum = _d(candidate.pop("_minimum_notional"), "spot_minimum_notional")
         quantity = _d(candidate.get("quantity"), "candidate_quantity")
         unit_risk = _d(candidate.get("unit_risk_quote"), "candidate_unit_risk")
         requested_risk = quantity * unit_risk

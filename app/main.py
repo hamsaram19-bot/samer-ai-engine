@@ -66,6 +66,7 @@ from app.adaptive_shadow_evaluator import record_adaptive_shadow_audit_result
 from app.adaptive_audit_worker import adaptive_readonly_audit_background_worker
 from app.adaptive_shadow_worker import adaptive_shadow_background_worker
 from app.adaptive_entry_exit_shadow_worker import adaptive_entry_exit_shadow_background_worker
+from app.adaptive_entry_exit_shadow import list_shadow_trades, summarize_shadow_trades
 from app.adaptive_strategy_engine import select_regime_aware_strategy
 from app.short_horizon_objective import evaluate_15m_trade_objective, evaluate_open_position_15m_monitor
 from app.adaptive_strategy_backtest import run_regime_adaptive_backtest, compare_stop_geometry_out_of_sample, compare_exit_geometry_out_of_sample, compare_strategy_exit_geometry_out_of_sample
@@ -1418,6 +1419,38 @@ async def toobit_adaptive_shadow_history_readonly(
         "storage_configured": persistence.sqlite_enabled(),
         "records": rows,
         "record_count": len(rows),
+        "exchange_mutations": 0,
+        "live_order_submission": False,
+        "reverse_entries_allowed": False,
+    }
+
+
+@app.get("/api/private/toobit/adaptive-entry-shadow")
+async def toobit_adaptive_entry_shadow_readonly(
+    authorization: str | None = Header(default=None),
+    symbol: str | None = Query(None, pattern="^[A-Z0-9]{2,20}-SWAP-USDT$"),
+    limit: int = Query(100, ge=1, le=500),
+):
+    """Authenticated read-only hypothetical entry/exit outcomes; never exposes live orders."""
+    _require_internal_admin(authorization)
+    if symbol and symbol not in {"BTC-SWAP-USDT", "SOL-SWAP-USDT"}:
+        raise HTTPException(status_code=400, detail="unsupported_entry_shadow_symbol")
+    try:
+        summary, records = await asyncio.gather(
+            asyncio.to_thread(summarize_shadow_trades, symbol),
+            asyncio.to_thread(list_shadow_trades, symbol, limit),
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503, detail=f"entry_shadow_storage_unavailable:{type(exc).__name__}"
+        ) from None
+    return {
+        "mode": "READ_ONLY_ENTRY_EXIT_SHADOW",
+        "worker_enabled": os.getenv("SAMER_TOOBIT_ENTRY_EXIT_SHADOW_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"},
+        "storage_configured": persistence.sqlite_enabled(),
+        "summary": summary,
+        "records": records,
+        "record_count": len(records),
         "exchange_mutations": 0,
         "live_order_submission": False,
         "reverse_entries_allowed": False,

@@ -11,6 +11,7 @@ from app.short_horizon_objective import evaluate_15m_trade_objective, evaluate_m
 
 
 MIN_SHADOW_NET_REWARD_RISK_RATIO = 2.0
+MAX_RESEARCH_TARGET_MOVE_MULTIPLIER = 6.0
 
 
 def _shadow_candidate_eligible(
@@ -189,7 +190,7 @@ def run_regime_adaptive_backtest(
         (risk_fraction_pct, "risk_fraction_pct", 0.01, 2.0),
         (leverage_cap, "leverage_cap", 1.0, 20.0),
         (stop_atr_multiplier, "stop_atr_multiplier", 0.1, 3.0),
-        (target_move_multiplier, "target_move_multiplier", 0.5, 3.0),
+        (target_move_multiplier, "target_move_multiplier", 0.5, MAX_RESEARCH_TARGET_MOVE_MULTIPLIER),
         (oos_split_fraction, "oos_split_fraction", 0.5, 0.9),
     ):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not minimum <= value <= maximum:
@@ -681,7 +682,7 @@ def compare_stop_geometry_out_of_sample(
 def compare_exit_geometry_out_of_sample(
     candles: list[dict[str, Any]], *,
     stop_atr_multipliers: tuple[float, ...] = (0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0),
-    target_move_multipliers: tuple[float, ...] = (0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0),
+    target_move_multipliers: tuple[float, ...] = (0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0, 6.0),
     fee_bps_per_side: float = 5.0,
     slippage_bps_per_side: float = 2.0,
     funding_events: list[dict[str, Any]] | None = None,
@@ -704,7 +705,7 @@ def compare_exit_geometry_out_of_sample(
     targets: list[float] = []
     for value, destination, lower, upper, error in (
         *((value, stops, 0.1, 3.0, "invalid_exit_geometry_stop_grid") for value in stop_atr_multipliers),
-        *((value, targets, 0.5, 3.0, "invalid_exit_geometry_target_grid") for value in target_move_multipliers),
+        *((value, targets, 0.5, MAX_RESEARCH_TARGET_MOVE_MULTIPLIER, "invalid_exit_geometry_target_grid") for value in target_move_multipliers),
     ):
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError(error)
@@ -825,7 +826,7 @@ def compare_exit_geometry_out_of_sample(
 def compare_strategy_exit_geometry_out_of_sample(
     candles: list[dict[str, Any]], *,
     stop_atr_multipliers: tuple[float, ...] = (0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0),
-    target_move_multipliers: tuple[float, ...] = (0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0),
+    target_move_multipliers: tuple[float, ...] = (0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0, 6.0),
     fee_bps_per_side: float = 5.0,
     slippage_bps_per_side: float = 2.0,
     funding_events: list[dict[str, Any]] | None = None,
@@ -865,7 +866,7 @@ def compare_strategy_exit_geometry_out_of_sample(
 def compare_multi_horizon_exit_geometry_out_of_sample(
     candles: list[dict[str, Any]], *,
     stop_atr_multipliers: tuple[float, ...] = (0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0),
-    target_move_multipliers: tuple[float, ...] = (0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0),
+    target_move_multipliers: tuple[float, ...] = (0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0, 6.0),
     fee_bps_per_side: float = 5.0,
     slippage_bps_per_side: float = 2.0,
     funding_events: list[dict[str, Any]] | None = None,

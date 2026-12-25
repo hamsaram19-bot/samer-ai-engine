@@ -25,7 +25,7 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
         base = {
             "net_return_pct": 1.0,
             "profit_factor": 1.2,
-            "mean_net_reward_risk_ratio": 1.99,
+            "minimum_net_reward_risk_ratio": 1.99,
         }
         common = {
             "funding_verified": True,
@@ -34,7 +34,7 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
             "positive_folds": 4,
         }
         self.assertFalse(_shadow_candidate_eligible(base, **common))
-        qualified = {**base, "mean_net_reward_risk_ratio": 2.0}
+        qualified = {**base, "minimum_net_reward_risk_ratio": 2.0}
         self.assertTrue(_shadow_candidate_eligible(qualified, **common))
         self.assertFalse(_shadow_candidate_eligible(
             qualified, **{**common, "funding_verified": False}

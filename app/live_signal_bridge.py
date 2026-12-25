@@ -424,9 +424,13 @@ def _risk_budget_with_exchange_minimum(
     effective_budget = min(adaptive_risk_budget_usdt, portfolio_adjusted_budget)
     if minimum_net_risk <= effective_budget:
         return effective_budget, False
-    # If only the exact exchange minimum fits the emergency headroom, allow it
-    # once, but never let the exception scale quantity above that minimum.
-    return minimum_net_risk, True
+    # Exchange minimum is a quantity floor, never permission to exceed the
+    # adaptive per-trade risk budget. If the floor cannot fit, this symbol is
+    # skipped and the selector may evaluate another contract with a smaller
+    # exchange minimum or tighter stop.
+    if minimum_net_risk > effective_budget:
+        raise LiveSignalPreflightError("exchange_minimum_exceeds_per_trade_risk_budget")
+    return effective_budget, False
 
 
 def _minimum_risk_to_budget_multiple(
@@ -1108,7 +1112,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             "risk_reason": adaptive_risk.reason,
             "max_leverage": format(policy.max_leverage, "f"),
             "max_single_position_notional_pct": None,
-            "quantity_policy": "minimum_exchange_quantity_may_exceed_normal_per_trade_target_only_within_remaining_5pct_portfolio_emergency_headroom_and_margin",
+            "quantity_policy": "minimum_exchange_quantity_must_fit_adaptive_per_trade_risk_and_remaining_5pct_portfolio_headroom_and_margin",
             "minimum_sizing_exception_used": minimum_sizing_exception,
             "minimum_compliant_quantity_underlying": format(minimum_underlying_compliant, "f"),
             "effective_candidate_risk_budget_usdt": format(effective_risk_budget, "f"),

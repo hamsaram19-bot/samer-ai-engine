@@ -21,6 +21,7 @@ from app.toobit_spot import (
     SpotAdapterError, _authorize, _request, normalize_spot_market_snapshot,
 )
 from app.toobit_spot_risk import SQLiteSpotRiskState, SpotRiskStateError
+from app.toobit_spot_position_risk import SQLiteSpotPositionRisk, SpotPositionRiskError
 from app.toobit_spot_strategy import evaluate_spot_candidate, SpotStrategyError
 
 logger = logging.getLogger("samer.toobit.spot.worker")
@@ -221,6 +222,9 @@ async def run_spot_readonly_cycle() -> dict[str, Any]:
             balances, pairs, quote_asset, exchange_ms,
         )
         quote_balance = balances.get(quote_asset, {}).get("free", Decimal(0))
+        position_risk_state = SQLiteSpotPositionRisk(path)
+        existing_open_risk = position_risk_state.open_risk_quote()
+        managed_positions = position_risk_state.list_open_positions()
         risk_state = SQLiteSpotRiskState(path)
         snapshot_id = f"spot-{exchange_ms}-{started_ms}"
         risk_state.record_snapshot(
@@ -264,7 +268,7 @@ async def run_spot_readonly_cycle() -> dict[str, Any]:
             candidate = evaluate_spot_candidate(
                 candles=market["candles"], now_ms=market["exchange_time_ms"],
                 quote_balance=quote_balance, equity=equity,
-                existing_open_risk=Decimal(0),
+                existing_open_risk=existing_open_risk,
                 orderbook_imbalance=market["orderbook_imbalance"],
                 trade_flow_imbalance=market["trade_flow_imbalance"],
                 spread_bps=market["spread_bps"],
@@ -288,6 +292,8 @@ async def run_spot_readonly_cycle() -> dict[str, Any]:
             "exchange_time_ms": exchange_ms, "quote_asset": quote_asset,
             "equity_quote": str(equity), "free_quote_balance": str(quote_balance),
             "portfolio_holdings_exposure_quote": str(portfolio_holdings_exposure),
+            "managed_open_position_risk_quote": str(existing_open_risk),
+            "managed_open_position_count": len(managed_positions),
             "valued_asset_count": len(balances), "risk": risk,
             "symbols_evaluated": len(candidates), "candidates": candidates,
             "exchange_order_submitted": False,

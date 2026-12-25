@@ -10,6 +10,7 @@ from app.adaptive_strategy_backtest import (
     compare_exit_geometry_out_of_sample,
     compare_strategy_exit_geometry_out_of_sample,
     _shadow_candidate_eligible,
+    _projected_funding_at_entry,
     compare_multi_horizon_exit_geometry_out_of_sample,
 )
 
@@ -28,6 +29,7 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
             "net_return_pct": 1.0,
             "profit_factor": 1.2,
             "minimum_net_reward_risk_ratio": 1.99,
+            "pretrade_funding_observations_complete": True,
         }
         common = {
             "funding_verified": True,
@@ -44,6 +46,51 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
         self.assertFalse(_shadow_candidate_eligible(
             qualified, **{**common, "positive_folds": 2}
         ))
+        self.assertFalse(_shadow_candidate_eligible(
+            {**qualified, "pretrade_funding_observations_complete": False}, **common
+        ))
+
+    def test_projected_funding_uses_only_observations_known_at_entry(self):
+        events = [(1_000, 0.0001, 8.0), (200_000_000, -0.0002, 8.0)]
+        rate, periods, available = _projected_funding_at_entry(
+            events, signal_time_ms=2_000, side="LONG",
+        )
+        self.assertEqual(rate, 0.0001)
+        self.assertEqual(periods, 3)
+        self.assertTrue(available)
+        rate, periods, available = _projected_funding_at_entry(
+            events, signal_time_ms=500, side="LONG",
+        )
+        self.assertEqual(rate, 0.0)
+        self.assertEqual(periods, 3)
+        self.assertFalse(available)
+
+    def test_pretrade_gate_rejects_entries_without_fresh_funding_observation(self):
+        result = run_regime_adaptive_backtest(
+            rising_candles(), minimum_oos_trades=1, enforce_pretrade_net_rr=True,
+        )
+        diagnostics = result["strategy_signal_diagnostics"]["TREND_FOLLOWING"]
+        self.assertGreater(diagnostics["funding_observation_unavailable"], 0)
+        self.assertEqual(diagnostics["accepted_entries"], 0)
+        self.assertEqual(result["trades_detail"], [])
+        self.assertTrue(result["pretrade_net_rr_gate_enforced"])
+
+    def test_pretrade_gate_keeps_only_entries_passing_live_net_rr(self):
+        result = run_regime_adaptive_backtest(
+            rising_candles(220), minimum_oos_trades=1,
+            stop_atr_multiplier=0.5, target_move_multiplier=3.0,
+            enforce_pretrade_net_rr=True,
+            funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
+            funding_coverage_verified=True,
+        )
+        self.assertGreater(len(result["trades_detail"]), 0)
+        self.assertTrue(result["pretrade_net_rr_gate_enforced"])
+        self.assertTrue(all(
+            trade["pretrade_net_reward_risk_ratio"] >= 2.0
+            and trade["pretrade_funding_observation_available"] is True
+            for trade in result["trades_detail"]
+        ))
+        self.assertTrue(result["validation"]["out_of_sample"]["pretrade_funding_observations_complete"])
 
     def test_multi_horizon_objective_uses_only_complete_utc_bars(self):
         candles = rising_candles(321)
@@ -269,6 +316,8 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
             {"BREAKOUT": {
                 "directional_signals": 0, "edge_present": 0, "weak_edge": 0,
                 "objective_unavailable": 0, "accepted_entries": 0,
+                "net_economics_rejected": 0, "net_rr_below_minimum": 0,
+                "funding_observation_unavailable": 0,
                 "bars_evaluated": len(rising_candles()) - 60,
                 "transitional_regime_bars": 0, "high_volatility_regime_bars": 0,
                 "range_break_up_bars": 0, "range_break_down_bars": 0,

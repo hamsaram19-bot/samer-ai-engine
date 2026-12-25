@@ -23,10 +23,60 @@ def _shadow_candidate_eligible(
         funding_verified and enough_sample
         and isinstance(net_rr, (int, float)) and math.isfinite(net_rr)
         and net_rr >= MIN_SHADOW_NET_REWARD_RISK_RATIO
+        and oos.get("pretrade_funding_observations_complete") is True
         and (oos.get("net_return_pct") or 0) > 0
         and (oos.get("profit_factor") or 0) > 1
         and active_folds >= 3 and positive_folds >= 3
     )
+
+
+def _projected_funding_at_entry(
+    normalized_events: list[tuple[int, float, float | None]], *, signal_time_ms: int,
+    side: str, minimum_periods: int = 3, horizon_hours: float = 24.0,
+) -> tuple[float, int, bool]:
+    """Mirror live preflight: use only the latest funding observation known at entry."""
+    observed = next(
+        (event for event in reversed(normalized_events) if event[0] <= signal_time_ms),
+        None,
+    )
+    if observed is None or observed[2] is None or not 0 < observed[2] <= 168:
+        return 0.0, minimum_periods, False
+    stamp, rate, period_hours = observed
+    period_ms = int(period_hours * 3_600_000)
+    if period_ms <= 0:
+        return 0.0, minimum_periods, False
+    next_settlement = stamp + period_ms
+    if next_settlement <= signal_time_ms:
+        next_settlement += ((signal_time_ms - next_settlement) // period_ms + 1) * period_ms
+    horizon_end = signal_time_ms + int(horizon_hours * 3_600_000)
+    scheduled = (
+        int((horizon_end - next_settlement) // period_ms) + 1
+        if next_settlement <= horizon_end else 0
+    )
+    periods = max(minimum_periods, scheduled)
+    return rate, periods, True
+
+
+def _pretrade_net_reward_risk(
+    *, side: str, entry: float, stop: float, target: float,
+    fee_rate: float, slippage_rate: float, funding_rate: float,
+    funding_periods: int,
+) -> tuple[float, float, float]:
+    """Use the same adverse two-sided fee/slippage/funding model as live preflight."""
+    direction = 1.0 if side == "LONG" else -1.0
+    effective_entry = entry * (1.0 + direction * slippage_rate)
+    effective_stop = stop * (1.0 - direction * slippage_rate)
+    effective_target = target * (1.0 - direction * slippage_rate)
+    entry_fee = effective_entry * fee_rate
+    stop_fee = effective_stop * fee_rate
+    target_fee = effective_target * fee_rate
+    funding_cost = max(effective_entry * funding_rate * funding_periods * direction, 0.0)
+    gross_loss = abs(effective_entry - effective_stop)
+    gross_reward = abs(effective_target - effective_entry)
+    net_loss = gross_loss + entry_fee + stop_fee + funding_cost
+    net_reward = gross_reward - entry_fee - target_fee - funding_cost
+    ratio = net_reward / net_loss if net_loss > 0 else 0.0
+    return ratio, net_reward / entry * 100.0, net_loss / entry * 100.0
 
 
 def _metrics(trades: list[dict[str, Any]], *, risk_fraction_pct: float, leverage_cap: float) -> dict[str, Any]:
@@ -64,9 +114,22 @@ def _metrics(trades: list[dict[str, Any]], *, risk_fraction_pct: float, leverage
         "mean_net_reward_risk_ratio": round(
             mean([trade["net_reward_risk_ratio"] for trade in trades if trade.get("net_reward_risk_ratio") is not None]), 5
         ) if any(trade.get("net_reward_risk_ratio") is not None for trade in trades) else None,
+        "mean_pretrade_net_reward_risk_ratio": round(
+            mean([trade.get("pretrade_net_reward_risk_ratio") for trade in trades if trade.get("pretrade_net_reward_risk_ratio") is not None]), 5
+        ) if any(trade.get("pretrade_net_reward_risk_ratio") is not None for trade in trades) else None,
         "minimum_net_reward_risk_ratio": round(
-            min(trade["net_reward_risk_ratio"] for trade in trades if trade.get("net_reward_risk_ratio") is not None), 5
-        ) if any(trade.get("net_reward_risk_ratio") is not None for trade in trades) else None,
+            min(
+                trade.get("pretrade_net_reward_risk_ratio", trade.get("net_reward_risk_ratio"))
+                for trade in trades
+                if trade.get("pretrade_net_reward_risk_ratio", trade.get("net_reward_risk_ratio")) is not None
+            ), 5
+        ) if any(
+            trade.get("pretrade_net_reward_risk_ratio", trade.get("net_reward_risk_ratio")) is not None
+            for trade in trades
+        ) else None,
+        "pretrade_funding_observations_complete": bool(trades) and all(
+            trade.get("pretrade_funding_observation_available") is True for trade in trades
+        ),
         "position_sizing": {
             "risk_budget_pct_equity": risk_fraction_pct,
             "leverage_cap": leverage_cap,
@@ -89,6 +152,7 @@ def run_regime_adaptive_backtest(
     stop_atr_multiplier: float = 1.5,
     target_move_multiplier: float = 1.0,
     target_horizon_minutes: int = 15,
+    enforce_pretrade_net_rr: bool = False,
     strategy_id_filter: str | None = None,
     _signal_cache: dict[int, tuple[dict[str, Any], dict[str, Any] | None]] | None = None,
 ) -> dict[str, Any]:
@@ -132,11 +196,13 @@ def run_regime_adaptive_backtest(
             continue
         try:
             stamp, rate = int(event["time"]), float(event["rate"])
+            raw_period = str(event.get("period") or "").strip().upper()
+            period_hours = float(raw_period[:-1].strip() if raw_period.endswith("H") else raw_period) if raw_period else None
         except (KeyError, TypeError, ValueError, OverflowError):
             continue
         if stamp > 0 and math.isfinite(rate):
-            normalized_events.append((stamp, rate))
-    normalized_events.sort()
+            normalized_events.append((stamp, rate, period_hours if period_hours and math.isfinite(period_hours) and period_hours > 0 else None))
+    normalized_events.sort(key=lambda event: event[0])
 
     fee_rate = fee_bps_per_side / 10000.0
     slippage_rate = slippage_bps_per_side / 10000.0
@@ -146,6 +212,8 @@ def run_regime_adaptive_backtest(
         strategy_signal_diagnostics[strategy_id_filter] = {
             "directional_signals": 0, "edge_present": 0, "weak_edge": 0,
             "objective_unavailable": 0, "accepted_entries": 0,
+            "net_economics_rejected": 0, "net_rr_below_minimum": 0,
+            "funding_observation_unavailable": 0,
             "bars_evaluated": 0, "transitional_regime_bars": 0,
             "high_volatility_regime_bars": 0, "range_break_up_bars": 0,
             "range_break_down_bars": 0, "volume_confirmed_bars": 0,
@@ -233,7 +301,7 @@ def run_regime_adaptive_backtest(
             strategy_key = str(decision.get("strategy_id") or "UNKNOWN")
             diagnostics = strategy_signal_diagnostics.setdefault(
                 strategy_key,
-                {"directional_signals": 0, "edge_present": 0, "weak_edge": 0, "objective_unavailable": 0, "accepted_entries": 0},
+                {"directional_signals": 0, "edge_present": 0, "weak_edge": 0, "objective_unavailable": 0, "accepted_entries": 0, "net_economics_rejected": 0, "net_rr_below_minimum": 0, "funding_observation_unavailable": 0},
             )
             diagnostics["directional_signals"] += 1
             objective_status = objective.get("status") if isinstance(objective, dict) else None
@@ -257,7 +325,6 @@ def run_regime_adaptive_backtest(
         if objective is None or objective.get("status") not in {"15M_EDGE_PRESENT", "MULTI_HORIZON_EDGE_PRESENT"}:
             i += 1
             continue
-        strategy_signal_diagnostics[str(decision.get("strategy_id") or "UNKNOWN")]["accepted_entries"] += 1
         objective_atr = float(objective.get("atr_horizon") or objective.get("atr_15m") or decision["atr"])
         distance = max(objective_atr * stop_atr_multiplier, entry_reference * 0.001)
         stop = entry_reference - distance if side == "LONG" else entry_reference + distance
@@ -271,6 +338,26 @@ def run_regime_adaptive_backtest(
             raise ValueError("invalid_scaled_15m_target")
         target_distance = abs(target - entry_reference)
         gross_reward_risk = target_distance / distance if distance > 0 else 0.0
+        funding_rate_at_entry, funding_periods_at_entry, funding_observation_available = _projected_funding_at_entry(
+            normalized_events, signal_time_ms=int(candles[i]["time"]), side=side,
+        )
+        pretrade_net_rr, pretrade_net_reward_pct, pretrade_net_loss_pct = _pretrade_net_reward_risk(
+            side=side, entry=entry_reference, stop=stop, target=target,
+            fee_rate=fee_rate, slippage_rate=slippage_rate,
+            funding_rate=funding_rate_at_entry, funding_periods=funding_periods_at_entry,
+        )
+        signal_diagnostics = strategy_signal_diagnostics[str(decision.get("strategy_id") or "UNKNOWN")]
+        if enforce_pretrade_net_rr and not funding_observation_available:
+            signal_diagnostics["net_economics_rejected"] = signal_diagnostics.get("net_economics_rejected", 0) + 1
+            signal_diagnostics["funding_observation_unavailable"] = signal_diagnostics.get("funding_observation_unavailable", 0) + 1
+            i += 1
+            continue
+        if enforce_pretrade_net_rr and (pretrade_net_reward_pct <= 0 or pretrade_net_rr < MIN_SHADOW_NET_REWARD_RISK_RATIO):
+            signal_diagnostics["net_economics_rejected"] = signal_diagnostics.get("net_economics_rejected", 0) + 1
+            signal_diagnostics["net_rr_below_minimum"] = signal_diagnostics.get("net_rr_below_minimum", 0) + 1
+            i += 1
+            continue
+        signal_diagnostics["accepted_entries"] += 1
         exit_index = min(entry_index + max_holding_candles, len(candles) - 1)
         exit_reference = float(candles[exit_index]["close"])
         exit_reason = "MAX_HOLD"
@@ -290,7 +377,7 @@ def run_regime_adaptive_backtest(
         direction = 1.0 if side == "LONG" else -1.0
         gross_pct = (exit_fill / entry_fill - 1.0) * direction * 100
         fees_pct = fee_rate * (entry_fill + exit_fill) / entry_fill * 100
-        applicable = [rate for stamp, rate in normalized_events if candles[entry_index]["time"] < stamp <= candles[exit_index]["time"]]
+        applicable = [rate for stamp, rate, _period_hours in normalized_events if candles[entry_index]["time"] < stamp <= candles[exit_index]["time"]]
         funding_pnl_pct = sum((-rate if side == "LONG" else rate) * 100 for rate in applicable)
         net_pct = gross_pct - fees_pct + funding_pnl_pct
 
@@ -330,6 +417,13 @@ def run_regime_adaptive_backtest(
             "net_target_reward_pct": round(net_target_reward_pct, 5),
             "net_stop_loss_pct": round(net_stop_loss_pct, 5),
             "net_reward_risk_ratio": round(net_reward_risk_ratio, 5) if net_reward_risk_ratio is not None else None,
+            "pretrade_net_reward_risk_ratio": round(pretrade_net_rr, 5),
+            "pretrade_net_target_reward_pct": round(pretrade_net_reward_pct, 5),
+            "pretrade_net_stop_loss_pct": round(pretrade_net_loss_pct, 5),
+            "pretrade_funding_rate": round(funding_rate_at_entry, 8),
+            "pretrade_funding_rate_source": "LAST_SETTLED_TOOBIT_RATE_PROXY" if funding_observation_available else "UNAVAILABLE",
+            "pretrade_funding_periods_assumed": funding_periods_at_entry,
+            "pretrade_funding_observation_available": funding_observation_available,
             "target_hit": bool(exit_reason == "TAKE_PROFIT"),
             "target_hit_within_15m": bool(target_horizon_minutes == 15 and exit_reason == "TAKE_PROFIT" and exit_index == entry_index),
             "holding_candles": exit_index - entry_index + 1,
@@ -415,6 +509,7 @@ def run_regime_adaptive_backtest(
         "stop_distance_policy": "fixed_atr_multiple_parameterized_for_out_of_sample_geometry_comparison",
         "stop_atr_multiplier": stop_atr_multiplier,
         "target_move_multiplier": target_move_multiplier,
+        "pretrade_net_rr_gate_enforced": enforce_pretrade_net_rr,
         "candles_used": len(candles),
         "split_time_ms": split_time,
         "validation": {
@@ -501,6 +596,7 @@ def compare_stop_geometry_out_of_sample(
             funding_coverage_verified=funding_coverage_verified,
             minimum_oos_trades=minimum_oos_trades,
             stop_atr_multiplier=multiplier,
+            enforce_pretrade_net_rr=True,
             _signal_cache=signal_cache,
         )
         oos = result["validation"]["out_of_sample"]
@@ -597,6 +693,7 @@ def compare_exit_geometry_out_of_sample(
                 target_move_multiplier=target_multiplier,
                 target_horizon_minutes=target_horizon_minutes,
                 max_holding_candles=max_holding_candles,
+                enforce_pretrade_net_rr=True,
                 strategy_id_filter=strategy_id_filter,
                 _signal_cache=signal_cache,
             )
@@ -633,6 +730,7 @@ def compare_exit_geometry_out_of_sample(
         "mode": "STRATEGY_FILTERED_JOINT_STOP_TARGET_GEOMETRY" if strategy_id_filter else "JOINT_STOP_TARGET_GEOMETRY_OUT_OF_SAMPLE_COMPARISON",
         "target_horizon_minutes": target_horizon_minutes,
         "max_holding_candles": max_holding_candles,
+        "pretrade_net_rr_gate_enforced": True,
         "strategy_id_filter": strategy_id_filter,
         "candles_used": len(candles),
         "same_data_and_costs_for_all_candidates": True,

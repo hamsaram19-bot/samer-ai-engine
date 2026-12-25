@@ -59,6 +59,8 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         self.assertEqual(summary["total_records"], 1)
         self.assertEqual(summary["closed_hypothetical_trades"], 1)
         self.assertEqual(summary["winning_hypothetical_trades"], 1)
+        self.assertGreater(summary["average_winning_trade_net_pct"], 0)
+        self.assertIsNone(summary["profit_factor"])
         self.assertEqual(summary["exchange_mutations"], 0)
 
     def test_stop_wins_when_stop_and_target_hit_same_candle(self):

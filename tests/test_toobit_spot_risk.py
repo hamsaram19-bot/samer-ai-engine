@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 from datetime import datetime, timezone, timedelta
-from pathlib import Path
+from pathlib import Path\nfrom decimal import Decimal
 
 from app.toobit_spot_risk import SQLiteSpotRiskState, SpotRiskStateError
 
@@ -44,7 +44,7 @@ class SpotRiskStateTests(unittest.TestCase):
         t = datetime(2026, 12, 25, 10, tzinfo=timezone.utc)
         self.snap("a", t, "1000")
         self.snap("b", t + timedelta(minutes=5), "949")
-        result = self.risk.evaluate()
+        result = self.evaluate()
         self.assertFalse(result["eligible"])
         self.assertEqual(result["reason"], "SPOT_DAILY_DRAWDOWN_HARD_LIMIT")
 
@@ -123,7 +123,7 @@ class SpotRiskStateTests(unittest.TestCase):
             {"symbol": "ETHUSDT", "cluster": "L1", "notional_quote": "0.2"},
         ])
         result = self.evaluate()
-        self.assertEqual(result["cluster_exposure_pct"]["L1"], "0.03")
+        self.assertEqual(Decimal(result["cluster_exposure_pct"]["L1"]), Decimal("0.03"))
 
 
 if __name__ == "__main__":

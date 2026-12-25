@@ -1064,6 +1064,12 @@ def candle_sequence_quality(candles, interval_ms: int, now_ms: int):
             "note": "Continuity, interval alignment, and freshness checks only; they do not prove source completeness."}
 
 async def fetch_closed_candles(symbol: str, interval: str, limit: int = 100):
+    # The public traded-volume Kline endpoint uses BASEUSDT symbols, while
+    # internal Futures APIs use BASE-SWAP-USDT. Normalize both forms here.
+    try:
+        quote_symbol = toobit_public_quote_symbol(symbol)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Unsupported Toobit quote Kline symbol") from None
     interval_ms = {
         "1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000,
         "30m": 1_800_000, "1h": 3_600_000, "2h": 7_200_000,
@@ -1083,7 +1089,7 @@ async def fetch_closed_candles(symbol: str, interval: str, limit: int = 100):
 
     if target_rows <= 1000:
         raw = await toobit_get(
-            f"/quote/v1/klines?symbol={symbol}&interval={interval}&limit={target_rows}"
+            f"/quote/v1/klines?symbol={quote_symbol}&interval={interval}&limit={target_rows}"
         )
         if not isinstance(raw, list):
             raise HTTPException(status_code=502, detail=f"Unexpected Toobit kline response for {interval}")
@@ -1099,7 +1105,7 @@ async def fetch_closed_candles(symbol: str, interval: str, limit: int = 100):
         while cursor < now_ms and received_rows < target_rows and page_number < max_pages:
             end_ms = min(now_ms, cursor + (1000 * interval_length))
             raw = await toobit_get(
-                f"/quote/v1/klines?symbol={symbol}&interval={interval}"
+                f"/quote/v1/klines?symbol={quote_symbol}&interval={interval}"
                 f"&startTime={cursor}&endTime={end_ms}&limit=1000"
             )
             page_number += 1

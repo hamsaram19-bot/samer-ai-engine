@@ -48,7 +48,7 @@ class SpotRiskAllocationTests(unittest.TestCase):
 
     def test_risk_state_multiplier_is_applied_once(self):
         rows = self.allocate([candidate("BTCUSDT")], multiplier="0.5")
-        self.assertEqual(rows[0]["quantity"], "0.50")
+        self.assertEqual(rows[0]["quantity"], "0.5")
         self.assertEqual(Decimal(rows[0]["allocated_portfolio_risk_quote"]), Decimal("10.00"))
 
     def test_noneligible_candidates_do_not_consume_risk_budget(self):

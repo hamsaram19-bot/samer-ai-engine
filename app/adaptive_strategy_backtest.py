@@ -237,7 +237,7 @@ def run_regime_adaptive_backtest(
             )
             diagnostics["directional_signals"] += 1
             objective_status = objective.get("status") if isinstance(objective, dict) else None
-            if objective_status == "15M_EDGE_PRESENT":
+            if objective_status in {"15M_EDGE_PRESENT", "MULTI_HORIZON_EDGE_PRESENT"}:
                 diagnostics["edge_present"] += 1
             elif objective_status == "WEAK_15M_DIRECTIONAL_EDGE":
                 diagnostics["weak_edge"] += 1
@@ -409,8 +409,8 @@ def run_regime_adaptive_backtest(
         "mode": "REGIME_ADAPTIVE_NEXT_BAR_BACKTEST",
         "strategy_version": "samer-multi-model-v1",
         "strategy_id_filter": strategy_id_filter,
-        "trade_objective_policy": "samer-15m-net-objective-v1",
-        "target_horizon_minutes": 15,
+        "trade_objective_policy": f"samer-{target_horizon_minutes}m-objective",
+        "target_horizon_minutes": target_horizon_minutes,
         "stop_distance_policy": "fixed_atr_multiple_parameterized_for_out_of_sample_geometry_comparison",
         "stop_atr_multiplier": stop_atr_multiplier,
         "target_move_multiplier": target_move_multiplier,
@@ -444,7 +444,7 @@ def run_regime_adaptive_backtest(
             "position_sizing": "0.5_percent_equity_risk_budget; 3x leverage cap",
             "automatic_live_parameter_promotion": False,
             "stop_geometry_validation": "research_only; compare identical candles and costs; never auto-promote",
-            "15m_target_hit_rate_pct": round(
+            "target_hit_rate_pct": round(
                 sum(1 for trade in trades if trade["target_hit_within_15m"]) / len(trades) * 100, 2
             ) if trades else None,
             "mean_gross_reward_risk_ratio": round(

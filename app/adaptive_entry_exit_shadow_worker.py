@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -94,6 +95,8 @@ async def adaptive_entry_exit_shadow_background_worker(
                     f"avg_loss_pct={outcome['average_losing_trade_net_pct']} "
                     f"profit_factor={outcome['profit_factor']} "
                     f"expectancy_pct={outcome['expectancy_per_trade_net_pct']} "
+                    f"by_strategy={json.dumps(outcome['strategy_breakdown'], sort_keys=True, separators=(',', ':'))} "
+                    f"by_exit={json.dumps(outcome['exit_reason_breakdown'], sort_keys=True, separators=(',', ':'))} "
                     "exchange_mutations=0 live_order_submission=False"
                 )
                 print(outcome_line, flush=True)

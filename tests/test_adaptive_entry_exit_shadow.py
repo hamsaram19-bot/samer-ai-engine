@@ -1,0 +1,83 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from app import adaptive_entry_exit_shadow as shadow
+
+
+def candles(count=62):
+    rows = []
+    start = 1_800_000_000_000
+    for i in range(count):
+        rows.append({
+            "time": start + i * shadow.INTERVAL_MS,
+            "open": 100.0, "high": 100.5, "low": 99.5,
+            "close": 100.0, "volume": 100.0,
+        })
+    return rows
+
+
+def decision_for(history):
+    if len(history) == 60:
+        return {"side": "LONG", "strategy_id": "TREND_FOLLOWING", "setup_score": 0.8, "atr": 1.0}
+    return {"side": "NEUTRAL", "strategy_id": "NONE", "setup_score": 0.0, "atr": 1.0}
+
+
+class AdaptiveEntryExitShadowTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db_path = str(Path(self.temp.name) / "shadow.sqlite3")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_enters_on_next_bar_open_and_deduplicates_replay(self):
+        bars = candles()
+        bars[60].update({"open": 101.0, "high": 101.2, "low": 100.8, "close": 101.0})
+        bars[61].update({"open": 101.0, "high": 103.0, "low": 100.8, "close": 102.5})
+        with patch.object(shadow, "select_regime_aware_strategy", side_effect=decision_for), \
+             patch.object(shadow, "evaluate_15m_trade_objective", return_value={"status": "15M_EDGE_PRESENT", "target_price": 102.0}):
+            first = shadow.process_closed_candles(
+                "BTC-SWAP-USDT", bars, candidates=({"stop_atr": 1.0, "target_multiplier": 1.0},),
+                db_path=self.db_path,
+            )
+            second = shadow.process_closed_candles(
+                "BTC-SWAP-USDT", bars, candidates=({"stop_atr": 1.0, "target_multiplier": 1.0},),
+                db_path=self.db_path,
+            )
+        self.assertEqual(first["signals_created"], 1)
+        self.assertEqual(second["signals_created"], 0)
+        rows = shadow.list_shadow_trades("BTC-SWAP-USDT", db_path=self.db_path)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["entry_time_ms"], bars[60]["time"])
+        self.assertEqual(rows[0]["entry_price"], 101.0)
+        self.assertEqual(rows[0]["status"], "CLOSED")
+        self.assertEqual(rows[0]["exit_reason"], "TAKE_PROFIT")
+        self.assertFalse(__import__("json").loads(rows[0]["metadata_json"])["live_order_submission"])
+
+    def test_stop_wins_when_stop_and_target_hit_same_candle(self):
+        bars = candles()
+        bars[60].update({"open": 100.0, "high": 103.0, "low": 98.0, "close": 100.0})
+        with patch.object(shadow, "select_regime_aware_strategy", side_effect=decision_for), \
+             patch.object(shadow, "evaluate_15m_trade_objective", return_value={"status": "15M_EDGE_PRESENT", "target_price": 102.0}):
+            shadow.process_closed_candles(
+                "BTC-SWAP-USDT", bars, candidates=({"stop_atr": 1.0, "target_multiplier": 1.0},),
+                db_path=self.db_path,
+            )
+        row = shadow.list_shadow_trades("BTC-SWAP-USDT", db_path=self.db_path)[0]
+        self.assertEqual(row["exit_reason"], "STOP_LOSS")
+
+    def test_rejects_symbols_without_oos_candidate(self):
+        with self.assertRaisesRegex(ValueError, "symbol_has_no_oos_shadow_candidate"):
+            shadow.process_closed_candles("ETH-SWAP-USDT", candles(), db_path=self.db_path)
+
+    def test_rejects_gapped_candle_history(self):
+        bars = candles()
+        bars[10]["time"] += shadow.INTERVAL_MS
+        with self.assertRaisesRegex(ValueError, "non_contiguous_shadow_candles"):
+            shadow.process_closed_candles("BTC-SWAP-USDT", bars, db_path=self.db_path)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,7 +6,6 @@ and exchange contract data. It never submits, cancels, or amends exchange orders
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
 from datetime import datetime, timezone
 import logging
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_DOWN
@@ -305,6 +304,21 @@ def _require_min_net_reward_risk_ratio(value: Any) -> Decimal:
     return ratio
 
 
+def _validate_unit_net_trade_economics(economics: dict[str, Decimal]) -> Decimal:
+    """Reject economically invalid setups before exchange-minimum sizing or risk exceptions.
+
+    Reward and loss scale linearly with quantity in the cost model, so their ratio
+    is invariant between one unit and the final exchange-compliant quantity.
+    """
+    if not isinstance(economics, dict):
+        raise LiveSignalPreflightError("invalid_unit_net_trade_economics")
+    net_reward = _d(economics.get("net_reward_usdt"), "unit_net_reward", allow_negative=True)
+    net_loss = _d(economics.get("net_loss_usdt"), "unit_net_loss", allow_negative=True)
+    if net_reward <= 0 or net_loss <= 0:
+        raise LiveSignalPreflightError("expected_net_profit_not_positive_after_all_modeled_costs")
+    return _require_min_net_reward_risk_ratio(net_reward / net_loss)
+
+
 def _validated_funding_observation_age(observed_at_ms: Any, now_ms: Any) -> Decimal:
     """Require a funding quote observed recently by this service; not exchange publish time."""
     observed = _d(observed_at_ms, "funding_observed_at_ms")
@@ -374,8 +388,8 @@ def _risk_budget_with_exchange_minimum(
     The live position snapshot measures existing exposure as mark-to-stop loss
     before fees/funding. Candidate sizing must therefore reserve hard portfolio
     headroom on at least that gross stop-loss basis, even when funding credits
-    make modeled net loss look smaller. The normal trade budget remains net-cost
-    aware. An exchange-minimum exception never permits more than the minimum.
+    make modeled net loss look smaller. The exchange minimum must fit the normal
+    adaptive per-trade budget as well as aggregate headroom and margin.
     """
     portfolio_unit_risk = (
         portfolio_risk_per_unit
@@ -409,9 +423,13 @@ def _risk_budget_with_exchange_minimum(
     effective_budget = min(adaptive_risk_budget_usdt, portfolio_adjusted_budget)
     if minimum_net_risk <= effective_budget:
         return effective_budget, False
-    # If only the exact exchange minimum fits the emergency headroom, allow it
-    # once, but never let the exception scale quantity above that minimum.
-    return minimum_net_risk, True
+    # Exchange minimum is a quantity floor, never permission to exceed the
+    # adaptive per-trade risk budget. If the floor cannot fit, this symbol is
+    # skipped and the selector may evaluate another contract with a smaller
+    # exchange minimum or tighter stop.
+    if minimum_net_risk > effective_budget:
+        raise LiveSignalPreflightError("exchange_minimum_exceeds_per_trade_risk_budget")
+    return effective_budget, False
 
 
 def _minimum_risk_to_budget_multiple(
@@ -872,6 +890,9 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         funding_rate=funding_rate, funding_periods=funding_periods,
         slippage_rate=slippage_rate,
     )
+    # Economics are quantity-invariant in this linear fee/funding/slippage model.
+    # Validate them before exchange-minimum sizing can emit or consume an exception.
+    _validate_unit_net_trade_economics(unit_economics)
     net_loss_per_underlying = unit_economics["net_loss_usdt"]
     if net_loss_per_underlying <= 0:
         raise LiveSignalPreflightError("invalid_net_loss_per_underlying")
@@ -893,7 +914,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         contract_multiplier=multiplier,
         contract_precision=precision,
     )
-    effective_risk_budget, minimum_sizing_exception = _risk_budget_with_exchange_minimum(
+    effective_risk_budget, _ = _risk_budget_with_exchange_minimum(
         minimum_compliant_underlying=minimum_underlying_compliant,
         net_loss_per_underlying=net_loss_per_underlying,
         adaptive_risk_budget_usdt=adaptive_risk.quantity_risk_budget_usdt,
@@ -901,16 +922,6 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         existing_open_risk_usdt=existing_open_risk,
         portfolio_risk_per_unit=unit_economics["gross_loss_usdt"],
     )
-    if minimum_sizing_exception:
-        print(
-            "TOOBIT_FUTURES_MINIMUM_SIZE_EXCEPTION "
-            f"symbol={symbol} "
-            f"minimum_risk_to_normal_budget_multiple="
-            f"{format(_minimum_risk_to_budget_multiple(minimum_underlying=minimum_underlying_compliant, net_loss_per_underlying=net_loss_per_underlying, quantity_risk_budget_usdt=adaptive_risk.quantity_risk_budget_usdt), '.4f') if adaptive_risk.quantity_risk_budget_usdt > 0 else 'UNAVAILABLE'} "
-            f"aggregate_risk_pct={format(adaptive_risk.aggregate_risk_pct, '.4f')} "
-            "hard_portfolio_limit_pct=5.0 reason=exchange_minimum_only_within_hard_risk_headroom",
-            flush=True,
-        )
     max_underlying_by_risk = effective_risk_budget / net_loss_per_underlying
     quantity_ceiling = min(
         max_underlying_by_margin, exchange_max_underlying, max_underlying_by_risk
@@ -1019,10 +1030,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             leverage=configured_leverage,
             snapshot=risk_snapshot,
             contract_multiplier=multiplier,
-            policy=(
-                replace(policy, per_trade_risk_pct=None)
-                if minimum_sizing_exception else policy
-            ),
+            policy=policy,
         )
     except RiskRejected as exc:
         raise LiveSignalPreflightError(f"live_risk_rejected:{str(exc)[:120]}") from None
@@ -1090,8 +1098,8 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             "risk_reason": adaptive_risk.reason,
             "max_leverage": format(policy.max_leverage, "f"),
             "max_single_position_notional_pct": None,
-            "quantity_policy": "minimum_exchange_quantity_may_exceed_normal_per_trade_target_only_within_remaining_5pct_portfolio_emergency_headroom_and_margin",
-            "minimum_sizing_exception_used": minimum_sizing_exception,
+            "quantity_policy": "minimum_exchange_quantity_must_fit_adaptive_per_trade_risk_and_remaining_5pct_portfolio_headroom_and_margin",
+            "minimum_sizing_exception_used": False,
             "minimum_compliant_quantity_underlying": format(minimum_underlying_compliant, "f"),
             "effective_candidate_risk_budget_usdt": format(effective_risk_budget, "f"),
             "margin_headroom_reserve_multiple": format(LIVE_MARGIN_HEADROOM_MULTIPLE, "f"),

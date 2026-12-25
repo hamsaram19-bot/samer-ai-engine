@@ -29,6 +29,7 @@ from app.live_signal_bridge import (
     _build_exchange_minimum_advice,
     MIN_NET_REWARD_RISK_RATIO,
     _require_min_net_reward_risk_ratio,
+    _validate_unit_net_trade_economics,
     _commission_rates,
     _net_trade_cost_estimates,
     prepare_live_signal,
@@ -54,6 +55,24 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
             _require_min_net_reward_risk_ratio("1.999")
         with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_net_reward_risk_ratio"):
             _require_min_net_reward_risk_ratio("NaN")
+
+    def test_unit_economics_rejects_bad_net_rr_before_sizing(self):
+        valid = {"net_reward_usdt": Decimal("4"), "net_loss_usdt": Decimal("2")}
+        self.assertEqual(_validate_unit_net_trade_economics(valid), Decimal("2"))
+        with self.assertRaisesRegex(
+            LiveSignalPreflightError, "net_reward_risk_ratio_below_minimum"
+        ):
+            _validate_unit_net_trade_economics({
+                "net_reward_usdt": Decimal("0.1635"),
+                "net_loss_usdt": Decimal("1"),
+            })
+        with self.assertRaisesRegex(
+            LiveSignalPreflightError, "expected_net_profit_not_positive_after_all_modeled_costs"
+        ):
+            _validate_unit_net_trade_economics({
+                "net_reward_usdt": Decimal("-0.1"),
+                "net_loss_usdt": Decimal("1"),
+            })
 
     def test_live_take_profit_requires_central_15m_objective(self):
         with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_trade_objective_horizon"):
@@ -133,16 +152,17 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
             Decimal("1.23"),
         )
 
-    def test_exchange_minimum_may_exceed_normal_trade_target_within_hard_portfolio_headroom(self):
-        budget, exception = _risk_budget_with_exchange_minimum(
-            minimum_compliant_underlying=Decimal("0.01"),
-            net_loss_per_underlying=Decimal("2"),
-            adaptive_risk_budget_usdt=Decimal("0.019"),
-            equity_usdt=Decimal("1000"),
-            existing_open_risk_usdt=Decimal("40"),
-        )
-        self.assertEqual(budget, Decimal("0.02"))
-        self.assertTrue(exception)
+    def test_exchange_minimum_cannot_exceed_normal_per_trade_risk_budget(self):
+        with self.assertRaisesRegex(
+            LiveSignalPreflightError, "exchange_minimum_exceeds_per_trade_risk_budget"
+        ):
+            _risk_budget_with_exchange_minimum(
+                minimum_compliant_underlying=Decimal("0.01"),
+                net_loss_per_underlying=Decimal("2"),
+                adaptive_risk_budget_usdt=Decimal("0.019"),
+                equity_usdt=Decimal("1000"),
+                existing_open_risk_usdt=Decimal("40"),
+            )
 
     def test_negative_funding_credit_cannot_understate_hard_portfolio_stop_risk(self):
         # The existing portfolio ledger uses gross mark-to-stop risk. A funding

@@ -5,6 +5,8 @@ metadata, authenticated account reads, and Toobit's non-executing orderTest.
 """
 from __future__ import annotations
 
+import asyncio
+
 import hashlib
 import hmac
 import os
@@ -321,4 +323,134 @@ async def spot_reconcile_order(idempotency_key: str, authorization: str | None =
     except HTTPException:
         raise
     except (SpotAdapterError, SpotReconciliationError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+
+
+def normalize_spot_market_snapshot(*, symbol: str, server_time: Any, klines: Any,
+                                   depth: Any, trades: Any, now_ms: int | None = None) -> dict[str, Any]:
+    """Normalize Toobit public 15m candles, depth and trades; reject stale inputs."""
+    symbol = str(symbol).upper()
+    if not _SYMBOL.fullmatch(symbol):
+        raise SpotAdapterError("invalid_spot_symbol")
+    try:
+        exchange_ms = int(server_time.get("serverTime")) if isinstance(server_time, dict) else 0
+    except (TypeError, ValueError):
+        exchange_ms = 0
+    if exchange_ms <= 0:
+        raise SpotAdapterError("spot_server_time_unavailable")
+    current_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    if abs(current_ms - exchange_ms) > 30_000:
+        raise SpotAdapterError("spot_server_time_skew")
+    if not isinstance(klines, list) or not isinstance(depth, dict) or not isinstance(trades, list):
+        raise SpotAdapterError("invalid_spot_market_data_response")
+    normalized_candles = []
+    for row in klines:
+        if not isinstance(row, (list, tuple)) or len(row) < 6:
+            raise SpotAdapterError("invalid_spot_kline_row")
+        try:
+            open_ms = int(row[0])
+            values = [_decimal(row[i], "kline_price") for i in (1, 2, 3, 4)]
+            volume = _decimal(row[5], "kline_volume", allow_zero=True)
+        except (TypeError, ValueError):
+            raise SpotAdapterError("invalid_spot_kline_row") from None
+        if open_ms + 900_000 <= exchange_ms:
+            normalized_candles.append({
+                "time": open_ms, "open": float(values[0]), "high": float(values[1]),
+                "low": float(values[2]), "close": float(values[3]), "volume": float(volume),
+            })
+    normalized_candles.sort(key=lambda item: item["time"])
+    if len(normalized_candles) < 60:
+        raise SpotAdapterError("insufficient_closed_spot_15m_candles")
+    if normalized_candles[-1]["time"] + 900_000 > exchange_ms:
+        raise SpotAdapterError("last_spot_candle_not_closed")
+
+    try:
+        depth_time = int(depth.get("t"))
+        bids = depth.get("b", [])
+        asks = depth.get("a", [])
+    except (TypeError, ValueError):
+        raise SpotAdapterError("invalid_spot_orderbook") from None
+    if depth_time <= 0 or exchange_ms - depth_time > 30_000 or depth_time > exchange_ms + 5_000:
+        raise SpotAdapterError("stale_spot_orderbook")
+    if not isinstance(bids, list) or not isinstance(asks, list):
+        raise SpotAdapterError("invalid_spot_orderbook")
+    bid_quote = Decimal(0)
+    ask_quote = Decimal(0)
+    for row in bids[:20]:
+        if not isinstance(row, (list, tuple)) or len(row) < 2:
+            raise SpotAdapterError("invalid_spot_bid_level")
+        bid_quote += _decimal(row[0], "bid_price") * _decimal(row[1], "bid_quantity")
+    for row in asks[:20]:
+        if not isinstance(row, (list, tuple)) or len(row) < 2:
+            raise SpotAdapterError("invalid_spot_ask_level")
+        ask_quote += _decimal(row[0], "ask_price") * _decimal(row[1], "ask_quantity")
+    if bid_quote + ask_quote <= 0:
+        book_imbalance = None
+    else:
+        book_imbalance = float((bid_quote - ask_quote) / (bid_quote + ask_quote))
+
+    trade_quote_buy = Decimal(0)
+    trade_quote_sell = Decimal(0)
+    latest_trade_ms = 0
+    for row in trades:
+        if not isinstance(row, dict):
+            raise SpotAdapterError("invalid_spot_trade_row")
+        try:
+            trade_ms = int(row.get("t"))
+        except (TypeError, ValueError):
+            raise SpotAdapterError("invalid_spot_trade_timestamp") from None
+        latest_trade_ms = max(latest_trade_ms, trade_ms)
+        quote_value = _decimal(row.get("p"), "trade_price") * _decimal(row.get("q"), "trade_quantity")
+        buyer_maker = row.get("ibm")
+        if buyer_maker is True or str(buyer_maker).lower() == "true":
+            trade_quote_sell += quote_value
+        elif buyer_maker is False or str(buyer_maker).lower() == "false":
+            trade_quote_buy += quote_value
+        else:
+            raise SpotAdapterError("invalid_spot_trade_direction")
+    if trades and (latest_trade_ms <= 0 or exchange_ms - latest_trade_ms > 60_000
+                   or latest_trade_ms > exchange_ms + 5_000):
+        raise SpotAdapterError("stale_spot_trade_flow")
+    total_flow = trade_quote_buy + trade_quote_sell
+    flow_imbalance = (float((trade_quote_buy - trade_quote_sell) / total_flow)
+                      if total_flow > 0 else None)
+
+    if not bids or not asks:
+        raise SpotAdapterError("spot_best_bid_ask_unavailable")
+    best_bid = _decimal(bids[0][0], "best_bid")
+    best_ask = _decimal(asks[0][0], "best_ask")
+    if best_ask <= best_bid:
+        raise SpotAdapterError("crossed_or_invalid_spot_orderbook")
+    mid = (best_bid + best_ask) / Decimal(2)
+    spread_bps = (best_ask - best_bid) / mid * Decimal(10_000)
+    return {
+        "mode": "SPOT_READ_ONLY_MARKET_SNAPSHOT", "symbol": symbol,
+        "exchange_time_ms": exchange_ms, "received_time_ms": current_ms,
+        "candles_interval": "15m", "closed_candle_count": len(normalized_candles),
+        "candles": normalized_candles[-120:],
+        "orderbook_imbalance": book_imbalance, "trade_flow_imbalance": flow_imbalance,
+        "spread_bps": str(spread_bps), "best_bid": str(best_bid), "best_ask": str(best_ask),
+        "orderbook_time_ms": depth_time, "latest_trade_time_ms": latest_trade_ms or None,
+        "exchange_order_submitted": False,
+    }
+
+
+@router.get("/api/private/toobit/spot/market-snapshot")
+async def spot_market_snapshot(symbol: str, authorization: str | None = Header(default=None)):
+    _authorize(authorization)
+    symbol = symbol.upper()
+    if not _SYMBOL.fullmatch(symbol):
+        raise HTTPException(status_code=422, detail="invalid_spot_symbol")
+    try:
+        server_time, klines, depth, trades = await asyncio.gather(
+            _request("GET", "/api/v1/time"),
+            _request("GET", "/quote/v1/klines", {"symbol": symbol, "interval": "15m", "limit": 120}),
+            _request("GET", "/quote/v1/depth", {"symbol": symbol, "limit": 20}),
+            _request("GET", "/quote/v1/trades", {"symbol": symbol, "limit": 60}),
+        )
+        return normalize_spot_market_snapshot(
+            symbol=symbol, server_time=server_time, klines=klines,
+            depth=depth, trades=trades,
+        )
+    except SpotAdapterError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None

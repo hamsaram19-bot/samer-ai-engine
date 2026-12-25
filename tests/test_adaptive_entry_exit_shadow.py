@@ -125,6 +125,8 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
                 "SOL-SWAP-USDT", bars,
                 candidates=({"strategy_id": "TREND_FOLLOWING", "stop_atr": 0.1, "target_multiplier": 3.0, "target_horizon_minutes": 15, "max_holding_candles": 20},),
                 funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
+                fee_bps_per_side=5.0,
+                slippage_bps_per_side=2.0,
                 funding_coverage_verified=True,
                 db_path=self.db_path,
             )

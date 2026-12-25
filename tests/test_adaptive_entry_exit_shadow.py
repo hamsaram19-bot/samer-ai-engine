@@ -125,12 +125,14 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
                 "SOL-SWAP-USDT", bars,
                 candidates=({"strategy_id": "TREND_FOLLOWING", "stop_atr": 0.1, "target_multiplier": 3.0, "target_horizon_minutes": 15, "max_holding_candles": 20},),
                 funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
+                funding_coverage_verified=True,
                 db_path=self.db_path,
             )
             replay = shadow.process_forward_closed_candles(
                 "SOL-SWAP-USDT", bars,
                 candidates=({"strategy_id": "TREND_FOLLOWING", "stop_atr": 0.1, "target_multiplier": 3.0, "target_horizon_minutes": 15, "max_holding_candles": 20},),
                 funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
+                funding_coverage_verified=True,
                 db_path=self.db_path,
             )
         rows = shadow.list_shadow_trades("SOL-SWAP-USDT", db_path=self.db_path)
@@ -149,7 +151,7 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
             "side": "LONG", "strategy_id": "MOMENTUM", "setup_score": 0.8, "atr": 1.0,
         }):
             result = shadow.process_forward_closed_candles(
-                "SOL-SWAP-USDT", bars, db_path=self.db_path,
+                "SOL-SWAP-USDT", bars, funding_coverage_verified=True, db_path=self.db_path,
             )
         self.assertEqual(result["signals_created"], 0)
         self.assertEqual(shadow.list_shadow_trades("SOL-SWAP-USDT", db_path=self.db_path), [])
@@ -159,10 +161,16 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
             shadow.SUPPORTED_ENTRY_SHADOW_SYMBOLS,
             frozenset({"BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT"}),
         )
-        self.assertEqual(shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS, frozenset())
-        self.assertEqual(shadow.DEFAULT_CANDIDATES, {
-            "BTC-SWAP-USDT": (), "ETH-SWAP-USDT": (), "SOL-SWAP-USDT": (),
-        })
+        self.assertEqual(shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS, frozenset({"ETH-SWAP-USDT"}))
+        self.assertEqual(shadow.DEFAULT_CANDIDATES["BTC-SWAP-USDT"], ())
+        self.assertEqual(shadow.DEFAULT_CANDIDATES["SOL-SWAP-USDT"], ())
+        self.assertEqual(shadow.DEFAULT_CANDIDATES["ETH-SWAP-USDT"], ({
+            "strategy_id": "TREND_FOLLOWING",
+            "stop_atr": 0.75,
+            "target_multiplier": 4.0,
+            "target_horizon_minutes": 15,
+            "max_holding_candles": 20,
+        },))
 
     def test_sol_forward_candidate_uses_1h_objective_and_live_pretrade_gate(self):
         bars = candles(100)
@@ -261,7 +269,7 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
             "side": "LONG", "strategy_id": "TREND_FOLLOWING", "setup_score": 0.9, "atr": 0.5,
         }):
             result = shadow.process_forward_closed_candles(
-                "SOL-SWAP-USDT", bars, db_path=self.db_path,
+                "SOL-SWAP-USDT", bars, funding_coverage_verified=True, db_path=self.db_path,
             )
         self.assertEqual(result["signals_created"], 0)
         self.assertEqual(shadow.list_shadow_trades("SOL-SWAP-USDT", db_path=self.db_path), [])

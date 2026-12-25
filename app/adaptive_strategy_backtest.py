@@ -71,10 +71,14 @@ def _pretrade_net_reward_risk(
     stop_fee = effective_stop * fee_rate
     target_fee = effective_target * fee_rate
     funding_cost = max(effective_entry * funding_rate * funding_periods * direction, 0.0)
-    gross_loss = abs(effective_entry - effective_stop)
-    gross_reward = abs(effective_target - effective_entry)
-    net_loss = gross_loss + entry_fee + stop_fee + funding_cost
-    net_reward = gross_reward - entry_fee - target_fee - funding_cost
+    # Reward and risk must be measured in the requested trade direction.
+    # abs() here incorrectly treated a target on the losing side as positive reward.
+    directional_loss = (effective_entry - effective_stop) * direction
+    directional_reward = (effective_target - effective_entry) * direction
+    if directional_loss <= 0 or directional_reward <= 0:
+        return 0.0, directional_reward / entry * 100.0, max(directional_loss, 0.0) / entry * 100.0
+    net_loss = directional_loss + entry_fee + stop_fee + funding_cost
+    net_reward = directional_reward - entry_fee - target_fee - funding_cost
     ratio = net_reward / net_loss if net_loss > 0 else 0.0
     return ratio, net_reward / entry * 100.0, net_loss / entry * 100.0
 

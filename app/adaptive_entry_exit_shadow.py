@@ -335,7 +335,6 @@ def process_closed_candles(
                         fee_bps_per_side=fee_bps_per_side, slippage_bps_per_side=slippage_bps_per_side,
                         funding_events=events, max_holding_candles=geometry_max_hold,
                         target_horizon_minutes=target_horizon,
-                        enforce_pretrade_net_rr=True,
                     )
                     if result.get("status") == "REJECTED":
                         continue
@@ -522,15 +521,20 @@ def process_forward_closed_candles(
                         raise ValueError("invalid_shadow_strategy_filter")
                     stop_atr = float(geometry["stop_atr"])
                     target_multiplier = float(geometry["target_multiplier"])
+                    target_horizon = int(geometry.get("target_horizon_minutes", 15))
+                    geometry_max_hold = int(geometry.get("max_holding_candles", max_holding_candles))
                     if not (0.1 <= stop_atr <= 5 and 0.1 <= target_multiplier <= 5):
                         raise ValueError("invalid_shadow_geometry")
-                    geometry_key = f"{selected_strategy or '*'}|{stop_atr:g}|{target_multiplier:g}"
+                    if target_horizon not in {15, 60, 240} or not 1 <= geometry_max_hold <= 200:
+                        raise ValueError("invalid_shadow_horizon_or_holding_limit")
+                    geometry_key = f"{selected_strategy or '*'}|{target_horizon}|{geometry_max_hold}|{stop_atr:g}|{target_multiplier:g}"
                     if signal_time <= blocked_until.get(geometry_key, -1):
                         continue
                     result = _simulate(
                         candles, index, stop_atr=stop_atr, target_multiplier=target_multiplier,
                         fee_bps_per_side=fee_bps_per_side, slippage_bps_per_side=slippage_bps_per_side,
-                        funding_events=events, max_holding_candles=max_holding_candles,
+                        funding_events=events, max_holding_candles=geometry_max_hold,
+                        target_horizon_minutes=target_horizon, enforce_pretrade_net_rr=True,
                     )
                     if result.get("status") == "REJECTED":
                         continue
@@ -544,6 +548,9 @@ def process_forward_closed_candles(
                         "exchange_mutations": 0, "live_order_submission": False,
                         "funding_events_observed": len(events),
                         "funding_coverage_verified": bool(funding_coverage_verified),
+                        "target_horizon_minutes": target_horizon,
+                        "max_holding_candles": geometry_max_hold,
+                        "pretrade_economics": result.get("pretrade_economics"),
                         "cost_assumptions": {"fee_bps_per_side": fee_bps_per_side, "slippage_bps_per_side": slippage_bps_per_side},
                         "limitations": [
                             "Only candles newer than the durable activation cursor are eligible.",

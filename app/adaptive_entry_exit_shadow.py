@@ -348,6 +348,30 @@ def summarize_shadow_trades(symbol: str | None = None, *, db_path: str | None = 
             args,
         ).fetchone()
         total, opened, closed, wins, losses, net, fees, funding, gross_wins, gross_losses, avg_win, avg_loss = row
+        strategy_rows = db.execute(
+            "SELECT strategy_id, COUNT(*), "
+            "SUM(CASE WHEN net_return_pct>0 THEN 1 ELSE 0 END), "
+            "SUM(CASE WHEN net_return_pct<=0 THEN 1 ELSE 0 END), "
+            "SUM(COALESCE(net_return_pct,0)) "
+            "FROM adaptive_entry_exit_shadow" + where + " AND status='CLOSED' GROUP BY strategy_id",
+            args,
+        ).fetchall()
+        exit_rows = db.execute(
+            "SELECT COALESCE(exit_reason,'UNKNOWN'), COUNT(*), "
+            "SUM(COALESCE(net_return_pct,0)) "
+            "FROM adaptive_entry_exit_shadow" + where + " AND status='CLOSED' GROUP BY exit_reason",
+            args,
+        ).fetchall()
+        strategy_breakdown = [
+            {"strategy_id": item[0], "closed": int(item[1]), "wins": int(item[2] or 0),
+             "losses": int(item[3] or 0), "sum_net_return_pct": round(float(item[4] or 0), 5)}
+            for item in strategy_rows
+        ]
+        exit_reason_breakdown = [
+            {"exit_reason": item[0], "closed": int(item[1]),
+             "sum_net_return_pct": round(float(item[2] or 0), 5)}
+            for item in exit_rows
+        ]
         return {
             "total_records": int(total or 0),
             "open_hypothetical_positions": int(opened or 0),
@@ -362,7 +386,9 @@ def summarize_shadow_trades(symbol: str | None = None, *, db_path: str | None = 
             "average_losing_trade_net_pct": round(float(avg_loss), 5) if avg_loss is not None else None,
             "profit_factor": round(float(gross_wins) / float(gross_losses), 4) if gross_losses else None,
             "expectancy_per_trade_net_pct": round(float(net) / int(closed), 5) if closed else None,
-            "sum_trade_net_return_pct_note": "Arithmetic sum of independent non-leveraged trade returns; not compounded account PnL.",
+            "sum_trade_net_return_pct_note": "Arithmetic sum of non-overlapping, non-leveraged trade returns; not compounded account PnL.",
+            "strategy_breakdown": strategy_breakdown,
+            "exit_reason_breakdown": exit_reason_breakdown,
             "funding_coverage_note": "Per-trade funding coverage is marked in each record; aggregate funding sum may include partial observations.",
             "mode": SHADOW_MODE,
             "exchange_mutations": 0,

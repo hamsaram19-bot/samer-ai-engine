@@ -122,6 +122,10 @@ def run_regime_adaptive_backtest(
             "high_volatility_regime_bars": 0, "range_break_up_bars": 0,
             "range_break_down_bars": 0, "volume_confirmed_bars": 0,
             "breakout_condition_bars": 0,
+            "range_break_directional_bars": 0,
+            "volume_ratio_ge_1_0": 0, "volume_ratio_ge_1_1": 0,
+            "volume_ratio_ge_1_25": 0, "volume_ratio_ge_1_5": 0,
+            "volume_ratio_max": 0.0,
         }
     i = 59
     while i < len(candles) - 1:
@@ -169,6 +173,18 @@ def run_regime_adaptive_backtest(
                 diagnostics["range_break_up_bars"] += 1
             if range_down:
                 diagnostics["range_break_down_bars"] += 1
+            if range_up and math.isfinite(ret_5) and ret_5 > 0 or range_down and math.isfinite(ret_5) and ret_5 < 0:
+                diagnostics["range_break_directional_bars"] += 1
+            if regime in {"TRANSITIONAL", "HIGH_VOLATILITY"} and math.isfinite(volume_ratio):
+                diagnostics["volume_ratio_max"] = max(diagnostics["volume_ratio_max"], volume_ratio)
+                for threshold, key in (
+                    (1.0, "volume_ratio_ge_1_0"),
+                    (1.1, "volume_ratio_ge_1_1"),
+                    (1.25, "volume_ratio_ge_1_25"),
+                    (1.5, "volume_ratio_ge_1_5"),
+                ):
+                    if volume_ratio >= threshold:
+                        diagnostics[key] += 1
             volume_threshold = 1.5 if regime == "HIGH_VOLATILITY" else 1.25
             volume_confirmed = (
                 regime in {"TRANSITIONAL", "HIGH_VOLATILITY"}

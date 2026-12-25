@@ -4855,12 +4855,12 @@ LIVE_OUTCOME_SYNC_TIMEOUT_SECONDS = 180.0
 
 
 def _live_outcome_sync_days(cycles_completed: Any) -> int:
-    """Use the full 89-day complete window; Toobit reserves a 60-second boundary cushion."""
+    """Use a bounded 7-day catch-up periodically; 89-day reads exceed the worker timeout."""
     try:
         next_cycle = max(1, int(cycles_completed or 0) + 1)
     except (TypeError, ValueError, OverflowError):
         next_cycle = 1
-    return 89 if (next_cycle - 1) % LIVE_OUTCOME_FULL_HISTORY_SYNC_INTERVAL_CYCLES == 0 else 1
+    return 7 if (next_cycle - 1) % LIVE_OUTCOME_FULL_HISTORY_SYNC_INTERVAL_CYCLES == 0 else 1
 
 
 LIVE_RISK_LEARNING_STATUS: dict[str, Any] = {

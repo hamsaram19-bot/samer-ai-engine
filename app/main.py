@@ -66,7 +66,9 @@ from app.adaptive_shadow_evaluator import record_adaptive_shadow_audit_result
 from app.adaptive_audit_worker import adaptive_readonly_audit_background_worker
 from app.adaptive_shadow_worker import adaptive_shadow_background_worker
 from app.adaptive_entry_exit_shadow_worker import adaptive_entry_exit_shadow_background_worker
-from app.adaptive_entry_exit_shadow import list_shadow_trades, summarize_shadow_trades
+from app.adaptive_entry_exit_shadow import (
+    SUPPORTED_ENTRY_SHADOW_SYMBOLS, list_shadow_trades, summarize_shadow_trades,
+)
 from app.adaptive_strategy_engine import select_regime_aware_strategy
 from app.short_horizon_objective import evaluate_15m_trade_objective, evaluate_open_position_15m_monitor
 from app.adaptive_strategy_backtest import run_regime_adaptive_backtest, compare_stop_geometry_out_of_sample, compare_exit_geometry_out_of_sample, compare_strategy_exit_geometry_out_of_sample
@@ -1433,7 +1435,7 @@ async def toobit_adaptive_entry_shadow_readonly(
 ):
     """Authenticated read-only hypothetical entry/exit outcomes; never exposes live orders."""
     _require_internal_admin(authorization)
-    if symbol and symbol not in {"BTC-SWAP-USDT", "SOL-SWAP-USDT"}:
+    if symbol and symbol not in SUPPORTED_ENTRY_SHADOW_SYMBOLS:
         raise HTTPException(status_code=400, detail="unsupported_entry_shadow_symbol")
     try:
         summary, records = await asyncio.gather(

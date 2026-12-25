@@ -20,6 +20,9 @@ SHADOW_MODE = "ADAPTIVE_ENTRY_EXIT_SHADOW_ONLY"
 INTERVAL_MS = 900_000
 # Only geometries that cleared the prior research-only OOS eligibility filter.
 # These are shadow candidates, never live execution settings.
+SUPPORTED_ENTRY_SHADOW_SYMBOLS = frozenset({"BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT"})
+
+
 DEFAULT_CANDIDATES: dict[str, tuple[dict[str, Any], ...]] = {
     "BTC-SWAP-USDT": ({"stop_atr": 2.5, "target_multiplier": 3.0},),
     "ETH-SWAP-USDT": ({

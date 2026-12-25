@@ -145,6 +145,16 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         self.assertEqual(result["signals_created"], 0)
         self.assertEqual(shadow.list_shadow_trades("ETH-SWAP-USDT", db_path=self.db_path), [])
 
+    def test_eth_is_supported_by_read_only_shadow_api_symbol_allowlist(self):
+        self.assertEqual(
+            shadow.SUPPORTED_ENTRY_SHADOW_SYMBOLS,
+            frozenset({"BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT"}),
+        )
+        self.assertEqual(
+            shadow.DEFAULT_CANDIDATES["ETH-SWAP-USDT"][0]["strategy_id"],
+            "TREND_FOLLOWING",
+        )
+
     def test_eth_default_candidate_is_scoped_to_trend_following(self):
         bars = candles()
         with patch.object(shadow, "select_regime_aware_strategy", return_value={

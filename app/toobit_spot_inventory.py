@@ -30,10 +30,10 @@ class SQLiteSpotInventory:
         c=sqlite3.connect(self.path,timeout=15,isolation_level=None); c.row_factory=sqlite3.Row
         c.execute("PRAGMA journal_mode=WAL"); c.execute("PRAGMA synchronous=FULL"); return c
     @staticmethod
-    def _amount(v):
+    def _amount(v,allow_zero=False):
         try: d=Decimal(str(v))
         except (InvalidOperation,TypeError,ValueError): raise SpotInventoryError("invalid_reservation_amount") from None
-        if not d.is_finite() or d<=0: raise SpotInventoryError("invalid_reservation_amount")
+        if not d.is_finite() or (d<0 if allow_zero else d<=0): raise SpotInventoryError("invalid_reservation_amount")
         return d
     @staticmethod
     def _timestamp(v):
@@ -47,7 +47,7 @@ class SQLiteSpotInventory:
     def reserve(self,*,reservation_key:str,client_order_id:str,asset:str,amount:Any,
                 available_balance:Any,observed_at:str,exchange_evidence_id:str):
         key=str(reservation_key).strip(); client=str(client_order_id).strip(); token=str(exchange_evidence_id).strip()
-        asset=str(asset).upper().strip(); needed=self._amount(amount); available=self._amount(available_balance)
+        asset=str(asset).upper().strip(); needed=self._amount(amount); available=self._amount(available_balance,allow_zero=True)
         if not key or not client or not asset or not token: raise SpotInventoryError("reservation_identifiers_required")
         observed=self._timestamp(observed_at); now=datetime.now(timezone.utc)
         age=(now-observed).total_seconds()

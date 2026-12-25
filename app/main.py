@@ -54,6 +54,7 @@ from app.adaptive_market_data import (
     build_adaptive_market_snapshot,
     toobit_public_quote_symbol,
     normalize_toobit_mark_price_klines,
+    summarize_traded_volume,
 )
 from app.adaptive_position_data import run_read_only_adaptive_position_audit
 from app.adaptive_profit_protection_worker import run_adaptive_profit_protection_cycle
@@ -1949,15 +1950,13 @@ async def adaptive_strategy_backtest(
     candles = exchange_candles[-limit:]
     if not isinstance(candles, list) or len(candles) < 80:
         raise HTTPException(status_code=502, detail="Not enough closed USDT-M contract candles for adaptive backtest")
-    if any(
-        not isinstance(row, dict)
-        or isinstance(row.get("volume"), bool)
-        or not isinstance(row.get("volume"), (int, float))
-        or not math.isfinite(float(row["volume"]))
-        or float(row["volume"]) < 0
-        for row in candles
-    ):
-        raise HTTPException(status_code=502, detail="Invalid USDT-M contract candle volume for adaptive backtest")
+    try:
+        volume_coverage = summarize_traded_volume(candles)
+    except ValueError as volume_exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Adaptive backtest requires real USDT-M traded volume: {str(volume_exc)}",
+        ) from None
     interval_ms = {
         "1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000,
         "30m": 1_800_000, "1h": 3_600_000, "2h": 7_200_000,
@@ -2059,6 +2058,7 @@ async def adaptive_strategy_backtest(
             "end_utc": datetime.fromtimestamp(last_candle_ms / 1000, tz=timezone.utc).isoformat(),
             "approximate_days": round((last_candle_ms - first_candle_ms + interval_ms) / 86_400_000, 2),
         },
+        "market_volume": volume_coverage,
         "funding": {
             "status": funding_status,
             "events_available": len(funding_events),

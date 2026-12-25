@@ -74,7 +74,7 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
             minimum_oos_trades=1, target_horizon_minutes=60, max_holding_candles=24,
         )
         self.assertEqual(result["mode"], "REGIME_ADAPTIVE_NEXT_BAR_BACKTEST")
-        for trade in result["trades"]:
+        for trade in result["trades_detail"]:
             self.assertEqual(trade["target_horizon_minutes"], 60)
             self.assertEqual(trade["stop_atr_basis"], "TARGET_HORIZON_ATR")
         with self.assertRaises(ValueError):

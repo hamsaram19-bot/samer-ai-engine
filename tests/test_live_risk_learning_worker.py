@@ -17,11 +17,11 @@ class LiveOutcomeSyncWindowTests(unittest.TestCase):
         self.assertNotIn(" ", sample)
 
 
-    def test_full_history_sync_runs_at_startup_and_hourly(self):
-        self.assertEqual(main._live_outcome_sync_days(0), 89)
+    def test_bounded_catch_up_sync_runs_at_startup_and_hourly(self):
+        self.assertEqual(main._live_outcome_sync_days(0), 7)
         self.assertEqual(main._live_outcome_sync_days(1), 1)
         self.assertEqual(main._live_outcome_sync_days(11), 1)
-        self.assertEqual(main._live_outcome_sync_days(12), 89)
+        self.assertEqual(main._live_outcome_sync_days(12), 7)
         self.assertEqual(main._live_outcome_sync_days(13), 1)
 
     def test_full_history_sync_timeout_is_bounded(self):
@@ -100,7 +100,7 @@ class LiveRiskLearningWorkerTests(unittest.TestCase):
                     asyncio.run(main.live_risk_learning_background_worker())
 
         self.assertIn("LIVE_TOOBIT_HISTORY_QUALITY", output.getvalue())
-        self.assertIn("history_days=89", output.getvalue())
+        self.assertIn("history_days=7", output.getvalue())
         self.assertIn("funding_complete=True", output.getvalue())
         self.assertIn("funding_flows=5", output.getvalue())
         self.assertIn("funding_full_lifecycle=False", output.getvalue())
@@ -112,7 +112,7 @@ class LiveRiskLearningWorkerTests(unittest.TestCase):
         self.assertIn("gross_pnl_complete=False", output.getvalue())
         portfolio.assert_awaited_once()
         reports.assert_awaited_once()
-        self.assertEqual(reports.await_args.kwargs["days"], 89)
+        self.assertEqual(reports.await_args.kwargs["days"], 7)
         self.assertEqual(reports.await_args.kwargs["limit"], 500)
 
 

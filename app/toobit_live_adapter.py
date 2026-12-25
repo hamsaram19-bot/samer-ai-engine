@@ -3361,8 +3361,10 @@ def _persist_report_history(
     history_rows: list[dict[str, Any]], funding_rows: list[dict[str, Any]],
     trade_fill_rows: list[dict[str, Any]],
     history_order_rows: list[dict[str, Any]] | None = None,
-) -> tuple[bool, str | None]:
-    """Write one report to SQLite atomically. Blocking: call via asyncio.to_thread."""
+    *,
+    include_attribution: bool = False,
+) -> tuple[bool, str | None] | tuple[bool, str | None, dict[str, str], dict[str, int]]:
+    """Persist history; optionally return exact close-reason evidence for the report."""
     try:
         db_path = _db_path()
         _meta_db(db_path, busy_timeout_seconds=REPORT_SQLITE_BUSY_TIMEOUT_SECONDS)
@@ -3847,13 +3849,27 @@ def _persist_report_history(
     except ReportPersistenceConflict as exc:
         code = str(exc) if str(exc) in {"funding_flow_id_conflict", "user_trade_id_conflict"} else "report_persistence_conflict"
         logging.getLogger(__name__).warning("report_persistence_failed:%s", code)
-        return False, code
+        return (False, code, {}, {}) if include_attribution else (False, code)
     except Exception as exc:
         # Never surface paths or SQL; the report itself is still valid.
         code = "sqlite_error" if isinstance(exc, sqlite3.Error) else "storage_unavailable"
         logging.getLogger(__name__).warning("report_persistence_failed:%s", type(exc).__name__)
-        return False, f"{code}:{type(exc).__name__}"
-    return True, None
+        failure = (False, f"{code}:{type(exc).__name__}")
+        return (*failure, {}, {}) if include_attribution else failure
+    return (
+        (True, None, close_reason_by_position, attribution_diagnostics)
+        if include_attribution else (True, None)
+    )
+
+
+def _merge_verified_close_reasons(
+    exchange_attributed: dict[str, str],
+    persisted_protection: dict[str, str],
+) -> dict[str, str]:
+    """Merge exact order-fill attribution; saved TP/SL evidence has priority."""
+    merged = dict(exchange_attributed)
+    merged.update(persisted_protection)
+    return merged
 
 
 def _load_persisted_close_reasons(path: str, position_ids: list[str]) -> dict[str, str]:
@@ -4217,14 +4233,21 @@ async def read_live_toobit_reports(
             for value in open_times
         )
     )
-    persistence_complete, persistence_error = await asyncio.to_thread(
+    (
+        persistence_complete, persistence_error,
+        exchange_attributed_close_reasons, close_reason_diagnostics,
+    ) = await asyncio.to_thread(
         _persist_report_history, history_rows, funding_rows, user_trade_rows,
         history_order_rows if history_order_observation_available else [],
+        include_attribution=True,
     )
     persisted_close_reasons = await asyncio.to_thread(
         _load_persisted_close_reasons,
         _db_path(),
         [str(row.get("id") or "") for row in history_rows],
+    )
+    verified_close_reasons = _merge_verified_close_reasons(
+        exchange_attributed_close_reasons, persisted_close_reasons,
     )
     funding_total = sum((Decimal(str(row["change"])) for row in funding_rows), Decimal("0"))
     funding_paid = abs(sum((min(Decimal(str(row["change"])), Decimal("0")) for row in funding_rows), Decimal("0")))
@@ -4246,10 +4269,12 @@ async def read_live_toobit_reports(
             "realized_pnl_usdt": str(_history_decimal(row.get("realizedPnL"), "realizedPnL")),
             "realized_pnl_without_fee_usdt": row.get("realizedPnlWithoutFee"),
             "unrealized_pnl_usdt": str(_history_unrealized_pnl(row)),
-            "close_reason": persisted_close_reasons.get(str(row["id"])),
+            "close_reason": verified_close_reasons.get(str(row["id"])),
             "close_reason_status": (
                 "EXACT_SAMER_PROTECTION_ORDER_ID_MATCH"
-                if persisted_close_reasons.get(str(row["id"])) is not None
+                if str(row["id"]) in persisted_close_reasons
+                else "EXACT_ENTRY_AND_EXIT_FILL_ORDER_ID_MATCH"
+                if str(row["id"]) in exchange_attributed_close_reasons
                 else "NOT_EXACTLY_ATTRIBUTED"
             ),
             "open_fee": None if row.get("openFee") in (None, "") else str(_history_decimal(row.get("openFee"), "openFee")),
@@ -4278,9 +4303,10 @@ async def read_live_toobit_reports(
         ),
         "returned_history_positions": len(safe_rows),
         "returned_closed_positions": summary["closed_count"],
-        "close_reason_classified_positions": len(persisted_close_reasons),
-        "close_reason_unclassified_positions": max(0, len(safe_rows) - len(persisted_close_reasons)),
-        "close_reason_scope": "Only SAMER-owned positions with exact saved Toobit protection, staged-profit, or order-ledger exit IDs are classified; other or ambiguous records remain unclassified.",
+        "close_reason_classified_positions": len(verified_close_reasons),
+        "close_reason_unclassified_positions": max(0, len(safe_rows) - len(verified_close_reasons)),
+        "close_reason_diagnostics": close_reason_diagnostics,
+        "close_reason_scope": "A reason is classified only when the exact entry fill order is linked to a SAMER strategy ledger row and the exact closing fill order is verified against Toobit history; saved TP/SL protection IDs take priority. Other or ambiguous account-wide records remain unclassified.",
         "returned_partial_close_positions": summary["partial_close_count"],
         "win_count": summary["win_count"],
         "loss_count": summary["loss_count"],

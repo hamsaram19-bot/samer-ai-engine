@@ -3,6 +3,7 @@ import unittest
 from app.toobit_live_adapter import (
     _verified_exchange_exit_order_types,
     _verified_close_reason_from_fills,
+    _merge_verified_close_reasons,
 )
 
 
@@ -59,6 +60,16 @@ class ToobitExchangeExitAttributionTests(unittest.TestCase):
                     ),
                     {},
                 )
+
+    def test_report_prefers_exact_saved_protection_reason_over_generic_exchange_exit(self):
+        merged = _merge_verified_close_reasons(
+            {"p-1": "EXCHANGE_MARKET_EXIT", "p-2": "EXCHANGE_LIMIT_EXIT"},
+            {"p-1": "STOP_LOSS"},
+        )
+        self.assertEqual(merged, {
+            "p-1": "STOP_LOSS",
+            "p-2": "EXCHANGE_LIMIT_EXIT",
+        })
 
     def test_limit_exit_is_distinguished_from_samer_managed_exit(self):
         mapped = _verified_exchange_exit_order_types(

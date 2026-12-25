@@ -166,6 +166,32 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
             self.assertTrue(all(not row["candidate_for_shadow_only"] for row in isolated["comparisons"]))
             self.assertFalse(isolated["live_execution_changed"])
 
+    def test_strategy_signal_diagnostics_distinguish_breakout_edges_from_rejections(self):
+        decision = {
+            "side": "LONG", "strategy_id": "BREAKOUT", "strategy_version": "test",
+            "regime": "TRANSITIONAL", "setup_score": 0.9, "atr": 0.5,
+        }
+        with patch(
+            "app.adaptive_strategy_backtest.select_regime_aware_strategy",
+            return_value=decision,
+        ), patch(
+            "app.adaptive_strategy_backtest.evaluate_15m_trade_objective",
+            side_effect=lambda candles, side, entry_price, **kwargs: {
+                "status": "WEAK_15M_DIRECTIONAL_EDGE",
+                "expected_move_atr": 0.0,
+                "target_price": None,
+            },
+        ):
+            result = run_regime_adaptive_backtest(
+                rising_candles(), strategy_id_filter="BREAKOUT", minimum_oos_trades=1,
+            )
+        diagnostics = result["strategy_signal_diagnostics"]["BREAKOUT"]
+        self.assertGreater(diagnostics["directional_signals"], 0)
+        self.assertEqual(diagnostics["weak_edge"], diagnostics["directional_signals"])
+        self.assertEqual(diagnostics["edge_present"], 0)
+        self.assertEqual(diagnostics["accepted_entries"], 0)
+        self.assertEqual(result["validation"]["out_of_sample"]["trades"], 0)
+
     def test_strategy_filter_rejects_unknown_model(self):
         with self.assertRaisesRegex(ValueError, "invalid_strategy_id_filter"):
             run_regime_adaptive_backtest(

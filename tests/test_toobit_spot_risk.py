@@ -11,16 +11,22 @@ class SpotRiskStateTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.path = Path(self.tmp.name) / "spot-risk.sqlite"
         self.risk = SQLiteSpotRiskState(self.path)
+        self.latest = None
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def snap(self, sid, at, equity, exposures=()):
+        self.latest = at
         return self.risk.record_snapshot(snapshot_id=sid, timestamp=at,
                                          equity=equity, exposures=list(exposures))
 
+    def evaluate(self, **kwargs):
+        kwargs.setdefault("now", self.latest + timedelta(seconds=1) if self.latest else None)
+        return self.risk.evaluate(**kwargs)
+
     def test_uninitialized_state_fails_closed(self):
-        result = self.risk.evaluate()
+        result = self.evaluate()
         self.assertFalse(result["ready"])
         self.assertFalse(result["eligible"])
         self.assertEqual(result["sizing_multiplier"], "0")
@@ -46,7 +52,7 @@ class SpotRiskStateTests(unittest.TestCase):
         t = datetime(2026, 12, 25, 23, 50, tzinfo=timezone.utc)
         self.snap("a", t, "1200")
         self.snap("b", t + timedelta(minutes=20), "1050")
-        result = self.risk.evaluate(daily_drawdown_hard_pct=20, peak_drawdown_hard_pct=12)
+        result = self.evaluate(daily_drawdown_hard_pct=20, peak_drawdown_hard_pct=12)
         self.assertFalse(result["eligible"])
         self.assertIn("SPOT_PEAK_DRAWDOWN_HARD_LIMIT", result["reason"])
 
@@ -86,7 +92,7 @@ class SpotRiskStateTests(unittest.TestCase):
 
     def test_invalid_threshold_order_rejected(self):
         with self.assertRaisesRegex(SpotRiskStateError, "thresholds_out_of_bounds"):
-            self.risk.evaluate(daily_drawdown_soft_pct=5, daily_drawdown_hard_pct=3)
+            self.evaluate(daily_drawdown_soft_pct=5, daily_drawdown_hard_pct=3)
 
     def test_state_survives_restart(self):
         t = datetime(2026, 12, 25, 10, tzinfo=timezone.utc)
@@ -95,6 +101,29 @@ class SpotRiskStateTests(unittest.TestCase):
         result = reopened.evaluate()
         self.assertTrue(result["ready"])
         self.assertEqual(result["snapshot_id"], "a")
+
+    def test_stale_risk_snapshot_fails_closed(self):
+        t = datetime(2026, 12, 25, 10, tzinfo=timezone.utc)
+        self.snap("a", t, "1000")
+        result = self.risk.evaluate(now=t + timedelta(minutes=6))
+        self.assertFalse(result["ready"])
+        self.assertEqual(result["reason"], "SPOT_RISK_SNAPSHOT_STALE")
+
+    def test_snapshot_ids_cannot_be_reused_after_later_updates(self):
+        t = datetime(2026, 12, 25, 10, tzinfo=timezone.utc)
+        self.snap("a", t, "1000")
+        self.snap("b", t + timedelta(minutes=5), "1000")
+        with self.assertRaisesRegex(SpotRiskStateError, "duplicate_snapshot_id"):
+            self.snap("a", t + timedelta(minutes=10), "1000")
+
+    def test_cluster_aggregation_uses_decimal_not_binary_float(self):
+        t = datetime(2026, 12, 25, 10, tzinfo=timezone.utc)
+        self.snap("a", t, "1000", [
+            {"symbol": "BTCUSDT", "cluster": "L1", "notional_quote": "0.1"},
+            {"symbol": "ETHUSDT", "cluster": "L1", "notional_quote": "0.2"},
+        ])
+        result = self.evaluate()
+        self.assertEqual(result["cluster_exposure_pct"]["L1"], "0.03")
 
 
 if __name__ == "__main__":

@@ -1,23 +1,41 @@
-# SAMER Independent Toobit Spot Engine — Release 1
+# SAMER Independent Toobit Spot Engine
 
-This release introduces an isolated Spot adapter. It does not import, mutate, or reuse the Futures order lifecycle.
+This is an isolated Spot subsystem. Futures routes and execution remain separate.
 
-Included:
-- Private Spot status, account balance and exchange metadata routes.
-- HMAC-SHA256 signed requests using Toobit's ordered form-parameter convention.
-- Exchange symbol status, LOT_SIZE and PRICE_FILTER validation using Decimal.
-- Correct Toobit MARKET BUY semantics: quantity means quote-asset spend (e.g. USDT).
-- Exchange orderTest endpoint. It validates but does not send an order to the matching engine.
-- Live order submission is not implemented or enabled.
+## Implemented in this draft PR
+- Authenticated private Spot metadata and account reads.
+- HMAC-SHA256 signed requests using ordered Toobit query/form parameters.
+- Exchange symbol, lot-size, price-tick and minimum-notional validation.
+- Non-executing Toobit orderTest integration.
+- Durable SQLite order intent/fill ledger with idempotency and exact exchange identity.
+- Authenticated read-only order query by origClientOrderId.
+- Authenticated account trade history reads and exact-match reconciliation.
+- Durable per-asset inventory reservation primitive with fresh balance snapshots, concurrency serialization and evidence-backed release/consume transitions.
+- FIFO realized-PnL calculator that accounts for fees in base, quote or a third asset with an explicit conversion rate.
 
-Environment: existing TOOBIT_LIVE_API_KEY, TOOBIT_LIVE_API_SECRET and SAMER_INTERNAL_API_TOKEN only. No credentials in source/logs.
-
-Routes:
+## Private SAMER routes
 - GET /api/private/toobit/spot/status
 - GET /api/private/toobit/spot/exchange-info
 - GET /api/private/toobit/spot/account
+- GET /api/private/toobit/spot/order?client_order_id=...
+- GET /api/private/toobit/spot/trades?symbol=...
 - POST /api/private/toobit/spot/order-test
+- POST /api/private/toobit/spot/reconcile/{idempotency_key}
 
-All routes require internal bearer authentication.
+All routes require internal bearer authentication. Reconciliation is read-only at the exchange and persists only exact order/fill evidence.
 
-Before live release, implement durable order intents and ledger, idempotency and ambiguous-write reconciliation, asset inventory and balance reservations, fee-aware sizing, spot risk policy, exit/protection supervision, kill-switch integration, and read-after-write verification. Validate with orderTest and authenticated read-only account state first.
+## Explicitly not enabled
+- No live Spot order placement, cancellation or amendment.
+- No production deployment from this draft PR.
+- No claims of complete portfolio accounting: third-asset fee conversion rates, full trade pagination and portfolio inventory integration remain incomplete.
+- No Futures execution changes.
+
+## Remaining release gates
+1. All CI checks green on the latest head.
+2. Authenticated read-only verification against the actual Toobit account.
+3. Bounded trade-history pagination and reconciliation recovery for incomplete pages.
+4. Integration of per-asset reservations with the order lifecycle and exchange reconciliation.
+5. Spot-specific adaptive strategy, fee-aware sizing, aggregate risk controls, exits/protection, independent kill switch and reporting.
+6. Separate explicit approval before implementing or enabling live order transport.
+
+Credentials are read from environment variables only; never commit secrets or log credential material.

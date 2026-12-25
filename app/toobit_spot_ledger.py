@@ -111,12 +111,15 @@ class SQLiteSpotOrderLedger:
         with self.db() as c:
             c.execute("BEGIN IMMEDIATE"); link=c.execute("""SELECT * FROM samer_spot_order_intents WHERE client_order_id=? AND exchange_order_id=? AND symbol=? AND side=?""",(client_order_id,exchange_order_id,symbol,side)).fetchone()
             if not link: c.rollback(); raise SpotLedgerError("spot_fill_not_linked_to_exact_order")
-            if Decimal(link["executed_quantity"])<Decimal(q): c.rollback(); raise SpotLedgerError("fill_quantity_exceeds_exchange_cumulative")
             old=c.execute("SELECT * FROM samer_spot_fills WHERE exchange_trade_id=?",(exchange_trade_id,)).fetchone()
             if old:
                 keys=("exchange_order_id","client_order_id","symbol","side","quantity","price","quote_quantity","commission","commission_asset","trade_time")
                 if tuple(old[k] for k in keys)!=vals[1:11]: c.rollback(); raise SpotLedgerError("exchange_trade_id_reused_with_different_fill")
                 c.commit(); return False
+            prior=c.execute("SELECT quantity FROM samer_spot_fills WHERE exchange_order_id=?",(exchange_order_id,)).fetchall()
+            prior_qty=sum((Decimal(row["quantity"]) for row in prior),Decimal("0"))
+            if prior_qty+Decimal(q)>Decimal(link["executed_quantity"]):
+                c.rollback(); raise SpotLedgerError("recorded_fill_sum_exceeds_exchange_cumulative")
             c.execute("""INSERT INTO samer_spot_fills VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",vals); c.commit(); return True
     def get_order(self,key):
         with self.db() as c:

@@ -109,6 +109,26 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
             for fold in folds for row in fold["strategy_performance"]
         ))
 
+    def test_exit_grid_exposes_per_strategy_shadow_screen(self):
+        result = compare_exit_geometry_out_of_sample(
+            rising_candles(400), stop_atr_multipliers=(0.5,),
+            target_move_multipliers=(3.0,), minimum_oos_trades=1,
+            funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
+            funding_coverage_verified=True,
+        )
+        row = next(
+            item for item in result["comparisons"]
+            if item["stop_atr_multiplier"] == 0.5 and item["target_move_multiplier"] == 3.0
+        )
+        self.assertTrue(any(
+            item["strategy_id"] == "TREND_FOLLOWING"
+            for item in row["out_of_sample_strategy_metrics"]
+        ))
+        self.assertTrue(all(
+            isinstance(item["candidate_for_shadow_only"], bool)
+            for item in row["out_of_sample_strategy_metrics"]
+        ))
+
     def test_multi_horizon_objective_uses_only_complete_utc_bars(self):
         candles = rising_candles(321)
         objective = evaluate_multi_horizon_trade_objective(

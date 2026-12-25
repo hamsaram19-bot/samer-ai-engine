@@ -1,7 +1,7 @@
 """Independent Toobit Spot API adapter.
 
-Supports authenticated read-only account/order/trade reconciliation and the
-non-executing orderTest endpoint. Live order transport is intentionally absent.
+Live order submission is deliberately absent in this release. Supports public
+metadata, authenticated account reads, and Toobit's non-executing orderTest.
 """
 from __future__ import annotations
 
@@ -10,16 +10,12 @@ import hmac
 import os
 import re
 import time
-from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
 from typing import Any, Mapping
 from urllib.parse import urlencode
 
 import httpx
 from fastapi import APIRouter, Header, HTTPException
-
-from app.toobit_spot_ledger import SQLiteSpotOrderLedger
-from app.toobit_spot_reconciliation import reconcile_exact_order, SpotReconciliationError
 
 BASE_URL = "https://api.toobit.com"
 TIMEOUT = httpx.Timeout(12.0, connect=5.0)
@@ -140,36 +136,21 @@ def prepare_spot_order(exchange_info: Any, *, symbol: str, side: str, order_type
         result["timeInForce"] = time_in_force
     elif price is not None:
         raise SpotAdapterError("market_order_must_not_include_price")
+    # Enforce exchange minimum notional wherever it can be calculated exactly.
     notional_filter = filters.get("MIN_NOTIONAL") or filters.get("NOTIONAL") or {}
     min_notional_raw = notional_filter.get("minNotional", notional_filter.get("minNotionalValue"))
     if min_notional_raw not in (None, ""):
         min_notional = _decimal(min_notional_raw, "min_notional")
         if order_type == "MARKET" and side == "BUY":
-            calculated_notional = qty
+            calculated_notional = qty  # Toobit MARKET BUY quantity is quote spend.
         elif order_type in {"LIMIT", "LIMIT_MAKER"}:
             calculated_notional = qty * Decimal(result["price"])
         else:
-            calculated_notional = None
+            calculated_notional = None  # MARKET SELL needs a fresh executable bid to estimate quote value.
         if calculated_notional is not None and calculated_notional < min_notional:
             raise SpotAdapterError("spot_order_below_min_notional")
+    # MARKET SELL notional is checked by the live preflight against fresh bid depth.
     return result
-
-
-def _ledger() -> SQLiteSpotOrderLedger:
-    path = os.getenv("SAMER_SQLITE_PATH", "").strip()
-    if not path:
-        raise SpotAdapterError("spot_persistent_database_path_unconfigured")
-    return SQLiteSpotOrderLedger(path)
-
-
-def _created_time_ms(value: str) -> int:
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        if parsed.tzinfo is None:
-            raise ValueError
-        return int(parsed.timestamp() * 1000)
-    except (ValueError, AttributeError):
-        raise SpotAdapterError("invalid_local_order_created_at") from None
 
 
 @router.get("/api/private/toobit/spot/exchange-info")
@@ -187,69 +168,6 @@ async def spot_account(authorization: str | None = Header(default=None)):
     try:
         return await _request("GET", "/api/v1/account", signed=True)
     except SpotAdapterError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
-
-
-@router.get("/api/private/toobit/spot/order")
-async def spot_query_order(client_order_id: str, authorization: str | None = Header(default=None)):
-    _authorize(authorization)
-    if not client_order_id or len(client_order_id) > 64:
-        raise HTTPException(status_code=422, detail="invalid_client_order_id")
-    try:
-        return await _request("GET", "/api/v1/spot/order",
-                              {"origClientOrderId": client_order_id}, signed=True)
-    except SpotAdapterError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
-
-
-@router.get("/api/private/toobit/spot/trades")
-async def spot_account_trades(symbol: str, start_time: int | None = None,
-                              end_time: int | None = None,
-                              authorization: str | None = Header(default=None)):
-    _authorize(authorization)
-    symbol = symbol.upper()
-    if not _SYMBOL.fullmatch(symbol):
-        raise HTTPException(status_code=422, detail="invalid_spot_symbol")
-    if start_time is not None and start_time <= 0 or end_time is not None and end_time <= 0:
-        raise HTTPException(status_code=422, detail="invalid_trade_time_range")
-    try:
-        result = await _request("GET", "/api/v1/account/trades",
-            {"symbol": symbol, "startTime": start_time, "endTime": end_time, "limit": 1000}, signed=True)
-        if not isinstance(result, list):
-            raise SpotAdapterError("invalid_spot_trade_list_response")
-        return result
-    except SpotAdapterError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
-
-
-@router.post("/api/private/toobit/spot/reconcile/{idempotency_key}")
-async def spot_reconcile_order(idempotency_key: str, authorization: str | None = Header(default=None)):
-    _authorize(authorization)
-    if not idempotency_key or len(idempotency_key) > 128:
-        raise HTTPException(status_code=422, detail="invalid_idempotency_key")
-    try:
-        ledger = _ledger()
-        local = ledger.get_order(idempotency_key)
-        if local is None:
-            raise HTTPException(status_code=404, detail="spot_order_intent_not_found")
-        order = await _request("GET", "/api/v1/spot/order",
-            {"origClientOrderId": local.client_order_id}, signed=True)
-        if not isinstance(order, dict):
-            raise SpotAdapterError("invalid_spot_order_response")
-        start_ms = _created_time_ms(local.created_at)
-        trades = await _request("GET", "/api/v1/account/trades",
-            {"symbol": local.symbol, "startTime": start_ms, "endTime": int(time.time() * 1000),
-             "limit": 1000}, signed=True)
-        if not isinstance(trades, list):
-            raise SpotAdapterError("invalid_spot_trade_list_response")
-        result = reconcile_exact_order(ledger, idempotency_key, order, trades)
-        result["trade_page_limit_reached"] = len(trades) >= 1000
-        if result["trade_page_limit_reached"]:
-            result["fills_complete"] = False
-        return result
-    except HTTPException:
-        raise
-    except (SpotAdapterError, SpotReconciliationError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None
 
 
@@ -277,9 +195,6 @@ async def spot_engine_status(authorization: str | None = Header(default=None)):
         "independent_from_futures": True,
         "public_exchange_metadata": True,
         "authenticated_account_read": True,
-        "authenticated_order_query": True,
-        "authenticated_trade_history": True,
-        "exact_order_trade_reconciliation": True,
         "exchange_order_test": True,
         "live_order_submission": False,
         "live_order_submission_reason": "separate_safety_release_required",

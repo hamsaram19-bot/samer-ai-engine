@@ -365,6 +365,90 @@ class ClosedHistoryPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(summary["groups"][0]["realized_pnl_after_fees_ex_funding"], 1.75)
 
 
+    async def test_archived_entry_fill_is_reused_when_position_closes_in_a_later_sync_window(self):
+        import datetime
+        from app.strategy_learning_journal import record_strategy_signal, strategy_performance_summary
+
+        now_ms = int(time.time() * 1000)
+        open_ms = now_ms - 2 * 24 * 60 * 60 * 1000
+        close_ms = now_ms - 1_000
+        snapshot = datetime.datetime.fromtimestamp(
+            (open_ms - 20_000) / 1000, tz=datetime.timezone.utc
+        ).isoformat()
+        closed = {
+            "id": "position-closed-later", "symbol": "BTC-SWAP-USDT",
+            "side": "LONG", "status": "CLOSED", "openTime": str(open_ms),
+            "closeTime": str(close_ms), "openAvgPrice": "100",
+            "closeAvgPrice": "102", "position": "1", "closeTotalQty": "1",
+            "leverage": "2", "realizedPnL": "1.75",
+            "realizedPnlWithoutFee": "2", "openFee": "0.1",
+            "closeFee": "0.15", "unrealizedPnL": "0",
+        }
+        entry_fill = {
+            "id": "archived-entry-fill", "orderId": "exchange-order-archived",
+            "symbol": "BTC-SWAP-USDT", "time": str(open_ms),
+            "price": "100", "qty": "1", "commissionAsset": "USDT",
+            "commission": "0.05", "makerRebate": "0", "type": "MARKET",
+            "isMaker": False, "side": "BUY_OPEN", "realizedPnl": "0",
+            "ticketId": "archived-entry-ticket",
+        }
+        exit_fill = {
+            "id": "current-exit-fill", "orderId": "exchange-exit-order",
+            "symbol": "BTC-SWAP-USDT", "time": str(close_ms),
+            "price": "102", "qty": "1", "commissionAsset": "USDT",
+            "commission": "0.05", "makerRebate": "0", "type": "MARKET",
+            "isMaker": False, "side": "SELL_CLOSE", "realizedPnl": "1.75",
+            "ticketId": "current-exit-ticket",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            database = str(Path(directory) / "samer.db")
+            record_strategy_signal(
+                event_id="archived-entry-event", symbol="BTC-SWAP-USDT",
+                side="LONG", strategy_id="TREND_FOLLOWING",
+                strategy_version="v1", regime="TRENDING",
+                setup_score=0.8, path=database,
+            )
+            adapter._save_meta(
+                database, "client-order-archived", "LONG", "95", "MARK_PRICE",
+                "SELL", "110", "MARK_PRICE",
+                pre_entry_position_contracts="0",
+                pre_entry_opposite_position_contracts="0",
+                pre_entry_snapshot_at=snapshot,
+                initial_net_risk_estimate_usdt="5",
+                initial_order_quantity="1",
+                symbol="BTC-SWAP-USDT", strategy_event_id="archived-entry-event",
+                strategy_id="TREND_FOLLOWING", strategy_version="v1",
+                market_regime="TRENDING", setup_score="0.8",
+            )
+            adapter._mark_strategy_entry_submitted(database, "client-order-archived")
+            order_ledger = SQLiteOrderLedger(database)
+            order_ledger.register_submission(PreparedOrder(
+                symbol="BTC-SWAP-USDT", side="BUY", order_type="MARKET",
+                quantity="1", price=None, client_order_id="client-order-archived",
+            ))
+            order_ledger.acknowledge("client-order-archived", "exchange-order-archived")
+            order_ledger.apply_exchange_update(
+                "client-order-archived", status="FILLED", executed_quantity="1",
+            )
+            with patch.object(adapter, "_db_path", return_value=database):
+                first = adapter._persist_report_history([], [], [entry_fill])
+                second = adapter._persist_report_history([closed], [], [exit_fill])
+            summary = strategy_performance_summary(path=database)
+            with sqlite3.connect(database) as db:
+                attribution = db.execute(
+                    "SELECT client_order_id,strategy_event_id,attribution_status,realized_pnl_usdt "
+                    "FROM samer_strategy_live_attribution WHERE exchange_position_id=?",
+                    ("position-closed-later",),
+                ).fetchone()
+        self.assertEqual(first, (True, None))
+        self.assertEqual(second, (True, None))
+        self.assertEqual(attribution, (
+            "client-order-archived", "archived-entry-event", "CLOSED", "1.75",
+        ))
+        self.assertEqual(summary["groups"][0]["closed_trades"], 1)
+        self.assertEqual(summary["groups"][0]["realized_pnl_after_fees_ex_funding"], 1.75)
+
+
     async def test_same_symbol_side_and_time_without_exact_order_id_is_not_attributed(self):
         import datetime
         from app.strategy_learning_journal import record_strategy_signal

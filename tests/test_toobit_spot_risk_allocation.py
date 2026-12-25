@@ -25,7 +25,7 @@ class SpotRiskAllocationTests(unittest.TestCase):
 
     def test_multiple_candidates_share_one_portfolio_budget(self):
         rows = self.allocate([candidate("BTCUSDT"), candidate("ETHUSDT"), candidate("SOLUSDT")])
-        self.assertEqual([row["quantity"] for row in rows], ["1", "1", "0.50"])
+        self.assertEqual([row["quantity"] for row in rows], ["1", "1", "0.5"])
         self.assertEqual(
             sum(Decimal(row["allocated_portfolio_risk_quote"]) for row in rows),
             Decimal("50.00"),
@@ -33,14 +33,18 @@ class SpotRiskAllocationTests(unittest.TestCase):
 
     def test_existing_managed_open_risk_reduces_remaining_headroom(self):
         rows = self.allocate([candidate("BTCUSDT")], existing="40")
-        self.assertEqual(rows[0]["quantity"], "0.50")
+        self.assertEqual(rows[0]["quantity"], "0.5")
         self.assertEqual(Decimal(rows[0]["allocated_portfolio_risk_quote"]), Decimal("10.00"))
 
-    def test_no_candidate_can_exceed_remaining_portfolio_risk(self):
-        rows = self.allocate([candidate("BTCUSDT"), candidate("ETHUSDT"), candidate("SOLUSDT")])
-        self.assertFalse(rows[2]["eligible"])
-        self.assertEqual(rows[2]["reason"], "PORTFOLIO_RISK_CAP_REACHED")
-        self.assertEqual(rows[2]["quantity"], "0")
+    def test_candidates_stop_when_shared_portfolio_budget_is_exhausted(self):
+        rows = self.allocate([
+            candidate("BTCUSDT"), candidate("ETHUSDT"),
+            candidate("SOLUSDT"), candidate("XRPUSDT"),
+        ])
+        self.assertEqual(rows[2]["quantity"], "0.5")
+        self.assertFalse(rows[3]["eligible"])
+        self.assertEqual(rows[3]["reason"], "PORTFOLIO_RISK_CAP_REACHED")
+        self.assertEqual(rows[3]["quantity"], "0")
 
     def test_risk_state_multiplier_is_applied_once(self):
         rows = self.allocate([candidate("BTCUSDT")], multiplier="0.5")

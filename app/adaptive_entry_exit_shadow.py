@@ -19,6 +19,7 @@ from app.adaptive_strategy_backtest import _pretrade_net_reward_risk, _projected
 
 SHADOW_MODE = "ADAPTIVE_ENTRY_EXIT_SHADOW_ONLY"
 INTERVAL_MS = 900_000
+MAX_SHADOW_TARGET_MULTIPLIER = 6.0
 # Symbols remain supported for read-only history and open-row maintenance.
 # New entry geometries stay disabled until a strategy/horizon clears strict OOS
 # sample, funding, per-trade net-RR and walk-forward eligibility requirements.
@@ -349,7 +350,7 @@ def process_closed_candles(
                     target_multiplier = float(geometry["target_multiplier"])
                     target_horizon = int(geometry.get("target_horizon_minutes", 15))
                     geometry_max_hold = int(geometry.get("max_holding_candles", max_holding_candles))
-                    if not (0.1 <= stop_atr <= 5 and 0.1 <= target_multiplier <= 5):
+                    if not (0.1 <= stop_atr <= 5 and 0.1 <= target_multiplier <= MAX_SHADOW_TARGET_MULTIPLIER):
                         raise ValueError("invalid_shadow_geometry")
                     if target_horizon not in {15, 60, 240} or not 1 <= geometry_max_hold <= 200:
                         raise ValueError("invalid_shadow_horizon_or_holding_limit")
@@ -568,7 +569,7 @@ def process_forward_closed_candles(
                     target_multiplier = float(geometry["target_multiplier"])
                     target_horizon = int(geometry.get("target_horizon_minutes", 15))
                     geometry_max_hold = int(geometry.get("max_holding_candles", max_holding_candles))
-                    if not (0.1 <= stop_atr <= 5 and 0.1 <= target_multiplier <= 5):
+                    if not (0.1 <= stop_atr <= 5 and 0.1 <= target_multiplier <= MAX_SHADOW_TARGET_MULTIPLIER):
                         raise ValueError("invalid_shadow_geometry")
                     if target_horizon not in {15, 60, 240} or not 1 <= geometry_max_hold <= 200:
                         raise ValueError("invalid_shadow_horizon_or_holding_limit")

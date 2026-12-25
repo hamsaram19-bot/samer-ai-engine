@@ -313,8 +313,8 @@ def _validate_unit_net_trade_economics(economics: dict[str, Decimal]) -> Decimal
     """
     if not isinstance(economics, dict):
         raise LiveSignalPreflightError("invalid_unit_net_trade_economics")
-    net_reward = _d(economics.get("net_reward_usdt"), "unit_net_reward")
-    net_loss = _d(economics.get("net_loss_usdt"), "unit_net_loss")
+    net_reward = _d(economics.get("net_reward_usdt"), "unit_net_reward", allow_negative=True)
+    net_loss = _d(economics.get("net_loss_usdt"), "unit_net_loss", allow_negative=True)
     if net_reward <= 0 or net_loss <= 0:
         raise LiveSignalPreflightError("expected_net_profit_not_positive_after_all_modeled_costs")
     return _require_min_net_reward_risk_ratio(net_reward / net_loss)

@@ -37,6 +37,34 @@ class LiveFuturesMarketConfirmationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(result["orderbook_imbalance"])
         self.assertIsNotNone(result["trade_flow_imbalance"])
 
+    async def test_stale_trade_flow_is_not_used_as_confirmation(self):
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        stale_trade_ms = now_ms - 45_000
+
+        async def fake_get(path):
+            if path.startswith("/quote/v1/depth?"):
+                return {
+                    "t": now_ms,
+                    "b": [["100", "5"]],
+                    "a": [["101", "1"]],
+                }
+            if path.startswith("/quote/v1/trades?"):
+                return [{"p": "100", "q": "10", "t": stale_trade_ms, "ibm": False}]
+            if path.startswith("/api/v1/futures/fundingRate?"):
+                return []
+            if path.startswith("/quote/v1/openInterest?"):
+                return {"openInterestList": []}
+            if path.startswith("/quote/v1/globalLongShortAccountRatio?"):
+                return []
+            raise AssertionError("unexpected market request: " + path)
+
+        with patch("app.main.optional_toobit_get", new=AsyncMock(side_effect=fake_get)):
+            result = await main.fetch_paper_market_confirmation("BTC-SWAP-USDT")
+
+        self.assertIsNone(result["trade_flow_imbalance"])
+        self.assertGreaterEqual(result["trade_flow_age_ms"], 45_000)
+
+
     async def test_old_matching_timestamp_does_not_make_fresh_depth_stale(self):
         now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
         requested = []

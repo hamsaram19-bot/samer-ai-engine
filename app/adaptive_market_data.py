@@ -52,6 +52,33 @@ def toobit_public_quote_symbol(symbol: str) -> str:
         return normalized
     return toobit_quote_kline_symbol(normalized)
 
+def summarize_traded_volume(candles: list[dict[str, Any]]) -> dict[str, Any]:
+    """Validate that a research candle set contains actual traded-volume observations."""
+    if not isinstance(candles, list) or not candles:
+        raise ValueError("toobit_contract_kline_volume_unavailable")
+    volumes = []
+    for candle in candles:
+        if not isinstance(candle, dict):
+            raise ValueError("invalid_toobit_contract_kline_volume")
+        value = candle.get("volume")
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("invalid_toobit_contract_kline_volume")
+        volume = float(value)
+        if not math.isfinite(volume) or volume < 0:
+            raise ValueError("invalid_toobit_contract_kline_volume")
+        volumes.append(volume)
+    nonzero = sum(1 for value in volumes if value > 0)
+    if nonzero == 0:
+        raise ValueError("toobit_contract_kline_volume_unavailable")
+    return {
+        "candles": len(volumes),
+        "nonzero_volume_candles": nonzero,
+        "zero_volume_candles": len(volumes) - nonzero,
+        "max_base_volume": max(volumes),
+        "source": "TOOBIT_USDT_M_CONTRACT_KLINE_BASE_VOLUME",
+    }
+
+
 def normalize_toobit_mark_price_klines(
     payload: Any,
     *,

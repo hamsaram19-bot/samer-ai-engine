@@ -3,6 +3,7 @@ import unittest
 from app.adaptive_market_data import (
     build_adaptive_market_snapshot,
     toobit_quote_kline_symbol,
+    summarize_traded_volume,
 )
 
 
@@ -30,6 +31,26 @@ class AdaptiveMarketDataTests(unittest.TestCase):
             with self.subTest(symbol=symbol):
                 with self.assertRaises(ValueError):
                     toobit_quote_kline_symbol(symbol)
+
+    def test_summarizes_real_traded_volume(self):
+        result = summarize_traded_volume([
+            {"volume": 12.5}, {"volume": 0.0}, {"volume": 8.0},
+        ])
+        self.assertEqual(result["candles"], 3)
+        self.assertEqual(result["nonzero_volume_candles"], 2)
+        self.assertEqual(result["zero_volume_candles"], 1)
+        self.assertEqual(result["max_base_volume"], 12.5)
+        self.assertEqual(result["source"], "TOOBIT_USDT_M_CONTRACT_KLINE_BASE_VOLUME")
+
+    def test_rejects_all_zero_mark_price_volume_as_unavailable(self):
+        with self.assertRaisesRegex(ValueError, "toobit_contract_kline_volume_unavailable"):
+            summarize_traded_volume([{"volume": 0.0}, {"volume": 0.0}])
+
+    def test_rejects_invalid_traded_volume(self):
+        for value in (None, True, float("nan"), -1.0):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "invalid_toobit_contract_kline_volume"):
+                    summarize_traded_volume([{"volume": value}])
 
     def test_builds_fresh_closed_market_snapshot_and_atr(self):
         candles = self.candles()

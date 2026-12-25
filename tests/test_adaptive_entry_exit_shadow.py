@@ -323,15 +323,18 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         self.assertGreaterEqual(metadata["pretrade_economics"]["net_reward_risk_ratio"], 2.0)
         self.assertTrue(metadata["funding_coverage_verified"])
 
-    def test_worker_keeps_existing_symbols_for_open_shadow_maintenance(self):
+    def test_worker_keeps_existing_symbols_and_schedules_all_active_candidates(self):
         with patch.dict("os.environ", {
-            "SAMER_TOOBIT_ENTRY_EXIT_SHADOW_SYMBOLS": "BTC-SWAP-USDT,ETH-SWAP-USDT,SOL-SWAP-USDT,DOGE-SWAP-USDT,CATI-SWAP-USDT"
+            "SAMER_TOOBIT_ENTRY_EXIT_SHADOW_SYMBOLS": "BTC-SWAP-USDT,ETH-SWAP-USDT,SOL-SWAP-USDT"
         }):
             self.assertEqual(
                 shadow_worker.entry_exit_shadow_symbols(),
-                ["BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT", "DOGE-SWAP-USDT", "CATI-SWAP-USDT"],
+                ["BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT", "CATI-SWAP-USDT", "DOGE-SWAP-USDT"],
             )
-        self.assertEqual(shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS, frozenset({"ETH-SWAP-USDT"}))
+        self.assertEqual(
+            shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS,
+            frozenset({"ETH-SWAP-USDT", "DOGE-SWAP-USDT", "CATI-SWAP-USDT"}),
+        )
 
     def test_forward_shadow_waits_for_verified_funding_without_advancing_cursor(self):
         bars = candles(100)
@@ -379,7 +382,7 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         self.assertEqual(shadow.list_shadow_trades("BTC-SWAP-USDT", db_path=self.db_path), [])
         self.assertEqual(
             shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS,
-            frozenset({"ETH-SWAP-USDT"}),
+            frozenset({"ETH-SWAP-USDT", "DOGE-SWAP-USDT", "CATI-SWAP-USDT"}),
         )
 
     def test_sol_has_no_default_forward_entries_after_oos_qualification_expires(self):

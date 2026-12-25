@@ -89,6 +89,7 @@ from app.live_candidate_selector import rank_live_candidates, live_preflight_is_
 ROOT = Path(__file__).resolve().parent.parent
 TOOBIT_BASE = "https://api.toobit.com"
 TIMEOUT = httpx.Timeout(12.0, connect=5.0)
+MAX_TRADE_FLOW_SIGNAL_AGE_MS = 30_000
 BACKTEST_POSITION_NOTIONAL_PCT = 10.0
 logger = logging.getLogger("samer.toobit")
 
@@ -3811,7 +3812,7 @@ async def fetch_paper_market_confirmation(symbol):
                     buy_value += price * quantity
             total_flow = buy_value + sell_value
             trade_flow_age_ms = now_ms - max(valid_trade_times) if valid_trade_times else None
-            if total_flow > 0 and trade_flow_age_ms is not None and -5000 <= trade_flow_age_ms <= 120000:
+            if total_flow > 0 and trade_flow_age_ms is not None and -5000 <= trade_flow_age_ms <= MAX_TRADE_FLOW_SIGNAL_AGE_MS:
                 trade_flow_imbalance = (buy_value - sell_value) / total_flow
         except (TypeError, ValueError, OverflowError):
             trade_flow_imbalance = None

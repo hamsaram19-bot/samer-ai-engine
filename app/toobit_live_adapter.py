@@ -2505,11 +2505,19 @@ async def _attach_tpsl_execution_order_ids(
     saved_protection_order_records: list[dict[str, Any]],
     *,
     request_spacing_seconds: float = 0.20,
+    max_concurrency: int = 4,
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """Resolve exact saved strategy TP/SL IDs directly through V1; never infer execution."""
+    """Resolve saved TP/SL IDs with bounded concurrency and a shared request pace."""
+    if isinstance(max_concurrency, bool) or not 1 <= int(max_concurrency) <= 8:
+        raise ValueError("invalid_algo_execution_lookup_concurrency")
     enriched: list[dict[str, Any]] = []
     errors: list[str] = []
-    for index, record in enumerate(saved_protection_order_records):
+    semaphore = asyncio.Semaphore(int(max_concurrency))
+    pace_lock = asyncio.Lock()
+    next_request_at = 0.0
+
+    async def resolve(record: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+        nonlocal next_request_at
         algo_id = str(record.get("order_id") or "").strip()
         symbol = str(record.get("symbol") or "").strip().upper()
         position_side = str(record.get("position_side") or "").strip().upper()
@@ -2520,57 +2528,69 @@ async def _attach_tpsl_execution_order_ids(
             or position_side not in {"LONG", "SHORT"}
             or leg not in {"STOP_LOSS", "TAKE_PROFIT"}
         ):
-            errors.append("saved_tpsl_order_identity_invalid")
-            continue
-        if index and request_spacing_seconds > 0:
-            await asyncio.sleep(request_spacing_seconds)
-        try:
-            payload = await client.get_algo_execution_order(order_id=algo_id)
-            detail = payload.get("data") if isinstance(payload, dict) else None
-            if not isinstance(detail, dict):
-                raise ToobitV2OrderError("algo_execution_detail_missing")
-            if str(detail.get("orderId") or "").strip() != algo_id:
-                raise ToobitV2OrderError("algo_execution_order_id_mismatch")
-            if str(detail.get("type") or "").strip().upper() not in {"STOP", "STOP_PROFIT_LOSS"}:
-                raise ToobitV2OrderError("algo_execution_type_missing")
-            if str(detail.get("symbol") or "").strip().upper() != symbol:
-                raise ToobitV2OrderError("algo_execution_symbol_mismatch")
-            expected_close_side = "SELL_CLOSE" if position_side == "LONG" else "BUY_CLOSE"
-            allowed_sides = {expected_close_side, "SELL" if position_side == "LONG" else "BUY"}
-            observed_side = str(detail.get("side") or "").strip().upper()
-            if observed_side not in allowed_sides:
-                raise ToobitV2OrderError("algo_execution_side_mismatch")
-            expected_order_type = (
-                ("STOP_LONG_LOSS" if position_side == "LONG" else "STOP_SHORT_LOSS")
-                if leg == "STOP_LOSS"
-                else ("STOP_LONG_PROFIT" if position_side == "LONG" else "STOP_SHORT_PROFIT")
-            )
-            observed_order_type = str(detail.get("orderType") or "").strip().upper()
-            if observed_order_type != expected_order_type:
-                raise ToobitV2OrderError("algo_execution_order_type_mismatch")
-            executed_id = str(detail.get("executedOrderId") or "").strip()
-            if not re.fullmatch(r"[0-9]{1,32}", executed_id):
-                raise ToobitV2OrderError("algo_execution_id_invalid")
-            if int(executed_id) == 0:
-                # A zero executedOrderId is the documented non-triggered state.
-                continue
-            observed_status = str(detail.get("status") or "").strip().upper()
-            if observed_status and observed_status not in {
-                "ORDER_FILLED", "FILLED", "ORDER_CANCELED", "CANCELED", "PARTIALLY_FILLED",
-            }:
-                raise ToobitV2OrderError("algo_execution_status_not_terminal")
-            enriched.append({
-                "orderId": algo_id,
-                "executedOrderId": executed_id,
-                "symbol": symbol,
-                "positionSide": position_side,
-                "side": observed_side,
-                "status": observed_status or "ORDER_FILLED",
-                "stopOrderType": leg,
-                "orderType": observed_order_type,
-            })
-        except (ToobitV2OrderError, ValueError, KeyError, TypeError):
-            errors.append("history_algo_execution_link_unavailable")
+            return None, "saved_tpsl_order_identity_invalid"
+
+        async with semaphore:
+            async with pace_lock:
+                now = time.monotonic()
+                scheduled_at = max(now, next_request_at)
+                next_request_at = scheduled_at + max(0.0, float(request_spacing_seconds))
+            delay = scheduled_at - time.monotonic()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            try:
+                payload = await client.get_algo_execution_order(order_id=algo_id)
+                detail = payload.get("data") if isinstance(payload, dict) else None
+                if not isinstance(detail, dict):
+                    raise ToobitV2OrderError("algo_execution_detail_missing")
+                if str(detail.get("orderId") or "").strip() != algo_id:
+                    raise ToobitV2OrderError("algo_execution_order_id_mismatch")
+                if str(detail.get("type") or "").strip().upper() not in {"STOP", "STOP_PROFIT_LOSS"}:
+                    raise ToobitV2OrderError("algo_execution_type_missing")
+                if str(detail.get("symbol") or "").strip().upper() != symbol:
+                    raise ToobitV2OrderError("algo_execution_symbol_mismatch")
+                expected_close_side = "SELL_CLOSE" if position_side == "LONG" else "BUY_CLOSE"
+                allowed_sides = {expected_close_side, "SELL" if position_side == "LONG" else "BUY"}
+                observed_side = str(detail.get("side") or "").strip().upper()
+                if observed_side not in allowed_sides:
+                    raise ToobitV2OrderError("algo_execution_side_mismatch")
+                expected_order_type = (
+                    ("STOP_LONG_LOSS" if position_side == "LONG" else "STOP_SHORT_LOSS")
+                    if leg == "STOP_LOSS"
+                    else ("STOP_LONG_PROFIT" if position_side == "LONG" else "STOP_SHORT_PROFIT")
+                )
+                observed_order_type = str(detail.get("orderType") or "").strip().upper()
+                if observed_order_type != expected_order_type:
+                    raise ToobitV2OrderError("algo_execution_order_type_mismatch")
+                executed_id = str(detail.get("executedOrderId") or "").strip()
+                if not re.fullmatch(r"[0-9]{1,32}", executed_id):
+                    raise ToobitV2OrderError("algo_execution_id_invalid")
+                if int(executed_id) == 0:
+                    return None, None
+                observed_status = str(detail.get("status") or "").strip().upper()
+                if observed_status and observed_status not in {
+                    "ORDER_FILLED", "FILLED", "ORDER_CANCELED", "CANCELED", "PARTIALLY_FILLED",
+                }:
+                    raise ToobitV2OrderError("algo_execution_status_not_terminal")
+                return ({
+                    "orderId": algo_id,
+                    "executedOrderId": executed_id,
+                    "symbol": symbol,
+                    "positionSide": position_side,
+                    "side": observed_side,
+                    "status": observed_status or "ORDER_FILLED",
+                    "stopOrderType": leg,
+                    "orderType": observed_order_type,
+                }, None)
+            except (ToobitV2OrderError, ValueError, KeyError, TypeError):
+                return None, "history_algo_execution_link_unavailable"
+
+    results = await asyncio.gather(*(resolve(record) for record in saved_protection_order_records))
+    for enriched_row, error in results:
+        if enriched_row is not None:
+            enriched.append(enriched_row)
+        if error:
+            errors.append(error)
     return enriched, errors
 
 

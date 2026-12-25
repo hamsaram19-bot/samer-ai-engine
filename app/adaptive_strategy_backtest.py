@@ -459,9 +459,15 @@ def run_regime_adaptive_backtest(
     for trade in out_of_sample:
         oos_grouped[(trade["strategy_id"], trade["regime"])].append(trade)
     oos_strategy_groups = []
+    oos_by_strategy: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for (strategy_id, regime), items in sorted(oos_grouped.items()):
         stats = _metrics(items, risk_fraction_pct=risk_fraction_pct, leverage_cap=leverage_cap)
         oos_strategy_groups.append({"strategy_id": strategy_id, "regime": regime, **stats})
+        oos_by_strategy[strategy_id].extend(items)
+    oos_strategy_metrics = [
+        {"strategy_id": strategy_id, **_metrics(items, risk_fraction_pct=risk_fraction_pct, leverage_cap=leverage_cap)}
+        for strategy_id, items in sorted(oos_by_strategy.items())
+    ]
 
     # Five disjoint test windows entirely inside the chronological holdout.
     # The signal engine is causal/rule-based; this is rolling OOS evaluation,
@@ -484,11 +490,19 @@ def run_regime_adaptive_backtest(
             trade for trade in trades
             if trade["entry_time"] >= start_time and trade["exit_time"] < end_time
         ]
+        fold_by_strategy: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for trade in fold_trades:
+            fold_by_strategy[str(trade["strategy_id"])].append(trade)
+        fold_strategy_metrics = [
+            {"strategy_id": strategy_id, **_metrics(items, risk_fraction_pct=risk_fraction_pct, leverage_cap=leverage_cap)}
+            for strategy_id, items in sorted(fold_by_strategy.items())
+        ]
         walk_forward_folds.append({
             "fold": fold_index + 1,
             "test_start_time_ms": start_time,
             "test_end_time_ms": end_time,
             **_metrics(fold_trades, risk_fraction_pct=risk_fraction_pct, leverage_cap=leverage_cap),
+            "strategy_performance": fold_strategy_metrics,
         })
     sample_status = "ok" if oos_metrics["trades"] >= minimum_oos_trades else "insufficient_oos_sample"
     result_status = sample_status if funding_coverage_verified else "funding_coverage_unverified"
@@ -528,6 +542,7 @@ def run_regime_adaptive_backtest(
         },
         "strategy_performance": strategy_groups,
         "out_of_sample_strategy_performance": oos_strategy_groups,
+        "out_of_sample_strategy_metrics": oos_strategy_metrics,
         "strategy_signal_diagnostics": strategy_signal_diagnostics,
         "trades_detail": trades[-200:],
         "assumptions": {

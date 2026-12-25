@@ -44,29 +44,10 @@ DEFAULT_CANDIDATES: dict[str, tuple[dict[str, Any], ...]] = {
             "max_holding_candles": 24,
         },
     ),
-    "SOL-SWAP-USDT": (
-        {
-            "strategy_id": "TREND_FOLLOWING",
-            "stop_atr": 0.5,
-            "target_multiplier": 2.5,
-            "target_horizon_minutes": 60,
-            "max_holding_candles": 24,
-        },
-        {
-            "strategy_id": "TREND_FOLLOWING",
-            "stop_atr": 0.5,
-            "target_multiplier": 3.0,
-            "target_horizon_minutes": 60,
-            "max_holding_candles": 24,
-        },
-        {
-            "strategy_id": "TREND_FOLLOWING",
-            "stop_atr": 0.5,
-            "target_multiplier": 6.0,
-            "target_horizon_minutes": 60,
-            "max_holding_candles": 24,
-        },
-    ),
+    # Retired after the refreshed 3,500-candle OOS screen failed the
+    # minimum sample / walk-forward eligibility gates. Keep symbol support
+    # for read-only history and maintenance of any pre-existing open rows.
+    "SOL-SWAP-USDT": (),
 }
 ACTIVE_ENTRY_SHADOW_SYMBOLS = frozenset(
     symbol for symbol, geometries in DEFAULT_CANDIDATES.items() if geometries

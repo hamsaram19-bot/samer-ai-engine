@@ -305,6 +305,21 @@ def _require_min_net_reward_risk_ratio(value: Any) -> Decimal:
     return ratio
 
 
+def _validate_unit_net_trade_economics(economics: dict[str, Decimal]) -> Decimal:
+    """Reject economically invalid setups before exchange-minimum sizing or risk exceptions.
+
+    Reward and loss scale linearly with quantity in the cost model, so their ratio
+    is invariant between one unit and the final exchange-compliant quantity.
+    """
+    if not isinstance(economics, dict):
+        raise LiveSignalPreflightError("invalid_unit_net_trade_economics")
+    net_reward = _d(economics.get("net_reward_usdt"), "unit_net_reward")
+    net_loss = _d(economics.get("net_loss_usdt"), "unit_net_loss")
+    if net_reward <= 0 or net_loss <= 0:
+        raise LiveSignalPreflightError("expected_net_profit_not_positive_after_all_modeled_costs")
+    return _require_min_net_reward_risk_ratio(net_reward / net_loss)
+
+
 def _validated_funding_observation_age(observed_at_ms: Any, now_ms: Any) -> Decimal:
     """Require a funding quote observed recently by this service; not exchange publish time."""
     observed = _d(observed_at_ms, "funding_observed_at_ms")
@@ -872,6 +887,9 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         funding_rate=funding_rate, funding_periods=funding_periods,
         slippage_rate=slippage_rate,
     )
+    # Economics are quantity-invariant in this linear fee/funding/slippage model.
+    # Validate them before exchange-minimum sizing can emit or consume an exception.
+    _validate_unit_net_trade_economics(unit_economics)
     net_loss_per_underlying = unit_economics["net_loss_usdt"]
     if net_loss_per_underlying <= 0:
         raise LiveSignalPreflightError("invalid_net_loss_per_underlying")

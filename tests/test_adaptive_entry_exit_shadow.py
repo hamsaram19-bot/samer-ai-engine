@@ -238,6 +238,52 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         self.assertGreaterEqual(metadata["pretrade_economics"]["net_reward_risk_ratio"], 2.0)
         self.assertFalse(metadata["live_order_submission"])
 
+    def test_six_x_target_is_supported_in_batch_and_forward_shadow(self):
+        candidate = {
+            "strategy_id": "TREND_FOLLOWING",
+            "stop_atr": 0.5,
+            "target_multiplier": 6.0,
+            "target_horizon_minutes": 60,
+            "max_holding_candles": 24,
+        }
+        bars = candles(82)
+        with patch.object(shadow, "select_regime_aware_strategy", side_effect=decision_for), \
+             patch.object(shadow, "evaluate_multi_horizon_trade_objective", return_value={
+                 "status": "MULTI_HORIZON_EDGE_PRESENT", "target_price": 101.0, "atr_horizon": 1.0,
+             }):
+            batch = shadow.process_closed_candles(
+                "SOL-SWAP-USDT", bars, candidates=(candidate,), db_path=self.db_path,
+            )
+        batch_rows = shadow.list_shadow_trades("SOL-SWAP-USDT", simulation_version=2, db_path=self.db_path)
+        self.assertEqual(batch["signals_created"], 1)
+        self.assertEqual(batch_rows[0]["target_price"], 106.0)
+
+        forward_db = str(Path(self.temp.name) / "forward-shadow.sqlite3")
+        forward_bars = candles(100)
+        baseline = shadow.process_forward_closed_candles(
+            "SOL-SWAP-USDT", forward_bars, candidates=(candidate,), db_path=forward_db,
+        )
+        self.assertTrue(baseline["initialized"])
+        forward_bars.extend(candles(102)[100:])
+        forward_bars[101].update({"open": 100.0, "high": 110.0, "low": 99.8, "close": 108.0})
+        with patch.object(shadow, "select_regime_aware_strategy", return_value={
+            "side": "LONG", "strategy_id": "TREND_FOLLOWING", "setup_score": 0.9, "atr": 0.5,
+        }), patch.object(shadow, "evaluate_multi_horizon_trade_objective", return_value={
+            "status": "MULTI_HORIZON_EDGE_PRESENT", "target_price": 101.0, "atr_horizon": 1.0,
+        }):
+            forward = shadow.process_forward_closed_candles(
+                "SOL-SWAP-USDT", forward_bars, candidates=(candidate,),
+                funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
+                funding_coverage_verified=True, db_path=forward_db,
+            )
+        forward_rows = shadow.list_shadow_trades("SOL-SWAP-USDT", db_path=forward_db)
+        self.assertEqual(forward["signals_created"], 1)
+        self.assertEqual(forward_rows[0]["target_price"], 106.0)
+        self.assertEqual(forward_rows[0]["exit_reason"], "TAKE_PROFIT")
+        metadata = __import__("json").loads(forward_rows[0]["metadata_json"])
+        self.assertGreaterEqual(metadata["pretrade_economics"]["net_reward_risk_ratio"], 2.0)
+        self.assertFalse(metadata["live_order_submission"])
+
     def test_simulator_rejects_long_target_below_entry(self):
         bars = candles(82)
         with patch.object(shadow, "select_regime_aware_strategy", return_value={

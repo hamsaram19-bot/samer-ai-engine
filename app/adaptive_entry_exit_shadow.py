@@ -283,7 +283,7 @@ def process_closed_candles(
         raise ValueError("symbol_has_no_oos_shadow_candidate")
     _validate_candles(candles)
     selected = candidates if candidates is not None else DEFAULT_CANDIDATES[canonical]
-    if not selected or len(selected) > 10:
+    if len(selected) > 10 or (candidates is not None and not selected):
         raise ValueError("invalid_shadow_candidate_set")
     if not 0 <= fee_bps_per_side <= 100 or not 0 <= slippage_bps_per_side <= 100:
         raise ValueError("invalid_shadow_cost_assumption")
@@ -468,7 +468,6 @@ def process_forward_closed_candles(
                     funding_events=events,
                     max_holding_candles=geometry_max_hold,
                     target_horizon_minutes=target_horizon,
-                    enforce_pretrade_net_rr=True,
                 )
                 db.execute(
                     """UPDATE adaptive_entry_exit_shadow SET

@@ -440,7 +440,6 @@ def compare_stop_geometry_out_of_sample(
         "live_stop_policy_changed": False,
         "funding_coverage_verified": bool(funding_coverage_verified),
         "comparisons": comparisons,
-        "strategy_signal_diagnostics": strategy_signal_diagnostics,
         "warning": (
             "A candidate is only eligible for shadow testing after adequate OOS and walk-forward results "
             "with verified full funding coverage. No result authorizes live promotion by itself."
@@ -543,6 +542,7 @@ def compare_exit_geometry_out_of_sample(
         "stop_multipliers_tested": sorted(stops),
         "target_move_multipliers_tested": sorted(targets),
         "comparisons": comparisons,
+        "strategy_signal_diagnostics": strategy_signal_diagnostics,
         "warning": (
             "A candidate is only eligible for shadow testing after adequate OOS and walk-forward results "
             "with verified full funding coverage. No result authorizes live promotion by itself."

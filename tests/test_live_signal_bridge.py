@@ -24,6 +24,7 @@ from app.live_signal_bridge import (
     _validate_exchange_minimum,
     _minimum_order_fits_risk_budget,
     _minimum_risk_to_budget_multiple,
+    _risk_budget_with_exchange_minimum,
     _margin_compliant_quantity,
     _build_exchange_minimum_advice,
     MIN_NET_REWARD_RISK_RATIO,
@@ -132,35 +133,67 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
             Decimal("1.23"),
         )
 
-    def test_exchange_minimum_must_fit_risk_budget_without_automatic_upscale(self):
+    def test_exchange_minimum_may_exceed_normal_trade_target_within_hard_portfolio_headroom(self):
+        budget, exception = _risk_budget_with_exchange_minimum(
+            minimum_compliant_underlying=Decimal("0.01"),
+            net_loss_per_underlying=Decimal("2"),
+            adaptive_risk_budget_usdt=Decimal("0.019"),
+            equity_usdt=Decimal("1000"),
+            existing_open_risk_usdt=Decimal("40"),
+        )
+        self.assertEqual(budget, Decimal("0.02"))
+        self.assertTrue(exception)
+
+    def test_exchange_minimum_does_not_use_more_than_hard_portfolio_headroom(self):
+        with self.assertRaisesRegex(
+            LiveSignalPreflightError, "exchange_minimum_exceeds_portfolio_risk_headroom"
+        ):
+            _risk_budget_with_exchange_minimum(
+                minimum_compliant_underlying=Decimal("0.01"),
+                net_loss_per_underlying=Decimal("2"),
+                adaptive_risk_budget_usdt=Decimal("0.01"),
+                equity_usdt=Decimal("1000"),
+                existing_open_risk_usdt=Decimal("49.99"),
+            )
+
+    def test_normal_trade_budget_is_unchanged_when_it_covers_minimum(self):
+        budget, exception = _risk_budget_with_exchange_minimum(
+            minimum_compliant_underlying=Decimal("0.01"),
+            net_loss_per_underlying=Decimal("2"),
+            adaptive_risk_budget_usdt=Decimal("0.03"),
+            equity_usdt=Decimal("1000"),
+            existing_open_risk_usdt=Decimal("40"),
+        )
+        self.assertEqual(budget, Decimal("0.03"))
+        self.assertFalse(exception)
+
+    def test_exchange_minimum_risk_budget_rejects_invalid_values(self):
+        with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_minimum_order_risk_inputs"):
+            _risk_budget_with_exchange_minimum(
+                minimum_compliant_underlying=Decimal("0.01"),
+                net_loss_per_underlying=Decimal("2"),
+                adaptive_risk_budget_usdt=Decimal("-0.01"),
+                equity_usdt=Decimal("1000"),
+                existing_open_risk_usdt=Decimal("0"),
+            )
         minimum = Decimal("0.01")
         loss_per_unit = Decimal("2")
         self.assertTrue(_minimum_order_fits_risk_budget(
-            minimum_underlying=minimum,
-            net_loss_per_underlying=loss_per_unit,
+            minimum_underlying=minimum, net_loss_per_underlying=loss_per_unit,
             quantity_risk_budget_usdt=Decimal("0.02"),
         ))
         self.assertFalse(_minimum_order_fits_risk_budget(
-            minimum_underlying=minimum,
-            net_loss_per_underlying=loss_per_unit,
+            minimum_underlying=minimum, net_loss_per_underlying=loss_per_unit,
             quantity_risk_budget_usdt=Decimal("0.019"),
         ))
         self.assertEqual(_minimum_risk_to_budget_multiple(
-            minimum_underlying=minimum,
-            net_loss_per_underlying=loss_per_unit,
+            minimum_underlying=minimum, net_loss_per_underlying=loss_per_unit,
             quantity_risk_budget_usdt=Decimal("0.01"),
         ), Decimal("2"))
         self.assertIsNone(_minimum_risk_to_budget_multiple(
-            minimum_underlying=minimum,
-            net_loss_per_underlying=loss_per_unit,
+            minimum_underlying=minimum, net_loss_per_underlying=loss_per_unit,
             quantity_risk_budget_usdt=Decimal("0"),
         ))
-        with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_minimum_order_risk_inputs"):
-            _minimum_order_fits_risk_budget(
-                minimum_underlying=minimum,
-                net_loss_per_underlying=loss_per_unit,
-                quantity_risk_budget_usdt=Decimal("-0.01"),
-            )
 
     def test_exchange_minimum_rejects_without_upscaling(self):
         with self.assertRaisesRegex(LiveSignalPreflightError, "quantity_below_exchange_minimum"):

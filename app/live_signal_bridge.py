@@ -6,6 +6,7 @@ and exchange contract data. It never submits, cancels, or amends exchange orders
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import datetime, timezone
 import logging
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_DOWN
@@ -349,13 +350,53 @@ def _minimum_order_fits_risk_budget(
     *, minimum_underlying: Decimal, net_loss_per_underlying: Decimal,
     quantity_risk_budget_usdt: Decimal,
 ) -> bool:
-    """Return whether the exchange minimum fits the strict risk budget; never upscale."""
+    """Return whether the exchange minimum fits the normal adaptive trade budget."""
     values = (minimum_underlying, net_loss_per_underlying, quantity_risk_budget_usdt)
     if any(not value.is_finite() for value in values):
         raise LiveSignalPreflightError("invalid_minimum_order_risk_inputs")
     if minimum_underlying <= 0 or net_loss_per_underlying <= 0 or quantity_risk_budget_usdt < 0:
         raise LiveSignalPreflightError("invalid_minimum_order_risk_inputs")
     return minimum_underlying * net_loss_per_underlying <= quantity_risk_budget_usdt
+
+
+def _risk_budget_with_exchange_minimum(
+    *,
+    minimum_compliant_underlying: Decimal,
+    net_loss_per_underlying: Decimal,
+    adaptive_risk_budget_usdt: Decimal,
+    equity_usdt: Decimal,
+    existing_open_risk_usdt: Decimal,
+    portfolio_emergency_limit_pct: Decimal = PORTFOLIO_OPEN_RISK_EMERGENCY_LOCK_PCT,
+) -> tuple[Decimal, bool]:
+    """Permit only the exchange minimum above the normal trade target when hard headroom allows it.
+
+    The exception never increases size beyond Toobit's minimum. It is bounded by
+    remaining portfolio emergency headroom after existing verified stop risk.
+    Costs (fees, slippage and adverse funding) are included in net loss per unit.
+    """
+    values = (
+        minimum_compliant_underlying, net_loss_per_underlying,
+        adaptive_risk_budget_usdt, equity_usdt, existing_open_risk_usdt,
+        portfolio_emergency_limit_pct,
+    )
+    if any(not value.is_finite() for value in values):
+        raise LiveSignalPreflightError("invalid_minimum_order_risk_inputs")
+    if (
+        minimum_compliant_underlying <= 0 or net_loss_per_underlying <= 0
+        or adaptive_risk_budget_usdt < 0 or equity_usdt <= 0
+        or existing_open_risk_usdt < 0 or portfolio_emergency_limit_pct <= 0
+    ):
+        raise LiveSignalPreflightError("invalid_minimum_order_risk_inputs")
+    minimum_net_risk = minimum_compliant_underlying * net_loss_per_underlying
+    hard_headroom = max(
+        Decimal("0"),
+        equity_usdt * portfolio_emergency_limit_pct / Decimal("100") - existing_open_risk_usdt,
+    )
+    if minimum_net_risk <= adaptive_risk_budget_usdt:
+        return adaptive_risk_budget_usdt, False
+    if minimum_net_risk <= hard_headroom:
+        return minimum_net_risk, True
+    raise LiveSignalPreflightError("exchange_minimum_exceeds_portfolio_risk_headroom")
 
 
 def _minimum_risk_to_budget_multiple(
@@ -806,9 +847,10 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         / (margin_cost_per_underlying * LIVE_MARGIN_HEADROOM_MULTIPLE)
     )
     exchange_max_underlying = _d(spec.get("max_qty_underlying"), "max_qty_underlying")
-    # First size to the strictest independent SAMER cap. The exchange minimum
-    # is never used to upscale beyond this ceiling: if Toobit's minimum does
-    # not fit, reject this symbol and continue scanning other candidates.
+    # The normal adaptive per-trade budget is a target, not a reason to reject
+    # every exchange-minimum order. A one-time minimum-only exception is allowed
+    # only when its fully costed stop loss fits the remaining 5% portfolio
+    # emergency headroom. It never raises size above Toobit's minimum.
     unit_economics = _net_trade_cost_estimates(
         side=side, entry=entry, stop=stop, target=target, quantity=Decimal("1"),
         open_fee_rate=open_taker_fee_rate, close_fee_rate=close_taker_fee_rate,
@@ -829,36 +871,31 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         raise LiveSignalPreflightError(f"adaptive_risk_state_unverified:{str(exc)[:100]}") from None
     if not adaptive_risk.allowed:
         raise LiveSignalPreflightError(f"adaptive_risk_entry_limited:{adaptive_risk.reason}")
-    max_underlying_by_risk = (
-        adaptive_risk.quantity_risk_budget_usdt / net_loss_per_underlying
-    )
-    if not _minimum_order_fits_risk_budget(
+    minimum_underlying_compliant, _minimum_contracts = _minimum_compliant_quantity(
+        max_underlying=exchange_max_underlying,
         minimum_underlying=minimum_for_filters,
+        underlying_step=underlying_step,
+        contract_multiplier=multiplier,
+        contract_precision=precision,
+    )
+    effective_risk_budget, minimum_sizing_exception = _risk_budget_with_exchange_minimum(
+        minimum_compliant_underlying=minimum_underlying_compliant,
         net_loss_per_underlying=net_loss_per_underlying,
-        quantity_risk_budget_usdt=adaptive_risk.quantity_risk_budget_usdt,
-    ):
-        # Emit a privacy-safe diagnostic so the operator can distinguish a
-        # minimum-order mismatch from exchange margin or contract-grid issues.
-        # Ratios and policy multipliers are logged; balances, budgets, and
-        # authenticated exchange payloads are deliberately omitted.
-        minimum_risk_to_budget_multiple = _minimum_risk_to_budget_multiple(
-            minimum_underlying=minimum_for_filters,
-            net_loss_per_underlying=net_loss_per_underlying,
-            quantity_risk_budget_usdt=adaptive_risk.quantity_risk_budget_usdt,
-        )
+        adaptive_risk_budget_usdt=adaptive_risk.quantity_risk_budget_usdt,
+        equity_usdt=equity,
+        existing_open_risk_usdt=existing_open_risk,
+    )
+    if minimum_sizing_exception:
         print(
-            "TOOBIT_ADAPTIVE_RISK_MINIMUM_REJECT "
+            "TOOBIT_FUTURES_MINIMUM_SIZE_EXCEPTION "
             f"symbol={symbol} "
-            f"minimum_risk_to_budget_multiple="
-            f"{format(minimum_risk_to_budget_multiple, '.4f') if minimum_risk_to_budget_multiple is not None else 'UNAVAILABLE'} "
+            f"minimum_risk_to_normal_budget_multiple="
+            f"{format(_minimum_risk_to_budget_multiple(minimum_underlying=minimum_underlying_compliant, net_loss_per_underlying=net_loss_per_underlying, quantity_risk_budget_usdt=adaptive_risk.quantity_risk_budget_usdt), '.4f') if adaptive_risk.quantity_risk_budget_usdt > 0 else 'UNAVAILABLE'} "
             f"aggregate_risk_pct={format(adaptive_risk.aggregate_risk_pct, '.4f')} "
-            f"aggregate_size_multiplier={format(adaptive_risk.aggregate_size_multiplier, '.4f')} "
-            f"drawdown_size_multiplier={format(adaptive_risk.drawdown_size_multiplier, '.4f')} "
-            f"correlation_risk_multiplier={format(adaptive_risk.correlation_risk_multiplier, '.4f')} "
-            "reason=adaptive_risk_budget_below_exchange_minimum",
+            "hard_portfolio_limit_pct=5.0 reason=exchange_minimum_only_within_hard_risk_headroom",
             flush=True,
         )
-        raise LiveSignalPreflightError("adaptive_risk_budget_below_exchange_minimum")
+    max_underlying_by_risk = effective_risk_budget / net_loss_per_underlying
     quantity_ceiling = min(
         max_underlying_by_margin, exchange_max_underlying, max_underlying_by_risk
     )
@@ -966,7 +1003,10 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             leverage=configured_leverage,
             snapshot=risk_snapshot,
             contract_multiplier=multiplier,
-            policy=policy,
+            policy=(
+                replace(policy, per_trade_risk_pct=None)
+                if minimum_sizing_exception else policy
+            ),
         )
     except RiskRejected as exc:
         raise LiveSignalPreflightError(f"live_risk_rejected:{str(exc)[:120]}") from None
@@ -1034,7 +1074,10 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             "risk_reason": adaptive_risk.reason,
             "max_leverage": format(policy.max_leverage, "f"),
             "max_single_position_notional_pct": None,
-            "quantity_policy": "minimum_exchange_quantity_only_if_within_adaptive_risk_budget_available_margin_and_exchange_limits",
+            "quantity_policy": "minimum_exchange_quantity_may_exceed_normal_per_trade_target_only_within_remaining_5pct_portfolio_emergency_headroom_and_margin",
+            "minimum_sizing_exception_used": minimum_sizing_exception,
+            "minimum_compliant_quantity_underlying": format(minimum_underlying_compliant, "f"),
+            "effective_candidate_risk_budget_usdt": format(effective_risk_budget, "f"),
             "margin_headroom_reserve_multiple": format(LIVE_MARGIN_HEADROOM_MULTIPLE, "f"),
         },
         "snapshot_age_seconds": format(fetch_duration, "f"),

@@ -189,13 +189,22 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
                 "max_holding_candles": 24,
             },
         ))
-        self.assertEqual(shadow.DEFAULT_CANDIDATES["ETH-SWAP-USDT"], ({
-            "strategy_id": "TREND_FOLLOWING",
-            "stop_atr": 0.75,
-            "target_multiplier": 4.0,
-            "target_horizon_minutes": 15,
-            "max_holding_candles": 20,
-        },))
+        self.assertEqual(shadow.DEFAULT_CANDIDATES["ETH-SWAP-USDT"], (
+            {
+                "strategy_id": "TREND_FOLLOWING",
+                "stop_atr": 0.75,
+                "target_multiplier": 3.5,
+                "target_horizon_minutes": 15,
+                "max_holding_candles": 20,
+            },
+            {
+                "strategy_id": "TREND_FOLLOWING",
+                "stop_atr": 0.75,
+                "target_multiplier": 3.0,
+                "target_horizon_minutes": 60,
+                "max_holding_candles": 24,
+            },
+        ))
 
     def test_sol_forward_candidate_uses_1h_objective_and_live_pretrade_gate(self):
         bars = candles(100)

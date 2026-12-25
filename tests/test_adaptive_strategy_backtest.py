@@ -23,6 +23,26 @@ def rising_candles(count=220):
     ]
 
 
+def stable_long_decision(_candles):
+    return {
+        "side": "LONG", "strategy_id": "TREND_FOLLOWING",
+        "strategy_version": "test", "regime": "TRENDING",
+        "setup_score": 0.9, "atr": 0.5,
+    }
+
+
+def strong_multi_horizon_objective(candles, *, side, entry_price, horizon_minutes, **kwargs):
+    direction = 1.0 if side == "LONG" else -1.0
+    return {
+        "status": "MULTI_HORIZON_EDGE_PRESENT",
+        "horizon_minutes": horizon_minutes,
+        "atr_horizon": 0.5,
+        "atr_15m": 0.5,
+        "expected_move_atr": 0.75,
+        "target_price": entry_price + direction * 0.375,
+    }
+
+
 class AdaptiveStrategyBacktestTests(unittest.TestCase):
     def test_shadow_candidate_requires_live_minimum_net_reward_risk(self):
         base = {
@@ -77,9 +97,9 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
 
     def test_pretrade_gate_keeps_only_entries_passing_live_net_rr(self):
         result = run_regime_adaptive_backtest(
-            rising_candles(220), minimum_oos_trades=1,
-            stop_atr_multiplier=0.5, target_move_multiplier=3.0,
-            enforce_pretrade_net_rr=True,
+            rising_candles(400), minimum_oos_trades=1,
+            stop_atr_multiplier=0.1, target_move_multiplier=3.0,
+            enforce_pretrade_net_rr=True, oos_split_fraction=0.5,
             funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
             funding_coverage_verified=True,
         )
@@ -91,6 +111,59 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
             for trade in result["trades_detail"]
         ))
         self.assertTrue(result["validation"]["out_of_sample"]["pretrade_funding_observations_complete"])
+
+    def test_oos_walkforward_reports_per_strategy_metrics(self):
+        with patch(
+            "app.adaptive_strategy_backtest.select_regime_aware_strategy",
+            side_effect=stable_long_decision,
+        ), patch(
+            "app.adaptive_strategy_backtest.evaluate_multi_horizon_trade_objective",
+            side_effect=strong_multi_horizon_objective,
+        ):
+            result = run_regime_adaptive_backtest(
+                rising_candles(400), minimum_oos_trades=1,
+                stop_atr_multiplier=0.1, target_move_multiplier=3.0,
+                fee_bps_per_side=0, slippage_bps_per_side=0,
+                enforce_pretrade_net_rr=True, oos_split_fraction=0.5,
+                funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
+                funding_coverage_verified=True,
+            )
+        strategy_rows = result["out_of_sample_strategy_metrics"]
+        self.assertTrue(any(row["strategy_id"] == "TREND_FOLLOWING" for row in strategy_rows))
+        folds = result["validation"]["walk_forward"]["folds"]
+        self.assertTrue(all("strategy_performance" in fold for fold in folds))
+        self.assertTrue(any(
+            row["strategy_id"] == "TREND_FOLLOWING"
+            for fold in folds for row in fold["strategy_performance"]
+        ))
+
+    def test_exit_grid_exposes_per_strategy_shadow_screen(self):
+        with patch(
+            "app.adaptive_strategy_backtest.select_regime_aware_strategy",
+            side_effect=stable_long_decision,
+        ), patch(
+            "app.adaptive_strategy_backtest.evaluate_multi_horizon_trade_objective",
+            side_effect=strong_multi_horizon_objective,
+        ):
+            result = compare_exit_geometry_out_of_sample(
+                rising_candles(400), stop_atr_multipliers=(0.1,),
+                target_move_multipliers=(3.0,), minimum_oos_trades=1,
+                fee_bps_per_side=0, slippage_bps_per_side=0,
+                funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
+                funding_coverage_verified=True,
+            )
+        row = next(
+            item for item in result["comparisons"]
+            if item["stop_atr_multiplier"] == 0.1 and item["target_move_multiplier"] == 3.0
+        )
+        self.assertTrue(any(
+            item["strategy_id"] == "TREND_FOLLOWING"
+            for item in row["out_of_sample_strategy_metrics"]
+        ))
+        self.assertTrue(all(
+            isinstance(item["candidate_for_shadow_only"], bool)
+            for item in row["out_of_sample_strategy_metrics"]
+        ))
 
     def test_multi_horizon_objective_uses_only_complete_utc_bars(self):
         candles = rising_candles(321)

@@ -459,9 +459,15 @@ def run_regime_adaptive_backtest(
     for trade in out_of_sample:
         oos_grouped[(trade["strategy_id"], trade["regime"])].append(trade)
     oos_strategy_groups = []
+    oos_by_strategy: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for (strategy_id, regime), items in sorted(oos_grouped.items()):
         stats = _metrics(items, risk_fraction_pct=risk_fraction_pct, leverage_cap=leverage_cap)
         oos_strategy_groups.append({"strategy_id": strategy_id, "regime": regime, **stats})
+        oos_by_strategy[strategy_id].extend(items)
+    oos_strategy_metrics = [
+        {"strategy_id": strategy_id, **_metrics(items, risk_fraction_pct=risk_fraction_pct, leverage_cap=leverage_cap)}
+        for strategy_id, items in sorted(oos_by_strategy.items())
+    ]
 
     # Five disjoint test windows entirely inside the chronological holdout.
     # The signal engine is causal/rule-based; this is rolling OOS evaluation,
@@ -484,11 +490,19 @@ def run_regime_adaptive_backtest(
             trade for trade in trades
             if trade["entry_time"] >= start_time and trade["exit_time"] < end_time
         ]
+        fold_by_strategy: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for trade in fold_trades:
+            fold_by_strategy[str(trade["strategy_id"])].append(trade)
+        fold_strategy_metrics = [
+            {"strategy_id": strategy_id, **_metrics(items, risk_fraction_pct=risk_fraction_pct, leverage_cap=leverage_cap)}
+            for strategy_id, items in sorted(fold_by_strategy.items())
+        ]
         walk_forward_folds.append({
             "fold": fold_index + 1,
             "test_start_time_ms": start_time,
             "test_end_time_ms": end_time,
             **_metrics(fold_trades, risk_fraction_pct=risk_fraction_pct, leverage_cap=leverage_cap),
+            "strategy_performance": fold_strategy_metrics,
         })
     sample_status = "ok" if oos_metrics["trades"] >= minimum_oos_trades else "insufficient_oos_sample"
     result_status = sample_status if funding_coverage_verified else "funding_coverage_unverified"
@@ -528,6 +542,7 @@ def run_regime_adaptive_backtest(
         },
         "strategy_performance": strategy_groups,
         "out_of_sample_strategy_performance": oos_strategy_groups,
+        "out_of_sample_strategy_metrics": oos_strategy_metrics,
         "strategy_signal_diagnostics": strategy_signal_diagnostics,
         "trades_detail": trades[-200:],
         "assumptions": {
@@ -707,6 +722,35 @@ def compare_exit_geometry_out_of_sample(
             )
             enough_sample = oos["trades"] >= minimum_oos_trades
             funding_verified = result["funding_coverage_verified"] is True
+            strategy_candidates = []
+            for strategy_oos in result.get("out_of_sample_strategy_metrics", []):
+                strategy_id = strategy_oos["strategy_id"]
+                strategy_active_folds = []
+                for fold in folds:
+                    fold_strategy = next(
+                        (item for item in fold.get("strategy_performance", []) if item.get("strategy_id") == strategy_id),
+                        None,
+                    )
+                    if fold_strategy and fold_strategy.get("trades", 0) > 0:
+                        strategy_active_folds.append(fold_strategy)
+                strategy_positive_folds = sum(
+                    1 for fold in strategy_active_folds if (fold.get("net_return_pct") or 0) > 0
+                )
+                strategy_enough_sample = strategy_oos.get("trades", 0) >= minimum_oos_trades
+                strategy_candidates.append({
+                    **strategy_oos,
+                    "walk_forward": {
+                        "folds_with_trades": len(strategy_active_folds),
+                        "positive_net_return_folds": strategy_positive_folds,
+                    },
+                    "sample_adequate": strategy_enough_sample,
+                    "candidate_for_shadow_only": _shadow_candidate_eligible(
+                        strategy_oos, funding_verified=funding_verified,
+                        enough_sample=strategy_enough_sample,
+                        active_folds=len(strategy_active_folds),
+                        positive_folds=strategy_positive_folds,
+                    ),
+                })
             comparisons.append({
                 "strategy_id_filter": strategy_id_filter,
                 "stop_atr_multiplier": stop_multiplier,
@@ -715,6 +759,7 @@ def compare_exit_geometry_out_of_sample(
                 "status": result["status"],
                 "funding_coverage_verified": funding_verified,
                 "out_of_sample": oos,
+                "out_of_sample_strategy_metrics": strategy_candidates,
                 "walk_forward": {
                     "folds_with_trades": len(active_folds),
                     "positive_net_return_folds": positive_folds,

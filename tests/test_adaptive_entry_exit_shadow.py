@@ -6,7 +6,7 @@ from unittest.mock import patch
 from app import adaptive_entry_exit_shadow as shadow
 
 
-def candles(count=62):
+def candles(count=82):
     rows = []
     start = 1_800_000_000_000
     for i in range(count):

@@ -268,7 +268,10 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         decision = {
             "side": "LONG", "strategy_id": "TREND_FOLLOWING", "setup_score": 0.9, "atr": 0.5,
         }
-        with patch.object(shadow, "select_regime_aware_strategy", return_value=decision):
+        with patch.object(shadow, "select_regime_aware_strategy", return_value=decision), \
+             patch.object(shadow, "evaluate_15m_trade_objective", return_value={
+                 "status": "15M_EDGE_PRESENT", "target_price": 102.0, "atr_15m": 0.5,
+             }):
             unverified = shadow.process_forward_closed_candles(
                 "ETH-SWAP-USDT", bars,
                 funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],

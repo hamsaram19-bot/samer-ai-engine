@@ -339,6 +339,42 @@ def _validated_funding_observation_age(observed_at_ms: Any, now_ms: Any) -> Deci
     return age_seconds
 
 
+def _funding_periods_from_exchange(
+    period_value: Any,
+    next_funding_time_ms: Any,
+    *,
+    now_ms: Any,
+    minimum_periods: int,
+    horizon_hours: Any = "24",
+) -> tuple[int, Decimal, int]:
+    """Estimate adverse funding settlements using Toobit's live period and next-settlement time.
+
+    The configured minimum remains a conservative floor. Shorter settlement
+    intervals increase the modeled count over the configured horizon.
+    """
+    raw_period = str(period_value or "").strip().upper()
+    if raw_period.endswith("H"):
+        raw_period = raw_period[:-1].strip()
+    period_hours = _d(raw_period, "funding_period_hours")
+    if period_hours <= 0 or period_hours > Decimal("168"):
+        raise LiveSignalPreflightError("invalid_funding_period_hours")
+    if isinstance(minimum_periods, bool) or int(minimum_periods) != minimum_periods or minimum_periods < 0:
+        raise LiveSignalPreflightError("invalid_funding_periods")
+    now = _d(now_ms, "funding_validation_time_ms")
+    next_time = _d(next_funding_time_ms, "funding_next_time_ms")
+    if now <= 0 or next_time <= now or next_time != next_time.to_integral_value():
+        raise LiveSignalPreflightError("invalid_funding_next_settlement_time")
+    horizon = _d(horizon_hours, "funding_horizon_hours")
+    if horizon <= 0 or horizon > Decimal("168"):
+        raise LiveSignalPreflightError("invalid_funding_horizon_hours")
+    horizon_end = now + horizon * Decimal("3600000")
+    period_ms = period_hours * Decimal("3600000")
+    scheduled = 0
+    if next_time <= horizon_end:
+        scheduled = int(((horizon_end - next_time) / period_ms).to_integral_value(rounding=ROUND_DOWN)) + 1
+    return max(int(minimum_periods), scheduled), period_hours, int(next_time)
+
+
 def _validated_snapshot_fetch_duration(started: float, completed: float) -> Decimal:
     """Reject slow fresh reads; this is fetch duration, not cached-data age."""
     try:
@@ -782,11 +818,18 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     )
     funding_periods_raw = os.getenv("SAMER_PREFLIGHT_FUNDING_PERIODS", "3")
     try:
-        funding_periods = int(funding_periods_raw)
+        minimum_funding_periods = int(funding_periods_raw)
     except (TypeError, ValueError):
         raise LiveSignalPreflightError("invalid_funding_periods_configuration") from None
-    if funding_periods < 0 or str(funding_periods) != str(funding_periods_raw).strip():
+    if minimum_funding_periods < 0 or str(minimum_funding_periods) != str(funding_periods_raw).strip():
         raise LiveSignalPreflightError("invalid_funding_periods_configuration")
+    funding_periods, funding_period_hours, funding_next_time_ms = _funding_periods_from_exchange(
+        signal.get("funding_period"),
+        signal.get("funding_next_time_ms"),
+        now_ms=int(datetime.now(timezone.utc).timestamp() * 1000),
+        minimum_periods=minimum_funding_periods,
+        horizon_hours=os.getenv("SAMER_PREFLIGHT_FUNDING_HORIZON_HOURS", "24"),
+    )
     slippage_rate = _d(os.getenv("SAMER_PREFLIGHT_SLIPPAGE_RATE", "0.001"), "estimated_slippage_rate")
     if slippage_rate >= 1:
         raise LiveSignalPreflightError("invalid_estimated_slippage_rate")
@@ -1091,6 +1134,9 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         "estimated_target_exit_taker_fee_usdt": format(target_exit_fee_estimate, "f"),
         "estimated_funding_cost_usdt": format(funding_cost_estimate, "f"),
         "funding_rate": format(funding_rate, "f"),
+        "funding_period_hours": format(funding_period_hours, "f"),
+        "funding_next_time_ms": funding_next_time_ms,
+        "funding_horizon_hours": os.getenv("SAMER_PREFLIGHT_FUNDING_HORIZON_HOURS", "24"),
         "funding_periods_assumed": funding_periods,
         "estimated_slippage_rate_each_side": format(slippage_rate, "f"),
         "effective_entry_price_estimate": format(effective_entry, "f"),

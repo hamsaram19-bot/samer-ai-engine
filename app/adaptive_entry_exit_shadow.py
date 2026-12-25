@@ -519,13 +519,18 @@ def process_forward_closed_candles(
 
 
 
-def list_shadow_trades(symbol: str | None = None, limit: int = 100, *, db_path: str | None = None) -> list[dict[str, Any]]:
+def list_shadow_trades(
+    symbol: str | None = None, limit: int = 100, *,
+    simulation_version: int = 3, db_path: str | None = None,
+) -> list[dict[str, Any]]:
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
         raise ValueError("invalid_shadow_history_limit")
+    if simulation_version not in {2, 3}:
+        raise ValueError("invalid_shadow_simulation_version")
     db = _connect(db_path)
     try:
-        query = "SELECT trade_key,symbol,timeframe,signal_time_ms,strategy_id,side,status,entry_time_ms,entry_price,stop_price,target_price,exit_time_ms,exit_price,exit_reason,gross_return_pct,fees_pct,slippage_pct,funding_return_pct,net_return_pct,max_favorable_excursion_pct,max_adverse_excursion_pct,candles_held,simulation_version,metadata_json FROM adaptive_entry_exit_shadow WHERE simulation_version=3"
-        args: list[Any] = []
+        query = "SELECT trade_key,symbol,timeframe,signal_time_ms,strategy_id,side,status,entry_time_ms,entry_price,stop_price,target_price,exit_time_ms,exit_price,exit_reason,gross_return_pct,fees_pct,slippage_pct,funding_return_pct,net_return_pct,max_favorable_excursion_pct,max_adverse_excursion_pct,candles_held,simulation_version,metadata_json FROM adaptive_entry_exit_shadow WHERE simulation_version=?"
+        args: list[Any] = [simulation_version]
         if symbol:
             query += " AND symbol=?"
             args.append(symbol.strip().upper())
@@ -538,12 +543,17 @@ def list_shadow_trades(symbol: str | None = None, limit: int = 100, *, db_path: 
         db.close()
 
 
-def summarize_shadow_trades(symbol: str | None = None, *, db_path: str | None = None) -> dict[str, Any]:
+def summarize_shadow_trades(
+    symbol: str | None = None, *, simulation_version: int = 3,
+    db_path: str | None = None,
+) -> dict[str, Any]:
     """Return aggregate hypothetical outcomes without reading or mutating exchange state."""
+    if simulation_version not in {2, 3}:
+        raise ValueError("invalid_shadow_simulation_version")
     db = _connect(db_path)
     try:
-        where = " WHERE simulation_version=3"
-        args = []
+        where = " WHERE simulation_version=?"
+        args = [simulation_version]
         if symbol:
             where += " AND symbol=?"
             args.append(symbol.strip().upper())

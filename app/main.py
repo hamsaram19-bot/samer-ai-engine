@@ -5651,7 +5651,7 @@ async def toobit_contract_candle_history_background_worker():
         errors = []
         for symbol, result in zip(symbols, results):
             if isinstance(result, Exception):
-                reason = str(result).strip().replace("\\n", " ")[:160]
+                reason = str(result).strip().replace("\n", " ")[:160]
                 errors.append(f"{symbol}:{type(result).__name__}:{reason}")
                 counts[symbol] = {"error": type(result).__name__, "reason": reason}
             else:

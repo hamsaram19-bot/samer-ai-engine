@@ -3361,8 +3361,10 @@ def _persist_report_history(
     history_rows: list[dict[str, Any]], funding_rows: list[dict[str, Any]],
     trade_fill_rows: list[dict[str, Any]],
     history_order_rows: list[dict[str, Any]] | None = None,
-) -> tuple[bool, str | None, dict[str, str], dict[str, int]]:
-    """Persist history and return exact close-reason evidence for the report."""
+    *,
+    include_attribution: bool = False,
+) -> tuple[bool, str | None] | tuple[bool, str | None, dict[str, str], dict[str, int]]:
+    """Persist history; optionally return exact close-reason evidence for the report."""
     try:
         db_path = _db_path()
         _meta_db(db_path, busy_timeout_seconds=REPORT_SQLITE_BUSY_TIMEOUT_SECONDS)
@@ -3847,13 +3849,17 @@ def _persist_report_history(
     except ReportPersistenceConflict as exc:
         code = str(exc) if str(exc) in {"funding_flow_id_conflict", "user_trade_id_conflict"} else "report_persistence_conflict"
         logging.getLogger(__name__).warning("report_persistence_failed:%s", code)
-        return False, code, {}, {}
+        return (False, code, {}, {}) if include_attribution else (False, code)
     except Exception as exc:
         # Never surface paths or SQL; the report itself is still valid.
         code = "sqlite_error" if isinstance(exc, sqlite3.Error) else "storage_unavailable"
         logging.getLogger(__name__).warning("report_persistence_failed:%s", type(exc).__name__)
-        return False, f"{code}:{type(exc).__name__}", {}, {}
-    return True, None, close_reason_by_position, attribution_diagnostics
+        failure = (False, f"{code}:{type(exc).__name__}")
+        return (*failure, {}, {}) if include_attribution else failure
+    return (
+        (True, None, close_reason_by_position, attribution_diagnostics)
+        if include_attribution else (True, None)
+    )
 
 
 def _merge_verified_close_reasons(
@@ -4233,6 +4239,7 @@ async def read_live_toobit_reports(
     ) = await asyncio.to_thread(
         _persist_report_history, history_rows, funding_rows, user_trade_rows,
         history_order_rows if history_order_observation_available else [],
+        include_attribution=True,
     )
     persisted_close_reasons = await asyncio.to_thread(
         _load_persisted_close_reasons,

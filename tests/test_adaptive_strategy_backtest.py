@@ -78,8 +78,8 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
     def test_pretrade_gate_keeps_only_entries_passing_live_net_rr(self):
         result = run_regime_adaptive_backtest(
             rising_candles(400), minimum_oos_trades=1,
-            stop_atr_multiplier=0.5, target_move_multiplier=3.0,
-            enforce_pretrade_net_rr=True,
+            stop_atr_multiplier=0.1, target_move_multiplier=3.0,
+            enforce_pretrade_net_rr=True, oos_split_fraction=0.5,
             funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
             funding_coverage_verified=True,
         )
@@ -94,9 +94,9 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
 
     def test_oos_walkforward_reports_per_strategy_metrics(self):
         result = run_regime_adaptive_backtest(
-            rising_candles(400), minimum_oos_trades=1,
-            stop_atr_multiplier=0.5, target_move_multiplier=3.0,
-            enforce_pretrade_net_rr=True,
+            rising_candles(800), minimum_oos_trades=1,
+            stop_atr_multiplier=0.1, target_move_multiplier=3.0,
+            enforce_pretrade_net_rr=True, oos_split_fraction=0.5,
             funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
             funding_coverage_verified=True,
         )
@@ -111,14 +111,14 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
 
     def test_exit_grid_exposes_per_strategy_shadow_screen(self):
         result = compare_exit_geometry_out_of_sample(
-            rising_candles(400), stop_atr_multipliers=(0.5,),
+            rising_candles(800), stop_atr_multipliers=(0.1,),
             target_move_multipliers=(3.0,), minimum_oos_trades=1,
             funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
             funding_coverage_verified=True,
         )
         row = next(
             item for item in result["comparisons"]
-            if item["stop_atr_multiplier"] == 0.5 and item["target_move_multiplier"] == 3.0
+            if item["stop_atr_multiplier"] == 0.1 and item["target_move_multiplier"] == 3.0
         )
         self.assertTrue(any(
             item["strategy_id"] == "TREND_FOLLOWING"

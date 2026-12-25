@@ -30,6 +30,26 @@ def _shadow_candidate_eligible(
     )
 
 
+def _strategy_context_window(candles: list[dict[str, Any]], signal_index: int) -> list[dict[str, Any]]:
+    """Return the exact rolling history required by the strategy selector (60 closed bars)."""
+    return candles[max(0, signal_index - 59):signal_index + 1]
+
+
+def _objective_context_window(
+    candles: list[dict[str, Any]], signal_index: int, horizon_minutes: int,
+) -> list[dict[str, Any]]:
+    """Keep the objective's full trailing horizon buckets without rescanning older history."""
+    if horizon_minutes == 15:
+        start_index = max(0, signal_index - 59)
+    else:
+        bucket_ms = horizon_minutes * 60_000
+        first_time = int(candles[0]["time"])
+        signal_time = int(candles[signal_index]["time"])
+        first_required_bucket = (signal_time // bucket_ms) * bucket_ms - 20 * bucket_ms
+        start_index = max(0, (first_required_bucket - first_time) // 900_000)
+    return candles[start_index:signal_index + 1]
+
+
 def _projected_funding_at_entry(
     normalized_events: list[tuple[int, float, float | None]], *, signal_time_ms: int,
     side: str, minimum_periods: int = 3, horizon_hours: float = 24.0,
@@ -231,7 +251,7 @@ def run_regime_adaptive_backtest(
     while i < len(candles) - 1:
         cached = _signal_cache.get(i) if _signal_cache is not None else None
         if cached is None:
-            decision = select_regime_aware_strategy(candles[:i + 1])
+            decision = select_regime_aware_strategy(_strategy_context_window(candles, i))
             side = decision["side"]
             objective = None
             if side in {"LONG", "SHORT"}:
@@ -240,7 +260,8 @@ def run_regime_adaptive_backtest(
                 if math.isfinite(entry_reference) and entry_reference > 0:
                     try:
                         objective = evaluate_multi_horizon_trade_objective(
-                            candles[:i + 1], side=side, entry_price=entry_reference,
+                            _objective_context_window(candles, i, target_horizon_minutes),
+                            side=side, entry_price=entry_reference,
                             horizon_minutes=target_horizon_minutes,
                             strategy_id=decision["strategy_id"], setup_score=decision["setup_score"],
                         )

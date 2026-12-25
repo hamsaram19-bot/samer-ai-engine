@@ -96,6 +96,38 @@ class SpotWorkerUnitTests(unittest.TestCase):
         self.assertFalse(result["exchange_order_submitted"])
         self.assertEqual(len(result["candidates"]), 1)
 
+    def test_complete_portfolio_valuation_uses_fresh_bid_for_non_quote_assets(self):
+        import asyncio
+        now_ms = 1_800_000_000_000
+        balances = {
+            "USDT": {"free": Decimal("1000"), "locked": Decimal("0"), "total": Decimal("1000")},
+            "BTC": {"free": Decimal("0.1"), "locked": Decimal("0"), "total": Decimal("0.1")},
+        }
+        pairs = {"BTCUSDT": {"symbol": "BTCUSDT"}}
+
+        async def fake_request(method, path, params=None, *, signed=False):
+            self.assertEqual(path, "/quote/v1/ticker/bookTicker")
+            self.assertEqual(params, {"symbol": "BTCUSDT"})
+            return [{"s": "BTCUSDT", "t": now_ms - 1000, "b": "100", "a": "101"}]
+
+        with patch.object(worker, "_request", side_effect=fake_request):
+            equity, exposures, held = asyncio.run(
+                worker._value_balances(balances, pairs, "USDT", now_ms)
+            )
+        self.assertEqual(equity, Decimal("1010.0"))
+        self.assertEqual(held, Decimal("10.0"))
+        self.assertEqual(exposures[0]["cluster"], "UNCLASSIFIED")
+
+    def test_stale_portfolio_conversion_price_fails_closed(self):
+        import asyncio
+        now_ms = 1_800_000_000_000
+        balances = {"BTC": {"free": Decimal("0.1"), "locked": Decimal("0"), "total": Decimal("0.1")}}
+        async def fake_request(method, path, params=None, *, signed=False):
+            return [{"s": "BTCUSDT", "t": now_ms - 31_000, "b": "100", "a": "101"}]
+        with patch.object(worker, "_request", side_effect=fake_request):
+            with self.assertRaisesRegex(worker.SpotWorkerError, "stale_spot_asset_conversion"):
+                asyncio.run(worker._value_balances(balances, {"BTCUSDT": {}}, "USDT", now_ms))
+
 
 if __name__ == "__main__":
     unittest.main()

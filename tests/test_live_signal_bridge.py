@@ -487,6 +487,10 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
             Decimal("1.20"),
         )
         self.assertEqual(result["minimum_net_reward_risk_ratio"], "2.0")
+        self.assertEqual(result["funding_period_hours"], "8")
+        self.assertEqual(result["funding_periods_assumed"], 3)
+        self.assertEqual(result["funding_horizon_hours"], "24")
+        self.assertGreater(result["funding_next_time_ms"], int(__import__("time").time() * 1000))
         self.assertGreaterEqual(Decimal(result["estimated_net_reward_risk_ratio"]), Decimal("2.0"))
         self.assertEqual(result["daily_pnl_usdt"], "DISABLED")
         self.assertEqual(result["financial_advice"]["engine"], "SAMER_DETERMINISTIC_FINANCIAL_ADVISOR")

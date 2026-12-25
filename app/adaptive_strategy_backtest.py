@@ -29,6 +29,55 @@ def _shadow_candidate_eligible(
     )
 
 
+def _projected_funding_at_entry(
+    normalized_events: list[tuple[int, float, float | None]], *, signal_time_ms: int,
+    side: str, minimum_periods: int = 3, horizon_hours: float = 24.0,
+) -> tuple[float, int, bool]:
+    """Mirror live preflight: use only the latest funding observation known at entry."""
+    observed = next(
+        (event for event in reversed(normalized_events) if event[0] <= signal_time_ms),
+        None,
+    )
+    if observed is None or observed[2] is None or observed[2] <= 0:
+        return 0.0, minimum_periods, False
+    stamp, rate, period_hours = observed
+    period_ms = int(period_hours * 3_600_000)
+    if period_ms <= 0:
+        return 0.0, minimum_periods, False
+    next_settlement = stamp + period_ms
+    while next_settlement <= signal_time_ms:
+        next_settlement += period_ms
+    horizon_end = signal_time_ms + int(horizon_hours * 3_600_000)
+    scheduled = (
+        int((horizon_end - next_settlement) // period_ms) + 1
+        if next_settlement <= horizon_end else 0
+    )
+    periods = max(minimum_periods, scheduled)
+    return rate, periods, True
+
+
+def _pretrade_net_reward_risk(
+    *, side: str, entry: float, stop: float, target: float,
+    fee_rate: float, slippage_rate: float, funding_rate: float,
+    funding_periods: int,
+) -> tuple[float, float, float]:
+    """Use the same adverse two-sided fee/slippage/funding model as live preflight."""
+    direction = 1.0 if side == "LONG" else -1.0
+    effective_entry = entry * (1.0 + direction * slippage_rate)
+    effective_stop = stop * (1.0 - direction * slippage_rate)
+    effective_target = target * (1.0 - direction * slippage_rate)
+    entry_fee = effective_entry * fee_rate
+    stop_fee = effective_stop * fee_rate
+    target_fee = effective_target * fee_rate
+    funding_cost = max(effective_entry * funding_rate * funding_periods * direction, 0.0)
+    gross_loss = abs(effective_entry - effective_stop)
+    gross_reward = abs(effective_target - effective_entry)
+    net_loss = gross_loss + entry_fee + stop_fee + funding_cost
+    net_reward = gross_reward - entry_fee - target_fee - funding_cost
+    ratio = net_reward / net_loss if net_loss > 0 else 0.0
+    return ratio, net_reward / entry * 100.0, net_loss / entry * 100.0
+
+
 def _metrics(trades: list[dict[str, Any]], *, risk_fraction_pct: float, leverage_cap: float) -> dict[str, Any]:
     equity = peak = 1.0
     max_drawdown = 0.0

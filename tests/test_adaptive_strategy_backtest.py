@@ -77,7 +77,7 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
 
     def test_pretrade_gate_keeps_only_entries_passing_live_net_rr(self):
         result = run_regime_adaptive_backtest(
-            rising_candles(220), minimum_oos_trades=1,
+            rising_candles(400), minimum_oos_trades=1,
             stop_atr_multiplier=0.5, target_move_multiplier=3.0,
             enforce_pretrade_net_rr=True,
             funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],

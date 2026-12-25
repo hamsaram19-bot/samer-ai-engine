@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app import adaptive_entry_exit_shadow as shadow
+from app import adaptive_entry_exit_shadow_worker as shadow_worker
 
 
 def candles(count=82):
@@ -104,11 +105,13 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
             "side": "LONG", "strategy_id": "TREND_FOLLOWING", "setup_score": 0.8, "atr": 1.0,
         }):
             baseline = shadow.process_forward_closed_candles(
-                "ETH-SWAP-USDT", bars, db_path=self.db_path,
+                "SOL-SWAP-USDT", bars,
+                candidates=({"strategy_id": "TREND_FOLLOWING", "stop_atr": 0.1, "target_multiplier": 3.0, "target_horizon_minutes": 15, "max_holding_candles": 20},),
+                db_path=self.db_path,
             )
         self.assertTrue(baseline["initialized"])
         self.assertEqual(baseline["signals_created"], 0)
-        self.assertEqual(shadow.list_shadow_trades("ETH-SWAP-USDT", db_path=self.db_path), [])
+        self.assertEqual(shadow.list_shadow_trades("SOL-SWAP-USDT", db_path=self.db_path), [])
 
         bars.extend(candles(84)[82:])
         bars[83].update({"open": 100.0, "high": 110.0, "low": 99.5, "close": 108.0})
@@ -119,52 +122,99 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         with patch.object(shadow, "select_regime_aware_strategy", side_effect=only_latest_new_bar), \
              patch.object(shadow, "evaluate_15m_trade_objective", return_value={"status": "15M_EDGE_PRESENT", "target_price": 102.0}):
             first = shadow.process_forward_closed_candles(
-                "ETH-SWAP-USDT", bars, db_path=self.db_path,
+                "SOL-SWAP-USDT", bars,
+                candidates=({"strategy_id": "TREND_FOLLOWING", "stop_atr": 0.1, "target_multiplier": 3.0, "target_horizon_minutes": 15, "max_holding_candles": 20},),
+                funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
+                db_path=self.db_path,
             )
             replay = shadow.process_forward_closed_candles(
-                "ETH-SWAP-USDT", bars, db_path=self.db_path,
+                "SOL-SWAP-USDT", bars,
+                candidates=({"strategy_id": "TREND_FOLLOWING", "stop_atr": 0.1, "target_multiplier": 3.0, "target_horizon_minutes": 15, "max_holding_candles": 20},),
+                funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
+                db_path=self.db_path,
             )
-        rows = shadow.list_shadow_trades("ETH-SWAP-USDT", db_path=self.db_path)
+        rows = shadow.list_shadow_trades("SOL-SWAP-USDT", db_path=self.db_path)
         self.assertEqual(first["signals_created"], 1)
         self.assertEqual(replay["signals_created"], 0)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["simulation_version"], 3)
         self.assertEqual(rows[0]["status"], "CLOSED")
-        self.assertEqual(shadow.summarize_shadow_trades("ETH-SWAP-USDT", db_path=self.db_path)["closed_hypothetical_trades"], 1)
+        self.assertEqual(shadow.summarize_shadow_trades("SOL-SWAP-USDT", db_path=self.db_path)["closed_hypothetical_trades"], 1)
 
-    def test_forward_shadow_does_not_apply_eth_geometry_to_other_strategies(self):
+    def test_forward_shadow_does_not_apply_sol_geometry_to_other_strategies(self):
         bars = candles()
-        shadow.process_forward_closed_candles("ETH-SWAP-USDT", bars, db_path=self.db_path)
+        shadow.process_forward_closed_candles("SOL-SWAP-USDT", bars, db_path=self.db_path)
         bars.extend(candles(84)[82:])
         with patch.object(shadow, "select_regime_aware_strategy", return_value={
             "side": "LONG", "strategy_id": "MOMENTUM", "setup_score": 0.8, "atr": 1.0,
         }):
             result = shadow.process_forward_closed_candles(
-                "ETH-SWAP-USDT", bars, db_path=self.db_path,
+                "SOL-SWAP-USDT", bars, db_path=self.db_path,
             )
         self.assertEqual(result["signals_created"], 0)
-        self.assertEqual(shadow.list_shadow_trades("ETH-SWAP-USDT", db_path=self.db_path), [])
+        self.assertEqual(shadow.list_shadow_trades("SOL-SWAP-USDT", db_path=self.db_path), [])
 
     def test_eth_is_supported_by_read_only_shadow_api_symbol_allowlist(self):
         self.assertEqual(
             shadow.SUPPORTED_ENTRY_SHADOW_SYMBOLS,
             frozenset({"BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT"}),
         )
-        self.assertEqual(
-            shadow.DEFAULT_CANDIDATES["ETH-SWAP-USDT"][0]["strategy_id"],
-            "TREND_FOLLOWING",
-        )
+        self.assertEqual(shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS, frozenset({"SOL-SWAP-USDT"}))
+        self.assertEqual(shadow.DEFAULT_CANDIDATES["SOL-SWAP-USDT"][0]["strategy_id"], "TREND_FOLLOWING")
+        self.assertEqual(shadow.DEFAULT_CANDIDATES["SOL-SWAP-USDT"][0]["target_horizon_minutes"], 60)
+        self.assertEqual(shadow.DEFAULT_CANDIDATES["SOL-SWAP-USDT"][0]["max_holding_candles"], 24)
 
-    def test_eth_default_candidate_is_scoped_to_trend_following(self):
+    def test_sol_forward_candidate_uses_1h_objective_and_live_pretrade_gate(self):
+        bars = candles(100)
+        baseline = shadow.process_forward_closed_candles(
+            "SOL-SWAP-USDT", bars, db_path=self.db_path,
+        )
+        self.assertTrue(baseline["initialized"])
+        bars.extend(candles(102)[100:])
+        bars[101].update({"open": 100.0, "high": 104.0, "low": 99.8, "close": 103.5})
+        with patch.object(shadow, "select_regime_aware_strategy", return_value={
+            "side": "LONG", "strategy_id": "TREND_FOLLOWING", "setup_score": 0.9, "atr": 0.5,
+        }), patch.object(shadow, "evaluate_multi_horizon_trade_objective", return_value={
+            "status": "MULTI_HORIZON_EDGE_PRESENT", "target_price": 101.0, "atr_horizon": 1.0,
+        }) as objective:
+            result = shadow.process_forward_closed_candles(
+                "SOL-SWAP-USDT", bars,
+                funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
+                funding_coverage_verified=True,
+                db_path=self.db_path,
+            )
+        rows = shadow.list_shadow_trades("SOL-SWAP-USDT", db_path=self.db_path)
+        self.assertEqual(result["signals_created"], 1)
+        objective.assert_called_once()
+        self.assertEqual(objective.call_args.kwargs["horizon_minutes"], 60)
+        self.assertEqual(rows[0]["status"], "CLOSED")
+        self.assertEqual(rows[0]["target_price"], 103.0)
+        metadata = __import__("json").loads(rows[0]["metadata_json"])
+        self.assertEqual(metadata["target_horizon_minutes"], 60)
+        self.assertEqual(metadata["max_holding_candles"], 24)
+        self.assertGreaterEqual(metadata["pretrade_economics"]["net_reward_risk_ratio"], 2.0)
+        self.assertFalse(metadata["live_order_submission"])
+
+    def test_worker_keeps_existing_symbols_for_open_shadow_maintenance(self):
+        with patch.dict("os.environ", {
+            "SAMER_TOOBIT_ENTRY_EXIT_SHADOW_SYMBOLS": "BTC-SWAP-USDT,ETH-SWAP-USDT,SOL-SWAP-USDT"
+        }):
+            self.assertEqual(
+                shadow_worker.entry_exit_shadow_symbols(),
+                ["BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT"],
+            )
+        self.assertEqual(shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS, frozenset({"SOL-SWAP-USDT"}))
+
+    def test_sol_default_candidate_is_scoped_to_trend_following(self):
         bars = candles()
         with patch.object(shadow, "select_regime_aware_strategy", return_value={
             "side": "LONG", "strategy_id": "MOMENTUM", "setup_score": 0.8, "atr": 1.0,
         }):
             result = shadow.process_closed_candles(
-                "ETH-SWAP-USDT", bars, db_path=self.db_path,
+                "SOL-SWAP-USDT", bars, db_path=self.db_path,
             )
         self.assertEqual(result["signals_created"], 0)
-        self.assertEqual(shadow.list_shadow_trades("ETH-SWAP-USDT", db_path=self.db_path), [])
+        self.assertEqual(shadow.list_shadow_trades("SOL-SWAP-USDT", db_path=self.db_path), [])
 
     def test_rejects_symbols_without_oos_candidate(self):
         with self.assertRaisesRegex(ValueError, "symbol_has_no_oos_shadow_candidate"):

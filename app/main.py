@@ -1523,7 +1523,10 @@ async def run_adaptive_entry_exit_shadow_market_cycle(symbol: str) -> dict[str, 
             if row.get("symbol") == futures_symbol:
                 stamp, rate = int(row.get("settleTime")), float(row.get("settleRate"))
                 if stamp > 0 and math.isfinite(rate):
-                    funding_events.append({"time": stamp, "rate": rate})
+                    funding_events.append({
+                        "time": stamp, "rate": rate,
+                        "period": str(row.get("period") or "").strip().upper(),
+                    })
                 else:
                     invalid_count += 1
         except (AttributeError, TypeError, ValueError, OverflowError):

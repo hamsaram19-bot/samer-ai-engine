@@ -14,7 +14,8 @@ from pathlib import Path
 from typing import Any
 
 from app.adaptive_strategy_engine import select_regime_aware_strategy
-from app.short_horizon_objective import evaluate_15m_trade_objective
+from app.short_horizon_objective import evaluate_15m_trade_objective, evaluate_multi_horizon_trade_objective
+from app.adaptive_strategy_backtest import _pretrade_net_reward_risk, _projected_funding_at_entry, MIN_SHADOW_NET_REWARD_RISK_RATIO
 
 SHADOW_MODE = "ADAPTIVE_ENTRY_EXIT_SHADOW_ONLY"
 INTERVAL_MS = 900_000
@@ -24,14 +25,19 @@ SUPPORTED_ENTRY_SHADOW_SYMBOLS = frozenset({"BTC-SWAP-USDT", "ETH-SWAP-USDT", "S
 
 
 DEFAULT_CANDIDATES: dict[str, tuple[dict[str, Any], ...]] = {
-    "BTC-SWAP-USDT": ({"stop_atr": 2.5, "target_multiplier": 3.0},),
-    "ETH-SWAP-USDT": ({
+    "BTC-SWAP-USDT": (),
+    "ETH-SWAP-USDT": (),
+    "SOL-SWAP-USDT": ({
         "strategy_id": "TREND_FOLLOWING",
-        "stop_atr": 1.5,
+        "stop_atr": 0.5,
         "target_multiplier": 3.0,
+        "target_horizon_minutes": 60,
+        "max_holding_candles": 24,
     },),
-    "SOL-SWAP-USDT": ({"stop_atr": 2.5, "target_multiplier": 0.75},),
 }
+ACTIVE_ENTRY_SHADOW_SYMBOLS = frozenset(
+    symbol for symbol, geometries in DEFAULT_CANDIDATES.items() if geometries
+)
 
 
 def _db_path(db_path: str | None = None) -> str:
@@ -130,6 +136,7 @@ def _simulate(
     stop_atr: float, target_multiplier: float,
     fee_bps_per_side: float, slippage_bps_per_side: float,
     funding_events: list[dict[str, Any]], max_holding_candles: int,
+    target_horizon_minutes: int = 15, enforce_pretrade_net_rr: bool = False,
 ) -> dict[str, Any]:
     decision = select_regime_aware_strategy(candles[:signal_index + 1])
     side = decision.get("side")
@@ -138,18 +145,65 @@ def _simulate(
         return {"status": "REJECTED", "reason": "NO_DIRECTIONAL_SIGNAL", "strategy_id": strategy or "NONE"}
     entry_index = signal_index + 1
     entry_reference = float(candles[entry_index]["open"])
-    objective = evaluate_15m_trade_objective(
-        candles[:signal_index + 1], side=side, entry_price=entry_reference,
-        strategy_id=strategy, setup_score=float(decision["setup_score"]),
-    )
-    if objective.get("status") != "15M_EDGE_PRESENT":
+    if target_horizon_minutes == 15:
+        objective = evaluate_15m_trade_objective(
+            candles[:signal_index + 1], side=side, entry_price=entry_reference,
+            strategy_id=strategy, setup_score=float(decision["setup_score"]),
+        )
+        accepted_objective_statuses = {"15M_EDGE_PRESENT"}
+    else:
+        objective = evaluate_multi_horizon_trade_objective(
+            candles[:signal_index + 1], side=side, entry_price=entry_reference,
+            horizon_minutes=target_horizon_minutes,
+            strategy_id=strategy, setup_score=float(decision["setup_score"]),
+        )
+        accepted_objective_statuses = {"MULTI_HORIZON_EDGE_PRESENT"}
+    if objective.get("status") not in accepted_objective_statuses:
         return {"status": "REJECTED", "reason": str(objective.get("status", "OBJECTIVE_UNAVAILABLE")), "strategy_id": strategy}
-    distance = max(float(decision["atr"]) * stop_atr, entry_reference * 0.001)
+    objective_atr = float(objective.get("atr_horizon") or objective.get("atr_15m") or decision["atr"])
+    distance = max(objective_atr * stop_atr, entry_reference * 0.001)
     stop = entry_reference - distance if side == "LONG" else entry_reference + distance
     target = entry_reference + (float(objective["target_price"]) - entry_reference) * target_multiplier
     if not math.isfinite(target) or target <= 0:
         return {"status": "REJECTED", "reason": "INVALID_TARGET", "strategy_id": strategy}
     direction = 1.0 if side == "LONG" else -1.0
+    pretrade_economics = None
+    if enforce_pretrade_net_rr:
+        normalized_funding = []
+        for event in funding_events:
+            try:
+                stamp, rate = int(event["time"]), float(event["rate"])
+                raw_period = str(event.get("period") or "").strip().upper()
+                period_hours = float(raw_period[:-1].strip() if raw_period.endswith("H") else raw_period) if raw_period else None
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
+            if stamp > 0 and math.isfinite(rate):
+                normalized_funding.append((stamp, rate, period_hours if period_hours and math.isfinite(period_hours) and 0 < period_hours <= 168 else None))
+        normalized_funding.sort(key=lambda item: item[0])
+        funding_rate, funding_periods, funding_available = _projected_funding_at_entry(
+            normalized_funding, signal_time_ms=int(candles[signal_index]["time"]), side=side,
+        )
+        if not funding_available:
+            return {"status": "REJECTED", "reason": "FUNDING_OBSERVATION_UNAVAILABLE", "strategy_id": strategy}
+        net_rr, net_reward_pct, net_loss_pct = _pretrade_net_reward_risk(
+            side=side, entry=entry_reference, stop=stop, target=target,
+            fee_rate=fee_bps_per_side / 10000.0,
+            slippage_rate=slippage_bps_per_side / 10000.0,
+            funding_rate=funding_rate, funding_periods=funding_periods,
+        )
+        pretrade_economics = {
+            "net_reward_risk_ratio": round(net_rr, 5),
+            "net_target_reward_pct": round(net_reward_pct, 5),
+            "net_stop_loss_pct": round(net_loss_pct, 5),
+            "funding_rate": round(funding_rate, 8),
+            "funding_periods_assumed": funding_periods,
+            "funding_rate_source": "LAST_SETTLED_TOOBIT_RATE_PROXY",
+        }
+        if net_reward_pct <= 0 or net_rr < MIN_SHADOW_NET_REWARD_RISK_RATIO:
+            return {
+                "status": "REJECTED", "reason": "NET_RR_BELOW_MINIMUM",
+                "strategy_id": strategy, "pretrade_economics": pretrade_economics,
+            }
     slip = slippage_bps_per_side / 10000.0
     fee = fee_bps_per_side / 10000.0
     entry_fill = entry_reference * (1 + slip if side == "LONG" else 1 - slip)
@@ -183,6 +237,8 @@ def _simulate(
                 "stop_price": stop, "target_price": target,
                 "max_favorable_excursion_pct": max_fav, "max_adverse_excursion_pct": max_adv,
                 "candles_held": len(candles) - entry_index,
+                "target_horizon_minutes": target_horizon_minutes,
+                "pretrade_economics": pretrade_economics,
             }
         exit_index, exit_reference = last_index, float(candles[last_index]["close"])
     exit_fill = exit_reference * (1 - slip if side == "LONG" else 1 + slip)
@@ -208,6 +264,8 @@ def _simulate(
         "slippage_pct": slippage_cost, "funding_return_pct": funding,
         "net_return_pct": net, "max_favorable_excursion_pct": max_fav,
         "max_adverse_excursion_pct": max_adv, "candles_held": exit_index - entry_index + 1,
+        "target_horizon_minutes": target_horizon_minutes,
+        "pretrade_economics": pretrade_economics,
     }
 
 
@@ -254,12 +312,16 @@ def process_closed_candles(
                         raise ValueError("invalid_shadow_strategy_filter")
                     stop_atr = float(geometry["stop_atr"])
                     target_multiplier = float(geometry["target_multiplier"])
+                    target_horizon = int(geometry.get("target_horizon_minutes", 15))
+                    geometry_max_hold = int(geometry.get("max_holding_candles", max_holding_candles))
                     if not (0.1 <= stop_atr <= 5 and 0.1 <= target_multiplier <= 5):
                         raise ValueError("invalid_shadow_geometry")
-                    geometry_key = f"{selected_strategy or '*'}|{stop_atr:g}|{target_multiplier:g}"
+                    if target_horizon not in {15, 60, 240} or not 1 <= geometry_max_hold <= 200:
+                        raise ValueError("invalid_shadow_horizon_or_holding_limit")
+                    geometry_key = f"{selected_strategy or '*'}|{target_horizon}|{geometry_max_hold}|{stop_atr:g}|{target_multiplier:g}"
                     if signal_time <= blocked_until_by_geometry.get(geometry_key, -1):
                         continue
-                    key = f"{canonical}|15m|{signal_time}|{strategy}|{side}|{stop_atr:g}|{target_multiplier:g}|v2"
+                    key = f"{canonical}|15m|{signal_time}|{strategy}|{side}|{stop_atr:g}|{target_multiplier:g}|{target_horizon}|{geometry_max_hold}|v2"
                     exists = db.execute(
                         "SELECT status, exit_time_ms FROM adaptive_entry_exit_shadow "
                         "WHERE trade_key=?",
@@ -271,7 +333,8 @@ def process_closed_candles(
                     result = _simulate(
                         candles, index, stop_atr=stop_atr, target_multiplier=target_multiplier,
                         fee_bps_per_side=fee_bps_per_side, slippage_bps_per_side=slippage_bps_per_side,
-                        funding_events=events, max_holding_candles=max_holding_candles,
+                        funding_events=events, max_holding_candles=geometry_max_hold,
+                        target_horizon_minutes=target_horizon,
                     )
                     if result.get("status") == "REJECTED":
                         continue
@@ -284,6 +347,9 @@ def process_closed_candles(
                         "exchange_mutations": 0,
                         "live_order_submission": False, "funding_events_observed": len(events),
                         "funding_coverage_verified": bool(funding_coverage_verified),
+                        "target_horizon_minutes": target_horizon,
+                        "max_holding_candles": geometry_max_hold,
+                        "pretrade_economics": result.get("pretrade_economics"),
                         "cost_assumptions": {"fee_bps_per_side": fee_bps_per_side, "slippage_bps_per_side": slippage_bps_per_side},
                         "limitations": ["Hypothetical next-bar-open fills; no live fill claim.", "Funding is included only for supplied timestamped events.", "Intrabar stop/target ambiguity resolves to stop first."],
                     }
@@ -330,7 +396,7 @@ def process_forward_closed_candles(
     symbol: str, candles: list[dict[str, Any]], *,
     candidates: tuple[dict[str, Any], ...] | None = None,
     funding_events: list[dict[str, Any]] | None = None,
-    fee_bps_per_side: float = 5.0, slippage_bps_per_side: float = 2.0,
+    fee_bps_per_side: float = 5.0, slippage_bps_per_side: float = 10.0,
     max_holding_candles: int = 20, funding_coverage_verified: bool = False,
     db_path: str | None = None,
 ) -> dict[str, Any]:
@@ -340,7 +406,7 @@ def process_forward_closed_candles(
         raise ValueError("symbol_has_no_oos_shadow_candidate")
     _validate_candles(candles)
     selected = candidates if candidates is not None else DEFAULT_CANDIDATES[canonical]
-    if not selected or len(selected) > 10:
+    if len(selected) > 10 or (candidates is not None and not selected):
         raise ValueError("invalid_shadow_candidate_set")
     if not 0 <= fee_bps_per_side <= 100 or not 0 <= slippage_bps_per_side <= 100:
         raise ValueError("invalid_shadow_cost_assumption")
@@ -385,7 +451,9 @@ def process_forward_closed_candles(
             for trade_key, signal_time, strategy, side, geometry_json in open_rows:
                 geometry = json.loads(geometry_json)
                 selected_strategy = geometry.get("strategy_id")
-                geometry_key = f"{selected_strategy or '*'}|{float(geometry['stop_atr']):g}|{float(geometry['target_multiplier']):g}"
+                target_horizon = int(geometry.get("target_horizon_minutes", 15))
+                geometry_max_hold = int(geometry.get("max_holding_candles", max_holding_candles))
+                geometry_key = f"{selected_strategy or '*'}|{target_horizon}|{geometry_max_hold}|{float(geometry['stop_atr']):g}|{float(geometry['target_multiplier']):g}"
                 signal_index = index_by_time.get(int(signal_time))
                 if signal_index is None or signal_index >= len(candles) - 1:
                     blocked_until[geometry_key] = latest_time
@@ -397,7 +465,8 @@ def process_forward_closed_candles(
                     fee_bps_per_side=fee_bps_per_side,
                     slippage_bps_per_side=slippage_bps_per_side,
                     funding_events=events,
-                    max_holding_candles=max_holding_candles,
+                    max_holding_candles=geometry_max_hold,
+                    target_horizon_minutes=target_horizon,
                 )
                 db.execute(
                     """UPDATE adaptive_entry_exit_shadow SET
@@ -418,6 +487,9 @@ def process_forward_closed_candles(
                             "simulation_policy": "FORWARD_ONLY_AFTER_ACTIVATION_V3",
                             "exchange_mutations": 0, "live_order_submission": False,
                             "funding_coverage_verified": bool(funding_coverage_verified),
+                            "target_horizon_minutes": target_horizon,
+                            "max_holding_candles": geometry_max_hold,
+                            "pretrade_economics": result.get("pretrade_economics"),
                             "cost_assumptions": {"fee_bps_per_side": fee_bps_per_side, "slippage_bps_per_side": slippage_bps_per_side},
                         }, sort_keys=True),
                         datetime.now(timezone.utc).isoformat(), trade_key,
@@ -449,21 +521,26 @@ def process_forward_closed_candles(
                         raise ValueError("invalid_shadow_strategy_filter")
                     stop_atr = float(geometry["stop_atr"])
                     target_multiplier = float(geometry["target_multiplier"])
+                    target_horizon = int(geometry.get("target_horizon_minutes", 15))
+                    geometry_max_hold = int(geometry.get("max_holding_candles", max_holding_candles))
                     if not (0.1 <= stop_atr <= 5 and 0.1 <= target_multiplier <= 5):
                         raise ValueError("invalid_shadow_geometry")
-                    geometry_key = f"{selected_strategy or '*'}|{stop_atr:g}|{target_multiplier:g}"
+                    if target_horizon not in {15, 60, 240} or not 1 <= geometry_max_hold <= 200:
+                        raise ValueError("invalid_shadow_horizon_or_holding_limit")
+                    geometry_key = f"{selected_strategy or '*'}|{target_horizon}|{geometry_max_hold}|{stop_atr:g}|{target_multiplier:g}"
                     if signal_time <= blocked_until.get(geometry_key, -1):
                         continue
                     result = _simulate(
                         candles, index, stop_atr=stop_atr, target_multiplier=target_multiplier,
                         fee_bps_per_side=fee_bps_per_side, slippage_bps_per_side=slippage_bps_per_side,
-                        funding_events=events, max_holding_candles=max_holding_candles,
+                        funding_events=events, max_holding_candles=geometry_max_hold,
+                        target_horizon_minutes=target_horizon, enforce_pretrade_net_rr=True,
                     )
                     if result.get("status") == "REJECTED":
                         continue
                     trade_key = (
                         f"{canonical}|15m|{signal_time}|{strategy}|{side}|"
-                        f"{stop_atr:g}|{target_multiplier:g}|v3"
+                        f"{stop_atr:g}|{target_multiplier:g}|{target_horizon}|{geometry_max_hold}|v3"
                     )
                     metadata = {
                         "mode": SHADOW_MODE,
@@ -471,6 +548,9 @@ def process_forward_closed_candles(
                         "exchange_mutations": 0, "live_order_submission": False,
                         "funding_events_observed": len(events),
                         "funding_coverage_verified": bool(funding_coverage_verified),
+                        "target_horizon_minutes": target_horizon,
+                        "max_holding_candles": geometry_max_hold,
+                        "pretrade_economics": result.get("pretrade_economics"),
                         "cost_assumptions": {"fee_bps_per_side": fee_bps_per_side, "slippage_bps_per_side": slippage_bps_per_side},
                         "limitations": [
                             "Only candles newer than the durable activation cursor are eligible.",

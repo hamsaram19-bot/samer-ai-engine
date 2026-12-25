@@ -9,7 +9,7 @@ import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from app.adaptive_entry_exit_shadow import process_forward_closed_candles, summarize_shadow_trades
+from app.adaptive_entry_exit_shadow import SUPPORTED_ENTRY_SHADOW_SYMBOLS, process_forward_closed_candles, summarize_shadow_trades
 
 logger = logging.getLogger("samer.toobit.entry_exit_shadow")
 CycleCallable = Callable[[str], Awaitable[dict[str, Any]]]
@@ -37,8 +37,7 @@ def entry_exit_shadow_symbols() -> list[str]:
         if re.fullmatch(r"[A-Z0-9]{2,20}-SWAP-USDT", symbol) and symbol not in result:
             result.append(symbol)
     # The candidate set is deliberately restricted to symbols with OOS-screened geometries.
-    allowed = {"BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT"}
-    return [symbol for symbol in result if symbol in allowed]
+    return [symbol for symbol in result if symbol in SUPPORTED_ENTRY_SHADOW_SYMBOLS]
 
 
 async def adaptive_entry_exit_shadow_background_worker(

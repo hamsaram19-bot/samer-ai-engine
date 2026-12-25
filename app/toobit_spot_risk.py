@@ -108,7 +108,7 @@ class SQLiteSpotRiskState:
             seen.add(symbol)
             normalized.append((symbol, cluster, str(notional)))
 
-        with self._connect() as db:
+        with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
                 old = db.execute(
@@ -184,7 +184,9 @@ class SQLiteSpotRiskState:
         if not (daily_soft < daily_hard <= 100 and peak_soft < peak_hard <= 100
                 and cluster_soft < cluster_hard <= 100):
             raise SpotRiskStateError("risk_thresholds_out_of_bounds")
-        with self._connect() as db:
+        max_age = _decimal(max_snapshot_age_seconds, "max_snapshot_age_seconds", allow_zero=False)
+        current_time = _utc(now if now is not None else datetime.now(timezone.utc))
+        with closing(self._connect()) as db:
             state = db.execute(
                 "SELECT * FROM samer_spot_risk_state WHERE portfolio_id=?",
                 (self.portfolio_id,),

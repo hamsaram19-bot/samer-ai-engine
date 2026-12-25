@@ -440,6 +440,7 @@ def compare_stop_geometry_out_of_sample(
         "live_stop_policy_changed": False,
         "funding_coverage_verified": bool(funding_coverage_verified),
         "comparisons": comparisons,
+        "strategy_signal_diagnostics": strategy_signal_diagnostics,
         "warning": (
             "A candidate is only eligible for shadow testing after adequate OOS and walk-forward results "
             "with verified full funding coverage. No result authorizes live promotion by itself."
@@ -483,6 +484,7 @@ def compare_exit_geometry_out_of_sample(
         targets.append(1.0)
 
     comparisons = []
+    strategy_signal_diagnostics: dict[str, dict[str, int]] = {}
     signal_cache: dict[int, tuple[dict[str, Any], dict[str, Any] | None]] = {}
     for stop_multiplier in sorted(stops):
         for target_multiplier in sorted(targets):
@@ -498,6 +500,8 @@ def compare_exit_geometry_out_of_sample(
                 strategy_id_filter=strategy_id_filter,
                 _signal_cache=signal_cache,
             )
+            if not strategy_signal_diagnostics:
+                strategy_signal_diagnostics = result.get("strategy_signal_diagnostics", {})
             oos = result["validation"]["out_of_sample"]
             folds = result["validation"]["walk_forward"]["folds"]
             active_folds = [fold for fold in folds if fold["trades"] > 0]

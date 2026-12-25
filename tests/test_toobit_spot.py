@@ -38,6 +38,17 @@ class SpotOrderValidationTests(unittest.TestCase):
             prepare_spot_order(INFO, symbol="FAKEUSDT", side="BUY", order_type="MARKET",
                                quantity="25")
 
+
+    def test_limit_order_below_min_notional_is_rejected(self):
+        with self.assertRaisesRegex(SpotAdapterError, "min_notional"):
+            prepare_spot_order(INFO, symbol="BTCUSDT", side="BUY", order_type="LIMIT",
+                               quantity="0.0001", price="10000.00")
+
+    def test_market_buy_below_min_notional_is_rejected(self):
+        with self.assertRaisesRegex(SpotAdapterError, "min_notional"):
+            prepare_spot_order(INFO, symbol="BTCUSDT", side="BUY", order_type="MARKET",
+                               quantity="4.99")
+
     def test_market_order_rejects_price(self):
         with self.assertRaisesRegex(SpotAdapterError, "must_not_include_price"):
             prepare_spot_order(INFO, symbol="BTCUSDT", side="BUY", order_type="MARKET",

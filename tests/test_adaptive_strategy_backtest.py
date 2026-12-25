@@ -94,7 +94,7 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
 
     def test_oos_walkforward_reports_per_strategy_metrics(self):
         result = run_regime_adaptive_backtest(
-            rising_candles(220), minimum_oos_trades=1,
+            rising_candles(400), minimum_oos_trades=1,
             stop_atr_multiplier=0.5, target_move_multiplier=3.0,
             enforce_pretrade_net_rr=True,
             funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],

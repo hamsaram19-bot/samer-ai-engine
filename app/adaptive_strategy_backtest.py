@@ -113,6 +113,7 @@ def run_regime_adaptive_backtest(
     fee_rate = fee_bps_per_side / 10000.0
     slippage_rate = slippage_bps_per_side / 10000.0
     trades = []
+    strategy_signal_diagnostics: dict[str, dict[str, int]] = {}
     i = 59
     while i < len(candles) - 1:
         cached = _signal_cache.get(i) if _signal_cache is not None else None
@@ -136,6 +137,20 @@ def run_regime_adaptive_backtest(
         else:
             decision, objective = cached
             side = decision["side"]
+        if side in {"LONG", "SHORT"}:
+            strategy_key = str(decision.get("strategy_id") or "UNKNOWN")
+            diagnostics = strategy_signal_diagnostics.setdefault(
+                strategy_key,
+                {"directional_signals": 0, "edge_present": 0, "weak_edge": 0, "objective_unavailable": 0, "accepted_entries": 0},
+            )
+            diagnostics["directional_signals"] += 1
+            objective_status = objective.get("status") if isinstance(objective, dict) else None
+            if objective_status == "15M_EDGE_PRESENT":
+                diagnostics["edge_present"] += 1
+            elif objective_status == "WEAK_15M_DIRECTIONAL_EDGE":
+                diagnostics["weak_edge"] += 1
+            else:
+                diagnostics["objective_unavailable"] += 1
         if side not in {"LONG", "SHORT"}:
             i += 1
             continue
@@ -150,6 +165,7 @@ def run_regime_adaptive_backtest(
         if objective is None or objective.get("status") != "15M_EDGE_PRESENT":
             i += 1
             continue
+        strategy_signal_diagnostics[str(decision.get("strategy_id") or "UNKNOWN")]["accepted_entries"] += 1
         distance = max(float(decision["atr"]) * stop_atr_multiplier, entry_reference * 0.001)
         stop = entry_reference - distance if side == "LONG" else entry_reference + distance
         # Research-only scaling of the model's directional target. The
@@ -322,6 +338,7 @@ def run_regime_adaptive_backtest(
         },
         "strategy_performance": strategy_groups,
         "out_of_sample_strategy_performance": oos_strategy_groups,
+        "strategy_signal_diagnostics": strategy_signal_diagnostics,
         "trades_detail": trades[-200:],
         "assumptions": {
             "signal_bar": "validated_closed_candle_only",

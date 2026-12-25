@@ -135,8 +135,10 @@ def _simulate(
     reason = "MAX_HOLD"
     for j in range(entry_index, last_index + 1):
         bar = candles[j]
-        favorable = ((float(bar["high"]) / entry_reference - 1) * direction * 100)
-        adverse = ((float(bar["low"]) / entry_reference - 1) * direction * 100)
+        favorable_price = float(bar["high"] if side == "LONG" else bar["low"])
+        adverse_price = float(bar["low"] if side == "LONG" else bar["high"])
+        favorable = (favorable_price / entry_reference - 1) * direction * 100
+        adverse = (adverse_price / entry_reference - 1) * direction * 100
         max_fav = max(max_fav, favorable)
         max_adv = min(max_adv, adverse)
         hit_stop = float(bar["low"]) <= stop if side == "LONG" else float(bar["high"]) >= stop
@@ -189,7 +191,8 @@ def process_closed_candles(
     candidates: tuple[dict[str, float], ...] | None = None,
     funding_events: list[dict[str, Any]] | None = None,
     fee_bps_per_side: float = 5.0, slippage_bps_per_side: float = 2.0,
-    max_holding_candles: int = 20, db_path: str | None = None,
+    max_holding_candles: int = 20, funding_coverage_verified: bool = False,
+    db_path: str | None = None,
 ) -> dict[str, Any]:
     """Idempotently evaluate every new closed signal candle; never submits orders."""
     canonical = str(symbol or "").strip().upper()
@@ -234,7 +237,7 @@ def process_closed_candles(
                     metadata = {
                         "mode": SHADOW_MODE, "exchange_mutations": 0,
                         "live_order_submission": False, "funding_events_observed": len(events),
-                        "funding_coverage_verified": bool(events),
+                        "funding_coverage_verified": bool(funding_coverage_verified),
                         "cost_assumptions": {"fee_bps_per_side": fee_bps_per_side, "slippage_bps_per_side": slippage_bps_per_side},
                         "limitations": ["Hypothetical next-bar-open fills; no live fill claim.", "Funding is included only for supplied timestamped events.", "Intrabar stop/target ambiguity resolves to stop first."],
                     }
@@ -288,8 +291,8 @@ def list_shadow_trades(symbol: str | None = None, limit: int = 100, *, db_path: 
             args.append(symbol.strip().upper())
         query += " ORDER BY signal_time_ms DESC LIMIT ?"
         args.append(limit)
-        rows = db.execute(query, args).fetchall()
-        names = [item[0] for item in db.execute(query.replace("SELECT trade_key,symbol,timeframe,signal_time_ms,strategy_id,side,status,entry_time_ms,entry_price,stop_price,target_price,exit_time_ms,exit_price,exit_reason,gross_return_pct,fees_pct,slippage_pct,funding_return_pct,net_return_pct,max_favorable_excursion_pct,max_adverse_excursion_pct,candles_held,metadata_json", "SELECT trade_key,symbol,timeframe,signal_time_ms,strategy_id,side,status,entry_time_ms,entry_price,stop_price,target_price,exit_time_ms,exit_price,exit_reason,gross_return_pct,fees_pct,slippage_pct,funding_return_pct,net_return_pct,max_favorable_excursion_pct,max_adverse_excursion_pct,candles_held,metadata_json", 1), args).description]
-        return [dict(zip(names, row)) for row in rows]
+        cursor = db.execute(query, args)
+        names = [item[0] for item in cursor.description]
+        return [dict(zip(names, row)) for row in cursor.fetchall()]
     finally:
         db.close()

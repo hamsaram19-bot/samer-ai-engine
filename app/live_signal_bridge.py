@@ -988,7 +988,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         research_net_rr = (
             research_net_reward / research_net_loss if research_net_loss > 0 else Decimal("0")
         )
-        logger.info(
+        logger.warning(
             "LIVE_STOP_GEOMETRY_RESEARCH symbol=%s side=%s mode=DIAGNOSTIC_ONLY "
             "current_stop_distance_atr=%s candidate_stop_distance_atr=%s "
             "target_move_atr=%s current_net_rr=%s candidate_net_reward=%s "
@@ -1004,7 +1004,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             str(research_net_reward > 0 and research_net_rr >= MIN_NET_REWARD_RISK_RATIO).lower(),
         )
     except (LiveSignalPreflightError, ArithmeticError, KeyError, TypeError, ValueError) as research_exc:
-        logger.info(
+        logger.warning(
             "LIVE_STOP_GEOMETRY_RESEARCH symbol=%s side=%s mode=DIAGNOSTIC_ONLY "
             "status=UNAVAILABLE reason=%s execution_stop_unchanged=true",
             symbol, side, str(research_exc)[:100],

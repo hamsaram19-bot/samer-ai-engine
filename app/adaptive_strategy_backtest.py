@@ -10,6 +10,25 @@ from app.adaptive_strategy_engine import select_regime_aware_strategy
 from app.short_horizon_objective import evaluate_15m_trade_objective
 
 
+MIN_SHADOW_NET_REWARD_RISK_RATIO = 2.0
+
+
+def _shadow_candidate_eligible(
+    oos: dict[str, Any], *, funding_verified: bool, enough_sample: bool,
+    active_folds: int, positive_folds: int,
+) -> bool:
+    """Require the same minimum net reward/risk floor as live preflight before Shadow eligibility."""
+    net_rr = oos.get("mean_net_reward_risk_ratio")
+    return bool(
+        funding_verified and enough_sample
+        and isinstance(net_rr, (int, float)) and math.isfinite(net_rr)
+        and net_rr >= MIN_SHADOW_NET_REWARD_RISK_RATIO
+        and (oos.get("net_return_pct") or 0) > 0
+        and (oos.get("profit_factor") or 0) > 1
+        and active_folds >= 3 and positive_folds >= 3
+    )
+
+
 def _metrics(trades: list[dict[str, Any]], *, risk_fraction_pct: float, leverage_cap: float) -> dict[str, Any]:
     equity = peak = 1.0
     max_drawdown = 0.0
@@ -42,6 +61,9 @@ def _metrics(trades: list[dict[str, Any]], *, risk_fraction_pct: float, leverage
         "expectancy_per_trade_pct_equity": round(mean(returns), 5) if returns else None,
         "profit_factor": round(gross_profit / gross_loss, 4) if gross_loss else None,
         "max_drawdown_pct": round(max_drawdown, 4),
+        "mean_net_reward_risk_ratio": round(
+            mean([trade["net_reward_risk_ratio"] for trade in trades if trade.get("net_reward_risk_ratio") is not None]), 5
+        ) if any(trade.get("net_reward_risk_ratio") is not None for trade in trades) else None,
         "position_sizing": {
             "risk_budget_pct_equity": risk_fraction_pct,
             "leverage_cap": leverage_cap,
@@ -486,12 +508,9 @@ def compare_stop_geometry_out_of_sample(
                 "folds": folds,
             },
             "sample_adequate": enough_sample,
-            "candidate_for_shadow_only": bool(
-                funding_verified and enough_sample
-                and (oos["net_return_pct"] or 0) > 0
-                and (oos["profit_factor"] or 0) > 1
-                and len(folds_with_trades) >= 3
-                and positive_folds >= 3
+            "candidate_for_shadow_only": _shadow_candidate_eligible(
+                oos, funding_verified=funding_verified, enough_sample=enough_sample,
+                active_folds=len(folds_with_trades), positive_folds=positive_folds,
             ),
         })
     return {
@@ -585,11 +604,9 @@ def compare_exit_geometry_out_of_sample(
                     "folds": folds,
                 },
                 "sample_adequate": enough_sample,
-                "candidate_for_shadow_only": bool(
-                    funding_verified and enough_sample
-                    and (oos["net_return_pct"] or 0) > 0
-                    and (oos["profit_factor"] or 0) > 1
-                    and len(active_folds) >= 3 and positive_folds >= 3
+                "candidate_for_shadow_only": _shadow_candidate_eligible(
+                    oos, funding_verified=funding_verified, enough_sample=enough_sample,
+                    active_folds=len(active_folds), positive_folds=positive_folds,
                 ),
             })
     return {
@@ -598,6 +615,7 @@ def compare_exit_geometry_out_of_sample(
         "candles_used": len(candles),
         "same_data_and_costs_for_all_candidates": True,
         "automatic_parameter_promotion": False,
+        "shadow_minimum_net_reward_risk_ratio": MIN_SHADOW_NET_REWARD_RISK_RATIO,
         "live_execution_changed": False,
         "live_stop_policy_changed": False,
         "live_target_policy_changed": False,

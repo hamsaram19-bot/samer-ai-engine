@@ -10,12 +10,15 @@ import hmac
 import os
 import re
 import time
+from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
 from typing import Any, Mapping
 from urllib.parse import urlencode
 
 import httpx
 from fastapi import APIRouter, Header, HTTPException
+from app.toobit_spot_ledger import SQLiteSpotOrderLedger
+from app.toobit_spot_reconciliation import reconcile_exact_order, SpotReconciliationError
 
 BASE_URL = "https://api.toobit.com"
 TIMEOUT = httpx.Timeout(12.0, connect=5.0)
@@ -199,3 +202,86 @@ async def spot_engine_status(authorization: str | None = Header(default=None)):
         "live_order_submission": False,
         "live_order_submission_reason": "separate_safety_release_required",
     }
+
+
+def _spot_ledger() -> SQLiteSpotOrderLedger:
+    path = os.getenv("SAMER_SQLITE_PATH", "").strip()
+    if not path:
+        raise SpotAdapterError("spot_persistent_database_path_unconfigured")
+    return SQLiteSpotOrderLedger(path)
+
+
+def _local_created_ms(value: str) -> int:
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            raise ValueError()
+        return int(stamp.timestamp() * 1000)
+    except (ValueError, TypeError, AttributeError):
+        raise SpotAdapterError("invalid_local_order_created_at") from None
+
+
+@router.get("/api/private/toobit/spot/order")
+async def spot_query_order(client_order_id: str, authorization: str | None = Header(default=None)):
+    _authorize(authorization)
+    if not client_order_id or len(client_order_id) > 64:
+        raise HTTPException(status_code=422, detail="invalid_client_order_id")
+    try:
+        return await _request("GET", "/api/v1/spot/order",
+                              {"origClientOrderId": client_order_id}, signed=True)
+    except SpotAdapterError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+
+
+@router.get("/api/private/toobit/spot/trades")
+async def spot_account_trades(symbol: str, start_time: int | None = None,
+                              end_time: int | None = None,
+                              authorization: str | None = Header(default=None)):
+    _authorize(authorization)
+    symbol = symbol.upper()
+    if not _SYMBOL.fullmatch(symbol):
+        raise HTTPException(status_code=422, detail="invalid_spot_symbol")
+    if ((start_time is not None and start_time <= 0)
+            or (end_time is not None and end_time <= 0)
+            or (start_time is not None and end_time is not None and start_time > end_time)):
+        raise HTTPException(status_code=422, detail="invalid_trade_time_range")
+    try:
+        result = await _request("GET", "/api/v1/account/trades",
+            {"symbol": symbol, "startTime": start_time, "endTime": end_time, "limit": 1000}, signed=True)
+        if not isinstance(result, list):
+            raise SpotAdapterError("invalid_spot_trade_list_response")
+        return {"symbol": symbol, "rows": result, "page_limit": 1000,
+                "possibly_truncated": len(result) >= 1000}
+    except SpotAdapterError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+
+
+@router.post("/api/private/toobit/spot/reconcile/{idempotency_key}")
+async def spot_reconcile_order(idempotency_key: str, authorization: str | None = Header(default=None)):
+    _authorize(authorization)
+    if not idempotency_key or len(idempotency_key) > 128:
+        raise HTTPException(status_code=422, detail="invalid_idempotency_key")
+    try:
+        ledger = _spot_ledger()
+        local = ledger.get_order(idempotency_key)
+        if local is None:
+            raise HTTPException(status_code=404, detail="spot_order_intent_not_found")
+        order = await _request("GET", "/api/v1/spot/order",
+            {"origClientOrderId": local.client_order_id}, signed=True)
+        if not isinstance(order, dict):
+            raise SpotAdapterError("invalid_spot_order_response")
+        start_ms = _local_created_ms(local.created_at)
+        trades = await _request("GET", "/api/v1/account/trades",
+            {"symbol": local.symbol, "startTime": start_ms, "endTime": int(time.time() * 1000),
+             "limit": 1000}, signed=True)
+        if not isinstance(trades, list):
+            raise SpotAdapterError("invalid_spot_trade_list_response")
+        result = reconcile_exact_order(ledger, idempotency_key, order, trades)
+        result["trade_page_limit_reached"] = len(trades) >= 1000
+        if result["trade_page_limit_reached"]:
+            result["fills_complete"] = False
+        return result
+    except HTTPException:
+        raise
+    except (SpotAdapterError, SpotReconciliationError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None

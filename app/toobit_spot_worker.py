@@ -21,6 +21,7 @@ from app.toobit_spot import (
     SpotAdapterError, _authorize, _request, normalize_spot_market_snapshot,
 )
 from app.toobit_spot_risk import SQLiteSpotRiskState, SpotRiskStateError
+from app.toobit_spot_position_risk import SQLiteSpotPositionRisk, SpotPositionRiskError
 from app.toobit_spot_strategy import evaluate_spot_candidate, SpotStrategyError
 
 logger = logging.getLogger("samer.toobit.spot.worker")
@@ -192,6 +193,51 @@ def _apply_risk_multiplier(candidate: dict[str, Any], multiplier: Decimal,
             "exchange_order_submitted": False}
 
 
+def _allocate_candidate_risk(
+    candidates: list[dict[str, Any]], *, equity: Decimal,
+    existing_open_risk: Decimal, max_portfolio_risk_pct: Decimal,
+    risk_multiplier: Decimal,
+) -> list[dict[str, Any]]:
+    """Allocate one shared portfolio risk budget across candidates deterministically."""
+    remaining = max(
+        Decimal(0),
+        equity * max_portfolio_risk_pct / Decimal("100") - existing_open_risk,
+    )
+    allocated: list[dict[str, Any]] = []
+    for source in candidates:
+        candidate = dict(source)
+        if not candidate.get("eligible"):
+            candidate.pop("_quantity_step", None)
+            candidate.pop("_minimum_notional", None)
+            allocated.append(candidate)
+            continue
+        step = _d(candidate.pop("_quantity_step"), "spot_quantity_step")
+        minimum = _d(candidate.pop("_minimum_notional"), "spot_minimum_notional")
+        quantity = _d(candidate.get("quantity"), "candidate_quantity")
+        unit_risk = _d(candidate.get("unit_risk_quote"), "candidate_unit_risk")
+        requested_risk = quantity * unit_risk
+        if requested_risk <= 0 or remaining <= 0:
+            candidate.update({
+                "eligible": False, "side": "NEUTRAL",
+                "reason": "PORTFOLIO_RISK_CAP_REACHED", "quantity": "0",
+                "exchange_order_submitted": False,
+            })
+            allocated.append(candidate)
+            continue
+        budget_multiplier = min(
+            risk_multiplier, min(Decimal("1"), remaining / requested_risk)
+        )
+        final = _apply_risk_multiplier(candidate, budget_multiplier, step, minimum)
+        if final.get("eligible"):
+            used = _d(final.get("quantity"), "allocated_quantity") * unit_risk
+            remaining = max(Decimal(0), remaining - used)
+            final["allocated_portfolio_risk_quote"] = str(used)
+        else:
+            final["allocated_portfolio_risk_quote"] = "0"
+        allocated.append(final)
+    return allocated
+
+
 async def run_spot_readonly_cycle() -> dict[str, Any]:
     """Run one read-only account/market/strategy/risk cycle."""
     async with _CYCLE_LOCK:
@@ -221,6 +267,9 @@ async def run_spot_readonly_cycle() -> dict[str, Any]:
             balances, pairs, quote_asset, exchange_ms,
         )
         quote_balance = balances.get(quote_asset, {}).get("free", Decimal(0))
+        position_risk_state = SQLiteSpotPositionRisk(path)
+        existing_open_risk = position_risk_state.open_risk_quote()
+        managed_positions = position_risk_state.list_open_positions()
         risk_state = SQLiteSpotRiskState(path)
         snapshot_id = f"spot-{exchange_ms}-{started_ms}"
         risk_state.record_snapshot(
@@ -238,6 +287,11 @@ async def run_spot_readonly_cycle() -> dict[str, Any]:
         )
         if not risk.get("ready"):
             return {"state": "RISK_STATE_NOT_READY", "risk": risk,
+                    "candidates": [], "exchange_order_submitted": False}
+        if not risk.get("eligible"):
+            return {"state": "RISK_LIMIT_BLOCKED", "risk": risk,
+                    "managed_open_position_risk_quote": str(existing_open_risk),
+                    "managed_open_position_count": len(managed_positions),
                     "candidates": [], "exchange_order_submitted": False}
 
         async def evaluate_symbol(symbol: str) -> dict[str, Any]:
@@ -264,7 +318,7 @@ async def run_spot_readonly_cycle() -> dict[str, Any]:
             candidate = evaluate_spot_candidate(
                 candles=market["candles"], now_ms=market["exchange_time_ms"],
                 quote_balance=quote_balance, equity=equity,
-                existing_open_risk=Decimal(0),
+                existing_open_risk=existing_open_risk,
                 orderbook_imbalance=market["orderbook_imbalance"],
                 trade_flow_imbalance=market["trade_flow_imbalance"],
                 spread_bps=market["spread_bps"],
@@ -275,19 +329,24 @@ async def run_spot_readonly_cycle() -> dict[str, Any]:
                 max_quote_allocation_pct=_env_decimal("SAMER_SPOT_MAX_QUOTE_ALLOCATION_PCT", "10"),
                 min_notional=minimum, quantity_step=step, price_tick=tick,
             )
-            final = _apply_risk_multiplier(
-                candidate, _d(risk["sizing_multiplier"], "spot_risk_multiplier", zero=True),
-                step, minimum,
-            )
-            return {"symbol": symbol, **final, "market_snapshot_time_ms": market["exchange_time_ms"],
+            return {"symbol": symbol, **candidate, "_quantity_step": str(step),
+                    "_minimum_notional": str(minimum),
+                    "market_snapshot_time_ms": market["exchange_time_ms"],
                     "market_data_age_checked": True, "exchange_order_submitted": False}
 
-        candidates = await asyncio.gather(*(evaluate_symbol(symbol) for symbol in symbols))
+        raw_candidates = await asyncio.gather(*(evaluate_symbol(symbol) for symbol in symbols))
+        candidates = _allocate_candidate_risk(
+            raw_candidates, equity=equity, existing_open_risk=existing_open_risk,
+            max_portfolio_risk_pct=_env_decimal("SAMER_SPOT_MAX_PORTFOLIO_RISK_PCT", "5"),
+            risk_multiplier=_d(risk["sizing_multiplier"], "spot_risk_multiplier", zero=True),
+        )
         return {
             "state": "READ_ONLY_EVALUATED", "cycle_started_at_ms": started_ms,
             "exchange_time_ms": exchange_ms, "quote_asset": quote_asset,
             "equity_quote": str(equity), "free_quote_balance": str(quote_balance),
             "portfolio_holdings_exposure_quote": str(portfolio_holdings_exposure),
+            "managed_open_position_risk_quote": str(existing_open_risk),
+            "managed_open_position_count": len(managed_positions),
             "valued_asset_count": len(balances), "risk": risk,
             "symbols_evaluated": len(candidates), "candidates": candidates,
             "exchange_order_submitted": False,

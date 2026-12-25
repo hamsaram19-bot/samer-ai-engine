@@ -192,6 +192,29 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
         self.assertEqual(diagnostics["accepted_entries"], 0)
         self.assertEqual(result["validation"]["out_of_sample"]["trades"], 0)
 
+    def test_breakout_gate_diagnostics_count_each_filter_stage(self):
+        decision = {
+            "side": "NEUTRAL", "strategy_id": "NONE", "strategy_version": "test",
+            "regime": "TRANSITIONAL", "setup_score": 0.0, "atr": 0.5,
+            "features": {
+                "prior_range_high": 100.0, "prior_range_low": 90.0,
+                "volume_ratio": 1.5, "return_5_pct": 0.5,
+            },
+        }
+        with patch(
+            "app.adaptive_strategy_backtest.select_regime_aware_strategy",
+            return_value=decision,
+        ):
+            result = run_regime_adaptive_backtest(
+                rising_candles(), strategy_id_filter="BREAKOUT", minimum_oos_trades=1,
+            )
+        diagnostics = result["strategy_signal_diagnostics"]["BREAKOUT"]
+        self.assertEqual(diagnostics["breakout_regime_candles"], len(rising_candles()) - 60)
+        self.assertEqual(diagnostics["range_break_up"], len(rising_candles()) - 60)
+        self.assertEqual(diagnostics["range_volume_up"], len(rising_candles()) - 60)
+        self.assertEqual(diagnostics["full_setup_up"], len(rising_candles()) - 60)
+        self.assertEqual(diagnostics["directional_signals"], 0)
+
     def test_filtered_strategy_diagnostics_include_zero_count_when_model_has_no_signals(self):
         decision = {
             "side": "LONG", "strategy_id": "TREND_FOLLOWING", "strategy_version": "test",

@@ -119,6 +119,12 @@ def run_regime_adaptive_backtest(
             "directional_signals": 0, "edge_present": 0, "weak_edge": 0,
             "objective_unavailable": 0, "accepted_entries": 0,
         }
+        if strategy_id_filter == "BREAKOUT":
+            strategy_signal_diagnostics[strategy_id_filter].update({
+                "breakout_regime_candles": 0, "range_break_up": 0,
+                "range_break_down": 0, "range_volume_up": 0,
+                "range_volume_down": 0, "full_setup_up": 0, "full_setup_down": 0,
+            })
     i = 59
     while i < len(candles) - 1:
         cached = _signal_cache.get(i) if _signal_cache is not None else None
@@ -142,6 +148,35 @@ def run_regime_adaptive_backtest(
         else:
             decision, objective = cached
             side = decision["side"]
+        if strategy_id_filter == "BREAKOUT":
+            diagnostics = strategy_signal_diagnostics["BREAKOUT"]
+            features = decision.get("features") if isinstance(decision.get("features"), dict) else {}
+            regime = decision.get("regime")
+            if regime in {"TRANSITIONAL", "HIGH_VOLATILITY"}:
+                diagnostics["breakout_regime_candles"] += 1
+                close = float(candles[i]["close"])
+                prior_high = features.get("prior_range_high")
+                prior_low = features.get("prior_range_low")
+                volume_ratio = features.get("volume_ratio")
+                ret_5 = features.get("return_5_pct")
+                threshold = 1.5 if regime == "HIGH_VOLATILITY" else 1.25
+                up = isinstance(prior_high, (int, float)) and close > prior_high
+                down = isinstance(prior_low, (int, float)) and close < prior_low
+                volume_ok = isinstance(volume_ratio, (int, float)) and volume_ratio >= threshold
+                positive = isinstance(ret_5, (int, float)) and ret_5 > 0
+                negative = isinstance(ret_5, (int, float)) and ret_5 < 0
+                if up:
+                    diagnostics["range_break_up"] += 1
+                    if volume_ok:
+                        diagnostics["range_volume_up"] += 1
+                        if positive:
+                            diagnostics["full_setup_up"] += 1
+                if down:
+                    diagnostics["range_break_down"] += 1
+                    if volume_ok:
+                        diagnostics["range_volume_down"] += 1
+                        if negative:
+                            diagnostics["full_setup_down"] += 1
         if side in {"LONG", "SHORT"} and (
             strategy_id_filter is None or decision.get("strategy_id") == strategy_id_filter
         ):

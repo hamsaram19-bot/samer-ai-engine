@@ -193,6 +193,49 @@ def _apply_risk_multiplier(candidate: dict[str, Any], multiplier: Decimal,
             "exchange_order_submitted": False}
 
 
+def _allocate_candidate_risk(
+    candidates: list[dict[str, Any]], *, equity: Decimal,
+    existing_open_risk: Decimal, max_portfolio_risk_pct: Decimal,
+    risk_multiplier: Decimal,
+) -> list[dict[str, Any]]:
+    """Allocate one shared portfolio risk budget across candidates deterministically."""
+    remaining = max(
+        Decimal(0),
+        equity * max_portfolio_risk_pct / Decimal("100") - existing_open_risk,
+    )
+    allocated: list[dict[str, Any]] = []
+    for source in candidates:
+        candidate = dict(source)
+        step = _d(candidate.pop("_quantity_step"), "spot_quantity_step")
+        minimum = _d(candidate.pop("_minimum_notional"), "spot_minimum_notional")
+        if not candidate.get("eligible"):
+            allocated.append(candidate)
+            continue
+        quantity = _d(candidate.get("quantity"), "candidate_quantity")
+        unit_risk = _d(candidate.get("unit_risk_quote"), "candidate_unit_risk")
+        requested_risk = quantity * unit_risk
+        if requested_risk <= 0 or remaining <= 0:
+            candidate.update({
+                "eligible": False, "side": "NEUTRAL",
+                "reason": "PORTFOLIO_RISK_CAP_REACHED", "quantity": "0",
+                "exchange_order_submitted": False,
+            })
+            allocated.append(candidate)
+            continue
+        budget_multiplier = min(
+            risk_multiplier, min(Decimal("1"), remaining / requested_risk)
+        )
+        final = _apply_risk_multiplier(candidate, budget_multiplier, step, minimum)
+        if final.get("eligible"):
+            used = _d(final.get("quantity"), "allocated_quantity") * unit_risk
+            remaining = max(Decimal(0), remaining - used)
+            final["allocated_portfolio_risk_quote"] = str(used)
+        else:
+            final["allocated_portfolio_risk_quote"] = "0"
+        allocated.append(final)
+    return allocated
+
+
 async def run_spot_readonly_cycle() -> dict[str, Any]:
     """Run one read-only account/market/strategy/risk cycle."""
     async with _CYCLE_LOCK:
@@ -279,14 +322,17 @@ async def run_spot_readonly_cycle() -> dict[str, Any]:
                 max_quote_allocation_pct=_env_decimal("SAMER_SPOT_MAX_QUOTE_ALLOCATION_PCT", "10"),
                 min_notional=minimum, quantity_step=step, price_tick=tick,
             )
-            final = _apply_risk_multiplier(
-                candidate, _d(risk["sizing_multiplier"], "spot_risk_multiplier", zero=True),
-                step, minimum,
-            )
-            return {"symbol": symbol, **final, "market_snapshot_time_ms": market["exchange_time_ms"],
+            return {"symbol": symbol, **candidate, "_quantity_step": str(step),
+                    "_minimum_notional": str(minimum),
+                    "market_snapshot_time_ms": market["exchange_time_ms"],
                     "market_data_age_checked": True, "exchange_order_submitted": False}
 
-        candidates = await asyncio.gather(*(evaluate_symbol(symbol) for symbol in symbols))
+        raw_candidates = await asyncio.gather(*(evaluate_symbol(symbol) for symbol in symbols))
+        candidates = _allocate_candidate_risk(
+            raw_candidates, equity=equity, existing_open_risk=existing_open_risk,
+            max_portfolio_risk_pct=_env_decimal("SAMER_SPOT_MAX_PORTFOLIO_RISK_PCT", "5"),
+            risk_multiplier=_d(risk["sizing_multiplier"], "spot_risk_multiplier", zero=True),
+        )
         return {
             "state": "READ_ONLY_EVALUATED", "cycle_started_at_ms": started_ms,
             "exchange_time_ms": exchange_ms, "quote_asset": quote_asset,

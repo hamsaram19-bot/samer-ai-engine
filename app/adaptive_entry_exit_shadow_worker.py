@@ -8,7 +8,7 @@ import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from app.adaptive_entry_exit_shadow import process_closed_candles
+from app.adaptive_entry_exit_shadow import process_closed_candles, summarize_shadow_trades
 
 logger = logging.getLogger("samer.toobit.entry_exit_shadow")
 CycleCallable = Callable[[str], Awaitable[dict[str, Any]]]
@@ -79,6 +79,21 @@ async def adaptive_entry_exit_shadow_background_worker(
                 )
                 print(line, flush=True)
                 logger.info("%s", line)
+                outcome = await asyncio.to_thread(summarize_shadow_trades, symbol)
+                outcome_line = (
+                    "TOOBIT_ENTRY_EXIT_SHADOW_OUTCOME "
+                    f"symbol={symbol} total={outcome['total_records']} "
+                    f"open={outcome['open_hypothetical_positions']} "
+                    f"closed={outcome['closed_hypothetical_trades']} "
+                    f"wins={outcome['winning_hypothetical_trades']} "
+                    f"losses={outcome['losing_hypothetical_trades']} "
+                    f"sum_net_pct={outcome['sum_trade_net_return_pct']} "
+                    f"sum_fees_pct={outcome['sum_trade_fees_pct']} "
+                    f"sum_funding_pct={outcome['sum_trade_funding_return_pct']} "
+                    "exchange_mutations=0 live_order_submission=False"
+                )
+                print(outcome_line, flush=True)
+                logger.info("%s", outcome_line)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

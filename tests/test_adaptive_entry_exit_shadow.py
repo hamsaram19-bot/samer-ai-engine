@@ -259,7 +259,36 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
                 shadow_worker.entry_exit_shadow_symbols(),
                 ["BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT"],
             )
-        self.assertEqual(shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS, frozenset())
+        self.assertEqual(shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS, frozenset({"ETH-SWAP-USDT"}))
+
+    def test_forward_shadow_waits_for_verified_funding_without_advancing_cursor(self):
+        bars = candles(100)
+        shadow.process_forward_closed_candles("ETH-SWAP-USDT", bars, db_path=self.db_path)
+        bars.extend(candles(102)[100:])
+        decision = {
+            "side": "LONG", "strategy_id": "TREND_FOLLOWING", "setup_score": 0.9, "atr": 0.5,
+        }
+        with patch.object(shadow, "select_regime_aware_strategy", return_value=decision):
+            unverified = shadow.process_forward_closed_candles(
+                "ETH-SWAP-USDT", bars,
+                funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
+                funding_coverage_verified=False,
+                db_path=self.db_path,
+            )
+            verified = shadow.process_forward_closed_candles(
+                "ETH-SWAP-USDT", bars,
+                funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
+                funding_coverage_verified=True,
+                db_path=self.db_path,
+            )
+        self.assertEqual(unverified["signals_created"], 0)
+        self.assertEqual(verified["signals_created"], 1)
+        rows = shadow.list_shadow_trades("ETH-SWAP-USDT", db_path=self.db_path)
+        self.assertEqual(len(rows), 1)
+        metadata = __import__("json").loads(rows[0]["metadata_json"])
+        self.assertTrue(metadata["funding_coverage_verified"])
+        self.assertGreaterEqual(metadata["pretrade_economics"]["net_reward_risk_ratio"], 2.0)
+        self.assertFalse(metadata["live_order_submission"])
 
     def test_no_default_forward_entries_without_oos_eligible_geometry(self):
         bars = candles(100)

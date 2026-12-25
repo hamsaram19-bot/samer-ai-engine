@@ -1117,7 +1117,11 @@ async def fetch_closed_candles(symbol: str, interval: str, limit: int = 100):
             if not valid_times:
                 raise HTTPException(status_code=502, detail="Toobit returned a page without candle timestamps")
             received_rows += len(raw)
-            next_cursor = max(valid_times) + interval_length
+            # Toobit's startTime boundary is exclusive. Reuse the last
+            # returned timestamp so the next page begins at the immediately
+            # following candle; adding one interval here skips a closed bar
+            # at every page seam and breaks 15m continuity.
+            next_cursor = max(valid_times)
             if next_cursor <= cursor:
                 raise HTTPException(status_code=502, detail="Toobit historical kline pagination did not advance")
             cursor = next_cursor

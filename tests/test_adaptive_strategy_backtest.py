@@ -8,6 +8,7 @@ from app.adaptive_strategy_backtest import (
     compare_stop_geometry_out_of_sample,
     compare_exit_geometry_out_of_sample,
     compare_strategy_exit_geometry_out_of_sample,
+    _shadow_candidate_eligible,
 )
 
 
@@ -20,6 +21,28 @@ def rising_candles(count=220):
 
 
 class AdaptiveStrategyBacktestTests(unittest.TestCase):
+    def test_shadow_candidate_requires_live_minimum_net_reward_risk(self):
+        base = {
+            "net_return_pct": 1.0,
+            "profit_factor": 1.2,
+            "minimum_net_reward_risk_ratio": 1.99,
+        }
+        common = {
+            "funding_verified": True,
+            "enough_sample": True,
+            "active_folds": 5,
+            "positive_folds": 4,
+        }
+        self.assertFalse(_shadow_candidate_eligible(base, **common))
+        qualified = {**base, "minimum_net_reward_risk_ratio": 2.0}
+        self.assertTrue(_shadow_candidate_eligible(qualified, **common))
+        self.assertFalse(_shadow_candidate_eligible(
+            qualified, **{**common, "funding_verified": False}
+        ))
+        self.assertFalse(_shadow_candidate_eligible(
+            qualified, **{**common, "positive_folds": 2}
+        ))
+
     def test_next_bar_cost_aware_holdout_and_strategy_groups(self):
         result = run_regime_adaptive_backtest(
             rising_candles(), fee_bps_per_side=5, slippage_bps_per_side=2,

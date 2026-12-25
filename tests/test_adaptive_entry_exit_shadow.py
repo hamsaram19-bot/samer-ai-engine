@@ -195,6 +195,51 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         self.assertGreaterEqual(metadata["pretrade_economics"]["net_reward_risk_ratio"], 2.0)
         self.assertFalse(metadata["live_order_submission"])
 
+    def test_simulator_rejects_long_target_below_entry(self):
+        bars = candles(82)
+        with patch.object(shadow, "select_regime_aware_strategy", return_value={
+            "side": "LONG", "strategy_id": "TREND_FOLLOWING", "setup_score": 0.9, "atr": 0.5,
+        }), patch.object(shadow, "evaluate_15m_trade_objective", return_value={
+            "status": "15M_EDGE_PRESENT", "target_price": 99.0,
+        }):
+            result = shadow._simulate(
+                bars, 60, stop_atr=0.5, target_multiplier=1.0,
+                fee_bps_per_side=5.0, slippage_bps_per_side=10.0,
+                funding_events=[], max_holding_candles=20,
+            )
+        self.assertEqual(result["status"], "REJECTED")
+        self.assertEqual(result["reason"], "INVALID_PROTECTIVE_GEOMETRY")
+
+    def test_open_shadow_refresh_preserves_original_pretrade_economics(self):
+        bars = candles(100)
+        shadow.process_forward_closed_candles("SOL-SWAP-USDT", bars, db_path=self.db_path)
+        bars.extend(candles(102)[100:])
+        bars[101].update({"open": 100.0, "high": 100.5, "low": 99.8, "close": 100.2})
+        decision = {
+            "side": "LONG", "strategy_id": "TREND_FOLLOWING", "setup_score": 0.9, "atr": 0.5,
+        }
+        objective = {
+            "status": "MULTI_HORIZON_EDGE_PRESENT", "target_price": 101.0, "atr_horizon": 1.0,
+        }
+        funding = [{"time": 1, "rate": 0.0001, "period": "8H"}]
+        with patch.object(shadow, "select_regime_aware_strategy", return_value=decision), \
+             patch.object(shadow, "evaluate_multi_horizon_trade_objective", return_value=objective):
+            first = shadow.process_forward_closed_candles(
+                "SOL-SWAP-USDT", bars, funding_events=funding,
+                funding_coverage_verified=True, db_path=self.db_path,
+            )
+            second = shadow.process_forward_closed_candles(
+                "SOL-SWAP-USDT", bars, funding_events=funding,
+                funding_coverage_verified=True, db_path=self.db_path,
+            )
+        self.assertEqual(first["signals_created"], 1)
+        self.assertEqual(second["open_or_updated"], 1)
+        rows = shadow.list_shadow_trades("SOL-SWAP-USDT", db_path=self.db_path)
+        metadata = __import__("json").loads(rows[0]["metadata_json"])
+        self.assertIsNotNone(metadata["pretrade_economics"])
+        self.assertGreaterEqual(metadata["pretrade_economics"]["net_reward_risk_ratio"], 2.0)
+        self.assertTrue(metadata["funding_coverage_verified"])
+
     def test_worker_keeps_existing_symbols_for_open_shadow_maintenance(self):
         with patch.dict("os.environ", {
             "SAMER_TOOBIT_ENTRY_EXIT_SHADOW_SYMBOLS": "BTC-SWAP-USDT,ETH-SWAP-USDT,SOL-SWAP-USDT"

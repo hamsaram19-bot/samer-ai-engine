@@ -215,7 +215,6 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         shadow.process_forward_closed_candles("SOL-SWAP-USDT", bars, db_path=self.db_path)
         bars.extend(candles(102)[100:])
         bars[101].update({"open": 100.0, "high": 100.5, "low": 99.8, "close": 100.2})
-        bars[102].update({"open": 100.2, "high": 100.6, "low": 99.8, "close": 100.3})
         decision = {
             "side": "LONG", "strategy_id": "TREND_FOLLOWING", "setup_score": 0.9, "atr": 0.5,
         }

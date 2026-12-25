@@ -3926,6 +3926,8 @@ async def read_live_toobit_reports(
         history_order_saved_id_count = len(saved_records)
         if load_error:
             return [], [load_error], False
+        if not fills:
+            return [], [], True
 
         windows: dict[str, list[int]] = {}
         for fill in fills:

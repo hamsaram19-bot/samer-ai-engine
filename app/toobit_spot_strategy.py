@@ -78,7 +78,10 @@ def evaluate_spot_candidate(*,candles:list[dict[str,Any]],now_ms:int,
         confirmations.append("ORDERBOOK_MISSING_SIZE_REDUCED")
         size_multiplier=min(size_multiplier,Decimal("0.75"))
     else:
-        book=_d(orderbook_imbalance,"orderbook_imbalance",True) if Decimal(str(orderbook_imbalance))>=0 else Decimal(str(orderbook_imbalance))
+        try:
+            book=Decimal(str(orderbook_imbalance))
+        except (InvalidOperation,TypeError,ValueError):
+            raise SpotStrategyError("invalid_orderbook_imbalance") from None
         if not book.is_finite() or book < -1 or book > 1: raise SpotStrategyError("invalid_orderbook_imbalance")
         if book<=Decimal("-0.15"):
             return {**base_result,"eligible":False,"side":"NEUTRAL",

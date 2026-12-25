@@ -23,6 +23,7 @@ def _shadow_candidate_eligible(
         funding_verified and enough_sample
         and isinstance(net_rr, (int, float)) and math.isfinite(net_rr)
         and net_rr >= MIN_SHADOW_NET_REWARD_RISK_RATIO
+        and oos.get("pretrade_funding_observations_complete") is True
         and (oos.get("net_return_pct") or 0) > 0
         and (oos.get("profit_factor") or 0) > 1
         and active_folds >= 3 and positive_folds >= 3
@@ -113,9 +114,22 @@ def _metrics(trades: list[dict[str, Any]], *, risk_fraction_pct: float, leverage
         "mean_net_reward_risk_ratio": round(
             mean([trade["net_reward_risk_ratio"] for trade in trades if trade.get("net_reward_risk_ratio") is not None]), 5
         ) if any(trade.get("net_reward_risk_ratio") is not None for trade in trades) else None,
+        "mean_pretrade_net_reward_risk_ratio": round(
+            mean([trade.get("pretrade_net_reward_risk_ratio") for trade in trades if trade.get("pretrade_net_reward_risk_ratio") is not None]), 5
+        ) if any(trade.get("pretrade_net_reward_risk_ratio") is not None for trade in trades) else None,
         "minimum_net_reward_risk_ratio": round(
-            min(trade["net_reward_risk_ratio"] for trade in trades if trade.get("net_reward_risk_ratio") is not None), 5
-        ) if any(trade.get("net_reward_risk_ratio") is not None for trade in trades) else None,
+            min(
+                trade.get("pretrade_net_reward_risk_ratio", trade.get("net_reward_risk_ratio"))
+                for trade in trades
+                if trade.get("pretrade_net_reward_risk_ratio", trade.get("net_reward_risk_ratio")) is not None
+            ), 5
+        ) if any(
+            trade.get("pretrade_net_reward_risk_ratio", trade.get("net_reward_risk_ratio")) is not None
+            for trade in trades
+        ) else None,
+        "pretrade_funding_observations_complete": bool(trades) and all(
+            trade.get("pretrade_funding_observation_available") is True for trade in trades
+        ),
         "position_sizing": {
             "risk_budget_pct_equity": risk_fraction_pct,
             "leverage_cap": leverage_cap,

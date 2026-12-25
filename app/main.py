@@ -1118,18 +1118,21 @@ async def fetch_closed_candles(symbol: str, interval: str, limit: int = 100):
                 )
                 cursor = end_ms
                 continue
-            pages.append(raw)
             valid_times = [int(item[0]) for item in raw if isinstance(item, list) and item]
             if not valid_times:
                 raise HTTPException(status_code=502, detail="Toobit returned a page without candle timestamps")
-            received_rows += len(raw)
-            # Toobit's startTime boundary is exclusive. Reuse the last
-            # returned timestamp so the next page begins at the immediately
-            # following candle; adding one interval here skips a closed bar
-            # at every page seam and breaks 15m continuity.
+            # Toobit's startTime boundary is exclusive for normal page seams,
+            # but its final short page can repeat the last candle at the cursor.
+            # Treat a duplicate-only terminal page as completion, not a 502.
             next_cursor = max(valid_times)
             if next_cursor <= cursor:
-                raise HTTPException(status_code=502, detail="Toobit historical kline pagination did not advance")
+                logger.info(
+                    "Toobit historical kline pagination reached duplicate terminal page symbol=%s interval=%s page=%s cursor=%s",
+                    symbol, interval, page_number, cursor,
+                )
+                break
+            pages.append(raw)
+            received_rows += len(raw)
             cursor = next_cursor
 
         if received_rows < target_rows:

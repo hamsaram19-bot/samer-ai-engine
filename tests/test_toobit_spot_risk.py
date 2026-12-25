@@ -1,7 +1,8 @@
 import tempfile
 import unittest
 from datetime import datetime, timezone, timedelta
-from pathlib import Path\nfrom decimal import Decimal
+from pathlib import Path
+from decimal import Decimal
 
 from app.toobit_spot_risk import SQLiteSpotRiskState, SpotRiskStateError
 

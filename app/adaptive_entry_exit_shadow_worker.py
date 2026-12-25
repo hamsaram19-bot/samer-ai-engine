@@ -30,7 +30,7 @@ def entry_exit_shadow_interval_seconds() -> int:
 
 
 def entry_exit_shadow_symbols() -> list[str]:
-    raw = os.getenv("SAMER_TOOBIT_ENTRY_EXIT_SHADOW_SYMBOLS", "BTC-SWAP-USDT,ETH-SWAP-USDT,SOL-SWAP-USDT,DOGE-SWAP-USDT,CATI-SWAP-USDT,ADA-SWAP-USDT")
+    raw = os.getenv("SAMER_TOOBIT_ENTRY_EXIT_SHADOW_SYMBOLS", "BTC-SWAP-USDT,ETH-SWAP-USDT,SOL-SWAP-USDT,DOGE-SWAP-USDT,CATI-SWAP-USDT,ADA-SWAP-USDT,GWEI-SWAP-USDT")
     result = []
     for value in raw.split(","):
         symbol = value.strip().upper()

@@ -73,6 +73,27 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         row = shadow.list_shadow_trades("BTC-SWAP-USDT", db_path=self.db_path)[0]
         self.assertEqual(row["exit_reason"], "STOP_LOSS")
 
+    def test_does_not_open_overlapping_positions_for_same_geometry(self):
+        bars = candles()
+
+        def repeated_signals(history):
+            if 60 <= len(history) <= 70:
+                return {"side": "LONG", "strategy_id": "TREND_FOLLOWING", "setup_score": 0.8, "atr": 1.0}
+            return {"side": "NEUTRAL", "strategy_id": "NONE", "setup_score": 0.0, "atr": 1.0}
+
+        with patch.object(shadow, "select_regime_aware_strategy", side_effect=repeated_signals), \
+             patch.object(shadow, "evaluate_15m_trade_objective", return_value={"status": "15M_EDGE_PRESENT", "target_price": 120.0}):
+            result = shadow.process_closed_candles(
+                "BTC-SWAP-USDT", bars, candidates=({"stop_atr": 1.0, "target_multiplier": 1.0},),
+                max_holding_candles=20, db_path=self.db_path,
+            )
+        rows = shadow.list_shadow_trades("BTC-SWAP-USDT", db_path=self.db_path)
+        self.assertEqual(result["signals_created"], 1)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["simulation_version"], 2)
+        self.assertEqual(rows[0]["status"], "CLOSED")
+        self.assertEqual(rows[0]["candles_held"], 21)
+
     def test_rejects_symbols_without_oos_candidate(self):
         with self.assertRaisesRegex(ValueError, "symbol_has_no_oos_shadow_candidate"):
             shadow.process_closed_candles("ETH-SWAP-USDT", candles(), db_path=self.db_path)

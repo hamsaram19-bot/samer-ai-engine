@@ -299,6 +299,8 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
             {"BREAKOUT": {
                 "directional_signals": 0, "edge_present": 0, "weak_edge": 0,
                 "objective_unavailable": 0, "accepted_entries": 0,
+                "net_economics_rejected": 0, "net_rr_below_minimum": 0,
+                "funding_observation_unavailable": 0,
                 "bars_evaluated": len(rising_candles()) - 60,
                 "transitional_regime_bars": 0, "high_volatility_regime_bars": 0,
                 "range_break_up_bars": 0, "range_break_down_bars": 0,

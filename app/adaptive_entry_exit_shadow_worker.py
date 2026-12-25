@@ -74,7 +74,8 @@ async def adaptive_entry_exit_shadow_background_worker(
                 )
                 line = (
                     "TOOBIT_ENTRY_EXIT_SHADOW_CYCLE "
-                    f"symbol={symbol} signals_created={summary['signals_created']} "
+                    f"symbol={symbol} mode={summary['mode']} initialized={summary.get('initialized', False)} "
+                    f"signals_created={summary['signals_created']} "
                     f"open_or_updated={summary['open_or_updated']} "
                     "exchange_mutations=0 live_order_submission=False"
                 )
@@ -83,7 +84,8 @@ async def adaptive_entry_exit_shadow_background_worker(
                 outcome = await asyncio.to_thread(summarize_shadow_trades, symbol)
                 outcome_line = (
                     "TOOBIT_ENTRY_EXIT_SHADOW_OUTCOME "
-                    f"symbol={symbol} total={outcome['total_records']} "
+                    f"symbol={symbol} mode=FORWARD_ONLY_AFTER_ACTIVATION "
+                    f"total={outcome['total_records']} "
                     f"open={outcome['open_hypothetical_positions']} "
                     f"closed={outcome['closed_hypothetical_trades']} "
                     f"wins={outcome['winning_hypothetical_trades']} "

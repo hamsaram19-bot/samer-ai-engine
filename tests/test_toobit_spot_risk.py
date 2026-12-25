@@ -35,7 +35,7 @@ class SpotRiskStateTests(unittest.TestCase):
         t = datetime(2026, 12, 25, 10, tzinfo=timezone.utc)
         self.snap("a", t, "1000")
         self.snap("b", t + timedelta(minutes=5), "970")
-        result = self.risk.evaluate()
+        result = self.evaluate()
         self.assertTrue(result["eligible"])
         self.assertEqual(result["sizing_multiplier"], "0.5")
         self.assertEqual(result["reason"], "SPOT_RISK_REDUCED")
@@ -98,7 +98,7 @@ class SpotRiskStateTests(unittest.TestCase):
         t = datetime(2026, 12, 25, 10, tzinfo=timezone.utc)
         self.snap("a", t, "1000")
         reopened = SQLiteSpotRiskState(self.path)
-        result = reopened.evaluate()
+        result = reopened.evaluate(now=t + timedelta(seconds=1))
         self.assertTrue(result["ready"])
         self.assertEqual(result["snapshot_id"], "a")
 

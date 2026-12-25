@@ -19,21 +19,16 @@ from app.adaptive_strategy_backtest import _pretrade_net_reward_risk, _projected
 
 SHADOW_MODE = "ADAPTIVE_ENTRY_EXIT_SHADOW_ONLY"
 INTERVAL_MS = 900_000
-# Only geometries that cleared the prior research-only OOS eligibility filter.
-# These are shadow candidates, never live execution settings.
+# Symbols remain supported for read-only history and open-row maintenance.
+# New entry geometries stay disabled until a strategy/horizon clears strict OOS
+# sample, funding, per-trade net-RR and walk-forward eligibility requirements.
 SUPPORTED_ENTRY_SHADOW_SYMBOLS = frozenset({"BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT"})
 
 
 DEFAULT_CANDIDATES: dict[str, tuple[dict[str, Any], ...]] = {
     "BTC-SWAP-USDT": (),
     "ETH-SWAP-USDT": (),
-    "SOL-SWAP-USDT": ({
-        "strategy_id": "TREND_FOLLOWING",
-        "stop_atr": 0.5,
-        "target_multiplier": 3.0,
-        "target_horizon_minutes": 60,
-        "max_holding_candles": 24,
-    },),
+    "SOL-SWAP-USDT": (),
 }
 ACTIVE_ENTRY_SHADOW_SYMBOLS = frozenset(
     symbol for symbol, geometries in DEFAULT_CANDIDATES.items() if geometries

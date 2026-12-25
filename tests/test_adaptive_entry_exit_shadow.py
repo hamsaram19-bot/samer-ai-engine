@@ -159,14 +159,28 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
     def test_eth_is_supported_by_read_only_shadow_api_symbol_allowlist(self):
         self.assertEqual(
             shadow.SUPPORTED_ENTRY_SHADOW_SYMBOLS,
-            frozenset({"BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT"}),
+            frozenset({"BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT", "DOGE-SWAP-USDT", "CATI-SWAP-USDT"}),
         )
         self.assertEqual(
             shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS,
-            frozenset({"ETH-SWAP-USDT"}),
+            frozenset({"ETH-SWAP-USDT", "DOGE-SWAP-USDT", "CATI-SWAP-USDT"}),
         )
         self.assertEqual(shadow.DEFAULT_CANDIDATES["BTC-SWAP-USDT"], ())
         self.assertEqual(shadow.DEFAULT_CANDIDATES["SOL-SWAP-USDT"], ())
+        self.assertEqual(shadow.DEFAULT_CANDIDATES["DOGE-SWAP-USDT"], ({
+            "strategy_id": "TREND_FOLLOWING",
+            "stop_atr": 1.0,
+            "target_multiplier": 5.0,
+            "target_horizon_minutes": 15,
+            "max_holding_candles": 20,
+        },))
+        self.assertEqual(shadow.DEFAULT_CANDIDATES["CATI-SWAP-USDT"], ({
+            "strategy_id": "TREND_FOLLOWING",
+            "stop_atr": 0.5,
+            "target_multiplier": 4.0,
+            "target_horizon_minutes": 60,
+            "max_holding_candles": 24,
+        },))
         self.assertEqual(shadow.DEFAULT_CANDIDATES["ETH-SWAP-USDT"], (
             {
                 "strategy_id": "TREND_FOLLOWING",
@@ -311,11 +325,11 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
 
     def test_worker_keeps_existing_symbols_for_open_shadow_maintenance(self):
         with patch.dict("os.environ", {
-            "SAMER_TOOBIT_ENTRY_EXIT_SHADOW_SYMBOLS": "BTC-SWAP-USDT,ETH-SWAP-USDT,SOL-SWAP-USDT"
+            "SAMER_TOOBIT_ENTRY_EXIT_SHADOW_SYMBOLS": "BTC-SWAP-USDT,ETH-SWAP-USDT,SOL-SWAP-USDT,DOGE-SWAP-USDT,CATI-SWAP-USDT"
         }):
             self.assertEqual(
                 shadow_worker.entry_exit_shadow_symbols(),
-                ["BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT"],
+                ["BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT", "DOGE-SWAP-USDT", "CATI-SWAP-USDT"],
             )
         self.assertEqual(shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS, frozenset({"ETH-SWAP-USDT"}))
 

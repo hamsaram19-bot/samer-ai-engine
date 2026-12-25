@@ -626,5 +626,46 @@ class ClosedHistoryPersistenceTests(unittest.IsolatedAsyncioTestCase):
 
 
 
+    async def test_archived_lifecycle_fills_expand_exit_order_history_window(self):
+        now_ms = int(time.time() * 1000)
+        open_ms = now_ms - 2 * 24 * 60 * 60 * 1000
+        close_ms = now_ms - 1_000
+        entry_fill = {
+            "id": "archived-entry-for-order-history",
+            "orderId": "archived-entry-order",
+            "symbol": "BTC-SWAP-USDT", "time": str(open_ms),
+            "side": "BUY_OPEN",
+        }
+        exit_fill = {
+            "id": "current-exit-for-order-history",
+            "orderId": "current-exit-order",
+            "symbol": "BTC-SWAP-USDT", "time": str(close_ms),
+            "side": "SELL_CLOSE",
+        }
+        closed = {
+            "id": "position-exit-order-history",
+            "symbol": "BTC-SWAP-USDT", "side": "LONG",
+            "status": "CLOSED", "openTime": str(open_ms),
+            "closeTime": str(close_ms),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            database = str(Path(directory) / "samer.db")
+            with patch.object(adapter, "_db_path", return_value=database):
+                saved = adapter._persist_report_history([], [], [entry_fill])
+            with sqlite3.connect(database) as db:
+                lifecycle_fills = adapter._load_persisted_attribution_trade_fills(
+                    db, [closed], [exit_fill], now_ms + 5_000,
+                )
+            windows = adapter._strategy_history_order_fill_windows(
+                lifecycle_fills, {"BTC-SWAP-USDT"},
+            )
+        self.assertEqual(saved, (True, None))
+        self.assertEqual(
+            {str(fill["id"]) for fill in lifecycle_fills},
+            {"archived-entry-for-order-history", "current-exit-for-order-history"},
+        )
+        self.assertEqual(windows["BTC-SWAP-USDT"], [open_ms, close_ms])
+
+
 if __name__ == "__main__":
     unittest.main()

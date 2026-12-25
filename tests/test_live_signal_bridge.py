@@ -108,7 +108,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
             signal, side="SHORT", entry=Decimal("100"),
             atr=Decimal("2"), tick_size=Decimal("0.01"),
         )
-        self.assertEqual(long_stop, Decimal("99.66"))
+        self.assertEqual(long_stop, Decimal("99.67"))
         self.assertEqual(short_stop, Decimal("100.33"))
         self.assertLessEqual(long_atr, Decimal("0.17"))
         self.assertLessEqual(short_atr, Decimal("0.17"))

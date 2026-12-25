@@ -92,6 +92,23 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
         ))
         self.assertTrue(result["validation"]["out_of_sample"]["pretrade_funding_observations_complete"])
 
+    def test_oos_walkforward_reports_per_strategy_metrics(self):
+        result = run_regime_adaptive_backtest(
+            rising_candles(220), minimum_oos_trades=1,
+            stop_atr_multiplier=0.5, target_move_multiplier=3.0,
+            enforce_pretrade_net_rr=True,
+            funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
+            funding_coverage_verified=True,
+        )
+        strategy_rows = result["out_of_sample_strategy_metrics"]
+        self.assertTrue(any(row["strategy_id"] == "TREND_FOLLOWING" for row in strategy_rows))
+        folds = result["validation"]["walk_forward"]["folds"]
+        self.assertTrue(all("strategy_performance" in fold for fold in folds))
+        self.assertTrue(any(
+            row["strategy_id"] == "TREND_FOLLOWING"
+            for fold in folds for row in fold["strategy_performance"]
+        ))
+
     def test_multi_horizon_objective_uses_only_complete_utc_bars(self):
         candles = rising_candles(321)
         objective = evaluate_multi_horizon_trade_objective(

@@ -159,7 +159,7 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
             funding_coverage_verified=False,
         )
         self.assertEqual(result["mode"], "PER_STRATEGY_JOINT_STOP_TARGET_GEOMETRY_OUT_OF_SAMPLE")
-        self.assertEqual(set(result["strategy_results"]), {"TREND_FOLLOWING", "MOMENTUM", "MEAN_REVERSION"})
+        self.assertEqual(set(result["strategy_results"]), {"TREND_FOLLOWING", "MOMENTUM", "MEAN_REVERSION", "BREAKOUT"})
         for strategy_id, isolated in result["strategy_results"].items():
             self.assertEqual(isolated["strategy_id_filter"], strategy_id)
             self.assertEqual(isolated["mode"], "STRATEGY_FILTERED_JOINT_STOP_TARGET_GEOMETRY")

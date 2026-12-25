@@ -305,7 +305,7 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
             )
         self.assertEqual(result["signals_created"], 0)
         self.assertEqual(shadow.list_shadow_trades("SOL-SWAP-USDT", db_path=self.db_path), [])
-        self.assertEqual(shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS, frozenset())
+        self.assertEqual(shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS, frozenset({"ETH-SWAP-USDT"}))
 
     def test_rejects_symbols_without_oos_candidate(self):
         with self.assertRaisesRegex(ValueError, "symbol_has_no_oos_shadow_candidate"):

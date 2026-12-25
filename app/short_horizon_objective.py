@@ -148,8 +148,19 @@ def evaluate_multi_horizon_trade_objective(
         raise ValueError("invalid_objective_horizon")
     if side not in {"LONG", "SHORT"}:
         raise ValueError("invalid_objective_side")
-    if not isinstance(candles, list) or len(candles) < 80:
-        raise ValueError("insufficient_multi_horizon_history")
+    if not isinstance(candles, list):
+        raise ValueError("invalid_multi_horizon_history")
+    if len(candles) < 80:
+        return {
+            "policy_version": f"samer-{horizon_minutes}m-aggregate-objective-v1",
+            "status": "INSUFFICIENT_CLOSED_HORIZON_BARS",
+            "horizon_minutes": horizon_minutes,
+            "horizon_candles": 1,
+            "closed_horizon_bars": 0,
+            "target_price": None,
+            "expected_move_atr": 0.0,
+            "score_is_probability": False,
+        }
     try:
         entry = float(entry_price)
     except (TypeError, ValueError, OverflowError):

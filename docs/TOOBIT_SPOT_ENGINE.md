@@ -12,6 +12,8 @@ This is an isolated Spot subsystem. Futures routes and execution remain separate
 - Authenticated account trade history reads with bounded fromId pagination and exact-match reconciliation.
 - Durable per-asset inventory reservation primitive with fresh balance snapshots, concurrency serialization and evidence-backed release/consume transitions.
 - FIFO realized-PnL calculator that accounts for fees in base, quote or a third asset with an explicit conversion rate.
+- Spot long-only adaptive strategy module reuses the shared regime-aware trend/mean-reversion/breakout/momentum selector; SHORT signals are neutralized for Spot.
+- Spot sizing logic includes quote-balance caps, aggregate risk headroom, order-book/trade-flow confirmation, spread limits, ATR-based stop/target geometry, fee/slippage estimates and exchange precision/min-notional checks.
 
 ## Private SAMER routes
 - GET /api/private/toobit/spot/status
@@ -35,7 +37,7 @@ All routes require internal bearer authentication. Reconciliation is read-only a
 2. Authenticated read-only verification against the actual Toobit account.
 3. Bounded trade-history pagination and reconciliation recovery for incomplete pages.
 4. Integration of per-asset reservations with the order lifecycle and exchange reconciliation.
-5. Spot-specific adaptive strategy, fee-aware sizing, aggregate risk controls, exits/protection, independent kill switch and reporting.
+5. Wire the new Spot strategy/sizing library into a live-data read-only evaluator and independent worker; add durable Spot drawdown/correlation risk state, exits/protection, independent kill switch and reporting.
 6. Separate explicit approval before implementing or enabling live order transport.
 
 Credentials are read from environment variables only; never commit secrets or log credential material.

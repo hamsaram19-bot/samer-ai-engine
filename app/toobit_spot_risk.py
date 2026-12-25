@@ -7,6 +7,7 @@ never read or written.
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -49,7 +50,7 @@ class SQLiteSpotRiskState:
         if not self.portfolio_id or len(self.portfolio_id) > 64:
             raise SpotRiskStateError("invalid_portfolio_id")
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as db:
+        with closing(self._connect()) as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS samer_spot_risk_state (
                     portfolio_id TEXT PRIMARY KEY,
@@ -59,6 +60,11 @@ class SQLiteSpotRiskState:
                     day_key TEXT NOT NULL,
                     day_start_equity TEXT NOT NULL,
                     high_water_equity TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS samer_spot_risk_snapshot_ids (
+                    portfolio_id TEXT NOT NULL,
+                    snapshot_id TEXT NOT NULL,
+                    PRIMARY KEY (portfolio_id, snapshot_id)
                 );
                 CREATE TABLE IF NOT EXISTS samer_spot_risk_exposure (
                     portfolio_id TEXT NOT NULL,
@@ -111,8 +117,15 @@ class SQLiteSpotRiskState:
                 ).fetchone()
                 if old and stamp <= _utc(old["snapshot_at"]):
                     raise SpotRiskStateError("stale_or_duplicate_risk_snapshot")
-                if old and old["snapshot_id"] == sid:
+                if db.execute(
+                    "SELECT 1 FROM samer_spot_risk_snapshot_ids WHERE portfolio_id=? AND snapshot_id=?",
+                    (self.portfolio_id, sid),
+                ).fetchone():
                     raise SpotRiskStateError("duplicate_snapshot_id")
+                db.execute(
+                    "INSERT INTO samer_spot_risk_snapshot_ids(portfolio_id,snapshot_id) VALUES (?,?)",
+                    (self.portfolio_id, sid),
+                )
                 if old and old["day_key"] == day_key:
                     day_start = _decimal(old["day_start_equity"], "day_start_equity", allow_zero=False)
                 else:
@@ -159,7 +172,8 @@ class SQLiteSpotRiskState:
         peak_drawdown_soft_pct: Any = "8",
         peak_drawdown_hard_pct: Any = "12",
         cluster_soft_pct: Any = "35",
-        cluster_hard_pct: Any = "50",
+        cluster_hard_pct: Any = "50", now: Any = None,
+        max_snapshot_age_seconds: Any = 300,
     ) -> dict[str, Any]:
         daily_soft = _decimal(daily_drawdown_soft_pct, "daily_soft")
         daily_hard = _decimal(daily_drawdown_hard_pct, "daily_hard", allow_zero=False)
@@ -179,20 +193,27 @@ class SQLiteSpotRiskState:
                 return {"ready": False, "eligible": False, "reason": "SPOT_RISK_STATE_UNINITIALIZED",
                         "sizing_multiplier": "0", "exchange_order_submitted": False}
             rows = db.execute(
-                """SELECT cluster,SUM(CAST(notional_quote AS REAL)) AS exposure
-                FROM samer_spot_risk_exposure WHERE portfolio_id=? AND snapshot_id=?
-                GROUP BY cluster""",
+                """SELECT cluster,notional_quote FROM samer_spot_risk_exposure
+                WHERE portfolio_id=? AND snapshot_id=?""",
                 (self.portfolio_id, state["snapshot_id"]),
             ).fetchall()
+        age_seconds = Decimal(str((current_time - _utc(state["snapshot_at"])).total_seconds()))
+        if age_seconds < Decimal("-30") or age_seconds > max_age:
+            return {"ready": False, "eligible": False, "reason": "SPOT_RISK_SNAPSHOT_STALE",
+                    "snapshot_id": state["snapshot_id"], "snapshot_age_seconds": str(age_seconds),
+                    "sizing_multiplier": "0", "exchange_order_submitted": False}
         equity = _decimal(state["equity"], "equity", allow_zero=False)
         day_start = _decimal(state["day_start_equity"], "day_start_equity", allow_zero=False)
         high_water = _decimal(state["high_water_equity"], "high_water_equity", allow_zero=False)
         daily_dd = max(Decimal(0), (day_start-equity)/day_start*100)
         peak_dd = max(Decimal(0), (high_water-equity)/high_water*100)
-        cluster_pcts = {
-            str(row["cluster"]): _decimal(row["exposure"], "cluster_exposure") / equity * 100
-            for row in rows
-        }
+        cluster_totals: dict[str, Decimal] = {}
+        for row in rows:
+            cluster = str(row["cluster"])
+            cluster_totals[cluster] = cluster_totals.get(cluster, Decimal(0)) + _decimal(
+                row["notional_quote"], "cluster_exposure"
+            )
+        cluster_pcts = {k: v / equity * 100 for k, v in cluster_totals.items()}
         max_cluster = max(cluster_pcts.values(), default=Decimal(0))
         hard_reasons = []
         if daily_dd >= daily_hard:
@@ -217,6 +238,7 @@ class SQLiteSpotRiskState:
                       ("SPOT_RISK_REDUCED" if multiplier < 1 else "SPOT_RISK_WITHIN_LIMITS"),
             "portfolio_id": self.portfolio_id,
             "snapshot_id": state["snapshot_id"], "snapshot_at": state["snapshot_at"],
+            "snapshot_age_seconds": str(age_seconds),
             "daily_drawdown_pct": str(daily_dd), "peak_drawdown_pct": str(peak_dd),
             "cluster_exposure_pct": {k: str(v) for k, v in cluster_pcts.items()},
             "max_cluster_exposure_pct": str(max_cluster),

@@ -53,6 +53,13 @@ class SpotRiskAllocationTests(unittest.TestCase):
         rows = self.allocate([blocked, candidate("ETHUSDT")])
         self.assertEqual(rows[1]["quantity"], "1")
 
+    def test_early_rejected_symbol_needs_no_sizing_metadata(self):
+        blocked = {"symbol": "BADUSDT", "eligible": False,
+                   "side": "NEUTRAL", "reason": "SPOT_SYMBOL_NOT_TRADING"}
+        rows = self.allocate([blocked, candidate("ETHUSDT")])
+        self.assertEqual(rows[0]["reason"], "SPOT_SYMBOL_NOT_TRADING")
+        self.assertEqual(rows[1]["quantity"], "1")
+
 
 if __name__ == "__main__":
     unittest.main()

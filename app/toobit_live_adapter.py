@@ -4272,13 +4272,33 @@ async def read_live_toobit_reports(
         guessing that an untracked order belongs to SAMER.
         """
         nonlocal history_order_saved_id_count, history_order_lookup_fallback_count
+
+        # Use the complete persisted position lifecycle when requesting order
+        # history. A later one-day sync can contain only the close fill while
+        # the entry and saved TP/SL IDs are present in the durable fill archive.
+        try:
+            def load_lifecycle_fills() -> list[dict[str, Any]]:
+                with closing(sqlite3.connect(
+                    _db_path(), timeout=REPORT_SQLITE_BUSY_TIMEOUT_SECONDS,
+                )) as db:
+                    db.execute(
+                        f"PRAGMA busy_timeout={int(REPORT_SQLITE_BUSY_TIMEOUT_SECONDS * 1000)}"
+                    )
+                    return _load_persisted_attribution_trade_fills(
+                        db, history_rows, fills, end_ms,
+                    )
+
+            lifecycle_fills = await asyncio.to_thread(load_lifecycle_fills)
+        except (sqlite3.Error, OSError, ValueError, TypeError):
+            return [], ["persisted_attribution_fill_history_unavailable"], False
+
         saved_records, load_error = await asyncio.to_thread(
-            _load_saved_tpsl_order_records_for_entries, _db_path(), fills,
+            _load_saved_tpsl_order_records_for_entries, _db_path(), lifecycle_fills,
         )
         history_order_saved_id_count = len(saved_records)
         if load_error:
             return [], [load_error], False
-        if not fills:
+        if not lifecycle_fills:
             return [], [], True
 
         # The history endpoint is account-wide. Query V1 orders only for symbols
@@ -4290,7 +4310,7 @@ async def read_live_toobit_reports(
         }
         if not strategy_symbols:
             return [], [], True
-        windows = _strategy_history_order_fill_windows(fills, strategy_symbols)
+        windows = _strategy_history_order_fill_windows(lifecycle_fills, strategy_symbols)
         if not windows:
             return [], ["history_order_fill_windows_unavailable"], False
 

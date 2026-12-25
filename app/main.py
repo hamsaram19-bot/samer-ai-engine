@@ -82,6 +82,10 @@ from app.market_candle_history import (
     load_market_candle_history, merge_market_candle_history,
     mark_market_history_backfill_attempted,
 )
+from app.traded_candle_history import (
+    persist_traded_contract_candles, load_traded_contract_candles,
+    merge_traded_contract_candles,
+)
 from app.adaptive_paper_management import manage_paper_position
 from app.paper_sample_quality import assess_paper_sample
 from app.live_signal_bridge import LiveSignalPreflightError, prepare_live_signal
@@ -1503,6 +1507,20 @@ async def run_adaptive_entry_exit_shadow_market_cycle(symbol: str) -> dict[str, 
     futures_symbol = toobit_futures_symbol(symbol)
     if not futures_symbol:
         raise RuntimeError("unsupported_toobit_shadow_symbol")
+    try:
+        archive_result = await asyncio.to_thread(
+            persist_traded_contract_candles, futures_symbol, "15m", candles,
+        )
+        logger.info(
+            "TOOBIT_TRADED_CANDLE_ARCHIVE symbol=%s upserted=%s stored=%s skipped=%s",
+            futures_symbol, archive_result["upserted"],
+            archive_result["stored_candles"], archive_result["skipped"],
+        )
+    except Exception as archive_exc:
+        logger.exception(
+            "TOOBIT_TRADED_CANDLE_ARCHIVE_FAILED symbol=%s error=%s",
+            futures_symbol, type(archive_exc).__name__,
+        )
     funding_events = []
     invalid_count = 0
     try:
@@ -2054,8 +2072,15 @@ async def adaptive_strategy_backtest(
     exchange_candles = await fetch_closed_candles(
         futures_symbol, interval, limit=exchange_fetch_limit
     )
-    stored_candles = []
-    candles = exchange_candles[-limit:]
+    archive_write = await asyncio.to_thread(
+        persist_traded_contract_candles, futures_symbol, interval, exchange_candles,
+    )
+    stored_candles = await asyncio.to_thread(
+        load_traded_contract_candles, futures_symbol, interval, limit=limit,
+    )
+    candles = merge_traded_contract_candles(
+        stored_candles, exchange_candles, limit=limit,
+    )
     if not isinstance(candles, list) or len(candles) < 80:
         raise HTTPException(status_code=502, detail="Not enough closed USDT-M contract candles for adaptive backtest")
     try:
@@ -2160,7 +2185,12 @@ async def adaptive_strategy_backtest(
             "status": "COMPLETE" if len(candles) >= limit else (
                 "PARTIAL_PERSISTENT_HISTORY_BUILDING" if stored_candles else "PARTIAL_EXCHANGE_RETENTION"
             ),
-            "source": "TOOBIT_USDT_M_CONTRACT_KLINES",
+            "source": "TOOBIT_USDT_M_CONTRACT_KLINES_PLUS_SAMER_SQLITE_ARCHIVE",
+            "archive_write": {
+                "upserted": archive_write["upserted"],
+                "stored_candles": archive_write["stored_candles"],
+                "skipped": archive_write["skipped"],
+            },
             "price_basis": "TRADED_CONTRACT_OHLCV",
             "volume_source": "TOOBIT_USDT_M_CONTRACT_KLINE_BASE_VOLUME",
             "start_utc": datetime.fromtimestamp(first_candle_ms / 1000, tz=timezone.utc).isoformat(),

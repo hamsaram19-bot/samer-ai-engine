@@ -82,6 +82,9 @@ from app.market_candle_history import (
     load_market_candle_history, merge_market_candle_history,
     mark_market_history_backfill_attempted,
 )
+from app.contract_candle_history import (
+    load_contract_candle_history, merge_contract_candle_history, persist_contract_candles,
+)
 from app.adaptive_paper_management import manage_paper_position
 from app.paper_sample_quality import assess_paper_sample
 from app.live_signal_bridge import LiveSignalPreflightError, prepare_live_signal
@@ -1182,7 +1185,19 @@ async def fetch_closed_candles(symbol: str, interval: str, limit: int = 100):
             "Toobit closed-candle coverage below request symbol=%s interval=%s requested=%s closed_received=%s raw_received=%s",
             symbol, interval, limit, len(candles), received_rows
         )
-    return candles[-limit:]
+    result = candles[-limit:]
+    # Persist actual traded-contract OHLCV (including base volume), never mark-price candles.
+    history_symbol = toobit_futures_symbol(symbol) or str(symbol or "").strip().upper()
+    try:
+        await asyncio.to_thread(
+            persist_contract_candles, history_symbol, interval, result,
+        )
+    except Exception as history_exc:
+        logger.warning(
+            "TOOBIT_CONTRACT_CANDLE_HISTORY_PERSIST_FAILED symbol=%s interval=%s error=%s",
+            history_symbol, interval, type(history_exc).__name__,
+        )
+    return result
 
 
 
@@ -2055,7 +2070,21 @@ async def adaptive_strategy_backtest(
         futures_symbol, interval, limit=exchange_fetch_limit
     )
     stored_candles = []
-    candles = exchange_candles[-limit:]
+    history_storage_status = "UNAVAILABLE"
+    try:
+        stored_candles = await asyncio.to_thread(
+            load_contract_candle_history, futures_symbol, interval, limit=limit,
+        )
+        candles = merge_contract_candle_history(
+            stored_candles, exchange_candles, interval=interval, limit=limit,
+        )
+        history_storage_status = "AVAILABLE"
+    except Exception as history_exc:
+        logger.warning(
+            "ADAPTIVE_BACKTEST_CONTRACT_HISTORY_READ_FAILED symbol=%s interval=%s error=%s",
+            futures_symbol, interval, type(history_exc).__name__,
+        )
+        candles = exchange_candles[-limit:]
     if not isinstance(candles, list) or len(candles) < 80:
         raise HTTPException(status_code=502, detail="Not enough closed USDT-M contract candles for adaptive backtest")
     try:
@@ -2156,6 +2185,7 @@ async def adaptive_strategy_backtest(
             "returned_candles": len(candles),
             "exchange_candles": len(exchange_candles),
             "persisted_candles": len(stored_candles),
+            "storage_status": history_storage_status,
             "coverage_pct": round(len(candles) / limit * 100, 2),
             "status": "COMPLETE" if len(candles) >= limit else (
                 "PARTIAL_PERSISTENT_HISTORY_BUILDING" if stored_candles else "PARTIAL_EXCHANGE_RETENTION"

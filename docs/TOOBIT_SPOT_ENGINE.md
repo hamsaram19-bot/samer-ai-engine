@@ -9,7 +9,7 @@ This is an isolated Spot subsystem. Futures routes and execution remain separate
 - Non-executing Toobit orderTest integration.
 - Durable SQLite order intent/fill ledger with idempotency and exact exchange identity.
 - Authenticated read-only order query by origClientOrderId.
-- Authenticated account trade history reads and exact-match reconciliation.
+- Authenticated account trade history reads with bounded fromId pagination and exact-match reconciliation.
 - Durable per-asset inventory reservation primitive with fresh balance snapshots, concurrency serialization and evidence-backed release/consume transitions.
 - FIFO realized-PnL calculator that accounts for fees in base, quote or a third asset with an explicit conversion rate.
 
@@ -27,7 +27,7 @@ All routes require internal bearer authentication. Reconciliation is read-only a
 ## Explicitly not enabled
 - No live Spot order placement, cancellation or amendment.
 - No production deployment from this draft PR.
-- No claims of complete portfolio accounting: third-asset fee conversion rates, full trade pagination and portfolio inventory integration remain incomplete.
+- No claims of complete portfolio accounting: third-asset fee conversion rates and portfolio inventory integration remain incomplete. Trade pagination is bounded to ten pages and explicitly reports incomplete history when the cap is reached.
 - No Futures execution changes.
 
 ## Remaining release gates

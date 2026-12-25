@@ -181,13 +181,22 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
             "target_horizon_minutes": 60,
             "max_holding_candles": 24,
         },))
-        self.assertEqual(shadow.DEFAULT_CANDIDATES["ADA-SWAP-USDT"], ({
-            "strategy_id": "TREND_FOLLOWING",
-            "stop_atr": 0.75,
-            "target_multiplier": 3.5,
-            "target_horizon_minutes": 60,
-            "max_holding_candles": 24,
-        },))
+        self.assertEqual(shadow.DEFAULT_CANDIDATES["ADA-SWAP-USDT"], (
+            {
+                "strategy_id": "TREND_FOLLOWING",
+                "stop_atr": 0.75,
+                "target_multiplier": 3.5,
+                "target_horizon_minutes": 60,
+                "max_holding_candles": 24,
+            },
+            {
+                "strategy_id": "BREAKOUT",
+                "stop_atr": 0.5,
+                "target_multiplier": 6.0,
+                "target_horizon_minutes": 60,
+                "max_holding_candles": 24,
+            },
+        ))
         self.assertEqual(shadow.DEFAULT_CANDIDATES["ETH-SWAP-USDT"], (
             {
                 "strategy_id": "TREND_FOLLOWING",
@@ -243,6 +252,38 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
                 )
                 self.assertFalse(metadata["live_order_submission"])
                 self.assertEqual(metadata["simulation_policy"], "FORWARD_ONLY_AFTER_ACTIVATION_V3")
+
+    def test_ada_breakout_candidate_runs_forward_only_with_verified_funding(self):
+        symbol = "ADA-SWAP-USDT"
+        bars = candles(100)
+        baseline = shadow.process_forward_closed_candles(
+            symbol, bars, db_path=self.db_path,
+        )
+        self.assertTrue(baseline["initialized"])
+        bars.extend(candles(102)[100:])
+        bars[101].update({"open": 100.0, "high": 104.0, "low": 99.8, "close": 103.5})
+        decision = {
+            "side": "LONG", "strategy_id": "BREAKOUT",
+            "setup_score": 0.9, "atr": 0.5,
+        }
+        with patch.object(shadow, "select_regime_aware_strategy", return_value=decision):
+            result = shadow.process_forward_closed_candles(
+                symbol, bars,
+                funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
+                funding_coverage_verified=True,
+                db_path=self.db_path,
+            )
+        rows = shadow.list_shadow_trades(symbol, db_path=self.db_path)
+        self.assertEqual(result["signals_created"], 1)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["strategy_id"], "BREAKOUT")
+        metadata = __import__("json").loads(rows[0]["metadata_json"])
+        self.assertTrue(metadata["funding_coverage_verified"])
+        self.assertGreaterEqual(
+            metadata["pretrade_economics"]["net_reward_risk_ratio"], 2.0,
+        )
+        self.assertFalse(metadata["live_order_submission"])
+        self.assertEqual(metadata["simulation_policy"], "FORWARD_ONLY_AFTER_ACTIVATION_V3")
 
     def test_sol_forward_candidate_uses_1h_objective_and_live_pretrade_gate(self):
         bars = candles(100)

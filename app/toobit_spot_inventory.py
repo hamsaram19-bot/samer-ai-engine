@@ -1,9 +1,8 @@
 """Atomic per-asset Spot balance reservations.
 
-This module never trusts an exchange balance indefinitely: callers must provide
-a timestamped authenticated balance observation on every reservation attempt.
-Reservations are durable and are not auto-expired, because an outstanding
-exchange order may still consume funds after a process restart.
+Each new reservation requires a fresh authenticated exchange balance snapshot.
+Reservations are durable and never auto-expire: a remote order can remain active
+after a process restart or network timeout.
 """
 from __future__ import annotations
 
@@ -58,6 +57,16 @@ class SQLiteSpotInventory:
                 )
             """)
             conn.execute("CREATE INDEX IF NOT EXISTS samer_spot_reservations_asset_state_idx ON samer_spot_balance_reservations(asset,state)")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS samer_spot_reservation_audit (
+                    audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    reservation_key TEXT NOT NULL,
+                    from_state TEXT NOT NULL,
+                    to_state TEXT NOT NULL,
+                    exchange_evidence_id TEXT NOT NULL,
+                    recorded_at TEXT NOT NULL
+                )
+            """)
 
     def _connect(self):
         conn = sqlite3.connect(self.database_path, timeout=10, isolation_level=None)
@@ -146,7 +155,8 @@ class SQLiteSpotInventory:
             conn.commit()
             return self._record(row)
 
-    def transition(self, reservation_key: str, target: str) -> SpotReservation:
+    def transition(self, reservation_key: str, target: str, *,
+                   exchange_evidence_id: str | None = None) -> SpotReservation:
         target = str(target).upper()
         allowed = {
             "RESERVED": {"SUBMITTED", "RELEASED", "UNKNOWN"},
@@ -155,6 +165,8 @@ class SQLiteSpotInventory:
         }
         if target not in self._STATES:
             raise SpotInventoryError("unsupported_reservation_state")
+        if target in {"RELEASED", "CONSUMED"} and not (exchange_evidence_id and exchange_evidence_id.strip()):
+            raise SpotReservationConflict("exchange_evidence_required_to_unlock_balance")
         now = self._now()
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -170,6 +182,12 @@ class SQLiteSpotInventory:
                 conn.rollback()
                 raise SpotReservationConflict("unsafe_reservation_state_transition")
             conn.execute("UPDATE samer_spot_balance_reservations SET state=?,updated_at=? WHERE reservation_key=?", (target, now, reservation_key))
+            if target in {"RELEASED", "CONSUMED"}:
+                conn.execute("""
+                    INSERT INTO samer_spot_reservation_audit
+                    (reservation_key,from_state,to_state,exchange_evidence_id,recorded_at)
+                    VALUES (?,?,?,?,?)
+                """, (reservation_key, current, target, exchange_evidence_id.strip(), now))
             updated = conn.execute("SELECT * FROM samer_spot_balance_reservations WHERE reservation_key=?", (reservation_key,)).fetchone()
             conn.commit()
             return self._record(updated)
@@ -178,3 +196,11 @@ class SQLiteSpotInventory:
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM samer_spot_balance_reservations WHERE reservation_key=?", (reservation_key,)).fetchone()
             return self._record(row) if row else None
+
+    def audit(self, reservation_key: str) -> list[dict[str, str]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT reservation_key,from_state,to_state,exchange_evidence_id,recorded_at FROM samer_spot_reservation_audit WHERE reservation_key=? ORDER BY audit_id",
+                (reservation_key,),
+            ).fetchall()
+        return [dict(row) for row in rows]

@@ -67,12 +67,23 @@ class SpotInventoryTests(unittest.TestCase):
         with self.assertRaises(SpotReservationConflict):
             self.inventory.transition("r1", "RESERVED")
 
-    def test_release_frees_balance_and_terminal_transition_is_blocked(self):
+    def test_release_requires_exchange_evidence_and_is_audited(self):
         self.reserve()
-        self.inventory.transition("r1", "RELEASED")
+        with self.assertRaises(SpotReservationConflict):
+            self.inventory.transition("r1", "RELEASED")
+        self.inventory.transition("r1", "RELEASED", exchange_evidence_id="exchange-order-not-found")
         self.assertEqual(self.inventory.reserved_amount("USDT"), 0)
+        self.assertEqual(self.inventory.audit("r1")[0]["exchange_evidence_id"], "exchange-order-not-found")
         with self.assertRaises(SpotReservationConflict):
             self.inventory.transition("r1", "SUBMITTED")
+
+    def test_consumed_requires_fill_evidence(self):
+        self.reserve()
+        self.inventory.transition("r1", "SUBMITTED")
+        with self.assertRaises(SpotReservationConflict):
+            self.inventory.transition("r1", "CONSUMED")
+        self.inventory.transition("r1", "CONSUMED", exchange_evidence_id="trade-fill-123")
+        self.assertEqual(self.inventory.reserved_amount("USDT"), 0)
 
 
 if __name__ == "__main__":

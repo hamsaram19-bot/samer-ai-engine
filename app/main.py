@@ -65,6 +65,7 @@ from app.toobit_v2_order_client import ToobitV2OrderClient
 from app.adaptive_shadow_evaluator import record_adaptive_shadow_audit_result
 from app.adaptive_audit_worker import adaptive_readonly_audit_background_worker
 from app.adaptive_shadow_worker import adaptive_shadow_background_worker
+from app.adaptive_entry_exit_shadow_worker import adaptive_entry_exit_shadow_background_worker
 from app.adaptive_strategy_engine import select_regime_aware_strategy
 from app.short_horizon_objective import evaluate_15m_trade_objective, evaluate_open_position_15m_monitor
 from app.adaptive_strategy_backtest import run_regime_adaptive_backtest, compare_stop_geometry_out_of_sample, compare_exit_geometry_out_of_sample, compare_strategy_exit_geometry_out_of_sample
@@ -1451,6 +1452,61 @@ async def run_adaptive_audit_worker_cycle(authorization: str) -> dict[str, Any]:
     return await toobit_adaptive_position_audit_readonly(authorization=authorization)
 
 
+async def run_adaptive_entry_exit_shadow_market_cycle(symbol: str) -> dict[str, Any]:
+    """Fetch public Toobit contract candles/funding for hypothetical shadow research only."""
+    candles = await asyncio.wait_for(
+        fetch_closed_candles(symbol, "15m", limit=1000), timeout=60.0
+    )
+    if not isinstance(candles, list) or len(candles) < 80:
+        raise RuntimeError("insufficient_closed_contract_candles_for_entry_shadow")
+    quality = candle_sequence_quality(
+        candles, 900_000, int(datetime.now(timezone.utc).timestamp() * 1000)
+    )
+    if quality.get("status") != "ok":
+        raise RuntimeError("stale_or_incomplete_contract_candles_for_entry_shadow")
+    summarize_traded_volume(candles)
+    futures_symbol = toobit_futures_symbol(symbol)
+    if not futures_symbol:
+        raise RuntimeError("unsupported_toobit_shadow_symbol")
+    funding_events = []
+    invalid_count = 0
+    try:
+        funding_payload = await asyncio.wait_for(
+            optional_toobit_get(
+                f"/api/v1/futures/historyFundingRate?symbol={futures_symbol}&limit=1000"
+            ),
+            timeout=30.0,
+        )
+    except Exception as exc:
+        logger.warning(
+            "ENTRY_EXIT_SHADOW_FUNDING_UNAVAILABLE symbol=%s error=%s",
+            futures_symbol, type(exc).__name__,
+        )
+        funding_payload = None
+    for row in funding_payload if isinstance(funding_payload, list) else []:
+        try:
+            if row.get("symbol") == futures_symbol:
+                stamp, rate = int(row.get("settleTime")), float(row.get("settleRate"))
+                if stamp > 0 and math.isfinite(rate):
+                    funding_events.append({"time": stamp, "rate": rate})
+                else:
+                    invalid_count += 1
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            invalid_count += 1
+    funding_events.sort(key=lambda item: item["time"])
+    coverage = funding_coverage_summary(
+        candles, funding_events, requested=True, invalid_event_count=invalid_count
+    )
+    return {
+        "candles": candles,
+        "funding_events": funding_events,
+        "funding_coverage_verified": coverage.get("coverage_completeness") == "verified_complete",
+        "funding_coverage": coverage.get("coverage_completeness"),
+        "exchange_mutations": 0,
+        "live_order_submission": False,
+    }
+
+
 def trend_direction(candles: list[dict]) -> str:
     if len(candles) < 30:
         return "UNKNOWN"
@@ -2425,6 +2481,7 @@ TOOBIT_PROTECTION_REPAIR_TASK = None
 TOOBIT_PROTECTION_AUDIT_TASK = None
 TOOBIT_ADAPTIVE_AUDIT_TASK = None
 TOOBIT_ADAPTIVE_SHADOW_TASK = None
+TOOBIT_ENTRY_EXIT_SHADOW_TASK = None
 
 
 NEWS_FEEDS = [
@@ -2869,7 +2926,7 @@ async def intelligence_background_worker():
 
 @app.on_event("startup")
 async def start_intelligence_worker():
-    global INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK, TOOBIT_PROTECTION_AUDIT_TASK, TOOBIT_ADAPTIVE_AUDIT_TASK, TOOBIT_ADAPTIVE_SHADOW_TASK
+    global INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK, TOOBIT_PROTECTION_AUDIT_TASK, TOOBIT_ADAPTIVE_AUDIT_TASK, TOOBIT_ADAPTIVE_SHADOW_TASK, TOOBIT_ENTRY_EXIT_SHADOW_TASK
     if INTELLIGENCE_TASK is None or INTELLIGENCE_TASK.done():
         INTELLIGENCE_TASK = asyncio.create_task(intelligence_background_worker())
     if TOOBIT_PROTECTION_REPAIR_TASK is None or TOOBIT_PROTECTION_REPAIR_TASK.done():
@@ -2886,12 +2943,18 @@ async def start_intelligence_worker():
                 run_adaptive_audit_worker_cycle, persistence.save_adaptive_shadow_summary
             )
         )
+    if TOOBIT_ENTRY_EXIT_SHADOW_TASK is None or TOOBIT_ENTRY_EXIT_SHADOW_TASK.done():
+        TOOBIT_ENTRY_EXIT_SHADOW_TASK = asyncio.create_task(
+            adaptive_entry_exit_shadow_background_worker(
+                run_adaptive_entry_exit_shadow_market_cycle
+            )
+        )
 
 
 @app.on_event("shutdown")
 async def stop_intelligence_worker():
-    global INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK, TOOBIT_PROTECTION_AUDIT_TASK, TOOBIT_ADAPTIVE_AUDIT_TASK, TOOBIT_ADAPTIVE_SHADOW_TASK
-    for task in (INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK, TOOBIT_PROTECTION_AUDIT_TASK, TOOBIT_ADAPTIVE_AUDIT_TASK, TOOBIT_ADAPTIVE_SHADOW_TASK):
+    global INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK, TOOBIT_PROTECTION_AUDIT_TASK, TOOBIT_ADAPTIVE_AUDIT_TASK, TOOBIT_ADAPTIVE_SHADOW_TASK, TOOBIT_ENTRY_EXIT_SHADOW_TASK
+    for task in (INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK, TOOBIT_PROTECTION_AUDIT_TASK, TOOBIT_ADAPTIVE_AUDIT_TASK, TOOBIT_ADAPTIVE_SHADOW_TASK, TOOBIT_ENTRY_EXIT_SHADOW_TASK):
         if task is not None:
             task.cancel()
             try:
@@ -2903,6 +2966,7 @@ async def stop_intelligence_worker():
     TOOBIT_PROTECTION_AUDIT_TASK = None
     TOOBIT_ADAPTIVE_AUDIT_TASK = None
     TOOBIT_ADAPTIVE_SHADOW_TASK = None
+    TOOBIT_ENTRY_EXIT_SHADOW_TASK = None
 
 
 def groq_configuration_status():

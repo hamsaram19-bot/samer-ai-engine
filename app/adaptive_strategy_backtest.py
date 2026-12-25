@@ -63,6 +63,7 @@ def run_regime_adaptive_backtest(
     funding_coverage_verified: bool = False,
     stop_atr_multiplier: float = 1.5,
     target_move_multiplier: float = 1.0,
+    strategy_id_filter: str | None = None,
     _signal_cache: dict[int, tuple[dict[str, Any], dict[str, Any] | None]] | None = None,
 ) -> dict[str, Any]:
     """Use only closed signal bars; fill at next open and conservatively resolve intrabar ties."""
@@ -79,6 +80,8 @@ def run_regime_adaptive_backtest(
     ):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not minimum <= value <= maximum:
             raise ValueError(f"invalid_{name}")
+    if strategy_id_filter is not None and strategy_id_filter not in {'TREND_FOLLOWING', 'MOMENTUM', 'MEAN_REVERSION'}:
+        raise ValueError('invalid_strategy_id_filter')
     if isinstance(max_holding_candles, bool) or not isinstance(max_holding_candles, int) or not 1 <= max_holding_candles <= 200:
         raise ValueError("invalid_max_holding_candles")
     if isinstance(minimum_oos_trades, bool) or not isinstance(minimum_oos_trades, int) or minimum_oos_trades < 1:
@@ -134,6 +137,9 @@ def run_regime_adaptive_backtest(
             decision, objective = cached
             side = decision["side"]
         if side not in {"LONG", "SHORT"}:
+            i += 1
+            continue
+        if strategy_id_filter is not None and decision.get("strategy_id") != strategy_id_filter:
             i += 1
             continue
         entry_index = i + 1
@@ -292,6 +298,7 @@ def run_regime_adaptive_backtest(
         "funding_coverage_verified": bool(funding_coverage_verified),
         "mode": "REGIME_ADAPTIVE_NEXT_BAR_BACKTEST",
         "strategy_version": "samer-multi-model-v1",
+        "strategy_id_filter": strategy_id_filter,
         "trade_objective_policy": "samer-15m-net-objective-v1",
         "target_horizon_minutes": 15,
         "stop_distance_policy": "fixed_atr_multiple_parameterized_for_out_of_sample_geometry_comparison",
@@ -432,8 +439,11 @@ def compare_exit_geometry_out_of_sample(
     funding_events: list[dict[str, Any]] | None = None,
     funding_coverage_verified: bool = False,
     minimum_oos_trades: int = 20,
+    strategy_id_filter: str | None = None,
 ) -> dict[str, Any]:
     """Research a joint stop/target grid on identical data and costs; never promote automatically."""
+    if strategy_id_filter is not None and strategy_id_filter not in {"TREND_FOLLOWING", "MOMENTUM", "MEAN_REVERSION"}:
+        raise ValueError("invalid_strategy_id_filter")
     if not isinstance(stop_atr_multipliers, tuple) or not stop_atr_multipliers:
         raise ValueError("invalid_exit_geometry_stop_grid")
     if not isinstance(target_move_multipliers, tuple) or not target_move_multipliers:
@@ -468,6 +478,7 @@ def compare_exit_geometry_out_of_sample(
                 minimum_oos_trades=minimum_oos_trades,
                 stop_atr_multiplier=stop_multiplier,
                 target_move_multiplier=target_multiplier,
+                strategy_id_filter=strategy_id_filter,
                 _signal_cache=signal_cache,
             )
             oos = result["validation"]["out_of_sample"]
@@ -479,6 +490,7 @@ def compare_exit_geometry_out_of_sample(
             enough_sample = oos["trades"] >= minimum_oos_trades
             funding_verified = result["funding_coverage_verified"] is True
             comparisons.append({
+                "strategy_id_filter": strategy_id_filter,
                 "stop_atr_multiplier": stop_multiplier,
                 "target_move_multiplier": target_multiplier,
                 "status": result["status"],
@@ -498,7 +510,8 @@ def compare_exit_geometry_out_of_sample(
                 ),
             })
     return {
-        "mode": "JOINT_STOP_TARGET_GEOMETRY_OUT_OF_SAMPLE_COMPARISON",
+        "mode": "STRATEGY_FILTERED_JOINT_STOP_TARGET_GEOMETRY" if strategy_id_filter else "JOINT_STOP_TARGET_GEOMETRY_OUT_OF_SAMPLE_COMPARISON",
+        "strategy_id_filter": strategy_id_filter,
         "candles_used": len(candles),
         "same_data_and_costs_for_all_candidates": True,
         "automatic_parameter_promotion": False,
@@ -515,3 +528,42 @@ def compare_exit_geometry_out_of_sample(
         ),
     }
 
+
+ 
+def compare_strategy_exit_geometry_out_of_sample(
+    candles: list[dict[str, Any]], *,
+    stop_atr_multipliers: tuple[float, ...] = (0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0),
+    target_move_multipliers: tuple[float, ...] = (0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0),
+    fee_bps_per_side: float = 5.0,
+    slippage_bps_per_side: float = 2.0,
+    funding_events: list[dict[str, Any]] | None = None,
+    funding_coverage_verified: bool = False,
+    minimum_oos_trades: int = 20,
+) -> dict[str, Any]:
+    """Compare exit grids independently for each strategy; research only."""
+    strategy_ids = ("TREND_FOLLOWING", "MOMENTUM", "MEAN_REVERSION")
+    results = {}
+    for strategy_id in strategy_ids:
+        results[strategy_id] = compare_exit_geometry_out_of_sample(
+            candles,
+            stop_atr_multipliers=stop_atr_multipliers,
+            target_move_multipliers=target_move_multipliers,
+            fee_bps_per_side=fee_bps_per_side,
+            slippage_bps_per_side=slippage_bps_per_side,
+            funding_events=funding_events,
+            funding_coverage_verified=funding_coverage_verified,
+            minimum_oos_trades=minimum_oos_trades,
+            strategy_id_filter=strategy_id,
+        )
+    return {
+        "mode": "PER_STRATEGY_JOINT_STOP_TARGET_GEOMETRY_OUT_OF_SAMPLE",
+        "candles_used": len(candles),
+        "same_data_and_costs_for_all_strategies": True,
+        "automatic_parameter_promotion": False,
+        "live_execution_changed": False,
+        "live_stop_policy_changed": False,
+        "live_target_policy_changed": False,
+        "funding_coverage_verified": bool(funding_coverage_verified),
+        "strategy_results": results,
+        "warning": "Strategy-isolated historical screening only; require adequate OOS sample, positive net economics, verified funding, walk-forward consistency and shadow validation.",
+    }

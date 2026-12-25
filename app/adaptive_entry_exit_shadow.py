@@ -66,10 +66,19 @@ def _connect(db_path: str | None = None) -> sqlite3.Connection:
             max_favorable_excursion_pct REAL,
             max_adverse_excursion_pct REAL,
             candles_held INTEGER,
+            simulation_version INTEGER NOT NULL DEFAULT 1,
             metadata_json TEXT NOT NULL,
             updated_at TEXT NOT NULL
         )"""
     )
+    existing_columns = {
+        row[1] for row in db.execute("PRAGMA table_info(adaptive_entry_exit_shadow)").fetchall()
+    }
+    if "simulation_version" not in existing_columns:
+        db.execute(
+            "ALTER TABLE adaptive_entry_exit_shadow "
+            "ADD COLUMN simulation_version INTEGER NOT NULL DEFAULT 1"
+        )
     db.execute(
         """CREATE INDEX IF NOT EXISTS idx_entry_exit_shadow_symbol_status
            ON adaptive_entry_exit_shadow(symbol, status, signal_time_ms)"""
@@ -208,6 +217,7 @@ def process_closed_candles(
         raise ValueError("invalid_shadow_holding_limit")
     events = funding_events or []
     created = updated = 0
+    blocked_until_by_geometry: dict[str, int] = {}
     db = _connect(db_path)
     try:
         with db:
@@ -223,9 +233,17 @@ def process_closed_candles(
                     target_multiplier = float(geometry["target_multiplier"])
                     if not (0.1 <= stop_atr <= 5 and 0.1 <= target_multiplier <= 5):
                         raise ValueError("invalid_shadow_geometry")
-                    key = f"{canonical}|15m|{signal_time}|{strategy}|{side}|{stop_atr:g}|{target_multiplier:g}"
-                    exists = db.execute("SELECT status FROM adaptive_entry_exit_shadow WHERE trade_key=?", (key,)).fetchone()
+                    geometry_key = f"{stop_atr:g}|{target_multiplier:g}"
+                    if signal_time <= blocked_until_by_geometry.get(geometry_key, -1):
+                        continue
+                    key = f"{canonical}|15m|{signal_time}|{strategy}|{side}|{stop_atr:g}|{target_multiplier:g}|v2"
+                    exists = db.execute(
+                        "SELECT status, exit_time_ms FROM adaptive_entry_exit_shadow "
+                        "WHERE trade_key=?",
+                        (key,),
+                    ).fetchone()
                     if exists and exists[0] == "CLOSED":
+                        blocked_until_by_geometry[geometry_key] = int(exists[1] or signal_time)
                         continue
                     result = _simulate(
                         candles, index, stop_atr=stop_atr, target_multiplier=target_multiplier,
@@ -234,8 +252,13 @@ def process_closed_candles(
                     )
                     if result.get("status") == "REJECTED":
                         continue
+                    blocked_until_by_geometry[geometry_key] = int(
+                        result.get("exit_time_ms") or candles[-1]["time"]
+                    )
                     metadata = {
-                        "mode": SHADOW_MODE, "exchange_mutations": 0,
+                        "mode": SHADOW_MODE,
+                        "simulation_policy": "NON_OVERLAPPING_PER_SYMBOL_GEOMETRY_V2",
+                        "exchange_mutations": 0,
                         "live_order_submission": False, "funding_events_observed": len(events),
                         "funding_coverage_verified": bool(funding_coverage_verified),
                         "cost_assumptions": {"fee_bps_per_side": fee_bps_per_side, "slippage_bps_per_side": slippage_bps_per_side},
@@ -255,6 +278,7 @@ def process_closed_candles(
                         "max_favorable_excursion_pct": result.get("max_favorable_excursion_pct"),
                         "max_adverse_excursion_pct": result.get("max_adverse_excursion_pct"),
                         "candles_held": result.get("candles_held"),
+                        "simulation_version": 2,
                         "metadata_json": json.dumps(metadata, sort_keys=True),
                         "updated_at": datetime.now(timezone.utc).isoformat(),
                     }
@@ -284,10 +308,10 @@ def list_shadow_trades(symbol: str | None = None, limit: int = 100, *, db_path: 
         raise ValueError("invalid_shadow_history_limit")
     db = _connect(db_path)
     try:
-        query = "SELECT trade_key,symbol,timeframe,signal_time_ms,strategy_id,side,status,entry_time_ms,entry_price,stop_price,target_price,exit_time_ms,exit_price,exit_reason,gross_return_pct,fees_pct,slippage_pct,funding_return_pct,net_return_pct,max_favorable_excursion_pct,max_adverse_excursion_pct,candles_held,metadata_json FROM adaptive_entry_exit_shadow"
+        query = "SELECT trade_key,symbol,timeframe,signal_time_ms,strategy_id,side,status,entry_time_ms,entry_price,stop_price,target_price,exit_time_ms,exit_price,exit_reason,gross_return_pct,fees_pct,slippage_pct,funding_return_pct,net_return_pct,max_favorable_excursion_pct,max_adverse_excursion_pct,candles_held,simulation_version,metadata_json FROM adaptive_entry_exit_shadow WHERE simulation_version=2"
         args: list[Any] = []
         if symbol:
-            query += " WHERE symbol=?"
+            query += " AND symbol=?"
             args.append(symbol.strip().upper())
         query += " ORDER BY signal_time_ms DESC LIMIT ?"
         args.append(limit)
@@ -302,8 +326,11 @@ def summarize_shadow_trades(symbol: str | None = None, *, db_path: str | None = 
     """Return aggregate hypothetical outcomes without reading or mutating exchange state."""
     db = _connect(db_path)
     try:
-        where = " WHERE symbol=?" if symbol else ""
-        args = [symbol.strip().upper()] if symbol else []
+        where = " WHERE simulation_version=2"
+        args = []
+        if symbol:
+            where += " AND symbol=?"
+            args.append(symbol.strip().upper())
         row = db.execute(
             "SELECT COUNT(*), "
             "SUM(CASE WHEN status='OPEN' THEN 1 ELSE 0 END), "

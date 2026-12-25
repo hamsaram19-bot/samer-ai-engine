@@ -754,6 +754,8 @@ async def refresh_live_candidate_funding(signal: dict[str, Any]) -> None:
         return
     futures_symbol = toobit_futures_symbol(signal.get("symbol"))
     signal["funding_rate"] = None
+    signal["funding_period"] = None
+    signal["funding_next_time_ms"] = None
     signal["funding_observed_at_ms"] = None
     if not futures_symbol:
         return
@@ -777,6 +779,8 @@ async def refresh_live_candidate_funding(signal: dict[str, Any]) -> None:
     if not math.isfinite(rate):
         return
     signal["funding_rate"] = match["rate"]
+    signal["funding_period"] = match.get("period")
+    signal["funding_next_time_ms"] = match.get("nextFundingTime")
     signal["funding_observed_at_ms"] = int(
         datetime.now(timezone.utc).timestamp() * 1000
     )

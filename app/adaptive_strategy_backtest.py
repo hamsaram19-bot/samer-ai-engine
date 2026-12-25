@@ -18,7 +18,7 @@ def _shadow_candidate_eligible(
     active_folds: int, positive_folds: int,
 ) -> bool:
     """Require the same minimum net reward/risk floor as live preflight before Shadow eligibility."""
-    net_rr = oos.get("mean_net_reward_risk_ratio")
+    net_rr = oos.get("minimum_net_reward_risk_ratio")
     return bool(
         funding_verified and enough_sample
         and isinstance(net_rr, (int, float)) and math.isfinite(net_rr)
@@ -63,6 +63,9 @@ def _metrics(trades: list[dict[str, Any]], *, risk_fraction_pct: float, leverage
         "max_drawdown_pct": round(max_drawdown, 4),
         "mean_net_reward_risk_ratio": round(
             mean([trade["net_reward_risk_ratio"] for trade in trades if trade.get("net_reward_risk_ratio") is not None]), 5
+        ) if any(trade.get("net_reward_risk_ratio") is not None for trade in trades) else None,
+        "minimum_net_reward_risk_ratio": round(
+            min(trade["net_reward_risk_ratio"] for trade in trades if trade.get("net_reward_risk_ratio") is not None), 5
         ) if any(trade.get("net_reward_risk_ratio") is not None for trade in trades) else None,
         "position_sizing": {
             "risk_budget_pct_equity": risk_fraction_pct,

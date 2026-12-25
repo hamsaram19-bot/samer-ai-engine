@@ -167,6 +167,9 @@ def _simulate(
     if not math.isfinite(target) or target <= 0:
         return {"status": "REJECTED", "reason": "INVALID_TARGET", "strategy_id": strategy}
     direction = 1.0 if side == "LONG" else -1.0
+    # Protective geometry must point in the profitable/adverse direction for this side.
+    if direction * (target - entry_reference) <= 0 or direction * (entry_reference - stop) <= 0:
+        return {"status": "REJECTED", "reason": "INVALID_PROTECTIVE_GEOMETRY", "strategy_id": strategy}
     pretrade_economics = None
     if enforce_pretrade_net_rr:
         normalized_funding = []
@@ -444,12 +447,16 @@ def process_forward_closed_candles(
 
             # Advance already-open forward Shadow positions using only candles after their entry.
             open_rows = db.execute(
-                "SELECT trade_key,signal_time_ms,strategy_id,side,geometry_json "
+                "SELECT trade_key,signal_time_ms,strategy_id,side,geometry_json,metadata_json "
                 "FROM adaptive_entry_exit_shadow WHERE symbol=? AND simulation_version=3 AND status='OPEN'",
                 (canonical,),
             ).fetchall()
-            for trade_key, signal_time, strategy, side, geometry_json in open_rows:
+            for trade_key, signal_time, strategy, side, geometry_json, previous_metadata_json in open_rows:
                 geometry = json.loads(geometry_json)
+                try:
+                    previous_metadata = json.loads(previous_metadata_json or "{}")
+                except (TypeError, ValueError):
+                    previous_metadata = {}
                 selected_strategy = geometry.get("strategy_id")
                 target_horizon = int(geometry.get("target_horizon_minutes", 15))
                 geometry_max_hold = int(geometry.get("max_holding_candles", max_holding_candles))
@@ -483,13 +490,14 @@ def process_forward_closed_candles(
                         result.get("net_return_pct"), result.get("max_favorable_excursion_pct"),
                         result.get("max_adverse_excursion_pct"), result.get("candles_held"),
                         json.dumps({
+                            **previous_metadata,
                             "mode": SHADOW_MODE,
                             "simulation_policy": "FORWARD_ONLY_AFTER_ACTIVATION_V3",
                             "exchange_mutations": 0, "live_order_submission": False,
-                            "funding_coverage_verified": bool(funding_coverage_verified),
+                            "funding_coverage_verified": bool(previous_metadata.get("funding_coverage_verified", funding_coverage_verified)),
                             "target_horizon_minutes": target_horizon,
                             "max_holding_candles": geometry_max_hold,
-                            "pretrade_economics": result.get("pretrade_economics"),
+                            "pretrade_economics": result.get("pretrade_economics") or previous_metadata.get("pretrade_economics"),
                             "cost_assumptions": {"fee_bps_per_side": fee_bps_per_side, "slippage_bps_per_side": slippage_bps_per_side},
                         }, sort_keys=True),
                         datetime.now(timezone.utc).isoformat(), trade_key,

@@ -1,0 +1,295 @@
+"""Persistent, order-isolated entry/exit shadow simulation.
+
+This module has no exchange client, live order router, or order mutation imports.
+It accepts validated closed OHLCV candles and records hypothetical outcomes only.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from app.adaptive_strategy_engine import select_regime_aware_strategy
+from app.short_horizon_objective import evaluate_15m_trade_objective
+
+SHADOW_MODE = "ADAPTIVE_ENTRY_EXIT_SHADOW_ONLY"
+INTERVAL_MS = 900_000
+# Only geometries that cleared the prior research-only OOS eligibility filter.
+# These are shadow candidates, never live execution settings.
+DEFAULT_CANDIDATES: dict[str, tuple[dict[str, float], ...]] = {
+    "BTC-SWAP-USDT": ({"stop_atr": 2.5, "target_multiplier": 3.0},),
+    "SOL-SWAP-USDT": ({"stop_atr": 2.5, "target_multiplier": 0.75},),
+}
+
+
+def _db_path(db_path: str | None = None) -> str:
+    raw = db_path or os.getenv("SAMER_SQLITE_PATH", "")
+    if not raw:
+        raise RuntimeError("persistent_sqlite_storage_not_configured")
+    if raw == ":memory:":
+        raise RuntimeError("durable_shadow_storage_required")
+    path = Path(raw)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return str(path)
+
+
+def _connect(db_path: str | None = None) -> sqlite3.Connection:
+    db = sqlite3.connect(_db_path(db_path), timeout=10)
+    db.execute("PRAGMA busy_timeout=10000")
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS adaptive_entry_exit_shadow (
+            trade_key TEXT PRIMARY KEY,
+            symbol TEXT NOT NULL,
+            timeframe TEXT NOT NULL CHECK(timeframe = '15m'),
+            signal_time_ms INTEGER NOT NULL,
+            strategy_id TEXT NOT NULL,
+            side TEXT NOT NULL CHECK(side IN ('LONG','SHORT')),
+            geometry_json TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('OPEN','CLOSED','REJECTED')),
+            entry_time_ms INTEGER,
+            entry_price REAL,
+            stop_price REAL,
+            target_price REAL,
+            exit_time_ms INTEGER,
+            exit_price REAL,
+            exit_reason TEXT,
+            gross_return_pct REAL,
+            fees_pct REAL,
+            slippage_pct REAL,
+            funding_return_pct REAL,
+            net_return_pct REAL,
+            max_favorable_excursion_pct REAL,
+            max_adverse_excursion_pct REAL,
+            candles_held INTEGER,
+            metadata_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )"""
+    )
+    db.execute(
+        """CREATE INDEX IF NOT EXISTS idx_entry_exit_shadow_symbol_status
+           ON adaptive_entry_exit_shadow(symbol, status, signal_time_ms)"""
+    )
+    return db
+
+
+def _validate_candles(candles: list[dict[str, Any]]) -> None:
+    if not isinstance(candles, list) or len(candles) < 80:
+        raise ValueError("insufficient_shadow_candles")
+    previous = None
+    for candle in candles:
+        if not isinstance(candle, dict):
+            raise ValueError("invalid_shadow_candle")
+        stamp = candle.get("time")
+        if isinstance(stamp, bool) or not isinstance(stamp, int) or stamp % INTERVAL_MS:
+            raise ValueError("invalid_shadow_candle_time")
+        if previous is not None and stamp - previous != INTERVAL_MS:
+            raise ValueError("non_contiguous_shadow_candles")
+        previous = stamp
+        values = [float(candle.get(key)) for key in ("open", "high", "low", "close", "volume")]
+        if not all(math.isfinite(x) for x in values):
+            raise ValueError("invalid_shadow_ohlcv")
+        opened, high, low, close, volume = values
+        if min(opened, high, low, close) <= 0 or volume < 0:
+            raise ValueError("invalid_shadow_ohlcv")
+        if high < max(opened, close, low) or low > min(opened, close, high):
+            raise ValueError("invalid_shadow_ohlc_geometry")
+
+
+def _simulate(
+    candles: list[dict[str, Any]], signal_index: int, *,
+    stop_atr: float, target_multiplier: float,
+    fee_bps_per_side: float, slippage_bps_per_side: float,
+    funding_events: list[dict[str, Any]], max_holding_candles: int,
+) -> dict[str, Any]:
+    decision = select_regime_aware_strategy(candles[:signal_index + 1])
+    side = decision.get("side")
+    strategy = decision.get("strategy_id")
+    if side not in {"LONG", "SHORT"} or strategy not in {"TREND_FOLLOWING", "MOMENTUM", "MEAN_REVERSION", "BREAKOUT"}:
+        return {"status": "REJECTED", "reason": "NO_DIRECTIONAL_SIGNAL", "strategy_id": strategy or "NONE"}
+    entry_index = signal_index + 1
+    entry_reference = float(candles[entry_index]["open"])
+    objective = evaluate_15m_trade_objective(
+        candles[:signal_index + 1], side=side, entry_price=entry_reference,
+        strategy_id=strategy, setup_score=float(decision["setup_score"]),
+    )
+    if objective.get("status") != "15M_EDGE_PRESENT":
+        return {"status": "REJECTED", "reason": str(objective.get("status", "OBJECTIVE_UNAVAILABLE")), "strategy_id": strategy}
+    distance = max(float(decision["atr"]) * stop_atr, entry_reference * 0.001)
+    stop = entry_reference - distance if side == "LONG" else entry_reference + distance
+    target = entry_reference + (float(objective["target_price"]) - entry_reference) * target_multiplier
+    if not math.isfinite(target) or target <= 0:
+        return {"status": "REJECTED", "reason": "INVALID_TARGET", "strategy_id": strategy}
+    direction = 1.0 if side == "LONG" else -1.0
+    slip = slippage_bps_per_side / 10000.0
+    fee = fee_bps_per_side / 10000.0
+    entry_fill = entry_reference * (1 + slip if side == "LONG" else 1 - slip)
+    max_fav = max_adv = 0.0
+    last_index = min(len(candles) - 1, entry_index + max_holding_candles)
+    exit_index = None
+    exit_reference = None
+    reason = "MAX_HOLD"
+    for j in range(entry_index, last_index + 1):
+        bar = candles[j]
+        favorable = ((float(bar["high"]) / entry_reference - 1) * direction * 100)
+        adverse = ((float(bar["low"]) / entry_reference - 1) * direction * 100)
+        max_fav = max(max_fav, favorable)
+        max_adv = min(max_adv, adverse)
+        hit_stop = float(bar["low"]) <= stop if side == "LONG" else float(bar["high"]) >= stop
+        hit_target = float(bar["high"]) >= target if side == "LONG" else float(bar["low"]) <= target
+        # Conservative ambiguity rule: stop wins when both levels trade in one candle.
+        if hit_stop:
+            exit_index, exit_reference, reason = j, stop, "STOP_LOSS"
+            break
+        if hit_target:
+            exit_index, exit_reference, reason = j, target, "TAKE_PROFIT"
+            break
+    if exit_index is None:
+        if last_index < entry_index + max_holding_candles:
+            return {
+                "status": "OPEN", "strategy_id": strategy, "side": side,
+                "entry_time_ms": int(candles[entry_index]["time"]), "entry_price": entry_reference,
+                "stop_price": stop, "target_price": target,
+                "max_favorable_excursion_pct": max_fav, "max_adverse_excursion_pct": max_adv,
+                "candles_held": len(candles) - entry_index,
+            }
+        exit_index, exit_reference = last_index, float(candles[last_index]["close"])
+    exit_fill = exit_reference * (1 - slip if side == "LONG" else 1 + slip)
+    gross = (exit_fill / entry_fill - 1.0) * direction * 100
+    fees = fee * (entry_fill + exit_fill) / entry_fill * 100
+    slippage_cost = (abs(entry_fill - entry_reference) + abs(exit_fill - exit_reference)) / entry_reference * 100
+    applicable_funding = []
+    for event in funding_events:
+        try:
+            stamp, rate = int(event["time"]), float(event["rate"])
+            if math.isfinite(rate) and int(candles[entry_index]["time"]) < stamp <= int(candles[exit_index]["time"]):
+                applicable_funding.append((-rate if side == "LONG" else rate) * 100)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+    funding = sum(applicable_funding)
+    net = gross - fees + funding
+    return {
+        "status": "CLOSED", "strategy_id": strategy, "side": side,
+        "entry_time_ms": int(candles[entry_index]["time"]), "entry_price": entry_reference,
+        "stop_price": stop, "target_price": target,
+        "exit_time_ms": int(candles[exit_index]["time"]), "exit_price": exit_reference,
+        "exit_reason": reason, "gross_return_pct": gross, "fees_pct": fees,
+        "slippage_pct": slippage_cost, "funding_return_pct": funding,
+        "net_return_pct": net, "max_favorable_excursion_pct": max_fav,
+        "max_adverse_excursion_pct": max_adv, "candles_held": exit_index - entry_index + 1,
+    }
+
+
+def process_closed_candles(
+    symbol: str, candles: list[dict[str, Any]], *,
+    candidates: tuple[dict[str, float], ...] | None = None,
+    funding_events: list[dict[str, Any]] | None = None,
+    fee_bps_per_side: float = 5.0, slippage_bps_per_side: float = 2.0,
+    max_holding_candles: int = 20, db_path: str | None = None,
+) -> dict[str, Any]:
+    """Idempotently evaluate every new closed signal candle; never submits orders."""
+    canonical = str(symbol or "").strip().upper()
+    if canonical not in DEFAULT_CANDIDATES:
+        raise ValueError("symbol_has_no_oos_shadow_candidate")
+    _validate_candles(candles)
+    selected = candidates if candidates is not None else DEFAULT_CANDIDATES[canonical]
+    if not selected or len(selected) > 10:
+        raise ValueError("invalid_shadow_candidate_set")
+    if not 0 <= fee_bps_per_side <= 100 or not 0 <= slippage_bps_per_side <= 100:
+        raise ValueError("invalid_shadow_cost_assumption")
+    if not 1 <= max_holding_candles <= 200:
+        raise ValueError("invalid_shadow_holding_limit")
+    events = funding_events or []
+    created = updated = 0
+    db = _connect(db_path)
+    try:
+        with db:
+            for index in range(59, len(candles) - 1):
+                signal_time = int(candles[index]["time"])
+                decision = select_regime_aware_strategy(candles[:index + 1])
+                strategy = str(decision.get("strategy_id") or "NONE")
+                side = decision.get("side")
+                if side not in {"LONG", "SHORT"}:
+                    continue
+                for geometry in selected:
+                    stop_atr = float(geometry["stop_atr"])
+                    target_multiplier = float(geometry["target_multiplier"])
+                    if not (0.1 <= stop_atr <= 5 and 0.1 <= target_multiplier <= 5):
+                        raise ValueError("invalid_shadow_geometry")
+                    key = f"{canonical}|15m|{signal_time}|{strategy}|{side}|{stop_atr:g}|{target_multiplier:g}"
+                    exists = db.execute("SELECT status FROM adaptive_entry_exit_shadow WHERE trade_key=?", (key,)).fetchone()
+                    if exists and exists[0] == "CLOSED":
+                        continue
+                    result = _simulate(
+                        candles, index, stop_atr=stop_atr, target_multiplier=target_multiplier,
+                        fee_bps_per_side=fee_bps_per_side, slippage_bps_per_side=slippage_bps_per_side,
+                        funding_events=events, max_holding_candles=max_holding_candles,
+                    )
+                    if result.get("status") == "REJECTED":
+                        continue
+                    metadata = {
+                        "mode": SHADOW_MODE, "exchange_mutations": 0,
+                        "live_order_submission": False, "funding_events_observed": len(events),
+                        "funding_coverage_verified": bool(events),
+                        "cost_assumptions": {"fee_bps_per_side": fee_bps_per_side, "slippage_bps_per_side": slippage_bps_per_side},
+                        "limitations": ["Hypothetical next-bar-open fills; no live fill claim.", "Funding is included only for supplied timestamped events.", "Intrabar stop/target ambiguity resolves to stop first."],
+                    }
+                    values = {
+                        "trade_key": key, "symbol": canonical, "timeframe": "15m",
+                        "signal_time_ms": signal_time, "strategy_id": result.get("strategy_id", strategy),
+                        "side": result.get("side", side), "geometry_json": json.dumps(geometry, sort_keys=True),
+                        "status": result["status"], "entry_time_ms": result.get("entry_time_ms"),
+                        "entry_price": result.get("entry_price"), "stop_price": result.get("stop_price"),
+                        "target_price": result.get("target_price"), "exit_time_ms": result.get("exit_time_ms"),
+                        "exit_price": result.get("exit_price"), "exit_reason": result.get("exit_reason"),
+                        "gross_return_pct": result.get("gross_return_pct"), "fees_pct": result.get("fees_pct"),
+                        "slippage_pct": result.get("slippage_pct"), "funding_return_pct": result.get("funding_return_pct"),
+                        "net_return_pct": result.get("net_return_pct"),
+                        "max_favorable_excursion_pct": result.get("max_favorable_excursion_pct"),
+                        "max_adverse_excursion_pct": result.get("max_adverse_excursion_pct"),
+                        "candles_held": result.get("candles_held"),
+                        "metadata_json": json.dumps(metadata, sort_keys=True),
+                        "updated_at": datetime.now(timezone.utc).isoformat(),
+                    }
+                    columns = list(values)
+                    placeholders = ",".join("?" for _ in columns)
+                    assignments = ",".join(f"{name}=excluded.{name}" for name in columns if name != "trade_key")
+                    db.execute(
+                        f"INSERT INTO adaptive_entry_exit_shadow ({','.join(columns)}) VALUES ({placeholders}) "
+                        f"ON CONFLICT(trade_key) DO UPDATE SET {assignments}",
+                        [values[name] for name in columns],
+                    )
+                    if exists:
+                        updated += 1
+                    else:
+                        created += 1
+        return {
+            "mode": SHADOW_MODE, "symbol": canonical, "timeframe": "15m",
+            "signals_created": created, "open_or_updated": updated,
+            "exchange_mutations": 0, "live_order_submission": False,
+        }
+    finally:
+        db.close()
+
+
+def list_shadow_trades(symbol: str | None = None, limit: int = 100, *, db_path: str | None = None) -> list[dict[str, Any]]:
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
+        raise ValueError("invalid_shadow_history_limit")
+    db = _connect(db_path)
+    try:
+        query = "SELECT trade_key,symbol,timeframe,signal_time_ms,strategy_id,side,status,entry_time_ms,entry_price,stop_price,target_price,exit_time_ms,exit_price,exit_reason,gross_return_pct,fees_pct,slippage_pct,funding_return_pct,net_return_pct,max_favorable_excursion_pct,max_adverse_excursion_pct,candles_held,metadata_json FROM adaptive_entry_exit_shadow"
+        args: list[Any] = []
+        if symbol:
+            query += " WHERE symbol=?"
+            args.append(symbol.strip().upper())
+        query += " ORDER BY signal_time_ms DESC LIMIT ?"
+        args.append(limit)
+        rows = db.execute(query, args).fetchall()
+        names = [item[0] for item in db.execute(query.replace("SELECT trade_key,symbol,timeframe,signal_time_ms,strategy_id,side,status,entry_time_ms,entry_price,stop_price,target_price,exit_time_ms,exit_price,exit_reason,gross_return_pct,fees_pct,slippage_pct,funding_return_pct,net_return_pct,max_favorable_excursion_pct,max_adverse_excursion_pct,candles_held,metadata_json", "SELECT trade_key,symbol,timeframe,signal_time_ms,strategy_id,side,status,entry_time_ms,entry_price,stop_price,target_price,exit_time_ms,exit_price,exit_reason,gross_return_pct,fees_pct,slippage_pct,funding_return_pct,net_return_pct,max_favorable_excursion_pct,max_adverse_excursion_pct,candles_held,metadata_json", 1), args).description]
+        return [dict(zip(names, row)) for row in rows]
+    finally:
+        db.close()

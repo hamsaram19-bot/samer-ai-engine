@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app import adaptive_entry_exit_shadow as shadow
+from app import adaptive_entry_exit_shadow_worker as shadow_worker
 
 
 def candles(count=82):
@@ -162,6 +163,43 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         self.assertEqual(shadow.DEFAULT_CANDIDATES["SOL-SWAP-USDT"][0]["strategy_id"], "TREND_FOLLOWING")
         self.assertEqual(shadow.DEFAULT_CANDIDATES["SOL-SWAP-USDT"][0]["target_horizon_minutes"], 60)
         self.assertEqual(shadow.DEFAULT_CANDIDATES["SOL-SWAP-USDT"][0]["max_holding_candles"], 24)
+
+    def test_sol_forward_candidate_uses_1h_objective_and_live_pretrade_gate(self):
+        bars = candles(100)
+        baseline = shadow.process_forward_closed_candles(
+            "SOL-SWAP-USDT", bars, db_path=self.db_path,
+        )
+        self.assertTrue(baseline["initialized"])
+        bars.extend(candles(102)[100:])
+        bars[101].update({"open": 100.0, "high": 104.0, "low": 100.8, "close": 103.5})
+        with patch.object(shadow, "select_regime_aware_strategy", return_value={
+            "side": "LONG", "strategy_id": "TREND_FOLLOWING", "setup_score": 0.9, "atr": 0.5,
+        }), patch.object(shadow, "evaluate_multi_horizon_trade_objective", return_value={
+            "status": "MULTI_HORIZON_EDGE_PRESENT", "target_price": 101.0, "atr_horizon": 1.0,
+        }) as objective:
+            result = shadow.process_forward_closed_candles(
+                "SOL-SWAP-USDT", bars,
+                funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
+                funding_coverage_verified=True,
+                db_path=self.db_path,
+            )
+        rows = shadow.list_shadow_trades("SOL-SWAP-USDT", db_path=self.db_path)
+        self.assertEqual(result["signals_created"], 1)
+        objective.assert_called_once()
+        self.assertEqual(objective.call_args.kwargs["horizon_minutes"], 60)
+        self.assertEqual(rows[0]["status"], "CLOSED")
+        self.assertEqual(rows[0]["target_price"], 103.0)
+        metadata = __import__("json").loads(rows[0]["metadata_json"])
+        self.assertEqual(metadata["target_horizon_minutes"], 60)
+        self.assertEqual(metadata["max_holding_candles"], 24)
+        self.assertGreaterEqual(metadata["pretrade_economics"]["net_reward_risk_ratio"], 2.0)
+        self.assertFalse(metadata["live_order_submission"])
+
+    def test_worker_only_schedules_currently_validated_shadow_candidates(self):
+        with patch.dict("os.environ", {
+            "SAMER_TOOBIT_ENTRY_EXIT_SHADOW_SYMBOLS": "BTC-SWAP-USDT,ETH-SWAP-USDT,SOL-SWAP-USDT"
+        }):
+            self.assertEqual(shadow_worker.entry_exit_shadow_symbols(), ["SOL-SWAP-USDT"])
 
     def test_sol_default_candidate_is_scoped_to_trend_following(self):
         bars = candles()

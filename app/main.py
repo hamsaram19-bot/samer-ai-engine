@@ -2009,7 +2009,11 @@ async def adaptive_strategy_backtest(
     try:
         if strategy_id_filter is not None:
             allowed_strategy_ids = {"TREND_FOLLOWING", "MOMENTUM", "MEAN_REVERSION", "BREAKOUT"}
-            if not compare_strategy_exit_geometry or strategy_id_filter not in allowed_strategy_ids:
+            if (
+                not compare_strategy_exit_geometry
+                or compare_freqtrade_reference
+                or strategy_id_filter not in allowed_strategy_ids
+            ):
                 raise ValueError("invalid_strategy_id_filter")
         backtest_function = (
             compare_samer_to_freqtrade_reference if compare_freqtrade_reference

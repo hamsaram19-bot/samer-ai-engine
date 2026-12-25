@@ -330,7 +330,8 @@ def run_regime_adaptive_backtest(
             "net_target_reward_pct": round(net_target_reward_pct, 5),
             "net_stop_loss_pct": round(net_stop_loss_pct, 5),
             "net_reward_risk_ratio": round(net_reward_risk_ratio, 5) if net_reward_risk_ratio is not None else None,
-            "target_hit_within_15m": bool(exit_reason == "TAKE_PROFIT" and exit_index == entry_index),
+            "target_hit": bool(exit_reason == "TAKE_PROFIT"),
+            "target_hit_within_15m": bool(target_horizon_minutes == 15 and exit_reason == "TAKE_PROFIT" and exit_index == entry_index),
             "holding_candles": exit_index - entry_index + 1,
             "exit_reason": exit_reason,
             "gross_return_pct": round(gross_pct, 5),
@@ -442,10 +443,12 @@ def run_regime_adaptive_backtest(
             "slippage": "adverse_entry_and_exit",
             "funding": ("complete_history_verified" if funding_coverage_verified else "observed_settlement_events_only; coverage unverified; net metrics are screening-only"),
             "position_sizing": "0.5_percent_equity_risk_budget; 3x leverage cap",
+            "target_horizon_minutes": target_horizon_minutes,
+            "max_holding_candles": max_holding_candles,
             "automatic_live_parameter_promotion": False,
             "stop_geometry_validation": "research_only; compare identical candles and costs; never auto-promote",
             "target_hit_rate_pct": round(
-                sum(1 for trade in trades if trade["target_hit_within_15m"]) / len(trades) * 100, 2
+                sum(1 for trade in trades if trade["target_hit"]) / len(trades) * 100, 2
             ) if trades else None,
             "mean_gross_reward_risk_ratio": round(
                 sum(trade["gross_reward_risk_ratio"] for trade in trades) / len(trades), 5

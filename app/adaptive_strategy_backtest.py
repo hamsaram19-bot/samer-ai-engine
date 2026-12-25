@@ -596,6 +596,7 @@ def compare_stop_geometry_out_of_sample(
             funding_coverage_verified=funding_coverage_verified,
             minimum_oos_trades=minimum_oos_trades,
             stop_atr_multiplier=multiplier,
+            enforce_pretrade_net_rr=True,
             _signal_cache=signal_cache,
         )
         oos = result["validation"]["out_of_sample"]

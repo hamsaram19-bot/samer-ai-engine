@@ -1,4 +1,8 @@
-"""Exact-match reconciliation of authenticated Toobit Spot order/trade snapshots."""
+"""Exact-match reconciliation of Toobit Spot order and trade snapshots.
+
+Only authenticated exchange snapshots may be passed here. No fuzzy symbol/time
+matching is performed. Unmatched or ambiguous records remain untouched.
+"""
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
@@ -11,9 +15,14 @@ class SpotReconciliationError(RuntimeError):
     pass
 
 
-_STATUS = {"NEW": "OPEN", "PARTIALLY_FILLED": "PARTIALLY_FILLED",
-           "FILLED": "FILLED", "CANCELED": "CANCELED",
-           "REJECTED": "REJECTED", "EXPIRED": "EXPIRED"}
+_STATUS = {
+    "NEW": "OPEN",
+    "PARTIALLY_FILLED": "PARTIALLY_FILLED",
+    "FILLED": "FILLED",
+    "CANCELED": "CANCELED",
+    "REJECTED": "REJECTED",
+    "EXPIRED": "EXPIRED",
+}
 
 
 def _decimal(value: Any, field: str) -> Decimal:
@@ -33,6 +42,7 @@ def reconcile_exact_order(ledger: SQLiteSpotOrderLedger, idempotency_key: str,
         raise SpotReconciliationError("local_spot_order_not_found")
     if not isinstance(order, dict) or not isinstance(trades, list):
         raise SpotReconciliationError("invalid_exchange_snapshot")
+    # Require both exchange identifiers to match the locally persisted intent.
     if str(order.get("clientOrderId", "")) != local.client_order_id:
         raise SpotReconciliationError("exchange_client_order_id_mismatch")
     exchange_order_id = str(order.get("orderId", ""))
@@ -46,17 +56,9 @@ def reconcile_exact_order(ledger: SQLiteSpotOrderLedger, idempotency_key: str,
     if mapped is None:
         raise SpotReconciliationError("unsupported_exchange_order_status")
     executed = _decimal(order.get("executedQty", "0"), "executed_quantity")
-    if executed > Decimal(local.quantity):
-        raise SpotReconciliationError("exchange_cumulative_quantity_exceeds_order")
-    # Persist the exact exchange order link before attaching fills; fill storage
-    # requires the client ID + exchange order ID + symbol + side to agree.
-    try:
-        updated = ledger.record_exchange_update(
-            idempotency_key=idempotency_key, state=mapped,
-            exchange_order_id=exchange_order_id, executed_quantity=executed)
-    except SpotLedgerError as exc:
-        raise SpotReconciliationError(str(exc)) from None
-    accepted = ignored = 0
+    # Never allow one unrelated fill to be attached to a valid-looking order.
+    accepted = 0
+    ignored = 0
     for trade in trades:
         if not isinstance(trade, dict):
             ignored += 1
@@ -76,21 +78,43 @@ def reconcile_exact_order(ledger: SQLiteSpotOrderLedger, idempotency_key: str,
             raise SpotReconciliationError("incomplete_exact_trade_record")
         try:
             inserted = ledger.record_fill(
-                exchange_trade_id=trade_id, exchange_order_id=exchange_order_id,
-                client_order_id=local.client_order_id, symbol=local.symbol, side=local.side,
-                quantity=qty, price=price, quote_quantity=qty * price,
-                commission=commission, commission_asset=commission_asset,
-                trade_time=str(trade.get("time", "")) or None)
+                exchange_trade_id=trade_id,
+                exchange_order_id=exchange_order_id,
+                client_order_id=local.client_order_id,
+                symbol=local.symbol,
+                side=local.side,
+                quantity=qty,
+                price=price,
+                quote_quantity=qty * price,
+                commission=commission,
+                commission_asset=commission_asset,
+                trade_time=str(trade.get("time", "")) or None,
+            )
         except SpotLedgerError as exc:
             raise SpotReconciliationError(str(exc)) from None
         accepted += int(inserted)
+    try:
+        updated = ledger.record_exchange_update(
+            idempotency_key=idempotency_key,
+            state=mapped,
+            exchange_order_id=exchange_order_id,
+            executed_quantity=executed,
+        )
+    except SpotLedgerError as exc:
+        raise SpotReconciliationError(str(exc)) from None
     fills = ledger.list_fills(exchange_order_id)
     fill_qty = sum((_decimal(row["quantity"], "stored_fill_quantity") for row in fills), Decimal("0"))
+    # A trade-list page may be incomplete. Never mark lifecycle accounting complete
+    # unless the exact trade quantities reconcile to the order's cumulative fill.
     fills_complete = fill_qty == executed
     return {
-        "state": updated.state, "exchange_order_id": exchange_order_id,
-        "executed_quantity": str(executed), "new_fills_recorded": accepted,
-        "unmatched_trade_rows": ignored, "recorded_fill_quantity": str(fill_qty),
-        "fills_complete": fills_complete, "accounting_complete": False,
+        "state": updated.state,
+        "exchange_order_id": exchange_order_id,
+        "executed_quantity": str(executed),
+        "new_fills_recorded": accepted,
+        "unmatched_trade_rows": ignored,
+        "recorded_fill_quantity": str(fill_qty),
+        "fills_complete": fills_complete,
+        "accounting_complete": False,
         "accounting_note": "commission_asset_conversion_and_fifo_cost_basis_not_yet_integrated",
     }

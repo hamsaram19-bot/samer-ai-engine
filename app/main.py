@@ -1938,28 +1938,26 @@ async def adaptive_strategy_backtest(
     futures_symbol = toobit_futures_symbol(symbol)
     if not futures_symbol:
         raise HTTPException(status_code=400, detail="Unsupported Toobit USDT-M futures symbol")
-    # Toobit exposes a bounded recent mark-price window. Merge it with the
-    # durable 90-day research store, which is populated by a read-only worker.
+    # Use the USDT-M contract Kline feed for research OHLCV. Mark-price
+    # klines intentionally report zero volume and must never drive volume
+    # confirmation or breakout diagnostics.
     exchange_fetch_limit = backtest_exchange_fetch_limit(limit)
-    exchange_candles = await fetch_closed_futures_mark_price_candles(
+    exchange_candles = await fetch_closed_candles(
         futures_symbol, interval, limit=exchange_fetch_limit
     )
-    try:
-        stored_candles = await asyncio.to_thread(
-            load_market_candle_history, futures_symbol, interval,
-            limit=limit,
-        )
-    except Exception as history_exc:
-        logger.warning(
-            "ADAPTIVE_BACKTEST_PERSISTED_HISTORY_UNAVAILABLE symbol=%s error=%s",
-            futures_symbol, type(history_exc).__name__,
-        )
-        stored_candles = []
-    candles = merge_market_candle_history(
-        stored_candles, exchange_candles, limit=limit
-    )
+    stored_candles = []
+    candles = exchange_candles[-limit:]
     if not isinstance(candles, list) or len(candles) < 80:
-        raise HTTPException(status_code=502, detail="Not enough closed candles for adaptive backtest")
+        raise HTTPException(status_code=502, detail="Not enough closed USDT-M contract candles for adaptive backtest")
+    if any(
+        not isinstance(row, dict)
+        or isinstance(row.get("volume"), bool)
+        or not isinstance(row.get("volume"), (int, float))
+        or not math.isfinite(float(row["volume"]))
+        or float(row["volume"]) < 0
+        for row in candles
+    ):
+        raise HTTPException(status_code=502, detail="Invalid USDT-M contract candle volume for adaptive backtest")
     interval_ms = {
         "1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000,
         "30m": 1_800_000, "1h": 3_600_000, "2h": 7_200_000,
@@ -2054,7 +2052,9 @@ async def adaptive_strategy_backtest(
             "status": "COMPLETE" if len(candles) >= limit else (
                 "PARTIAL_PERSISTENT_HISTORY_BUILDING" if stored_candles else "PARTIAL_EXCHANGE_RETENTION"
             ),
-            "source": "PERSISTED_TOOBIT_MARK_PRICE_PLUS_FRESH_EXCHANGE_READ",
+            "source": "TOOBIT_USDT_M_CONTRACT_KLINES",
+            "price_basis": "TRADED_CONTRACT_OHLCV",
+            "volume_source": "TOOBIT_USDT_M_CONTRACT_KLINE_BASE_VOLUME",
             "start_utc": datetime.fromtimestamp(first_candle_ms / 1000, tz=timezone.utc).isoformat(),
             "end_utc": datetime.fromtimestamp(last_candle_ms / 1000, tz=timezone.utc).isoformat(),
             "approximate_days": round((last_candle_ms - first_candle_ms + interval_ms) / 86_400_000, 2),

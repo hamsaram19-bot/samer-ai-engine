@@ -235,7 +235,7 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
             "app.adaptive_strategy_backtest.select_regime_aware_strategy",
             return_value=decision,
         ), patch(
-            "app.adaptive_strategy_backtest.evaluate_15m_trade_objective",
+            "app.adaptive_strategy_backtest.evaluate_multi_horizon_trade_objective",
             side_effect=lambda candles, side, entry_price, **kwargs: {
                 "status": "WEAK_15M_DIRECTIONAL_EDGE",
                 "expected_move_atr": 0.0,

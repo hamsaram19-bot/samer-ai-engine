@@ -84,12 +84,12 @@ async def _request(method: str, path: str, params: Mapping[str, Any] | None = No
         raise SpotAdapterError("toobit_spot_transport_or_response_error") from None
 
 
-def _decimal(value: Any, field: str) -> Decimal:
+def _decimal(value: Any, field: str, *, allow_zero: bool = False) -> Decimal:
     try:
         result = Decimal(str(value))
     except (InvalidOperation, TypeError, ValueError):
         raise SpotAdapterError(f"invalid_{field}") from None
-    if not result.is_finite() or result <= 0:
+    if not result.is_finite() or (result < 0 if allow_zero else result <= 0):
         raise SpotAdapterError(f"invalid_{field}")
     return result
 

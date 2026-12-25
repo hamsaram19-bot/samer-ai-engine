@@ -213,6 +213,10 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
                 "transitional_regime_bars": 0, "high_volatility_regime_bars": 0,
                 "range_break_up_bars": 0, "range_break_down_bars": 0,
                 "volume_confirmed_bars": 0, "breakout_condition_bars": 0,
+                "range_break_directional_bars": 0,
+                "volume_ratio_ge_1_0": 0, "volume_ratio_ge_1_1": 0,
+                "volume_ratio_ge_1_25": 0, "volume_ratio_ge_1_5": 0,
+                "volume_ratio_max": 0.0,
             }},
         )
         self.assertEqual(result["validation"]["out_of_sample"]["trades"], 0)

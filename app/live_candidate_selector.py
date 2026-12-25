@@ -92,9 +92,11 @@ def candidate_quality_score(candidate: Mapping[str, Any]) -> Decimal:
         result += Decimal("12")
     elif gate.get("oi_signal") == "POSITION_BUILDUP_OPPOSES":
         result -= Decimal("8")
-    if gate.get("oi_15m_signal") == "POSITION_BUILDUP_CONFIRMS":
+    # market_confirmation_decision emits the explicit 15M_* labels.
+    # Keep these distinct from the latest-sample POSITION_BUILDUP_* labels.
+    if gate.get("oi_15m_signal") == "15M_BUILDUP_CONFIRMS":
         result += Decimal("14")
-    elif gate.get("oi_15m_signal") == "POSITION_BUILDUP_OPPOSES":
+    elif gate.get("oi_15m_signal") == "15M_BUILDUP_OPPOSES":
         result -= Decimal("9")
 
     flow = _decimal(context.get("trade_flow_imbalance"))

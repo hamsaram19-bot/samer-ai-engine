@@ -69,7 +69,7 @@ class LiveCandidateSelectorTests(unittest.TestCase):
     def test_quality_ranking_uses_directional_flow_depth_and_15m_oi(self):
         weak = self._candidate("AAA-SWAP-USDT", 1, "NEUTRAL", "NEUTRAL", book=0.13)
         strong = self._candidate("BBB-SWAP-USDT", 1, "CONFIRMS", "POSITION_BUILDUP_CONFIRMS", book=0.35)
-        strong["gate"]["oi_15m_signal"] = "POSITION_BUILDUP_CONFIRMS"
+        strong["gate"]["oi_15m_signal"] = "15M_BUILDUP_CONFIRMS"
         strong["market_context"].update({
             "trade_flow_imbalance": "0.42",
             "trade_flow_age_ms": 900,
@@ -78,6 +78,13 @@ class LiveCandidateSelectorTests(unittest.TestCase):
         })
         ranked = rank_live_candidates([weak, strong])
         self.assertEqual(ranked[0]["signal"]["symbol"], "BBB-SWAP-USDT")
+
+    def test_15m_oi_opposition_penalizes_candidate(self):
+        confirmed = self._candidate("AAA-SWAP-USDT", 1, "NEUTRAL", "NEUTRAL", book=0.13)
+        opposed = self._candidate("BBB-SWAP-USDT", 1, "NEUTRAL", "NEUTRAL", book=0.13)
+        opposed["gate"]["oi_15m_signal"] = "15M_BUILDUP_OPPOSES"
+        confirmed["gate"]["oi_15m_signal"] = "15M_BUILDUP_CONFIRMS"
+        self.assertGreater(candidate_quality_score(confirmed), candidate_quality_score(opposed))
 
     def test_quality_ranking_uses_validated_15m_objective_strength(self):
         ordinary = self._candidate("AAA-SWAP-USDT", 1)

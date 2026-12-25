@@ -4,6 +4,7 @@ from pathlib import Path
 
 from app.toobit_spot_ledger import SQLiteSpotOrderLedger
 from app.toobit_spot_reconciliation import reconcile_exact_order, SpotReconciliationError
+from app.toobit_spot_position_risk import SQLiteSpotPositionRisk
 
 
 class SpotReconciliationTests(unittest.TestCase):
@@ -37,6 +38,83 @@ class SpotReconciliationTests(unittest.TestCase):
         self.assertEqual(result["new_fills_recorded"], 1)
         again = reconcile_exact_order(self.ledger, "k1", self.order(), [self.trade()])
         self.assertEqual(again["new_fills_recorded"], 0)
+
+
+    def test_exact_buy_fills_update_managed_position_risk(self):
+        risk = SQLiteSpotPositionRisk(str(Path(self.temp.name) / "risk.db"))
+        result = reconcile_exact_order(
+            self.ledger, "k1", self.order(), [self.trade()],
+            managed_position_risk=risk, managed_position_id="btc-position-1",
+            base_asset="BTC", quote_asset="USDT",
+            stop_loss_price="49000", take_profit_price="52000",
+        )
+        self.assertEqual(result["managed_position_updates"], 1)
+        position = risk.list_open_positions()[0]
+        self.assertEqual(position["quantity"], "0.001")
+        self.assertEqual(position["entry_price"], "50000")
+        self.assertGreater(Decimal(position["risk_quote"]), Decimal("1"))
+
+    def test_managed_buy_fill_uses_net_base_after_base_asset_fee(self):
+        risk = SQLiteSpotPositionRisk(str(Path(self.temp.name) / "risk-base-fee.db"))
+        result = reconcile_exact_order(
+            self.ledger, "k1", self.order(), [self.trade(commission="0.000001", commissionAsset="BTC")],
+            managed_position_risk=risk, managed_position_id="btc-position-net",
+            base_asset="BTC", quote_asset="USDT",
+            stop_loss_price="49000", take_profit_price="52000",
+        )
+        self.assertEqual(result["managed_position_updates"], 1)
+        self.assertEqual(risk.list_open_positions()[0]["quantity"], "0.000999")
+
+    def test_duplicate_exact_fill_does_not_double_count_managed_position(self):
+        risk = SQLiteSpotPositionRisk(str(Path(self.temp.name) / "risk-duplicate.db"))
+        kwargs = dict(
+            managed_position_risk=risk, managed_position_id="btc-position-duplicate",
+            base_asset="BTC", quote_asset="USDT",
+            stop_loss_price="49000", take_profit_price="52000",
+        )
+        reconcile_exact_order(self.ledger, "k1", self.order(), [self.trade()], **kwargs)
+        again = reconcile_exact_order(self.ledger, "k1", self.order(), [self.trade()], **kwargs)
+        self.assertEqual(again["managed_position_updates"], 0)
+        self.assertEqual(risk.list_open_positions()[0]["quantity"], "0.001")
+
+    def test_exact_sell_fill_reduces_managed_position_quantity(self):
+        risk = SQLiteSpotPositionRisk(str(Path(self.temp.name) / "risk-sell.db"))
+        reconcile_exact_order(
+            self.ledger, "k1", self.order(), [self.trade()],
+            managed_position_risk=risk, managed_position_id="btc-position-sell",
+            base_asset="BTC", quote_asset="USDT",
+            stop_loss_price="49000", take_profit_price="52000",
+        )
+        self.ledger.register_intent(
+            idempotency_key="sell-k1", client_order_id="samer-spot-sell-1",
+            symbol="BTCUSDT", side="SELL", order_type="LIMIT",
+            quantity="0.0005", price="51000",
+        )
+        self.ledger.mark_submitting("sell-k1")
+        result = reconcile_exact_order(
+            self.ledger, "sell-k1",
+            dict(clientOrderId="samer-spot-sell-1", orderId="ex-sell-1",
+                 symbol="BTCUSDT", side="SELL", status="PARTIALLY_FILLED",
+                 executedQty="0.0005"),
+            [dict(id="trade-sell-1", orderId="ex-sell-1", symbol="BTCUSDT",
+                  isBuyer=False, qty="0.0005", price="51000",
+                  commission="0.025", commissionAsset="USDT",
+                  time="1766600001000")],
+            managed_position_risk=risk, managed_position_id="btc-position-sell",
+            base_asset="BTC", quote_asset="USDT",
+            stop_loss_price="49000", take_profit_price="52000",
+        )
+        self.assertEqual(result["managed_position_updates"], 1)
+        self.assertEqual(risk.list_open_positions()[0]["quantity"], "0.0005")
+
+    def test_managed_reconciliation_requires_explicit_protection(self):
+        risk = SQLiteSpotPositionRisk(str(Path(self.temp.name) / "risk-protection.db"))
+        with self.assertRaisesRegex(SpotReconciliationError, "protection_prices_required"):
+            reconcile_exact_order(
+                self.ledger, "k1", self.order(), [self.trade()],
+                managed_position_risk=risk, managed_position_id="btc-position-protection",
+                base_asset="BTC", quote_asset="USDT",
+            )
 
     def test_client_id_mismatch_fails_closed(self):
         with self.assertRaisesRegex(SpotReconciliationError, "client_order_id_mismatch"):

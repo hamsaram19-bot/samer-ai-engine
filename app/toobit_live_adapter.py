@@ -4246,19 +4246,31 @@ async def read_live_toobit_reports(
             if errors:
                 return [], errors[:20], False
 
-            # One account-wide V2 history request replaces hundreds of serial
-            # V1 lookups. Only exact saved SAMER algo IDs are admitted below.
+            # Query algo history per observed fill symbol to keep pagination
+            # bounded; match only exact saved SAMER IDs after all reads complete.
             if saved_records:
-                algo_payload = await history_order_client.list_history_algo_orders_v2_all(
-                    start_time_ms=max(1, min(bounds[0] for bounds in windows.values()) - 60_000),
-                    end_time_ms=max(bounds[1] for bounds in windows.values()) + 60_000,
-                    stop_category="STOP_PROFIT_LOSS",
-                    page_size=1000,
-                    max_pages=20,
-                )
-                algo_rows = algo_payload.get("data") if isinstance(algo_payload, dict) else None
-                if not isinstance(algo_rows, list):
-                    return [], ["history_algo_orders_unexpected_response_shape"], False
+                algo_rows: list[dict[str, Any]] = []
+                saved_symbols = sorted({
+                    str(record.get("symbol") or "").strip().upper()
+                    for record in saved_records
+                    if str(record.get("symbol") or "").strip().upper() in windows
+                })
+                for symbol in saved_symbols:
+                    bounds = windows[symbol]
+                    algo_payload = await history_order_client.list_history_algo_orders_v2_all(
+                        start_time_ms=max(1, bounds[0] - 60_000),
+                        end_time_ms=bounds[1] + 60_000,
+                        stop_category="STOP_PROFIT_LOSS",
+                        page_size=1000,
+                        max_pages=20,
+                        symbol=symbol,
+                    )
+                    symbol_algo_rows = (
+                        algo_payload.get("data") if isinstance(algo_payload, dict) else None
+                    )
+                    if not isinstance(symbol_algo_rows, list):
+                        return [], ["history_algo_orders_unexpected_response_shape"], False
+                    algo_rows.extend(symbol_algo_rows)
                 enriched_rows, link_errors = _verified_saved_tpsl_execution_history(
                     saved_records, algo_rows,
                 )

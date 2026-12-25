@@ -3740,7 +3740,7 @@ def _persist_report_history(
                         attribution_diagnostics["unsupported_side"] += 1
                         continue
                     entry_order_ids = set()
-                    for fill in trade_fill_rows:
+                    for fill in attribution_trade_fill_rows:
                         if (
                             str(fill.get("symbol") or "").strip().upper() != symbol
                             or str(fill.get("side") or "").strip().upper() != fill_side
@@ -3818,17 +3818,17 @@ def _persist_report_history(
                     stop_loss_order_ids.update(stop_execution_ids)
                     take_profit_order_ids.update(take_execution_ids)
                     strategy_exit_order_types = _verified_samer_exit_order_types(
-                        db, row, trade_fill_rows, attribution_end_ms,
+                        db, row, attribution_trade_fill_rows, attribution_end_ms,
                     )
                     exchange_exit_order_types = _verified_exchange_exit_order_types(
-                        row, trade_fill_rows, history_order_rows or [],
+                        row, attribution_trade_fill_rows, history_order_rows or [],
                         end_ms=attribution_end_ms,
                     )
                     for protected_order_id in stop_loss_order_ids | take_profit_order_ids | staged_profit_order_ids:
                         strategy_exit_order_types.pop(protected_order_id, None)
                         exchange_exit_order_types.pop(protected_order_id, None)
                     close_reason_evidence = _close_reason_evidence_bucket(
-                        row, trade_fill_rows,
+                        row, attribution_trade_fill_rows,
                         stop_loss_order_ids=stop_loss_order_ids,
                         take_profit_order_ids=take_profit_order_ids,
                         staged_profit_order_ids=staged_profit_order_ids,
@@ -3838,7 +3838,7 @@ def _persist_report_history(
                     )
                     attribution_diagnostics[f"close_reason_evidence_{close_reason_evidence}"] += 1
                     close_reason = _verified_close_reason_from_fills(
-                        row, trade_fill_rows,
+                        row, attribution_trade_fill_rows,
                         stop_loss_order_ids=stop_loss_order_ids,
                         take_profit_order_ids=take_profit_order_ids,
                         staged_profit_order_ids=staged_profit_order_ids,

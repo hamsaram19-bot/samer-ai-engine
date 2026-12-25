@@ -171,7 +171,7 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         )
         self.assertTrue(baseline["initialized"])
         bars.extend(candles(102)[100:])
-        bars[101].update({"open": 100.0, "high": 104.0, "low": 100.8, "close": 103.5})
+        bars[101].update({"open": 100.0, "high": 104.0, "low": 99.8, "close": 103.5})
         with patch.object(shadow, "select_regime_aware_strategy", return_value={
             "side": "LONG", "strategy_id": "TREND_FOLLOWING", "setup_score": 0.9, "atr": 0.5,
         }), patch.object(shadow, "evaluate_multi_horizon_trade_objective", return_value={

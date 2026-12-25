@@ -152,16 +152,17 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
             Decimal("1.23"),
         )
 
-    def test_exchange_minimum_may_exceed_normal_trade_target_within_hard_portfolio_headroom(self):
-        budget, exception = _risk_budget_with_exchange_minimum(
-            minimum_compliant_underlying=Decimal("0.01"),
-            net_loss_per_underlying=Decimal("2"),
-            adaptive_risk_budget_usdt=Decimal("0.019"),
-            equity_usdt=Decimal("1000"),
-            existing_open_risk_usdt=Decimal("40"),
-        )
-        self.assertEqual(budget, Decimal("0.02"))
-        self.assertTrue(exception)
+    def test_exchange_minimum_cannot_exceed_normal_per_trade_risk_budget(self):
+        with self.assertRaisesRegex(
+            LiveSignalPreflightError, "exchange_minimum_exceeds_per_trade_risk_budget"
+        ):
+            _risk_budget_with_exchange_minimum(
+                minimum_compliant_underlying=Decimal("0.01"),
+                net_loss_per_underlying=Decimal("2"),
+                adaptive_risk_budget_usdt=Decimal("0.019"),
+                equity_usdt=Decimal("1000"),
+                existing_open_risk_usdt=Decimal("40"),
+            )
 
     def test_negative_funding_credit_cannot_understate_hard_portfolio_stop_risk(self):
         # The existing portfolio ledger uses gross mark-to-stop risk. A funding

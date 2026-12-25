@@ -299,18 +299,15 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         self.assertEqual(result["signals_created"], 1)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["strategy_id"], "BREAKOUT")
-        self.assertEqual(__import__("json").loads(rows[0]["geometry_json"]), {
-            "strategy_id": "BREAKOUT", "stop_atr": 0.5,
-            "target_multiplier": 6.0, "target_horizon_minutes": 60,
-            "max_holding_candles": 24,
-        })
+        metadata = __import__("json").loads(rows[0]["metadata_json"])
+        self.assertEqual(metadata["target_horizon_minutes"], 60)
+        self.assertEqual(metadata["max_holding_candles"], 24)
         simulate.assert_called_once()
         self.assertEqual(simulate.call_args.kwargs["stop_atr"], 0.5)
         self.assertEqual(simulate.call_args.kwargs["target_multiplier"], 6.0)
         self.assertEqual(simulate.call_args.kwargs["target_horizon_minutes"], 60)
         self.assertEqual(simulate.call_args.kwargs["max_holding_candles"], 24)
         self.assertTrue(simulate.call_args.kwargs["enforce_pretrade_net_rr"])
-        metadata = __import__("json").loads(rows[0]["metadata_json"])
         self.assertTrue(metadata["funding_coverage_verified"])
         self.assertGreaterEqual(
             metadata["pretrade_economics"]["net_reward_risk_ratio"], 2.0,

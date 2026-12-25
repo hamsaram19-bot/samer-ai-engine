@@ -23,7 +23,10 @@ MAX_SHADOW_TARGET_MULTIPLIER = 6.0
 # Symbols remain supported for read-only history and open-row maintenance.
 # New entry geometries stay disabled until a strategy/horizon clears strict OOS
 # sample, funding, per-trade net-RR and walk-forward eligibility requirements.
-SUPPORTED_ENTRY_SHADOW_SYMBOLS = frozenset({"BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT"})
+SUPPORTED_ENTRY_SHADOW_SYMBOLS = frozenset({
+    "BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT",
+    "DOGE-SWAP-USDT", "CATI-SWAP-USDT",
+})
 
 
 DEFAULT_CANDIDATES: dict[str, tuple[dict[str, Any], ...]] = {
@@ -48,6 +51,24 @@ DEFAULT_CANDIDATES: dict[str, tuple[dict[str, Any], ...]] = {
     # minimum sample / walk-forward eligibility gates. Keep symbol support
     # for read-only history and maintenance of any pre-existing open rows.
     "SOL-SWAP-USDT": (),
+    "DOGE-SWAP-USDT": (
+        {
+            "strategy_id": "TREND_FOLLOWING",
+            "stop_atr": 1.0,
+            "target_multiplier": 5.0,
+            "target_horizon_minutes": 15,
+            "max_holding_candles": 20,
+        },
+    ),
+    "CATI-SWAP-USDT": (
+        {
+            "strategy_id": "TREND_FOLLOWING",
+            "stop_atr": 0.5,
+            "target_multiplier": 4.0,
+            "target_horizon_minutes": 60,
+            "max_holding_candles": 24,
+        },
+    ),
 }
 ACTIVE_ENTRY_SHADOW_SYMBOLS = frozenset(
     symbol for symbol, geometries in DEFAULT_CANDIDATES.items() if geometries

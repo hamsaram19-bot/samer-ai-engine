@@ -270,10 +270,17 @@ def _net_trade_cost_estimates(
     entry_fee = effective_entry * quantity * open_fee_rate
     stop_fee = effective_stop * quantity * close_fee_rate
     target_fee = effective_target * quantity * close_fee_rate
-    funding_cost = effective_entry * quantity * funding_rate * Decimal(funding_periods) * direction
+    # Current funding is a variable market observation, not guaranteed income.
+    # Charge adverse funding conservatively, but never book a favorable funding
+    # rate as expected profit: the position may close before settlement and the
+    # rate may change before the next settlement.
+    signed_funding_cashflow = (
+        effective_entry * quantity * funding_rate * Decimal(funding_periods) * direction
+    )
+    funding_cost = max(signed_funding_cashflow, Decimal("0"))
     gross_loss = abs(effective_entry - effective_stop) * quantity
     gross_reward = abs(effective_target - effective_entry) * quantity
-    net_loss = gross_loss + entry_fee + stop_fee + max(funding_cost, Decimal("0"))
+    net_loss = gross_loss + entry_fee + stop_fee + funding_cost
     net_reward = gross_reward - entry_fee - target_fee - funding_cost
     return {
         "effective_entry_price": effective_entry,
@@ -283,6 +290,7 @@ def _net_trade_cost_estimates(
         "stop_exit_fee_usdt": stop_fee,
         "target_exit_fee_usdt": target_fee,
         "funding_cost_usdt": funding_cost,
+        "funding_cashflow_signed_usdt": signed_funding_cashflow,
         "gross_loss_usdt": gross_loss,
         "gross_reward_usdt": gross_reward,
         "net_loss_usdt": net_loss,

@@ -233,6 +233,49 @@ async def spot_query_order(client_order_id: str, authorization: str | None = Hea
         raise HTTPException(status_code=502, detail=str(exc)) from None
 
 
+async def _fetch_spot_trades_paginated(symbol: str, start_time: int | None = None,
+                                     end_time: int | None = None, *,
+                                     page_limit: int = 1000, max_pages: int = 10) -> dict[str, Any]:
+    if not 1 <= page_limit <= 1000 or not 1 <= max_pages <= 20:
+        raise SpotAdapterError("invalid_trade_pagination_bounds")
+    rows_by_id: dict[str, dict[str, Any]] = {}
+    from_id: str | None = None
+    complete = False
+    pages = 0
+    for _ in range(max_pages):
+        params = {"symbol": symbol, "startTime": start_time, "endTime": end_time,
+                  "limit": page_limit, "fromId": from_id}
+        page = await _request("GET", "/api/v1/account/trades", params, signed=True)
+        if not isinstance(page, list):
+            raise SpotAdapterError("invalid_spot_trade_list_response")
+        pages += 1
+        if not page:
+            complete = True
+            break
+        numeric_ids: list[int] = []
+        for row in page:
+            if not isinstance(row, dict):
+                raise SpotAdapterError("invalid_spot_trade_row")
+            trade_id = str(row.get("id", ""))
+            if not trade_id or not trade_id.isdigit():
+                raise SpotAdapterError("spot_trade_id_not_paginatable")
+            numeric_ids.append(int(trade_id))
+            previous = rows_by_id.get(trade_id)
+            if previous is not None and previous != row:
+                raise SpotAdapterError("spot_trade_id_conflicting_duplicate")
+            rows_by_id[trade_id] = row
+        if len(page) < page_limit:
+            complete = True
+            break
+        next_cursor = str(min(numeric_ids))
+        if from_id is not None and int(next_cursor) >= int(from_id):
+            raise SpotAdapterError("spot_trade_pagination_cursor_did_not_advance")
+        from_id = next_cursor
+    return {"symbol": symbol, "rows": list(rows_by_id.values()), "page_count": pages,
+            "page_limit": page_limit, "pagination_complete": complete,
+            "possibly_truncated": not complete}
+
+
 @router.get("/api/private/toobit/spot/trades")
 async def spot_account_trades(symbol: str, start_time: int | None = None,
                               end_time: int | None = None,
@@ -246,12 +289,7 @@ async def spot_account_trades(symbol: str, start_time: int | None = None,
             or (start_time is not None and end_time is not None and start_time > end_time)):
         raise HTTPException(status_code=422, detail="invalid_trade_time_range")
     try:
-        result = await _request("GET", "/api/v1/account/trades",
-            {"symbol": symbol, "startTime": start_time, "endTime": end_time, "limit": 1000}, signed=True)
-        if not isinstance(result, list):
-            raise SpotAdapterError("invalid_spot_trade_list_response")
-        return {"symbol": symbol, "rows": result, "page_limit": 1000,
-                "possibly_truncated": len(result) >= 1000}
+        return await _fetch_spot_trades_paginated(symbol, start_time, end_time)
     except SpotAdapterError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None
 
@@ -271,14 +309,13 @@ async def spot_reconcile_order(idempotency_key: str, authorization: str | None =
         if not isinstance(order, dict):
             raise SpotAdapterError("invalid_spot_order_response")
         start_ms = _local_created_ms(local.created_at)
-        trades = await _request("GET", "/api/v1/account/trades",
-            {"symbol": local.symbol, "startTime": start_ms, "endTime": int(time.time() * 1000),
-             "limit": 1000}, signed=True)
-        if not isinstance(trades, list):
-            raise SpotAdapterError("invalid_spot_trade_list_response")
-        result = reconcile_exact_order(ledger, idempotency_key, order, trades)
-        result["trade_page_limit_reached"] = len(trades) >= 1000
-        if result["trade_page_limit_reached"]:
+        trade_history = await _fetch_spot_trades_paginated(
+            local.symbol, start_ms, int(time.time() * 1000), page_limit=1000, max_pages=10
+        )
+        result = reconcile_exact_order(ledger, idempotency_key, order, trade_history["rows"])
+        result["trade_page_count"] = trade_history["page_count"]
+        result["trade_pagination_complete"] = trade_history["pagination_complete"]
+        if not trade_history["pagination_complete"]:
             result["fills_complete"] = False
         return result
     except HTTPException:

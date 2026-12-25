@@ -339,11 +339,15 @@ def summarize_shadow_trades(symbol: str | None = None, *, db_path: str | None = 
             "SUM(CASE WHEN status='CLOSED' AND net_return_pct<=0 THEN 1 ELSE 0 END), "
             "SUM(CASE WHEN status='CLOSED' THEN COALESCE(net_return_pct,0) ELSE 0 END), "
             "SUM(CASE WHEN status='CLOSED' THEN COALESCE(fees_pct,0) ELSE 0 END), "
-            "SUM(CASE WHEN status='CLOSED' THEN COALESCE(funding_return_pct,0) ELSE 0 END) "
+            "SUM(CASE WHEN status='CLOSED' THEN COALESCE(funding_return_pct,0) ELSE 0 END), "
+            "SUM(CASE WHEN status='CLOSED' AND net_return_pct>0 THEN net_return_pct ELSE 0 END), "
+            "SUM(CASE WHEN status='CLOSED' AND net_return_pct<=0 THEN ABS(net_return_pct) ELSE 0 END), "
+            "AVG(CASE WHEN status='CLOSED' AND net_return_pct>0 THEN net_return_pct END), "
+            "AVG(CASE WHEN status='CLOSED' AND net_return_pct<=0 THEN net_return_pct END) "
             "FROM adaptive_entry_exit_shadow" + where,
             args,
         ).fetchone()
-        total, opened, closed, wins, losses, net, fees, funding = row
+        total, opened, closed, wins, losses, net, fees, funding, gross_wins, gross_losses, avg_win, avg_loss = row
         return {
             "total_records": int(total or 0),
             "open_hypothetical_positions": int(opened or 0),
@@ -354,6 +358,11 @@ def summarize_shadow_trades(symbol: str | None = None, *, db_path: str | None = 
             "sum_trade_net_return_pct": round(float(net or 0), 5),
             "sum_trade_fees_pct": round(float(fees or 0), 5),
             "sum_trade_funding_return_pct": round(float(funding or 0), 5),
+            "average_winning_trade_net_pct": round(float(avg_win), 5) if avg_win is not None else None,
+            "average_losing_trade_net_pct": round(float(avg_loss), 5) if avg_loss is not None else None,
+            "profit_factor": round(float(gross_wins) / float(gross_losses), 4) if gross_losses else None,
+            "expectancy_per_trade_net_pct": round(float(net) / int(closed), 5) if closed else None,
+            "sum_trade_net_return_pct_note": "Arithmetic sum of independent non-leveraged trade returns; not compounded account PnL.",
             "funding_coverage_note": "Per-trade funding coverage is marked in each record; aggregate funding sum may include partial observations.",
             "mode": SHADOW_MODE,
             "exchange_mutations": 0,

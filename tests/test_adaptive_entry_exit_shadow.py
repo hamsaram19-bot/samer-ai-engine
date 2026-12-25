@@ -195,11 +195,15 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         self.assertGreaterEqual(metadata["pretrade_economics"]["net_reward_risk_ratio"], 2.0)
         self.assertFalse(metadata["live_order_submission"])
 
-    def test_worker_only_schedules_currently_validated_shadow_candidates(self):
+    def test_worker_keeps_existing_symbols_for_open_shadow_maintenance(self):
         with patch.dict("os.environ", {
             "SAMER_TOOBIT_ENTRY_EXIT_SHADOW_SYMBOLS": "BTC-SWAP-USDT,ETH-SWAP-USDT,SOL-SWAP-USDT"
         }):
-            self.assertEqual(shadow_worker.entry_exit_shadow_symbols(), ["SOL-SWAP-USDT"])
+            self.assertEqual(
+                shadow_worker.entry_exit_shadow_symbols(),
+                ["BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT"],
+            )
+        self.assertEqual(shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS, frozenset({"SOL-SWAP-USDT"}))
 
     def test_sol_default_candidate_is_scoped_to_trend_following(self):
         bars = candles()

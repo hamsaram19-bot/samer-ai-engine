@@ -45,6 +45,61 @@ def strong_multi_horizon_objective(candles, *, side, entry_price, horizon_minute
 
 
 class AdaptiveStrategyBacktestTests(unittest.TestCase):
+    def test_rolling_strategy_window_matches_full_history_decisions(self):
+        candles = rising_candles(400)
+        for index in (59, 100, 219, 399):
+            full = backtest_module.select_regime_aware_strategy(candles[:index + 1])
+            bounded = backtest_module.select_regime_aware_strategy(
+                backtest_module._strategy_context_window(candles, index)
+            )
+            self.assertEqual(bounded, full)
+            self.assertLessEqual(len(backtest_module._strategy_context_window(candles, index)), 60)
+
+    def test_bounded_objective_windows_match_full_history_for_all_horizons(self):
+        candles = rising_candles(400)
+        for horizon in (15, 60, 240):
+            context = backtest_module._objective_context_window(candles, 399, horizon)
+            full = evaluate_multi_horizon_trade_objective(
+                candles, side="LONG", entry_price=candles[-1]["open"],
+                horizon_minutes=horizon, strategy_id="TREND_FOLLOWING", setup_score=0.9,
+            )
+            bounded = evaluate_multi_horizon_trade_objective(
+                context, side="LONG", entry_price=candles[-1]["open"],
+                horizon_minutes=horizon, strategy_id="TREND_FOLLOWING", setup_score=0.9,
+            )
+            self.assertEqual(bounded, full)
+
+    def test_backtest_caps_strategy_and_objective_context_sizes(self):
+        candles = rising_candles(400)
+        strategy_lengths = []
+        objective_lengths = []
+
+        def capture_strategy(context):
+            strategy_lengths.append(len(context))
+            return stable_long_decision(context)
+
+        def capture_objective(context, **kwargs):
+            objective_lengths.append(len(context))
+            return strong_multi_horizon_objective(context, **kwargs)
+
+        with patch(
+            "app.adaptive_strategy_backtest.select_regime_aware_strategy",
+            side_effect=capture_strategy,
+        ), patch(
+            "app.adaptive_strategy_backtest.evaluate_multi_horizon_trade_objective",
+            side_effect=capture_objective,
+        ):
+            run_regime_adaptive_backtest(
+                candles, target_horizon_minutes=240, max_holding_candles=24,
+                minimum_oos_trades=1,
+            )
+
+        self.assertTrue(strategy_lengths)
+        self.assertTrue(objective_lengths)
+        self.assertLessEqual(max(strategy_lengths), 60)
+        self.assertLessEqual(max(objective_lengths), 336)
+        self.assertGreaterEqual(max(objective_lengths), 321)
+
     def test_shadow_candidate_requires_live_minimum_net_reward_risk(self):
         base = {
             "net_return_pct": 1.0,

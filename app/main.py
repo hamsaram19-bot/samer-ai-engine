@@ -25,6 +25,8 @@ from app.internal_auth import internal_token_is_configured, valid_internal_beare
 from app.browser_session import SESSION_COOKIE_NAME, SESSION_TTL_SECONDS, issue_session_cookie_value, verify_session_cookie_value
 from app.live_kill_switch import DurableLiveKillSwitch, KillSwitchUnavailable, live_kill_switch_available, live_execution_must_be_blocked
 from app.toobit_v2_readonly import router as toobit_v2_readonly_router
+from app.toobit_spot import router as toobit_spot_router
+from app.toobit_spot_worker import router as toobit_spot_worker_router, spot_readonly_background_worker
 from app.toobit_contracts_readonly import router as toobit_contracts_readonly_router
 from app.toobit_live_adapter import (
     router as toobit_live_adapter_router,
@@ -180,6 +182,8 @@ async def delete_dashboard_browser_session(response: Response):
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 app.include_router(toobit_v2_readonly_router)
 app.include_router(toobit_contracts_readonly_router)
+app.include_router(toobit_spot_router)
+app.include_router(toobit_spot_worker_router)
 if not any(getattr(route, "path", None) == "/api/private/toobit/order" for route in app.routes):
     app.include_router(toobit_live_adapter_router)
 # The ATR protection router is independent of the order router guard.
@@ -2390,6 +2394,7 @@ TOOBIT_PROTECTION_REPAIR_TASK = None
 TOOBIT_PROTECTION_AUDIT_TASK = None
 TOOBIT_ADAPTIVE_AUDIT_TASK = None
 TOOBIT_ADAPTIVE_SHADOW_TASK = None
+TOOBIT_SPOT_READONLY_TASK = None
 
 
 NEWS_FEEDS = [
@@ -2834,7 +2839,7 @@ async def intelligence_background_worker():
 
 @app.on_event("startup")
 async def start_intelligence_worker():
-    global INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK, TOOBIT_PROTECTION_AUDIT_TASK, TOOBIT_ADAPTIVE_AUDIT_TASK, TOOBIT_ADAPTIVE_SHADOW_TASK
+    global INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK, TOOBIT_PROTECTION_AUDIT_TASK, TOOBIT_ADAPTIVE_AUDIT_TASK, TOOBIT_ADAPTIVE_SHADOW_TASK, TOOBIT_SPOT_READONLY_TASK
     if INTELLIGENCE_TASK is None or INTELLIGENCE_TASK.done():
         INTELLIGENCE_TASK = asyncio.create_task(intelligence_background_worker())
     if TOOBIT_PROTECTION_REPAIR_TASK is None or TOOBIT_PROTECTION_REPAIR_TASK.done():
@@ -2851,12 +2856,14 @@ async def start_intelligence_worker():
                 run_adaptive_audit_worker_cycle, persistence.save_adaptive_shadow_summary
             )
         )
+    if TOOBIT_SPOT_READONLY_TASK is None or TOOBIT_SPOT_READONLY_TASK.done():
+        TOOBIT_SPOT_READONLY_TASK = asyncio.create_task(spot_readonly_background_worker())
 
 
 @app.on_event("shutdown")
 async def stop_intelligence_worker():
-    global INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK, TOOBIT_PROTECTION_AUDIT_TASK, TOOBIT_ADAPTIVE_AUDIT_TASK, TOOBIT_ADAPTIVE_SHADOW_TASK
-    for task in (INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK, TOOBIT_PROTECTION_AUDIT_TASK, TOOBIT_ADAPTIVE_AUDIT_TASK, TOOBIT_ADAPTIVE_SHADOW_TASK):
+    global INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK, TOOBIT_PROTECTION_AUDIT_TASK, TOOBIT_ADAPTIVE_AUDIT_TASK, TOOBIT_ADAPTIVE_SHADOW_TASK, TOOBIT_SPOT_READONLY_TASK
+    for task in (INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK, TOOBIT_PROTECTION_AUDIT_TASK, TOOBIT_ADAPTIVE_AUDIT_TASK, TOOBIT_ADAPTIVE_SHADOW_TASK, TOOBIT_SPOT_READONLY_TASK):
         if task is not None:
             task.cancel()
             try:
@@ -2868,6 +2875,7 @@ async def stop_intelligence_worker():
     TOOBIT_PROTECTION_AUDIT_TASK = None
     TOOBIT_ADAPTIVE_AUDIT_TASK = None
     TOOBIT_ADAPTIVE_SHADOW_TASK = None
+    TOOBIT_SPOT_READONLY_TASK = None
 
 
 def groq_configuration_status():

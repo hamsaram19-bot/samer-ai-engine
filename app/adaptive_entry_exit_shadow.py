@@ -27,7 +27,13 @@ SUPPORTED_ENTRY_SHADOW_SYMBOLS = frozenset({"BTC-SWAP-USDT", "ETH-SWAP-USDT", "S
 
 DEFAULT_CANDIDATES: dict[str, tuple[dict[str, Any], ...]] = {
     "BTC-SWAP-USDT": (),
-    "ETH-SWAP-USDT": (),
+    "ETH-SWAP-USDT": ({
+        "strategy_id": "TREND_FOLLOWING",
+        "stop_atr": 0.75,
+        "target_multiplier": 4.0,
+        "target_horizon_minutes": 15,
+        "max_holding_candles": 20,
+    },),
     "SOL-SWAP-USDT": (),
 }
 ACTIVE_ENTRY_SHADOW_SYMBOLS = frozenset(
@@ -507,6 +513,11 @@ def process_forward_closed_candles(
             ]
             max_processed = last_processed
             for index in new_indexes:
+                # New entries require verified current funding coverage. Keep the
+                # cursor in place so the same forward-only candles can be retried
+                # when the funding feed becomes complete; open rows are still managed.
+                if funding_coverage_verified is not True:
+                    continue
                 signal_time = int(candles[index]["time"])
                 max_processed = max(max_processed, signal_time)
                 decision = select_regime_aware_strategy(candles[:index + 1])

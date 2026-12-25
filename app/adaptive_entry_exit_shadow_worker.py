@@ -9,7 +9,7 @@ import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from app.adaptive_entry_exit_shadow import process_closed_candles, summarize_shadow_trades
+from app.adaptive_entry_exit_shadow import process_forward_closed_candles, summarize_shadow_trades
 
 logger = logging.getLogger("samer.toobit.entry_exit_shadow")
 CycleCallable = Callable[[str], Awaitable[dict[str, Any]]]
@@ -66,7 +66,7 @@ async def adaptive_entry_exit_shadow_background_worker(
                 ):
                     raise ValueError("invalid_read_only_shadow_market_data")
                 summary = await asyncio.to_thread(
-                    process_closed_candles,
+                    process_forward_closed_candles,
                     symbol,
                     payload["candles"],
                     funding_events=payload.get("funding_events") or [],

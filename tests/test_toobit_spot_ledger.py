@@ -36,10 +36,16 @@ class SpotLedgerTests(unittest.TestCase):
         with self.assertRaises(SpotIdempotencyConflict):
             self.intent(quantity="0.002")
 
-    def test_market_buy_requires_quote_quantity(self):
-        with self.assertRaisesRegex(SpotLedgerError, "quote_quantity"):
-            self.ledger.register_intent(idempotency_key="m1", client_order_id="m1",
-                symbol="BTCUSDT", side="BUY", order_type="MARKET", quantity="0.001")
+    def test_market_buy_stores_quote_spend_from_api_quantity(self):
+        order = self.ledger.register_intent(idempotency_key="m1", client_order_id="m1",
+            symbol="BTCUSDT", side="BUY", order_type="MARKET", quantity="25")
+        self.assertEqual(order.quantity, "25")
+        self.assertEqual(order.quote_quantity, "25")
+
+    def test_market_buy_rejects_mismatched_quote_spend(self):
+        with self.assertRaisesRegex(SpotLedgerError, "must_match"):
+            self.ledger.register_intent(idempotency_key="m2", client_order_id="m2",
+                symbol="BTCUSDT", side="BUY", order_type="MARKET", quantity="25", quote_quantity="24")
 
     def test_ambiguous_submission_cannot_be_retried(self):
         self.intent()
@@ -90,9 +96,8 @@ class SpotLedgerTests(unittest.TestCase):
             self.ledger.register_intent(idempotency_key="s1", client_order_id="s1",
                 symbol="BTCUSDT", side="SELL", order_type="MARKET", quantity="0.001", quote_quantity="50")
         with self.assertRaises(SpotLedgerError):
-            self.ledger.register_intent(idempotency_key="m2", client_order_id="m2",
-                symbol="BTCUSDT", side="BUY", order_type="MARKET", quantity="50",
-                quote_quantity="50", price="50000")
+            self.ledger.register_intent(idempotency_key="m3", client_order_id="m3",
+                symbol="BTCUSDT", side="BUY", order_type="MARKET", quantity="50", price="50000")
 
 
 if __name__ == "__main__":

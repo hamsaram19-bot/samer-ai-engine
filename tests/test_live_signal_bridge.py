@@ -461,6 +461,8 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                 },
                 "atr": "40",
                 "funding_rate": "0.00001",
+                "funding_period": "8H",
+                "funding_next_time_ms": int(__import__("time").time() * 1000) + 60 * 60 * 1000,
                 "funding_observed_at_ms": int(__import__("time").time() * 1000),
             })
 

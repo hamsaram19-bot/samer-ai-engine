@@ -12,7 +12,7 @@ Fee conversion and FIFO cost basis remain a separate accounting stage; the recon
 
 ## Managed position risk integration
 
-The exact-fill reconciler supports an explicit opt-in managed-position ledger. The caller must provide the managed position ID, base/quote assets, and the intended stop-loss/take-profit prices. Only fills that pass the existing exact order/trade identity checks are forwarded to the durable position-risk ledger.
+The exact-fill reconciler and private `/api/private/toobit/spot/reconcile/{idempotency_key}` route support an explicit opt-in managed-position ledger. Pass `managed_position_id`, `base_asset`, and `quote_asset`; BUY reconciliation additionally requires `stop_loss_price` and `take_profit_price`. SELL reconciliation uses the already stored managed position protection. Only fills that pass the existing exact order/trade identity checks are forwarded to the durable position-risk ledger.
 
 - BUY fills update weighted-average entry and net acquired base quantity.
 - SELL fills reduce the same managed position; base-asset commissions are included in consumed base quantity.

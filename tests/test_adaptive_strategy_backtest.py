@@ -123,6 +123,7 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
             result = run_regime_adaptive_backtest(
                 rising_candles(400), minimum_oos_trades=1,
                 stop_atr_multiplier=0.1, target_move_multiplier=3.0,
+                fee_bps_per_side=0, slippage_bps_per_side=0,
                 enforce_pretrade_net_rr=True, oos_split_fraction=0.5,
                 funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
                 funding_coverage_verified=True,
@@ -147,6 +148,7 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
             result = compare_exit_geometry_out_of_sample(
                 rising_candles(400), stop_atr_multipliers=(0.1,),
                 target_move_multipliers=(3.0,), minimum_oos_trades=1,
+                fee_bps_per_side=0, slippage_bps_per_side=0,
                 funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
                 funding_coverage_verified=True,
             )

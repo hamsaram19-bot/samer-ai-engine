@@ -9,7 +9,7 @@ import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from app.adaptive_entry_exit_shadow import SUPPORTED_ENTRY_SHADOW_SYMBOLS, process_forward_closed_candles, summarize_shadow_trades
+from app.adaptive_entry_exit_shadow import ACTIVE_ENTRY_SHADOW_SYMBOLS, SUPPORTED_ENTRY_SHADOW_SYMBOLS, process_forward_closed_candles, summarize_shadow_trades
 
 logger = logging.getLogger("samer.toobit.entry_exit_shadow")
 CycleCallable = Callable[[str], Awaitable[dict[str, Any]]]
@@ -30,13 +30,18 @@ def entry_exit_shadow_interval_seconds() -> int:
 
 
 def entry_exit_shadow_symbols() -> list[str]:
-    raw = os.getenv("SAMER_TOOBIT_ENTRY_EXIT_SHADOW_SYMBOLS", "BTC-SWAP-USDT,ETH-SWAP-USDT,SOL-SWAP-USDT")
+    raw = os.getenv("SAMER_TOOBIT_ENTRY_EXIT_SHADOW_SYMBOLS", "BTC-SWAP-USDT,ETH-SWAP-USDT,SOL-SWAP-USDT,DOGE-SWAP-USDT,CATI-SWAP-USDT")
     result = []
     for value in raw.split(","):
         symbol = value.strip().upper()
         if re.fullmatch(r"[A-Z0-9]{2,20}-SWAP-USDT", symbol) and symbol not in result:
             result.append(symbol)
-    # The candidate set is deliberately restricted to symbols with OOS-screened geometries.
+    # Keep configured symbols for existing-row maintenance, but always schedule
+    # every currently OOS-qualified default candidate even if an older explicit
+    # environment allowlist predates the newly qualified symbols.
+    for symbol in sorted(ACTIVE_ENTRY_SHADOW_SYMBOLS):
+        if symbol not in result:
+            result.append(symbol)
     return [symbol for symbol in result if symbol in SUPPORTED_ENTRY_SHADOW_SYMBOLS]
 
 

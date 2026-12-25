@@ -25,11 +25,11 @@ class AdaptiveEntryExitShadowWorkerTests(unittest.TestCase):
         with patch.dict("os.environ", {"SAMER_TOOBIT_ENTRY_EXIT_SHADOW_INTERVAL_SECONDS": "9000"}):
             self.assertEqual(entry_exit_shadow_interval_seconds(), 3600)
 
-    def test_only_oos_screened_symbols_are_allowed(self):
+    def test_worker_includes_active_oos_candidates_and_preserves_maintenance_symbols(self):
         with patch.dict("os.environ", {
             "SAMER_TOOBIT_ENTRY_EXIT_SHADOW_SYMBOLS": "BTC-SWAP-USDT,ETH-SWAP-USDT,SOL-SWAP-USDT"
         }, clear=True):
-            self.assertEqual(entry_exit_shadow_symbols(), ["BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT"])
+            self.assertEqual(entry_exit_shadow_symbols(), ["BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT", "CATI-SWAP-USDT", "DOGE-SWAP-USDT"])
 
 
 if __name__ == "__main__":

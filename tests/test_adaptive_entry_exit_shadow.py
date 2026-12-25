@@ -159,14 +159,28 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
     def test_eth_is_supported_by_read_only_shadow_api_symbol_allowlist(self):
         self.assertEqual(
             shadow.SUPPORTED_ENTRY_SHADOW_SYMBOLS,
-            frozenset({"BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT"}),
+            frozenset({"BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT", "DOGE-SWAP-USDT", "CATI-SWAP-USDT"}),
         )
         self.assertEqual(
             shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS,
-            frozenset({"ETH-SWAP-USDT"}),
+            frozenset({"ETH-SWAP-USDT", "DOGE-SWAP-USDT", "CATI-SWAP-USDT"}),
         )
         self.assertEqual(shadow.DEFAULT_CANDIDATES["BTC-SWAP-USDT"], ())
         self.assertEqual(shadow.DEFAULT_CANDIDATES["SOL-SWAP-USDT"], ())
+        self.assertEqual(shadow.DEFAULT_CANDIDATES["DOGE-SWAP-USDT"], ({
+            "strategy_id": "TREND_FOLLOWING",
+            "stop_atr": 1.0,
+            "target_multiplier": 5.0,
+            "target_horizon_minutes": 15,
+            "max_holding_candles": 20,
+        },))
+        self.assertEqual(shadow.DEFAULT_CANDIDATES["CATI-SWAP-USDT"], ({
+            "strategy_id": "TREND_FOLLOWING",
+            "stop_atr": 0.5,
+            "target_multiplier": 4.0,
+            "target_horizon_minutes": 60,
+            "max_holding_candles": 24,
+        },))
         self.assertEqual(shadow.DEFAULT_CANDIDATES["ETH-SWAP-USDT"], (
             {
                 "strategy_id": "TREND_FOLLOWING",
@@ -183,6 +197,45 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
                 "max_holding_candles": 24,
             },
         ))
+
+    def test_doge_and_cati_default_candidates_run_forward_only_with_verified_funding(self):
+        for symbol in ("DOGE-SWAP-USDT", "CATI-SWAP-USDT"):
+            with self.subTest(symbol=symbol):
+                bars = candles(100)
+                baseline = shadow.process_forward_closed_candles(
+                    symbol, bars, db_path=self.db_path,
+                )
+                self.assertTrue(baseline["initialized"])
+                self.assertEqual(baseline["signals_created"], 0)
+                bars.extend(candles(102)[100:])
+                bars[101].update({"open": 100.0, "high": 104.0, "low": 99.8, "close": 103.5})
+                decision = {
+                    "side": "LONG", "strategy_id": "TREND_FOLLOWING",
+                    "setup_score": 0.9, "atr": 0.5,
+                }
+                with patch.object(shadow, "select_regime_aware_strategy", return_value=decision), \
+                     patch.object(shadow, "evaluate_15m_trade_objective", return_value={
+                         "status": "15M_EDGE_PRESENT", "target_price": 101.0, "atr_15m": 1.0,
+                     }), patch.object(shadow, "evaluate_multi_horizon_trade_objective", return_value={
+                         "status": "MULTI_HORIZON_EDGE_PRESENT", "target_price": 101.0,
+                         "atr_horizon": 1.0,
+                     }):
+                    result = shadow.process_forward_closed_candles(
+                        symbol, bars,
+                        funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
+                        funding_coverage_verified=True,
+                        db_path=self.db_path,
+                    )
+                rows = shadow.list_shadow_trades(symbol, db_path=self.db_path)
+                self.assertEqual(result["signals_created"], 1)
+                self.assertEqual(len(rows), 1)
+                metadata = __import__("json").loads(rows[0]["metadata_json"])
+                self.assertTrue(metadata["funding_coverage_verified"])
+                self.assertGreaterEqual(
+                    metadata["pretrade_economics"]["net_reward_risk_ratio"], 2.0,
+                )
+                self.assertFalse(metadata["live_order_submission"])
+                self.assertEqual(metadata["simulation_policy"], "FORWARD_ONLY_AFTER_ACTIVATION_V3")
 
     def test_sol_forward_candidate_uses_1h_objective_and_live_pretrade_gate(self):
         bars = candles(100)
@@ -309,15 +362,18 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         self.assertGreaterEqual(metadata["pretrade_economics"]["net_reward_risk_ratio"], 2.0)
         self.assertTrue(metadata["funding_coverage_verified"])
 
-    def test_worker_keeps_existing_symbols_for_open_shadow_maintenance(self):
+    def test_worker_keeps_existing_symbols_and_schedules_all_active_candidates(self):
         with patch.dict("os.environ", {
             "SAMER_TOOBIT_ENTRY_EXIT_SHADOW_SYMBOLS": "BTC-SWAP-USDT,ETH-SWAP-USDT,SOL-SWAP-USDT"
         }):
             self.assertEqual(
                 shadow_worker.entry_exit_shadow_symbols(),
-                ["BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT"],
+                ["BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT", "CATI-SWAP-USDT", "DOGE-SWAP-USDT"],
             )
-        self.assertEqual(shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS, frozenset({"ETH-SWAP-USDT"}))
+        self.assertEqual(
+            shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS,
+            frozenset({"ETH-SWAP-USDT", "DOGE-SWAP-USDT", "CATI-SWAP-USDT"}),
+        )
 
     def test_forward_shadow_waits_for_verified_funding_without_advancing_cursor(self):
         bars = candles(100)
@@ -365,7 +421,7 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         self.assertEqual(shadow.list_shadow_trades("BTC-SWAP-USDT", db_path=self.db_path), [])
         self.assertEqual(
             shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS,
-            frozenset({"ETH-SWAP-USDT"}),
+            frozenset({"ETH-SWAP-USDT", "DOGE-SWAP-USDT", "CATI-SWAP-USDT"}),
         )
 
     def test_sol_has_no_default_forward_entries_after_oos_qualification_expires(self):
@@ -385,7 +441,7 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
 
     def test_rejects_symbols_without_oos_candidate(self):
         with self.assertRaisesRegex(ValueError, "symbol_has_no_oos_shadow_candidate"):
-            shadow.process_closed_candles("DOGE-SWAP-USDT", candles(), db_path=self.db_path)
+            shadow.process_closed_candles("BNB-SWAP-USDT", candles(), db_path=self.db_path)
 
     def test_rejects_gapped_candle_history(self):
         bars = candles()

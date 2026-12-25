@@ -321,7 +321,7 @@ def process_closed_candles(
                     geometry_key = f"{selected_strategy or '*'}|{target_horizon}|{geometry_max_hold}|{stop_atr:g}|{target_multiplier:g}"
                     if signal_time <= blocked_until_by_geometry.get(geometry_key, -1):
                         continue
-                    key = f"{canonical}|15m|{signal_time}|{strategy}|{side}|{stop_atr:g}|{target_multiplier:g}|v2"
+                    key = f"{canonical}|15m|{signal_time}|{strategy}|{side}|{stop_atr:g}|{target_multiplier:g}|{target_horizon}|{geometry_max_hold}|v2"
                     exists = db.execute(
                         "SELECT status, exit_time_ms FROM adaptive_entry_exit_shadow "
                         "WHERE trade_key=?",

@@ -241,10 +241,24 @@ def run_regime_adaptive_backtest(
         strategy_groups.append({"strategy_id": strategy_id, "regime": regime, **stats})
 
     oos_metrics = _metrics(out_of_sample, risk_fraction_pct=risk_fraction_pct, leverage_cap=leverage_cap)
+
+    # Attribute only chronological holdout trades to strategy/regime groups.
+    # Full-history strategy aggregates remain available separately above.
+    oos_grouped: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for trade in out_of_sample:
+        oos_grouped[(trade["strategy_id"], trade["regime"])].append(trade)
+    oos_strategy_groups = []
+    for (strategy_id, regime), items in sorted(oos_grouped.items()):
+        stats = _metrics(items, risk_fraction_pct=risk_fraction_pct, leverage_cap=leverage_cap)
+        oos_strategy_groups.append({"strategy_id": strategy_id, "regime": regime, **stats})
+
+    # Five disjoint test windows entirely inside the chronological holdout.
+    # The signal engine is causal/rule-based; this is rolling OOS evaluation,
+    # not parameter fitting or evidence of an expanding trained model.
     walk_forward_folds = []
-    walk_start_index = max(60, int(len(candles) * 0.5))
+    walk_start_index = split_index
     walk_end_index = len(candles)
-    fold_width = max(1, (walk_end_index - walk_start_index) // 5)
+    fold_width = max(1, math.ceil((walk_end_index - walk_start_index) / 5))
     for fold_index in range(5):
         start_index = walk_start_index + fold_index * fold_width
         end_index = walk_end_index if fold_index == 4 else min(walk_end_index, start_index + fold_width)
@@ -293,13 +307,14 @@ def run_regime_adaptive_backtest(
             "sample_status": "SCREENING_ONLY" if oos_metrics["trades"] < minimum_oos_trades else "REQUIRES_WALK_FORWARD_AND_SHADOW_CONFIRMATION",
             "excluded_boundary_trades": len(crossing),
             "walk_forward": {
-                "method": "five_expanding_history_rolling_test_windows",
+                "method": "five_non_overlapping_chronological_oos_windows_no_parameter_fitting",
                 "folds": walk_forward_folds,
                 "folds_with_trades": sum(1 for fold in walk_forward_folds if fold["trades"] > 0),
                 "automatic_parameter_tuning": False,
             },
         },
         "strategy_performance": strategy_groups,
+        "out_of_sample_strategy_performance": oos_strategy_groups,
         "trades_detail": trades[-200:],
         "assumptions": {
             "signal_bar": "validated_closed_candle_only",

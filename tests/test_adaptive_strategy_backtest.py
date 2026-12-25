@@ -33,6 +33,24 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
         self.assertEqual(result["validation"]["sample_status"], "REQUIRES_WALK_FORWARD_AND_SHADOW_CONFIRMATION")
         self.assertEqual(len(result["validation"]["walk_forward"]["folds"]), 5)
         self.assertIn("TREND_FOLLOWING", {x["strategy_id"] for x in result["strategy_performance"]})
+        self.assertIn("TREND_FOLLOWING", {x["strategy_id"] for x in result["out_of_sample_strategy_performance"]})
+        split_time = result["split_time_ms"]
+        oos_groups = result["out_of_sample_strategy_performance"]
+        self.assertEqual(
+            sum(group["trades"] for group in oos_groups),
+            result["validation"]["out_of_sample"]["trades"],
+        )
+        folds = result["validation"]["walk_forward"]["folds"]
+        self.assertEqual(len(folds), 5)
+        self.assertEqual(folds[0]["test_start_time_ms"], split_time)
+        self.assertEqual(
+            folds[-1]["test_end_time_ms"],
+            rising_candles()[-1]["time"] + 1,
+        )
+        self.assertEqual(
+            result["validation"]["walk_forward"]["method"],
+            "five_non_overlapping_chronological_oos_windows_no_parameter_fitting",
+        )
         first = result["trades_detail"][0]
         self.assertGreater(first["entry_time"], first["signal_time"])
         self.assertGreater(first["fees_pct"], 0)

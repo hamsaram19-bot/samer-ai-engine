@@ -152,6 +152,7 @@ def run_regime_adaptive_backtest(
     stop_atr_multiplier: float = 1.5,
     target_move_multiplier: float = 1.0,
     target_horizon_minutes: int = 15,
+    enforce_pretrade_net_rr: bool = False,
     strategy_id_filter: str | None = None,
     _signal_cache: dict[int, tuple[dict[str, Any], dict[str, Any] | None]] | None = None,
 ) -> dict[str, Any]:
@@ -201,7 +202,7 @@ def run_regime_adaptive_backtest(
             continue
         if stamp > 0 and math.isfinite(rate):
             normalized_events.append((stamp, rate, period_hours if period_hours and math.isfinite(period_hours) and period_hours > 0 else None))
-    normalized_events.sort()
+    normalized_events.sort(key=lambda event: event[0])
 
     fee_rate = fee_bps_per_side / 10000.0
     slippage_rate = slippage_bps_per_side / 10000.0
@@ -212,6 +213,7 @@ def run_regime_adaptive_backtest(
             "directional_signals": 0, "edge_present": 0, "weak_edge": 0,
             "objective_unavailable": 0, "accepted_entries": 0,
             "net_economics_rejected": 0, "net_rr_below_minimum": 0,
+            "funding_observation_unavailable": 0,
             "bars_evaluated": 0, "transitional_regime_bars": 0,
             "high_volatility_regime_bars": 0, "range_break_up_bars": 0,
             "range_break_down_bars": 0, "volume_confirmed_bars": 0,
@@ -299,7 +301,7 @@ def run_regime_adaptive_backtest(
             strategy_key = str(decision.get("strategy_id") or "UNKNOWN")
             diagnostics = strategy_signal_diagnostics.setdefault(
                 strategy_key,
-                {"directional_signals": 0, "edge_present": 0, "weak_edge": 0, "objective_unavailable": 0, "accepted_entries": 0, "net_economics_rejected": 0, "net_rr_below_minimum": 0},
+                {"directional_signals": 0, "edge_present": 0, "weak_edge": 0, "objective_unavailable": 0, "accepted_entries": 0, "net_economics_rejected": 0, "net_rr_below_minimum": 0, "funding_observation_unavailable": 0},
             )
             diagnostics["directional_signals"] += 1
             objective_status = objective.get("status") if isinstance(objective, dict) else None
@@ -344,13 +346,18 @@ def run_regime_adaptive_backtest(
             fee_rate=fee_rate, slippage_rate=slippage_rate,
             funding_rate=funding_rate_at_entry, funding_periods=funding_periods_at_entry,
         )
-        if pretrade_net_reward_pct <= 0 or pretrade_net_rr < MIN_SHADOW_NET_REWARD_RISK_RATIO:
-            signal_diagnostics = strategy_signal_diagnostics[str(decision.get("strategy_id") or "UNKNOWN")]
+        signal_diagnostics = strategy_signal_diagnostics[str(decision.get("strategy_id") or "UNKNOWN")]
+        if enforce_pretrade_net_rr and not funding_observation_available:
+            signal_diagnostics["net_economics_rejected"] = signal_diagnostics.get("net_economics_rejected", 0) + 1
+            signal_diagnostics["funding_observation_unavailable"] = signal_diagnostics.get("funding_observation_unavailable", 0) + 1
+            i += 1
+            continue
+        if enforce_pretrade_net_rr and (pretrade_net_reward_pct <= 0 or pretrade_net_rr < MIN_SHADOW_NET_REWARD_RISK_RATIO):
             signal_diagnostics["net_economics_rejected"] = signal_diagnostics.get("net_economics_rejected", 0) + 1
             signal_diagnostics["net_rr_below_minimum"] = signal_diagnostics.get("net_rr_below_minimum", 0) + 1
             i += 1
             continue
-        strategy_signal_diagnostics[str(decision.get("strategy_id") or "UNKNOWN")]["accepted_entries"] += 1
+        signal_diagnostics["accepted_entries"] += 1
         exit_index = min(entry_index + max_holding_candles, len(candles) - 1)
         exit_reference = float(candles[exit_index]["close"])
         exit_reason = "MAX_HOLD"
@@ -501,6 +508,7 @@ def run_regime_adaptive_backtest(
         "stop_distance_policy": "fixed_atr_multiple_parameterized_for_out_of_sample_geometry_comparison",
         "stop_atr_multiplier": stop_atr_multiplier,
         "target_move_multiplier": target_move_multiplier,
+        "pretrade_net_rr_gate_enforced": enforce_pretrade_net_rr,
         "candles_used": len(candles),
         "split_time_ms": split_time,
         "validation": {
@@ -683,6 +691,7 @@ def compare_exit_geometry_out_of_sample(
                 target_move_multiplier=target_multiplier,
                 target_horizon_minutes=target_horizon_minutes,
                 max_holding_candles=max_holding_candles,
+                enforce_pretrade_net_rr=True,
                 strategy_id_filter=strategy_id_filter,
                 _signal_cache=signal_cache,
             )
@@ -719,6 +728,7 @@ def compare_exit_geometry_out_of_sample(
         "mode": "STRATEGY_FILTERED_JOINT_STOP_TARGET_GEOMETRY" if strategy_id_filter else "JOINT_STOP_TARGET_GEOMETRY_OUT_OF_SAMPLE_COMPARISON",
         "target_horizon_minutes": target_horizon_minutes,
         "max_holding_candles": max_holding_candles,
+        "pretrade_net_rr_gate_enforced": True,
         "strategy_id_filter": strategy_id_filter,
         "candles_used": len(candles),
         "same_data_and_costs_for_all_candidates": True,

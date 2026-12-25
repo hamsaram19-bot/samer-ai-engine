@@ -4,6 +4,7 @@ from app.toobit_live_adapter import (
     _verified_exchange_exit_order_types,
     _verified_close_reason_from_fills,
     _merge_verified_close_reasons,
+    _verified_saved_tpsl_execution_history,
     _strategy_history_order_fill_windows,
 )
 
@@ -45,6 +46,58 @@ class ToobitExchangeExitAttributionTests(unittest.TestCase):
             ),
             {},
         )
+
+    def test_bulk_algo_history_maps_only_exact_saved_protection_ids(self):
+        saved = [{
+            "order_id": "700",
+            "symbol": "BTC-SWAP-USDT",
+            "position_side": "LONG",
+            "stop_order_type": "STOP_LOSS",
+        }]
+        valid = [{
+            "orderId": "700",
+            "executedOrderId": "900",
+            "symbol": "BTC-SWAP-USDT",
+            "positionSide": "LONG",
+            "side": "SELL",
+            "status": "FILLED",
+            "type": "STOP_PROFIT_LOSS",
+            "stopOrderType": "STOP_LONG_LOSS",
+        }]
+        rows, errors = _verified_saved_tpsl_execution_history(saved, valid)
+        self.assertEqual(errors, [])
+        self.assertEqual(rows[0]["executedOrderId"], "900")
+        self.assertEqual(rows[0]["stopOrderType"], "STOP_LOSS")
+
+    def test_bulk_algo_history_rejects_mismatched_identity_and_unrelated_orders(self):
+        saved = [{
+            "order_id": "700",
+            "symbol": "BTC-SWAP-USDT",
+            "position_side": "LONG",
+            "stop_order_type": "STOP_LOSS",
+        }]
+        wrong = [{
+            "orderId": "700",
+            "executedOrderId": "900",
+            "symbol": "ETH-SWAP-USDT",
+            "positionSide": "LONG",
+            "side": "SELL",
+            "status": "FILLED",
+            "type": "STOP_PROFIT_LOSS",
+            "stopOrderType": "STOP_LONG_LOSS",
+        }, {
+            "orderId": "701",
+            "executedOrderId": "901",
+            "symbol": "BTC-SWAP-USDT",
+            "positionSide": "LONG",
+            "side": "SELL",
+            "status": "FILLED",
+            "type": "STOP_PROFIT_LOSS",
+            "stopOrderType": "STOP_LONG_LOSS",
+        }]
+        rows, errors = _verified_saved_tpsl_execution_history(saved, wrong)
+        self.assertEqual(rows, [])
+        self.assertEqual(errors, ["history_algo_execution_identity_mismatch"])
 
     def test_exact_exchange_order_match_classifies_market_exit_without_claiming_samer(self):
         mapped = _verified_exchange_exit_order_types(

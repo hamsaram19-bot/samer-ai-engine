@@ -3913,6 +3913,12 @@ async def read_live_toobit_reports(
     async def fetch_history_order_report(
         fills: list[dict[str, Any]],
     ) -> tuple[list[dict[str, Any]], list[str], bool]:
+        """Fetch exact exchange order history for every symbol represented by fills.
+
+        Order history is bounded to the observed fill lifecycle per symbol. This
+        captures ordinary MARKET/LIMIT exits as well as algo executions without
+        guessing that an untracked order belongs to SAMER.
+        """
         nonlocal history_order_saved_id_count
         saved_records, load_error = await asyncio.to_thread(
             _load_saved_tpsl_order_records_for_entries, _db_path(), fills,
@@ -3920,14 +3926,87 @@ async def read_live_toobit_reports(
         history_order_saved_id_count = len(saved_records)
         if load_error:
             return [], [load_error], False
-        if not saved_records:
+        if not fills:
             return [], [], True
+
+        windows: dict[str, list[int]] = {}
+        for fill in fills:
+            symbol = str(fill.get("symbol") or "").strip().upper()
+            try:
+                fill_ms = int(str(fill.get("time")))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", symbol) or fill_ms <= 0:
+                continue
+            bounds = windows.setdefault(symbol, [fill_ms, fill_ms])
+            bounds[0] = min(bounds[0], fill_ms)
+            bounds[1] = max(bounds[1], fill_ms)
+        if not windows:
+            return [], ["history_order_fill_windows_unavailable"], False
+
         history_order_client = ToobitV2OrderClient(key, secret, mutations_enabled=False)
         try:
-            enriched_rows, link_errors = await _attach_tpsl_execution_order_ids(
-                history_order_client, saved_records, request_spacing_seconds=0.20,
-            )
-            return enriched_rows, link_errors, True
+            rows_by_identity: dict[tuple[str, str], dict[str, Any]] = {}
+            errors: list[str] = []
+            for index, (symbol, bounds) in enumerate(sorted(windows.items())):
+                if index:
+                    await asyncio.sleep(0.20)
+                try:
+                    payload = await history_order_client.list_history_orders(
+                        symbol=symbol,
+                        start_time_ms=max(1, bounds[0] - 60_000),
+                        end_time_ms=bounds[1] + 60_000,
+                        page_size=1000,
+                        max_pages=20,
+                    )
+                except (ToobitV2OrderError, ValueError) as exc:
+                    errors.append(f"history_orders_{symbol}:{str(exc)[:100]}")
+                    continue
+                page_rows = payload.get("data") if isinstance(payload, dict) else None
+                if not isinstance(page_rows, list):
+                    errors.append(f"history_orders_{symbol}:unexpected_response_shape")
+                    continue
+                for order in page_rows:
+                    order_id = str(order.get("orderId") or "").strip()
+                    order_symbol = str(order.get("symbol") or "").strip().upper()
+                    if (
+                        not re.fullmatch(r"[0-9]{1,32}", order_id)
+                        or order_symbol != symbol
+                    ):
+                        errors.append(f"history_orders_{symbol}:invalid_order_identity")
+                        continue
+                    identity = (order_symbol, order_id)
+                    previous = rows_by_identity.get(identity)
+                    if previous is not None and previous != order:
+                        errors.append(f"history_orders_{symbol}:conflicting_duplicate")
+                        continue
+                    rows_by_identity[identity] = dict(order)
+
+            if errors:
+                return [], errors[:20], False
+
+            # Resolve saved algo IDs to their exact executed V1 order IDs. Merge
+            # those verified links into the complete history snapshot.
+            if saved_records:
+                enriched_rows, link_errors = await _attach_tpsl_execution_order_ids(
+                    history_order_client, saved_records, request_spacing_seconds=0.20,
+                )
+                for order in enriched_rows:
+                    order_id = str(order.get("orderId") or "").strip()
+                    symbol = str(order.get("symbol") or "").strip().upper()
+                    identity = (symbol, order_id)
+                    existing = rows_by_identity.get(identity)
+                    if existing is None:
+                        rows_by_identity[identity] = dict(order)
+                    else:
+                        existing.update({
+                            key: value for key, value in order.items()
+                            if value not in (None, "")
+                        })
+                if link_errors:
+                    errors.extend(link_errors)
+
+            return list(rows_by_identity.values()), errors, True
         except (ToobitV2OrderError, ValueError) as exc:
             return [], [str(exc)[:120]], False
         finally:

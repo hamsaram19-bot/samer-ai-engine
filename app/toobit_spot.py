@@ -136,7 +136,20 @@ def prepare_spot_order(exchange_info: Any, *, symbol: str, side: str, order_type
         result["timeInForce"] = time_in_force
     elif price is not None:
         raise SpotAdapterError("market_order_must_not_include_price")
-    # Toobit defines MARKET BUY quantity as quote-asset spend (e.g. USDT).
+    # Enforce exchange minimum notional wherever it can be calculated exactly.
+    notional_filter = filters.get("MIN_NOTIONAL") or filters.get("NOTIONAL") or {}
+    min_notional_raw = notional_filter.get("minNotional", notional_filter.get("minNotionalValue"))
+    if min_notional_raw not in (None, ""):
+        min_notional = _decimal(min_notional_raw, "min_notional")
+        if order_type == "MARKET" and side == "BUY":
+            calculated_notional = qty  # Toobit MARKET BUY quantity is quote spend.
+        elif order_type in {"LIMIT", "LIMIT_MAKER"}:
+            calculated_notional = qty * Decimal(result["price"])
+        else:
+            calculated_notional = None  # MARKET SELL needs a fresh executable bid to estimate quote value.
+        if calculated_notional is not None and calculated_notional < min_notional:
+            raise SpotAdapterError("spot_order_below_min_notional")
+    # MARKET SELL notional is checked by the live preflight against fresh bid depth.
     return result
 
 

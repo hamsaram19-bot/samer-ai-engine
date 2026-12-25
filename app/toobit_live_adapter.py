@@ -4451,7 +4451,7 @@ async def read_live_toobit_reports(
     return {
         "status": "connected",
         "mode": "TOOBIT_ACCOUNT_WIDE_HISTORY_POSITIONS",
-        "source": "Toobit authenticated read-only historyPositions, userTrades, balanceFlow, and exact V1 TP/SL execution-order lookups",
+        "source": "Toobit authenticated read-only historyPositions, userTrades, balanceFlow, V1 regular-order history, and symbol-scoped V2 TP/SL algo history",
         "scope": "تمام معاملات حساب توبیت؛ انتساب اختصاصی به ربات از این endpoint قابل اثبات نیست.",
         "pnl_scope": "سود تحقق‌یافته historyPositions شامل CLOSED و PARTIAL_CLOSE است؛ سود/زیان per-fill از userTrades جداگانه گزارش می‌شود و دوباره به جمع historyPositions اضافه نمی‌شود؛ درصد برد فقط از CLOSED محاسبه می‌شود. Funding نیز جدا و منتسب‌نشده است.",
         "period_days": days,

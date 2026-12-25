@@ -159,10 +159,10 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
             shadow.SUPPORTED_ENTRY_SHADOW_SYMBOLS,
             frozenset({"BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT"}),
         )
-        self.assertEqual(shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS, frozenset({"SOL-SWAP-USDT"}))
-        self.assertEqual(shadow.DEFAULT_CANDIDATES["SOL-SWAP-USDT"][0]["strategy_id"], "TREND_FOLLOWING")
-        self.assertEqual(shadow.DEFAULT_CANDIDATES["SOL-SWAP-USDT"][0]["target_horizon_minutes"], 60)
-        self.assertEqual(shadow.DEFAULT_CANDIDATES["SOL-SWAP-USDT"][0]["max_holding_candles"], 24)
+        self.assertEqual(shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS, frozenset())
+        self.assertEqual(shadow.DEFAULT_CANDIDATES, {
+            "BTC-SWAP-USDT": (), "ETH-SWAP-USDT": (), "SOL-SWAP-USDT": (),
+        })
 
     def test_sol_forward_candidate_uses_1h_objective_and_live_pretrade_gate(self):
         bars = candles(100)
@@ -179,6 +179,7 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         }) as objective:
             result = shadow.process_forward_closed_candles(
                 "SOL-SWAP-USDT", bars,
+                candidates=({"strategy_id": "TREND_FOLLOWING", "stop_atr": 0.5, "target_multiplier": 3.0, "target_horizon_minutes": 60, "max_holding_candles": 24},),
                 funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
                 funding_coverage_verified=True,
                 db_path=self.db_path,
@@ -225,9 +226,11 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         with patch.object(shadow, "select_regime_aware_strategy", return_value=decision), \
              patch.object(shadow, "evaluate_multi_horizon_trade_objective", return_value=objective):
             first = shadow.process_forward_closed_candles(
-                "SOL-SWAP-USDT", bars, funding_events=funding,
-                funding_coverage_verified=True, db_path=self.db_path,
+                "SOL-SWAP-USDT", bars,
+                candidates=({"strategy_id": "TREND_FOLLOWING", "stop_atr": 0.5, "target_multiplier": 3.0, "target_horizon_minutes": 60, "max_holding_candles": 24},),
+                funding_events=funding, funding_coverage_verified=True, db_path=self.db_path,
             )
+            # No default entry candidate is eligible, but the open row must still be refreshed.
             second = shadow.process_forward_closed_candles(
                 "SOL-SWAP-USDT", bars, funding_events=funding,
                 funding_coverage_verified=True, db_path=self.db_path,
@@ -248,18 +251,21 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
                 shadow_worker.entry_exit_shadow_symbols(),
                 ["BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT"],
             )
-        self.assertEqual(shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS, frozenset({"SOL-SWAP-USDT"}))
+        self.assertEqual(shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS, frozenset())
 
-    def test_sol_default_candidate_is_scoped_to_trend_following(self):
-        bars = candles()
+    def test_no_default_forward_entries_without_oos_eligible_geometry(self):
+        bars = candles(100)
+        shadow.process_forward_closed_candles("SOL-SWAP-USDT", bars, db_path=self.db_path)
+        bars.extend(candles(102)[100:])
         with patch.object(shadow, "select_regime_aware_strategy", return_value={
-            "side": "LONG", "strategy_id": "MOMENTUM", "setup_score": 0.8, "atr": 1.0,
+            "side": "LONG", "strategy_id": "TREND_FOLLOWING", "setup_score": 0.9, "atr": 0.5,
         }):
-            result = shadow.process_closed_candles(
+            result = shadow.process_forward_closed_candles(
                 "SOL-SWAP-USDT", bars, db_path=self.db_path,
             )
         self.assertEqual(result["signals_created"], 0)
         self.assertEqual(shadow.list_shadow_trades("SOL-SWAP-USDT", db_path=self.db_path), [])
+        self.assertEqual(shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS, frozenset())
 
     def test_rejects_symbols_without_oos_candidate(self):
         with self.assertRaisesRegex(ValueError, "symbol_has_no_oos_shadow_candidate"):

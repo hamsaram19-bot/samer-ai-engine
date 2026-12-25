@@ -32,6 +32,7 @@ from app.live_signal_bridge import (
     _validate_unit_net_trade_economics,
     _commission_rates,
     _net_trade_cost_estimates,
+    _funding_periods_from_exchange,
     prepare_live_signal,
 )
 
@@ -420,7 +421,11 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                     },
                     "/api/v1/futures/positions": [],
                     "/api/v1/futures/historyPositions": {"code": 200, "data": []},
-                    "/api/v1/futures/fundingRate": [{"symbol": "BTC-SWAP-USDT", "rate": "0.0001", "period": 8}],
+                    "/api/v1/futures/fundingRate": [{
+                        "symbol": "BTC-SWAP-USDT", "rate": "0.0001",
+                        "period": "8H",
+                        "nextFundingTime": int(__import__("time").time() * 1000) + 60 * 60 * 1000,
+                    }],
                     "/api/v1/futures/openOrders": {"code": 200, "data": []},
                     "/api/v2/futures/open-algo-orders": {"code": 200, "data": []},
                 }
@@ -586,6 +591,31 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
     def test_symbol_leverage_rejects_missing_or_ambiguous_setting(self):
         with self.assertRaisesRegex(LiveSignalPreflightError, "symbol_leverage_setting_missing_or_ambiguous"):
             _validate_symbol_leverage([], "BTC-SWAP-USDT")
+
+    def test_funding_period_count_uses_live_toobit_interval_and_next_settlement(self):
+        now_ms = 1_800_000_000_000
+        next_ms = now_ms + 60 * 60 * 1000
+        count_8h, hours_8h, _ = _funding_periods_from_exchange(
+            "8H", next_ms, now_ms=now_ms, minimum_periods=3
+        )
+        count_4h, hours_4h, _ = _funding_periods_from_exchange(
+            4, next_ms, now_ms=now_ms, minimum_periods=3
+        )
+        count_1h, hours_1h, _ = _funding_periods_from_exchange(
+            "1", next_ms, now_ms=now_ms, minimum_periods=3
+        )
+        self.assertEqual((count_8h, hours_8h), (3, Decimal("8")))
+        self.assertEqual((count_4h, hours_4h), (6, Decimal("4")))
+        self.assertEqual((count_1h, hours_1h), (24, Decimal("1")))
+
+    def test_funding_period_count_fails_closed_for_missing_or_invalid_exchange_schedule(self):
+        now_ms = 1_800_000_000_000
+        for period, next_time in ((None, now_ms + 1000), ("8H", None), ("0H", now_ms + 1000), ("8H", now_ms)):
+            with self.subTest(period=period, next_time=next_time):
+                with self.assertRaises(LiveSignalPreflightError):
+                    _funding_periods_from_exchange(
+                        period, next_time, now_ms=now_ms, minimum_periods=3
+                    )
 
     def test_funding_observation_age_accepts_fresh_service_receipt(self):
         self.assertLessEqual(

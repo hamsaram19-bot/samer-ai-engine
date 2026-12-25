@@ -136,6 +136,7 @@ def _simulate(
     stop_atr: float, target_multiplier: float,
     fee_bps_per_side: float, slippage_bps_per_side: float,
     funding_events: list[dict[str, Any]], max_holding_candles: int,
+    target_horizon_minutes: int = 15, enforce_pretrade_net_rr: bool = False,
 ) -> dict[str, Any]:
     decision = select_regime_aware_strategy(candles[:signal_index + 1])
     side = decision.get("side")
@@ -144,18 +145,65 @@ def _simulate(
         return {"status": "REJECTED", "reason": "NO_DIRECTIONAL_SIGNAL", "strategy_id": strategy or "NONE"}
     entry_index = signal_index + 1
     entry_reference = float(candles[entry_index]["open"])
-    objective = evaluate_15m_trade_objective(
-        candles[:signal_index + 1], side=side, entry_price=entry_reference,
-        strategy_id=strategy, setup_score=float(decision["setup_score"]),
-    )
-    if objective.get("status") != "15M_EDGE_PRESENT":
+    if target_horizon_minutes == 15:
+        objective = evaluate_15m_trade_objective(
+            candles[:signal_index + 1], side=side, entry_price=entry_reference,
+            strategy_id=strategy, setup_score=float(decision["setup_score"]),
+        )
+        accepted_objective_statuses = {"15M_EDGE_PRESENT"}
+    else:
+        objective = evaluate_multi_horizon_trade_objective(
+            candles[:signal_index + 1], side=side, entry_price=entry_reference,
+            horizon_minutes=target_horizon_minutes,
+            strategy_id=strategy, setup_score=float(decision["setup_score"]),
+        )
+        accepted_objective_statuses = {"MULTI_HORIZON_EDGE_PRESENT"}
+    if objective.get("status") not in accepted_objective_statuses:
         return {"status": "REJECTED", "reason": str(objective.get("status", "OBJECTIVE_UNAVAILABLE")), "strategy_id": strategy}
-    distance = max(float(decision["atr"]) * stop_atr, entry_reference * 0.001)
+    objective_atr = float(objective.get("atr_horizon") or objective.get("atr_15m") or decision["atr"])
+    distance = max(objective_atr * stop_atr, entry_reference * 0.001)
     stop = entry_reference - distance if side == "LONG" else entry_reference + distance
     target = entry_reference + (float(objective["target_price"]) - entry_reference) * target_multiplier
     if not math.isfinite(target) or target <= 0:
         return {"status": "REJECTED", "reason": "INVALID_TARGET", "strategy_id": strategy}
     direction = 1.0 if side == "LONG" else -1.0
+    pretrade_economics = None
+    if enforce_pretrade_net_rr:
+        normalized_funding = []
+        for event in funding_events:
+            try:
+                stamp, rate = int(event["time"]), float(event["rate"])
+                raw_period = str(event.get("period") or "").strip().upper()
+                period_hours = float(raw_period[:-1].strip() if raw_period.endswith("H") else raw_period) if raw_period else None
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
+            if stamp > 0 and math.isfinite(rate):
+                normalized_funding.append((stamp, rate, period_hours if period_hours and math.isfinite(period_hours) and 0 < period_hours <= 168 else None))
+        normalized_funding.sort(key=lambda item: item[0])
+        funding_rate, funding_periods, funding_available = _projected_funding_at_entry(
+            normalized_funding, signal_time_ms=int(candles[signal_index]["time"]), side=side,
+        )
+        if not funding_available:
+            return {"status": "REJECTED", "reason": "FUNDING_OBSERVATION_UNAVAILABLE", "strategy_id": strategy}
+        net_rr, net_reward_pct, net_loss_pct = _pretrade_net_reward_risk(
+            side=side, entry=entry_reference, stop=stop, target=target,
+            fee_rate=fee_bps_per_side / 10000.0,
+            slippage_rate=slippage_bps_per_side / 10000.0,
+            funding_rate=funding_rate, funding_periods=funding_periods,
+        )
+        pretrade_economics = {
+            "net_reward_risk_ratio": round(net_rr, 5),
+            "net_target_reward_pct": round(net_reward_pct, 5),
+            "net_stop_loss_pct": round(net_loss_pct, 5),
+            "funding_rate": round(funding_rate, 8),
+            "funding_periods_assumed": funding_periods,
+            "funding_rate_source": "LAST_SETTLED_TOOBIT_RATE_PROXY",
+        }
+        if net_reward_pct <= 0 or net_rr < MIN_SHADOW_NET_REWARD_RISK_RATIO:
+            return {
+                "status": "REJECTED", "reason": "NET_RR_BELOW_MINIMUM",
+                "strategy_id": strategy, "pretrade_economics": pretrade_economics,
+            }
     slip = slippage_bps_per_side / 10000.0
     fee = fee_bps_per_side / 10000.0
     entry_fill = entry_reference * (1 + slip if side == "LONG" else 1 - slip)
@@ -189,6 +237,8 @@ def _simulate(
                 "stop_price": stop, "target_price": target,
                 "max_favorable_excursion_pct": max_fav, "max_adverse_excursion_pct": max_adv,
                 "candles_held": len(candles) - entry_index,
+                "target_horizon_minutes": target_horizon_minutes,
+                "pretrade_economics": pretrade_economics,
             }
         exit_index, exit_reference = last_index, float(candles[last_index]["close"])
     exit_fill = exit_reference * (1 - slip if side == "LONG" else 1 + slip)
@@ -214,6 +264,8 @@ def _simulate(
         "slippage_pct": slippage_cost, "funding_return_pct": funding,
         "net_return_pct": net, "max_favorable_excursion_pct": max_fav,
         "max_adverse_excursion_pct": max_adv, "candles_held": exit_index - entry_index + 1,
+        "target_horizon_minutes": target_horizon_minutes,
+        "pretrade_economics": pretrade_economics,
     }
 
 

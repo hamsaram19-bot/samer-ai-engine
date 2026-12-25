@@ -71,7 +71,7 @@ from app.adaptive_entry_exit_shadow import (
 )
 from app.adaptive_strategy_engine import select_regime_aware_strategy
 from app.short_horizon_objective import evaluate_15m_trade_objective, evaluate_open_position_15m_monitor
-from app.adaptive_strategy_backtest import run_regime_adaptive_backtest, compare_stop_geometry_out_of_sample, compare_exit_geometry_out_of_sample, compare_strategy_exit_geometry_out_of_sample
+from app.adaptive_strategy_backtest import run_regime_adaptive_backtest, compare_stop_geometry_out_of_sample, compare_exit_geometry_out_of_sample, compare_strategy_exit_geometry_out_of_sample, compare_multi_horizon_exit_geometry_out_of_sample
 from app.freqtrade_reference_backtest import compare_samer_to_freqtrade_reference
 from app.correlation_risk import close_returns, assess_candidate_correlation
 from app.adaptive_risk_policy import evaluate_and_record_adaptive_risk, risk_policy_report
@@ -2034,6 +2034,7 @@ async def adaptive_strategy_backtest(
     compare_stop_geometry: bool = Query(False),
     compare_exit_geometry: bool = Query(False),
     compare_strategy_exit_geometry: bool = Query(False),
+    compare_multi_horizon_exit_geometry: bool = Query(False),
     strategy_id_filter: str | None = Query(None),
     compare_freqtrade_reference: bool = Query(False),
 ):
@@ -2111,7 +2112,7 @@ async def adaptive_strategy_backtest(
         if strategy_id_filter is not None:
             allowed_strategy_ids = {"TREND_FOLLOWING", "MOMENTUM", "MEAN_REVERSION", "BREAKOUT"}
             if (
-                not compare_strategy_exit_geometry
+                not (compare_strategy_exit_geometry or compare_multi_horizon_exit_geometry)
                 or compare_freqtrade_reference
                 or strategy_id_filter not in allowed_strategy_ids
             ):
@@ -2119,6 +2120,7 @@ async def adaptive_strategy_backtest(
         backtest_function = (
             compare_samer_to_freqtrade_reference if compare_freqtrade_reference
             else compare_exit_geometry_out_of_sample if compare_strategy_exit_geometry and strategy_id_filter
+            else compare_multi_horizon_exit_geometry_out_of_sample if compare_multi_horizon_exit_geometry
             else compare_strategy_exit_geometry_out_of_sample if compare_strategy_exit_geometry
             else compare_exit_geometry_out_of_sample if compare_exit_geometry
             else compare_stop_geometry_out_of_sample if compare_stop_geometry
@@ -2126,7 +2128,7 @@ async def adaptive_strategy_backtest(
         )
         backtest_kwargs = (
             {"strategy_id_filter": strategy_id_filter}
-            if compare_strategy_exit_geometry and strategy_id_filter else {}
+            if (compare_strategy_exit_geometry or compare_multi_horizon_exit_geometry) and strategy_id_filter else {}
         )
         result = await _run_adaptive_backtest_cpu(
             backtest_function,

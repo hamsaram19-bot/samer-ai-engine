@@ -118,6 +118,10 @@ def run_regime_adaptive_backtest(
         strategy_signal_diagnostics[strategy_id_filter] = {
             "directional_signals": 0, "edge_present": 0, "weak_edge": 0,
             "objective_unavailable": 0, "accepted_entries": 0,
+            "bars_evaluated": 0, "transitional_regime_bars": 0,
+            "high_volatility_regime_bars": 0, "range_break_up_bars": 0,
+            "range_break_down_bars": 0, "volume_confirmed_bars": 0,
+            "breakout_condition_bars": 0,
         }
     i = 59
     while i < len(candles) - 1:
@@ -142,6 +146,42 @@ def run_regime_adaptive_backtest(
         else:
             decision, objective = cached
             side = decision["side"]
+        if strategy_id_filter == "BREAKOUT":
+            diagnostics = strategy_signal_diagnostics["BREAKOUT"]
+            diagnostics["bars_evaluated"] += 1
+            regime = decision.get("regime")
+            features = decision.get("features") or {}
+            if regime == "TRANSITIONAL":
+                diagnostics["transitional_regime_bars"] += 1
+            elif regime == "HIGH_VOLATILITY":
+                diagnostics["high_volatility_regime_bars"] += 1
+            try:
+                close = float(candles[i]["close"])
+                prior_high = float(features["prior_range_high"])
+                prior_low = float(features["prior_range_low"])
+                ret_5 = float(features["return_5_pct"])
+                volume_ratio = float(features["volume_ratio"])
+            except (KeyError, TypeError, ValueError, OverflowError):
+                close = prior_high = prior_low = ret_5 = volume_ratio = float("nan")
+            range_up = math.isfinite(close) and math.isfinite(prior_high) and close > prior_high
+            range_down = math.isfinite(close) and math.isfinite(prior_low) and close < prior_low
+            if range_up:
+                diagnostics["range_break_up_bars"] += 1
+            if range_down:
+                diagnostics["range_break_down_bars"] += 1
+            volume_threshold = 1.5 if regime == "HIGH_VOLATILITY" else 1.25
+            volume_confirmed = (
+                regime in {"TRANSITIONAL", "HIGH_VOLATILITY"}
+                and math.isfinite(volume_ratio) and volume_ratio >= volume_threshold
+            )
+            if volume_confirmed:
+                diagnostics["volume_confirmed_bars"] += 1
+            breakout_condition = volume_confirmed and (
+                (range_up and math.isfinite(ret_5) and ret_5 > 0)
+                or (range_down and math.isfinite(ret_5) and ret_5 < 0)
+            )
+            if breakout_condition:
+                diagnostics["breakout_condition_bars"] += 1
         if side in {"LONG", "SHORT"} and (
             strategy_id_filter is None or decision.get("strategy_id") == strategy_id_filter
         ):

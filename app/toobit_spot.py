@@ -21,6 +21,7 @@ import httpx
 from fastapi import APIRouter, Header, HTTPException
 from app.toobit_spot_ledger import SQLiteSpotOrderLedger
 from app.toobit_spot_reconciliation import reconcile_exact_order, SpotReconciliationError
+from app.toobit_spot_position_risk import SQLiteSpotPositionRisk
 
 BASE_URL = "https://api.toobit.com"
 TIMEOUT = httpx.Timeout(12.0, connect=5.0)
@@ -297,7 +298,15 @@ async def spot_account_trades(symbol: str, start_time: int | None = None,
 
 
 @router.post("/api/private/toobit/spot/reconcile/{idempotency_key}")
-async def spot_reconcile_order(idempotency_key: str, authorization: str | None = Header(default=None)):
+async def spot_reconcile_order(
+    idempotency_key: str,
+    managed_position_id: str | None = None,
+    base_asset: str | None = None,
+    quote_asset: str | None = None,
+    stop_loss_price: str | None = None,
+    take_profit_price: str | None = None,
+    authorization: str | None = Header(default=None),
+):
     _authorize(authorization)
     if not idempotency_key or len(idempotency_key) > 128:
         raise HTTPException(status_code=422, detail="invalid_idempotency_key")
@@ -314,7 +323,21 @@ async def spot_reconcile_order(idempotency_key: str, authorization: str | None =
         trade_history = await _fetch_spot_trades_paginated(
             local.symbol, start_ms, int(time.time() * 1000), page_limit=1000, max_pages=10
         )
-        result = reconcile_exact_order(ledger, idempotency_key, order, trade_history["rows"])
+        managed_requested = any(value is not None for value in (
+            managed_position_id, base_asset, quote_asset, stop_loss_price, take_profit_price
+        ))
+        if managed_requested and not all((managed_position_id, base_asset, quote_asset)):
+            raise HTTPException(status_code=422, detail="managed_spot_position_identity_and_assets_required")
+        if managed_requested and local.side == "BUY" and not all((stop_loss_price, take_profit_price)):
+            raise HTTPException(status_code=422, detail="managed_spot_protection_prices_required")
+        position_risk = SQLiteSpotPositionRisk(os.getenv("SAMER_SQLITE_PATH", "").strip()) if managed_requested else None
+        result = reconcile_exact_order(
+            ledger, idempotency_key, order, trade_history["rows"],
+            managed_position_risk=position_risk,
+            managed_position_id=managed_position_id,
+            base_asset=base_asset, quote_asset=quote_asset,
+            stop_loss_price=stop_loss_price, take_profit_price=take_profit_price,
+        )
         result["trade_page_count"] = trade_history["page_count"]
         result["trade_pagination_complete"] = trade_history["pagination_complete"]
         if not trade_history["pagination_complete"]:

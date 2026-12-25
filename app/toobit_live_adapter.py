@@ -2500,6 +2500,97 @@ def _verified_tpsl_execution_order_ids(
     return stop_execution_ids, take_execution_ids
 
 
+def _verified_saved_tpsl_execution_history(
+    saved_protection_order_records: list[dict[str, Any]],
+    history_algo_rows: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Link only exact saved SAMER algo IDs to validated Toobit V2 execution IDs."""
+    saved_by_id: dict[str, dict[str, Any]] = {}
+    conflicts: set[str] = set()
+    for record in saved_protection_order_records:
+        algo_id = str(record.get("order_id") or "").strip()
+        symbol = str(record.get("symbol") or "").strip().upper()
+        position_side = str(record.get("position_side") or "").strip().upper()
+        leg = str(record.get("stop_order_type") or "").strip().upper()
+        if (
+            not re.fullmatch(r"[0-9]{1,32}", algo_id)
+            or not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", symbol)
+            or position_side not in {"LONG", "SHORT"}
+            or leg not in {"STOP_LOSS", "TAKE_PROFIT"}
+        ):
+            continue
+        normalized = {
+            "order_id": algo_id, "symbol": symbol,
+            "position_side": position_side, "stop_order_type": leg,
+        }
+        previous = saved_by_id.get(algo_id)
+        if previous is not None and previous != normalized:
+            saved_by_id.pop(algo_id, None)
+            conflicts.add(algo_id)
+        elif algo_id not in conflicts:
+            saved_by_id[algo_id] = normalized
+
+    mapped: dict[str, dict[str, Any]] = {}
+    errors: list[str] = []
+    for order in history_algo_rows:
+        if not isinstance(order, dict):
+            continue
+        algo_id = str(order.get("orderId") or "").strip()
+        record = saved_by_id.get(algo_id)
+        if record is None:
+            continue
+        symbol = str(order.get("symbol") or "").strip().upper()
+        position_side = str(order.get("positionSide") or "").strip().upper()
+        expected_side = "SELL" if record["position_side"] == "LONG" else "BUY"
+        allowed_sides = {
+            expected_side,
+            "SELL_CLOSE" if record["position_side"] == "LONG" else "BUY_CLOSE",
+        }
+        expected_order_type = (
+            ("STOP_LONG_LOSS" if record["position_side"] == "LONG" else "STOP_SHORT_LOSS")
+            if record["stop_order_type"] == "STOP_LOSS"
+            else ("STOP_LONG_PROFIT" if record["position_side"] == "LONG" else "STOP_SHORT_PROFIT")
+        )
+        observed_order_type = str(
+            order.get("stopOrderType") or order.get("orderType") or ""
+        ).strip().upper()
+        observed_side = str(order.get("side") or "").strip().upper()
+        observed_status = str(order.get("status") or "").strip().upper()
+        executed_id = str(order.get("executedOrderId") or "").strip()
+        valid = (
+            symbol == record["symbol"]
+            and position_side == record["position_side"]
+            and observed_side in allowed_sides
+            and observed_order_type == expected_order_type
+            and str(order.get("type") or "").strip().upper() in {"STOP", "STOP_PROFIT_LOSS"}
+            and re.fullmatch(r"[0-9]{1,32}", executed_id) is not None
+            and int(executed_id) > 0
+            and observed_status in {
+                "ORDER_FILLED", "FILLED", "ORDER_CANCELED", "CANCELED", "PARTIALLY_FILLED",
+            }
+        )
+        if not valid:
+            errors.append("history_algo_execution_identity_mismatch")
+            continue
+        normalized = {
+            "orderId": algo_id,
+            "executedOrderId": executed_id,
+            "symbol": symbol,
+            "positionSide": position_side,
+            "side": observed_side,
+            "status": observed_status,
+            "stopOrderType": record["stop_order_type"],
+            "orderType": observed_order_type,
+        }
+        previous = mapped.get(algo_id)
+        if previous is not None and previous != normalized:
+            mapped.pop(algo_id, None)
+            errors.append("history_algo_execution_conflicting_duplicate")
+        else:
+            mapped[algo_id] = normalized
+    return list(mapped.values()), errors
+
+
 async def _attach_tpsl_execution_order_ids(
     client: ToobitV2OrderClient,
     saved_protection_order_records: list[dict[str, Any]],
@@ -4151,11 +4242,21 @@ async def read_live_toobit_reports(
             if errors:
                 return [], errors[:20], False
 
-            # Resolve saved algo IDs to their exact executed V1 order IDs. Merge
-            # those verified links into the complete history snapshot.
+            # One account-wide V2 history request replaces hundreds of serial
+            # V1 lookups. Only exact saved SAMER algo IDs are admitted below.
             if saved_records:
-                enriched_rows, link_errors = await _attach_tpsl_execution_order_ids(
-                    history_order_client, saved_records, request_spacing_seconds=0.20,
+                algo_payload = await history_order_client.list_history_algo_orders_v2_all(
+                    start_time_ms=max(1, min(bounds[0] for bounds in windows.values()) - 60_000),
+                    end_time_ms=max(bounds[1] for bounds in windows.values()) + 60_000,
+                    stop_category="STOP_PROFIT_LOSS",
+                    page_size=1000,
+                    max_pages=20,
+                )
+                algo_rows = algo_payload.get("data") if isinstance(algo_payload, dict) else None
+                if not isinstance(algo_rows, list):
+                    return [], ["history_algo_orders_unexpected_response_shape"], False
+                enriched_rows, link_errors = _verified_saved_tpsl_execution_history(
+                    saved_records, algo_rows,
                 )
                 for order in enriched_rows:
                     order_id = str(order.get("orderId") or "").strip()

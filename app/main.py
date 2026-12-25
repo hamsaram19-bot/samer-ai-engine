@@ -25,6 +25,7 @@ from app.internal_auth import internal_token_is_configured, valid_internal_beare
 from app.browser_session import SESSION_COOKIE_NAME, SESSION_TTL_SECONDS, issue_session_cookie_value, verify_session_cookie_value
 from app.live_kill_switch import DurableLiveKillSwitch, KillSwitchUnavailable, live_kill_switch_available, live_execution_must_be_blocked
 from app.toobit_v2_readonly import router as toobit_v2_readonly_router
+from app.toobit_spot import router as toobit_spot_router
 from app.toobit_contracts_readonly import router as toobit_contracts_readonly_router
 from app.toobit_live_adapter import (
     router as toobit_live_adapter_router,
@@ -180,6 +181,7 @@ async def delete_dashboard_browser_session(response: Response):
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 app.include_router(toobit_v2_readonly_router)
 app.include_router(toobit_contracts_readonly_router)
+app.include_router(toobit_spot_router)
 if not any(getattr(route, "path", None) == "/api/private/toobit/order" for route in app.routes):
     app.include_router(toobit_live_adapter_router)
 # The ATR protection router is independent of the order router guard.

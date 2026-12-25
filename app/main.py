@@ -5209,6 +5209,7 @@ async def live_risk_learning_background_worker():
                         "history_order_fetch_complete": report.get("history_order_fetch_complete"),
                         "history_order_count": report.get("history_order_count"),
                         "history_order_error_count": report.get("history_order_error_count"),
+                        "history_order_lookup_fallback_count": report.get("history_order_lookup_fallback_count"),
                         "history_order_saved_id_count": report.get("history_order_saved_id_count"),
                         "history_order_execution_link_count": report.get("history_order_execution_link_count"),
                         "close_reason_classified_positions": report.get("close_reason_classified_positions"),

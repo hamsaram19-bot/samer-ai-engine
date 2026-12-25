@@ -880,10 +880,9 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         / (margin_cost_per_underlying * LIVE_MARGIN_HEADROOM_MULTIPLE)
     )
     exchange_max_underlying = _d(spec.get("max_qty_underlying"), "max_qty_underlying")
-    # The normal adaptive per-trade budget is a target, not a reason to reject
-    # every exchange-minimum order. A one-time minimum-only exception is allowed
-    # only when its fully costed stop loss fits the remaining 5% portfolio
-    # emergency headroom. It never raises size above Toobit's minimum.
+    # Exchange minimum is a floor only when it fits adaptive per-trade risk,
+    # aggregate portfolio headroom, and available margin. It never authorizes
+    # exceeding the per-trade risk budget.
     unit_economics = _net_trade_cost_estimates(
         side=side, entry=entry, stop=stop, target=target, quantity=Decimal("1"),
         open_fee_rate=open_taker_fee_rate, close_fee_rate=close_taker_fee_rate,
@@ -891,8 +890,32 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         slippage_rate=slippage_rate,
     )
     # Economics are quantity-invariant in this linear fee/funding/slippage model.
-    # Validate them before exchange-minimum sizing can emit or consume an exception.
-    _validate_unit_net_trade_economics(unit_economics)
+    # Log derived per-unit components on rejection without exposing account data.
+    try:
+        _validate_unit_net_trade_economics(unit_economics)
+    except LiveSignalPreflightError as exc:
+        net_reward_unit = unit_economics["net_reward_usdt"]
+        net_loss_unit = unit_economics["net_loss_usdt"]
+        net_rr_unit = net_reward_unit / net_loss_unit if net_loss_unit > 0 else Decimal("0")
+        logger.warning(
+            "LIVE_NET_ECONOMICS_REJECT symbol=%s side=%s reason=%s "
+            "net_reward_per_unit=%s net_loss_per_unit=%s net_rr=%s "
+            "gross_reward_per_unit=%s gross_loss_per_unit=%s "
+            "entry_fee_per_unit=%s stop_exit_fee_per_unit=%s "
+            "target_exit_fee_per_unit=%s funding_cost_per_unit=%s "
+            "slippage_rate_each_side=%s min_net_rr=%s",
+            symbol, side, str(exc),
+            format(net_reward_unit, "f"), format(net_loss_unit, "f"),
+            format(net_rr_unit, "f"),
+            format(unit_economics["gross_reward_usdt"], "f"),
+            format(unit_economics["gross_loss_usdt"], "f"),
+            format(unit_economics["entry_fee_usdt"], "f"),
+            format(unit_economics["stop_exit_fee_usdt"], "f"),
+            format(unit_economics["target_exit_fee_usdt"], "f"),
+            format(unit_economics["funding_cost_usdt"], "f"),
+            format(slippage_rate, "f"), format(MIN_NET_REWARD_RISK_RATIO, "f"),
+        )
+        raise
     net_loss_per_underlying = unit_economics["net_loss_usdt"]
     if net_loss_per_underlying <= 0:
         raise LiveSignalPreflightError("invalid_net_loss_per_underlying")

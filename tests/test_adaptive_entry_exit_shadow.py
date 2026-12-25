@@ -55,6 +55,11 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         self.assertEqual(rows[0]["status"], "CLOSED")
         self.assertEqual(rows[0]["exit_reason"], "TAKE_PROFIT")
         self.assertFalse(__import__("json").loads(rows[0]["metadata_json"])["live_order_submission"])
+        summary = shadow.summarize_shadow_trades("BTC-SWAP-USDT", db_path=self.db_path)
+        self.assertEqual(summary["total_records"], 1)
+        self.assertEqual(summary["closed_hypothetical_trades"], 1)
+        self.assertEqual(summary["winning_hypothetical_trades"], 1)
+        self.assertEqual(summary["exchange_mutations"], 0)
 
     def test_stop_wins_when_stop_and_target_hit_same_candle(self):
         bars = candles()

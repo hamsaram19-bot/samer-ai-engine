@@ -550,6 +550,7 @@ def compare_exit_geometry_out_of_sample(
     minimum_oos_trades: int = 20,
     strategy_id_filter: str | None = None,
     target_horizon_minutes: int = 15,
+    max_holding_candles: int = 20,
 ) -> dict[str, Any]:
     """Research a joint stop/target grid on identical data and costs; never promote automatically."""
     if target_horizon_minutes not in {15, 60, 240}:
@@ -592,6 +593,7 @@ def compare_exit_geometry_out_of_sample(
                 stop_atr_multiplier=stop_multiplier,
                 target_move_multiplier=target_multiplier,
                 target_horizon_minutes=target_horizon_minutes,
+                max_holding_candles=max_holding_candles,
                 strategy_id_filter=strategy_id_filter,
                 _signal_cache=signal_cache,
             )
@@ -627,6 +629,7 @@ def compare_exit_geometry_out_of_sample(
     return {
         "mode": "STRATEGY_FILTERED_JOINT_STOP_TARGET_GEOMETRY" if strategy_id_filter else "JOINT_STOP_TARGET_GEOMETRY_OUT_OF_SAMPLE_COMPARISON",
         "target_horizon_minutes": target_horizon_minutes,
+        "max_holding_candles": max_holding_candles,
         "strategy_id_filter": strategy_id_filter,
         "candles_used": len(candles),
         "same_data_and_costs_for_all_candidates": True,
@@ -684,4 +687,49 @@ def compare_strategy_exit_geometry_out_of_sample(
         "funding_coverage_verified": bool(funding_coverage_verified),
         "strategy_results": results,
         "warning": "Strategy-isolated historical screening only; require adequate OOS sample, positive net economics, verified funding, walk-forward consistency and shadow validation.",
+    }
+
+
+
+def compare_multi_horizon_exit_geometry_out_of_sample(
+    candles: list[dict[str, Any]], *,
+    stop_atr_multipliers: tuple[float, ...] = (0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0),
+    target_move_multipliers: tuple[float, ...] = (0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0),
+    fee_bps_per_side: float = 5.0,
+    slippage_bps_per_side: float = 2.0,
+    funding_events: list[dict[str, Any]] | None = None,
+    funding_coverage_verified: bool = False,
+    minimum_oos_trades: int = 20,
+    strategy_id_filter: str | None = None,
+) -> dict[str, Any]:
+    """Compare 15m/1h/4h objectives with horizon-matched ATR stops and holding windows."""
+    horizons = {15: 20, 60: 24, 240: 96}
+    results = {}
+    for horizon, max_hold in horizons.items():
+        results[str(horizon)] = compare_exit_geometry_out_of_sample(
+            candles,
+            stop_atr_multipliers=stop_atr_multipliers,
+            target_move_multipliers=target_move_multipliers,
+            fee_bps_per_side=fee_bps_per_side,
+            slippage_bps_per_side=slippage_bps_per_side,
+            funding_events=funding_events,
+            funding_coverage_verified=funding_coverage_verified,
+            minimum_oos_trades=minimum_oos_trades,
+            strategy_id_filter=strategy_id_filter,
+            target_horizon_minutes=horizon,
+            max_holding_candles=max_hold,
+        )
+    return {
+        "mode": "MULTI_HORIZON_15M_1H_4H_EXIT_GEOMETRY_OUT_OF_SAMPLE",
+        "candles_used": len(candles),
+        "horizons_minutes": [15, 60, 240],
+        "same_data_and_costs_for_all_horizons": True,
+        "strategy_id_filter": strategy_id_filter,
+        "automatic_parameter_promotion": False,
+        "live_execution_changed": False,
+        "live_stop_policy_changed": False,
+        "live_target_policy_changed": False,
+        "funding_coverage_verified": bool(funding_coverage_verified),
+        "horizon_results": results,
+        "warning": "Research only. Higher-timeframe bars are formed only from fully closed 15m candles; entry remains next 15m open; stop and target use the same horizon ATR; no automatic live promotion.",
     }

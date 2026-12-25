@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import time
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
 from typing import Any, Awaitable, Callable
 
@@ -54,8 +55,8 @@ def _d(value: Any, field: str, *, zero: bool = False) -> Decimal:
     return result
 
 
-def _env_decimal(name: str, default: str) -> Decimal:
-    return _d(os.getenv(name, default), name.lower())
+def _env_decimal(name: str, default: str, *, zero: bool = False) -> Decimal:
+    return _d(os.getenv(name, default), name.lower(), zero=zero)
 
 
 def _symbols() -> list[str]:
@@ -224,8 +225,8 @@ async def run_spot_readonly_cycle() -> dict[str, Any]:
         snapshot_id = f"spot-{exchange_ms}-{started_ms}"
         risk_state.record_snapshot(
             snapshot_id=snapshot_id,
-            timestamp=__import__("datetime").datetime.fromtimestamp(
-                exchange_ms / 1000, tz=__import__("datetime").timezone.utc
+            timestamp=datetime.fromtimestamp(
+                exchange_ms / 1000, tz=timezone.utc
             ),
             equity=equity, exposures=exposures,
         )
@@ -267,8 +268,8 @@ async def run_spot_readonly_cycle() -> dict[str, Any]:
                 orderbook_imbalance=market["orderbook_imbalance"],
                 trade_flow_imbalance=market["trade_flow_imbalance"],
                 spread_bps=market["spread_bps"],
-                fee_bps_per_side=_env_decimal("SAMER_SPOT_FEE_BPS_PER_SIDE", "5"),
-                slippage_bps_per_side=_env_decimal("SAMER_SPOT_SLIPPAGE_BPS_PER_SIDE", "2"),
+                fee_bps_per_side=_env_decimal("SAMER_SPOT_FEE_BPS_PER_SIDE", "5", zero=True),
+                slippage_bps_per_side=_env_decimal("SAMER_SPOT_SLIPPAGE_BPS_PER_SIDE", "2", zero=True),
                 per_trade_risk_pct=_env_decimal("SAMER_SPOT_PER_TRADE_RISK_PCT", "0.5"),
                 max_portfolio_risk_pct=_env_decimal("SAMER_SPOT_MAX_PORTFOLIO_RISK_PCT", "5"),
                 max_quote_allocation_pct=_env_decimal("SAMER_SPOT_MAX_QUOTE_ALLOCATION_PCT", "10"),

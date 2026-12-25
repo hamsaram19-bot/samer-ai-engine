@@ -328,7 +328,11 @@ async def spot_readonly_background_worker() -> None:
                 _STATUS.update({"state": "ERROR_FAIL_CLOSED", "last_error": reason,
                                 "candidates": [], "symbols_evaluated": 0,
                                 "exchange_order_submitted": False})
-        await asyncio.sleep(max(15, min(300, int(os.getenv("SAMER_SPOT_WORKER_INTERVAL_SECONDS", "60")))))
+        try:
+            interval_seconds = int(os.getenv("SAMER_SPOT_WORKER_INTERVAL_SECONDS", "60"))
+        except (TypeError, ValueError):
+            interval_seconds = 60
+        await asyncio.sleep(max(15, min(300, interval_seconds)))
 
 
 @router.get("/api/private/toobit/spot/worker-status")

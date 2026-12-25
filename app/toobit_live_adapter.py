@@ -3828,8 +3828,9 @@ def _persist_report_history(
                 "matched=%s journal_updated=%s journal_missing=%s close_reason_stop_loss=%s "
                 "close_reason_take_profit=%s close_reason_staged_profit=%s "
                 "close_reason_samer_market_exit=%s close_reason_samer_limit_exit=%s "
-                "close_reason_samer_managed_exit=%s close_reason_unknown=%s "
-                "evidence_no_exit_fill=%s evidence_protection_ids_missing=%s "
+                "close_reason_samer_managed_exit=%s close_reason_exchange_market_exit=%s "
+                "close_reason_exchange_limit_exit=%s close_reason_exchange_other_exit=%s "
+                "close_reason_unknown=%s evidence_no_exit_fill=%s evidence_protection_ids_missing=%s "
                 "evidence_exit_fill_unmapped=%s evidence_ambiguous=%s "
                 "evidence_invalid_window=%s evidence_not_closed=%s evidence_exact_match=%s "
                 "evidence_exit_fill_samer_ledger_mapped=%s "
@@ -3861,6 +3862,9 @@ def _persist_report_history(
                     attribution_diagnostics["close_reason_samer_market_exit"],
                     attribution_diagnostics["close_reason_samer_limit_exit"],
                     attribution_diagnostics["close_reason_samer_managed_exit"],
+                    attribution_diagnostics["close_reason_exchange_market_exit"],
+                    attribution_diagnostics["close_reason_exchange_limit_exit"],
+                    attribution_diagnostics["close_reason_exchange_other_exit"],
                     attribution_diagnostics["close_reason_unknown"],
                     attribution_diagnostics["close_reason_evidence_no_exit_fill"],
                     attribution_diagnostics["close_reason_evidence_protection_ids_missing"],

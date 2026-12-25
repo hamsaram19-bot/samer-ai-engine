@@ -91,7 +91,7 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
                 "BTC-SWAP-USDT", bars, candidates=({"stop_atr": 1.0, "target_multiplier": 1.0},),
                 max_holding_candles=20, db_path=self.db_path,
             )
-        rows = shadow.list_shadow_trades("BTC-SWAP-USDT", db_path=self.db_path)
+        rows = shadow.list_shadow_trades("BTC-SWAP-USDT", simulation_version=2, db_path=self.db_path)
         self.assertEqual(result["signals_created"], 1)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["simulation_version"], 2)
@@ -111,7 +111,7 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         self.assertEqual(shadow.list_shadow_trades("ETH-SWAP-USDT", db_path=self.db_path), [])
 
         bars.extend(candles(84)[82:])
-        bars[83].update({"open": 100.0, "high": 103.0, "low": 99.5, "close": 102.5})
+        bars[83].update({"open": 100.0, "high": 110.0, "low": 99.5, "close": 108.0})
         def only_latest_new_bar(history):
             if len(history) == 83:
                 return {"side": "LONG", "strategy_id": "TREND_FOLLOWING", "setup_score": 0.8, "atr": 1.0}

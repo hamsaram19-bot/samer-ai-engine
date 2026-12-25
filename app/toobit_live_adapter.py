@@ -4172,6 +4172,7 @@ async def read_live_toobit_reports(
             await user_trade_client.aclose()
 
     history_order_saved_id_count = 0
+    history_order_lookup_fallback_count = 0
 
     async def fetch_history_order_report(
         fills: list[dict[str, Any]],
@@ -4182,7 +4183,7 @@ async def read_live_toobit_reports(
         captures ordinary MARKET/LIMIT exits as well as algo executions without
         guessing that an untracked order belongs to SAMER.
         """
-        nonlocal history_order_saved_id_count
+        nonlocal history_order_saved_id_count, history_order_lookup_fallback_count
         saved_records, load_error = await asyncio.to_thread(
             _load_saved_tpsl_order_records_for_entries, _db_path(), fills,
         )
@@ -4246,22 +4247,55 @@ async def read_live_toobit_reports(
             if errors:
                 return [], errors[:20], False
 
-            # One account-wide V2 history request replaces hundreds of serial
-            # V1 lookups. Only exact saved SAMER algo IDs are admitted below.
+            # Query algo history per observed fill symbol to keep pagination
+            # bounded; match only exact saved SAMER IDs after all reads complete.
             if saved_records:
-                algo_payload = await history_order_client.list_history_algo_orders_v2_all(
-                    start_time_ms=max(1, min(bounds[0] for bounds in windows.values()) - 60_000),
-                    end_time_ms=max(bounds[1] for bounds in windows.values()) + 60_000,
-                    stop_category="STOP_PROFIT_LOSS",
-                    page_size=1000,
-                    max_pages=20,
-                )
-                algo_rows = algo_payload.get("data") if isinstance(algo_payload, dict) else None
-                if not isinstance(algo_rows, list):
-                    return [], ["history_algo_orders_unexpected_response_shape"], False
+                algo_rows: list[dict[str, Any]] = []
+                bulk_lookup_complete = True
+                saved_symbols = sorted({
+                    str(record.get("symbol") or "").strip().upper()
+                    for record in saved_records
+                    if str(record.get("symbol") or "").strip().upper() in windows
+                })
+                try:
+                    for symbol in saved_symbols:
+                        bounds = windows[symbol]
+                        algo_payload = await history_order_client.list_history_algo_orders_v2_all(
+                            start_time_ms=max(1, bounds[0] - 60_000),
+                            end_time_ms=bounds[1] + 60_000,
+                            stop_category="STOP_PROFIT_LOSS",
+                            page_size=1000,
+                            max_pages=20,
+                            symbol=symbol,
+                        )
+                        symbol_algo_rows = (
+                            algo_payload.get("data") if isinstance(algo_payload, dict) else None
+                        )
+                        if not isinstance(symbol_algo_rows, list):
+                            bulk_lookup_complete = False
+                            break
+                        algo_rows.extend(symbol_algo_rows)
+                except (ToobitV2OrderError, ValueError):
+                    bulk_lookup_complete = False
+
                 enriched_rows, link_errors = _verified_saved_tpsl_execution_history(
-                    saved_records, algo_rows,
+                    saved_records, algo_rows if bulk_lookup_complete else [],
                 )
+                mapped_algo_ids = {
+                    str(order.get("orderId") or "").strip() for order in enriched_rows
+                }
+                fallback_records = [
+                    record for record in saved_records
+                    if str(record.get("order_id") or "").strip() not in mapped_algo_ids
+                ]
+                if fallback_records:
+                    history_order_lookup_fallback_count += len(fallback_records)
+                    fallback_rows, fallback_errors = await _attach_tpsl_execution_order_ids(
+                        history_order_client, fallback_records,
+                        request_spacing_seconds=0.20, max_concurrency=4,
+                    )
+                    enriched_rows.extend(fallback_rows)
+                    link_errors.extend(fallback_errors)
                 for order in enriched_rows:
                     order_id = str(order.get("orderId") or "").strip()
                     symbol = str(order.get("symbol") or "").strip().upper()
@@ -4439,7 +4473,7 @@ async def read_live_toobit_reports(
     return {
         "status": "connected",
         "mode": "TOOBIT_ACCOUNT_WIDE_HISTORY_POSITIONS",
-        "source": "Toobit authenticated read-only historyPositions, userTrades, balanceFlow, and exact V1 TP/SL execution-order lookups",
+        "source": "Toobit authenticated read-only historyPositions, userTrades, balanceFlow, V1 regular-order history, and symbol-scoped V2 TP/SL algo history",
         "scope": "تمام معاملات حساب توبیت؛ انتساب اختصاصی به ربات از این endpoint قابل اثبات نیست.",
         "pnl_scope": "سود تحقق‌یافته historyPositions شامل CLOSED و PARTIAL_CLOSE است؛ سود/زیان per-fill از userTrades جداگانه گزارش می‌شود و دوباره به جمع historyPositions اضافه نمی‌شود؛ درصد برد فقط از CLOSED محاسبه می‌شود. Funding نیز جدا و منتسب‌نشده است.",
         "period_days": days,
@@ -4449,6 +4483,7 @@ async def read_live_toobit_reports(
         "history_order_count": len(history_order_rows),
         "history_order_saved_id_count": history_order_saved_id_count,
         "history_order_error_count": len(history_order_errors),
+        "history_order_lookup_fallback_count": history_order_lookup_fallback_count,
         "history_order_execution_link_count": sum(
             1 for order in history_order_rows
             if str(order.get("executedOrderId") or "").strip().isdigit()

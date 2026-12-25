@@ -1690,6 +1690,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.url.path, "/api/v2/futures/history-algo-orders")
             self.assertEqual(query["stopCategory"], ["STOP_PROFIT_LOSS"])
             self.assertEqual(query["category"], ["USDT"])
+            self.assertEqual(query["symbol"], ["BTC-SWAP-USDT"])
             return httpx.Response(200, json={"code": 200, "msg": "success", "data": [
                 {"orderId": "700", "executedOrderId": "900", "symbol": "BTC-SWAP-USDT", "time": "1900", "type": "STOP_PROFIT_LOSS", "stopOrderType": "STOP_LOSS", "positionSide": "LONG"}
             ]})
@@ -1700,7 +1701,7 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             client = ToobitV2OrderClient("key", "secret", http_client=http)
             result = await client.list_history_algo_orders_v2_all(
                 start_time_ms=1000, end_time_ms=2000, stop_category="STOP_PROFIT_LOSS",
-                page_size=2, max_pages=3,
+                page_size=2, max_pages=3, symbol="BTC-SWAP-USDT",
             )
         self.assertEqual(result["data"][0]["executedOrderId"], "900")
         self.assertEqual(len(calls), 1)

@@ -296,3 +296,41 @@ def list_shadow_trades(symbol: str | None = None, limit: int = 100, *, db_path: 
         return [dict(zip(names, row)) for row in cursor.fetchall()]
     finally:
         db.close()
+
+
+def summarize_shadow_trades(symbol: str | None = None, *, db_path: str | None = None) -> dict[str, Any]:
+    """Return aggregate hypothetical outcomes without reading or mutating exchange state."""
+    db = _connect(db_path)
+    try:
+        where = " WHERE symbol=?" if symbol else ""
+        args = [symbol.strip().upper()] if symbol else []
+        row = db.execute(
+            "SELECT COUNT(*), "
+            "SUM(CASE WHEN status='OPEN' THEN 1 ELSE 0 END), "
+            "SUM(CASE WHEN status='CLOSED' THEN 1 ELSE 0 END), "
+            "SUM(CASE WHEN status='CLOSED' AND net_return_pct>0 THEN 1 ELSE 0 END), "
+            "SUM(CASE WHEN status='CLOSED' AND net_return_pct<=0 THEN 1 ELSE 0 END), "
+            "SUM(CASE WHEN status='CLOSED' THEN COALESCE(net_return_pct,0) ELSE 0 END), "
+            "SUM(CASE WHEN status='CLOSED' THEN COALESCE(fees_pct,0) ELSE 0 END), "
+            "SUM(CASE WHEN status='CLOSED' THEN COALESCE(funding_return_pct,0) ELSE 0 END) "
+            "FROM adaptive_entry_exit_shadow" + where,
+            args,
+        ).fetchone()
+        total, opened, closed, wins, losses, net, fees, funding = row
+        return {
+            "total_records": int(total or 0),
+            "open_hypothetical_positions": int(opened or 0),
+            "closed_hypothetical_trades": int(closed or 0),
+            "winning_hypothetical_trades": int(wins or 0),
+            "losing_hypothetical_trades": int(losses or 0),
+            "win_rate_pct": round((wins or 0) / closed * 100, 2) if closed else None,
+            "sum_trade_net_return_pct": round(float(net or 0), 5),
+            "sum_trade_fees_pct": round(float(fees or 0), 5),
+            "sum_trade_funding_return_pct": round(float(funding or 0), 5),
+            "funding_coverage_note": "Per-trade funding coverage is marked in each record; aggregate funding sum may include partial observations.",
+            "mode": SHADOW_MODE,
+            "exchange_mutations": 0,
+            "live_order_submission": False,
+        }
+    finally:
+        db.close()

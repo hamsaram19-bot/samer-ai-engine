@@ -3473,6 +3473,9 @@ def _persist_report_history(
                 "close_reason_samer_market_exit": 0,
                 "close_reason_samer_limit_exit": 0,
                 "close_reason_samer_managed_exit": 0,
+                "close_reason_exchange_market_exit": 0,
+                "close_reason_exchange_limit_exit": 0,
+                "close_reason_exchange_other_exit": 0,
                 "close_reason_unknown": 0,
                 "close_reason_evidence_no_exit_fill": 0,
                 "close_reason_evidence_protection_ids_missing": 0,
@@ -3482,6 +3485,7 @@ def _persist_report_history(
                 "close_reason_evidence_not_closed": 0,
                 "close_reason_evidence_exact_match": 0,
                 "close_reason_evidence_exit_fill_samer_ledger_mapped": 0,
+                "close_reason_evidence_exit_fill_exchange_order_mapped": 0,
                 "history_order_rows": len(history_order_rows or []),
                 "history_order_execution_links": sum(
                     1 for order in (history_order_rows or [])

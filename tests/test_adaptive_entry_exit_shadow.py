@@ -98,9 +98,20 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         self.assertEqual(rows[0]["status"], "CLOSED")
         self.assertEqual(rows[0]["candles_held"], 21)
 
+    def test_eth_default_candidate_is_scoped_to_trend_following(self):
+        bars = candles()
+        with patch.object(shadow, "select_regime_aware_strategy", return_value={
+            "side": "LONG", "strategy_id": "MOMENTUM", "setup_score": 0.8, "atr": 1.0,
+        }):
+            result = shadow.process_closed_candles(
+                "ETH-SWAP-USDT", bars, db_path=self.db_path,
+            )
+        self.assertEqual(result["signals_created"], 0)
+        self.assertEqual(shadow.list_shadow_trades("ETH-SWAP-USDT", db_path=self.db_path), [])
+
     def test_rejects_symbols_without_oos_candidate(self):
         with self.assertRaisesRegex(ValueError, "symbol_has_no_oos_shadow_candidate"):
-            shadow.process_closed_candles("ETH-SWAP-USDT", candles(), db_path=self.db_path)
+            shadow.process_closed_candles("DOGE-SWAP-USDT", candles(), db_path=self.db_path)
 
     def test_rejects_gapped_candle_history(self):
         bars = candles()

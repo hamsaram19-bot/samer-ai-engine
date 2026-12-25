@@ -20,8 +20,13 @@ SHADOW_MODE = "ADAPTIVE_ENTRY_EXIT_SHADOW_ONLY"
 INTERVAL_MS = 900_000
 # Only geometries that cleared the prior research-only OOS eligibility filter.
 # These are shadow candidates, never live execution settings.
-DEFAULT_CANDIDATES: dict[str, tuple[dict[str, float], ...]] = {
+DEFAULT_CANDIDATES: dict[str, tuple[dict[str, Any], ...]] = {
     "BTC-SWAP-USDT": ({"stop_atr": 2.5, "target_multiplier": 3.0},),
+    "ETH-SWAP-USDT": ({
+        "strategy_id": "TREND_FOLLOWING",
+        "stop_atr": 1.5,
+        "target_multiplier": 3.0,
+    },),
     "SOL-SWAP-USDT": ({"stop_atr": 2.5, "target_multiplier": 0.75},),
 }
 
@@ -229,11 +234,18 @@ def process_closed_candles(
                 if side not in {"LONG", "SHORT"}:
                     continue
                 for geometry in selected:
+                    selected_strategy = geometry.get("strategy_id")
+                    if selected_strategy is not None and selected_strategy != strategy:
+                        continue
+                    if selected_strategy is not None and selected_strategy not in {
+                        "TREND_FOLLOWING", "MOMENTUM", "MEAN_REVERSION", "BREAKOUT"
+                    }:
+                        raise ValueError("invalid_shadow_strategy_filter")
                     stop_atr = float(geometry["stop_atr"])
                     target_multiplier = float(geometry["target_multiplier"])
                     if not (0.1 <= stop_atr <= 5 and 0.1 <= target_multiplier <= 5):
                         raise ValueError("invalid_shadow_geometry")
-                    geometry_key = f"{stop_atr:g}|{target_multiplier:g}"
+                    geometry_key = f"{selected_strategy or '*'}|{stop_atr:g}|{target_multiplier:g}"
                     if signal_time <= blocked_until_by_geometry.get(geometry_key, -1):
                         continue
                     key = f"{canonical}|15m|{signal_time}|{strategy}|{side}|{stop_atr:g}|{target_multiplier:g}|v2"

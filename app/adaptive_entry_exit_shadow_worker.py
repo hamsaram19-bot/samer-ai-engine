@@ -30,14 +30,14 @@ def entry_exit_shadow_interval_seconds() -> int:
 
 
 def entry_exit_shadow_symbols() -> list[str]:
-    raw = os.getenv("SAMER_TOOBIT_ENTRY_EXIT_SHADOW_SYMBOLS", "BTC-SWAP-USDT,SOL-SWAP-USDT")
+    raw = os.getenv("SAMER_TOOBIT_ENTRY_EXIT_SHADOW_SYMBOLS", "BTC-SWAP-USDT,ETH-SWAP-USDT,SOL-SWAP-USDT")
     result = []
     for value in raw.split(","):
         symbol = value.strip().upper()
         if re.fullmatch(r"[A-Z0-9]{2,20}-SWAP-USDT", symbol) and symbol not in result:
             result.append(symbol)
     # The candidate set is deliberately restricted to symbols with OOS-screened geometries.
-    allowed = {"BTC-SWAP-USDT", "SOL-SWAP-USDT"}
+    allowed = {"BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT"}
     return [symbol for symbol in result if symbol in allowed]
 
 

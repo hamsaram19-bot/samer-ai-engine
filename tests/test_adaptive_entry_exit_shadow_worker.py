@@ -29,7 +29,7 @@ class AdaptiveEntryExitShadowWorkerTests(unittest.TestCase):
         with patch.dict("os.environ", {
             "SAMER_TOOBIT_ENTRY_EXIT_SHADOW_SYMBOLS": "BTC-SWAP-USDT,ETH-SWAP-USDT,SOL-SWAP-USDT"
         }, clear=True):
-            self.assertEqual(entry_exit_shadow_symbols(), ["BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT", "CATI-SWAP-USDT", "DOGE-SWAP-USDT"])
+            self.assertEqual(entry_exit_shadow_symbols(), ["BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT", "ADA-SWAP-USDT", "CATI-SWAP-USDT", "DOGE-SWAP-USDT"])
 
 
 if __name__ == "__main__":

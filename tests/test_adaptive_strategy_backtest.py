@@ -11,6 +11,7 @@ from app.adaptive_strategy_backtest import (
     compare_strategy_exit_geometry_out_of_sample,
     _shadow_candidate_eligible,
     _projected_funding_at_entry,
+    _pretrade_net_reward_risk,
     compare_multi_horizon_exit_geometry_out_of_sample,
 )
 
@@ -69,6 +70,22 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
         self.assertFalse(_shadow_candidate_eligible(
             {**qualified, "pretrade_funding_observations_complete": False}, **common
         ))
+
+    def test_pretrade_net_rr_rejects_target_on_wrong_side(self):
+        long_wrong = _pretrade_net_reward_risk(
+            side="LONG", entry=100.0, stop=99.0, target=99.5,
+            fee_rate=0.0005, slippage_rate=0.001,
+            funding_rate=0.0, funding_periods=0,
+        )
+        short_wrong = _pretrade_net_reward_risk(
+            side="SHORT", entry=100.0, stop=101.0, target=100.5,
+            fee_rate=0.0005, slippage_rate=0.001,
+            funding_rate=0.0, funding_periods=0,
+        )
+        self.assertEqual(long_wrong[0], 0.0)
+        self.assertLess(long_wrong[1], 0.0)
+        self.assertEqual(short_wrong[0], 0.0)
+        self.assertLess(short_wrong[1], 0.0)
 
     def test_projected_funding_uses_only_observations_known_at_entry(self):
         events = [(1_000, 0.0001, 8.0), (200_000_000, -0.0002, 8.0)]

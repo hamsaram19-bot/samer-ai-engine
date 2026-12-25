@@ -25,7 +25,7 @@ MAX_SHADOW_TARGET_MULTIPLIER = 6.0
 # sample, funding, per-trade net-RR and walk-forward eligibility requirements.
 SUPPORTED_ENTRY_SHADOW_SYMBOLS = frozenset({
     "BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT",
-    "DOGE-SWAP-USDT", "CATI-SWAP-USDT",
+    "DOGE-SWAP-USDT", "CATI-SWAP-USDT", "ADA-SWAP-USDT",
 })
 
 
@@ -65,6 +65,15 @@ DEFAULT_CANDIDATES: dict[str, tuple[dict[str, Any], ...]] = {
             "strategy_id": "TREND_FOLLOWING",
             "stop_atr": 0.5,
             "target_multiplier": 4.0,
+            "target_horizon_minutes": 60,
+            "max_holding_candles": 24,
+        },
+    ),
+    "ADA-SWAP-USDT": (
+        {
+            "strategy_id": "TREND_FOLLOWING",
+            "stop_atr": 0.75,
+            "target_multiplier": 3.5,
             "target_horizon_minutes": 60,
             "max_holding_candles": 24,
         },

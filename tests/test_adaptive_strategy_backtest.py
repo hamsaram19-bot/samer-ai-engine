@@ -192,6 +192,27 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
         self.assertEqual(diagnostics["accepted_entries"], 0)
         self.assertEqual(result["validation"]["out_of_sample"]["trades"], 0)
 
+    def test_filtered_strategy_diagnostics_include_zero_count_when_model_has_no_signals(self):
+        decision = {
+            "side": "LONG", "strategy_id": "TREND_FOLLOWING", "strategy_version": "test",
+            "regime": "TRENDING", "setup_score": 0.8, "atr": 0.5,
+        }
+        with patch(
+            "app.adaptive_strategy_backtest.select_regime_aware_strategy",
+            return_value=decision,
+        ):
+            result = run_regime_adaptive_backtest(
+                rising_candles(), strategy_id_filter="BREAKOUT", minimum_oos_trades=1,
+            )
+        self.assertEqual(
+            result["strategy_signal_diagnostics"],
+            {"BREAKOUT": {
+                "directional_signals": 0, "edge_present": 0, "weak_edge": 0,
+                "objective_unavailable": 0, "accepted_entries": 0,
+            }},
+        )
+        self.assertEqual(result["validation"]["out_of_sample"]["trades"], 0)
+
     def test_strategy_filter_rejects_unknown_model(self):
         with self.assertRaisesRegex(ValueError, "invalid_strategy_id_filter"):
             run_regime_adaptive_backtest(

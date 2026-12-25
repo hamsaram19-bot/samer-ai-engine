@@ -7,7 +7,7 @@ from statistics import mean
 from typing import Any
 
 from app.adaptive_strategy_engine import select_regime_aware_strategy
-from app.short_horizon_objective import evaluate_15m_trade_objective
+from app.short_horizon_objective import evaluate_15m_trade_objective, evaluate_multi_horizon_trade_objective
 
 
 MIN_SHADOW_NET_REWARD_RISK_RATIO = 2.0
@@ -88,6 +88,7 @@ def run_regime_adaptive_backtest(
     funding_coverage_verified: bool = False,
     stop_atr_multiplier: float = 1.5,
     target_move_multiplier: float = 1.0,
+    target_horizon_minutes: int = 15,
     strategy_id_filter: str | None = None,
     _signal_cache: dict[int, tuple[dict[str, Any], dict[str, Any] | None]] | None = None,
 ) -> dict[str, Any]:
@@ -105,6 +106,8 @@ def run_regime_adaptive_backtest(
     ):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not minimum <= value <= maximum:
             raise ValueError(f"invalid_{name}")
+    if target_horizon_minutes not in {15, 60, 240}:
+        raise ValueError("invalid_target_horizon_minutes")
     if strategy_id_filter is not None and strategy_id_filter not in {'TREND_FOLLOWING', 'MOMENTUM', 'MEAN_REVERSION', 'BREAKOUT'}:
         raise ValueError('invalid_strategy_id_filter')
     if isinstance(max_holding_candles, bool) or not isinstance(max_holding_candles, int) or not 1 <= max_holding_candles <= 200:
@@ -164,8 +167,9 @@ def run_regime_adaptive_backtest(
                 entry_reference = float(candles[entry_index]["open"])
                 if math.isfinite(entry_reference) and entry_reference > 0:
                     try:
-                        objective = evaluate_15m_trade_objective(
+                        objective = evaluate_multi_horizon_trade_objective(
                             candles[:i + 1], side=side, entry_price=entry_reference,
+                            horizon_minutes=target_horizon_minutes,
                             strategy_id=decision["strategy_id"], setup_score=decision["setup_score"],
                         )
                     except ValueError as exc:
@@ -233,7 +237,7 @@ def run_regime_adaptive_backtest(
             )
             diagnostics["directional_signals"] += 1
             objective_status = objective.get("status") if isinstance(objective, dict) else None
-            if objective_status == "15M_EDGE_PRESENT":
+            if objective_status in {"15M_EDGE_PRESENT", "MULTI_HORIZON_EDGE_PRESENT"}:
                 diagnostics["edge_present"] += 1
             elif objective_status == "WEAK_15M_DIRECTIONAL_EDGE":
                 diagnostics["weak_edge"] += 1
@@ -250,11 +254,12 @@ def run_regime_adaptive_backtest(
         if not math.isfinite(entry_reference) or entry_reference <= 0:
             i += 1
             continue
-        if objective is None or objective.get("status") != "15M_EDGE_PRESENT":
+        if objective is None or objective.get("status") not in {"15M_EDGE_PRESENT", "MULTI_HORIZON_EDGE_PRESENT"}:
             i += 1
             continue
         strategy_signal_diagnostics[str(decision.get("strategy_id") or "UNKNOWN")]["accepted_entries"] += 1
-        distance = max(float(decision["atr"]) * stop_atr_multiplier, entry_reference * 0.001)
+        objective_atr = float(objective.get("atr_horizon") or objective.get("atr_15m") or decision["atr"])
+        distance = max(objective_atr * stop_atr_multiplier, entry_reference * 0.001)
         stop = entry_reference - distance if side == "LONG" else entry_reference + distance
         # Research-only scaling of the model's directional target. The
         # default 1.0 preserves the production objective; comparison grids
@@ -318,13 +323,15 @@ def run_regime_adaptive_backtest(
             "stop_price": round(stop, 10),
             "target_price": round(target, 10),
             "target_move_multiplier": target_move_multiplier,
-            "target_horizon_minutes": 15,
+            "target_horizon_minutes": target_horizon_minutes,
             "target_move_atr": objective["expected_move_atr"],
+            "stop_atr_basis": "TARGET_HORIZON_ATR",
             "gross_reward_risk_ratio": round(gross_reward_risk, 5),
             "net_target_reward_pct": round(net_target_reward_pct, 5),
             "net_stop_loss_pct": round(net_stop_loss_pct, 5),
             "net_reward_risk_ratio": round(net_reward_risk_ratio, 5) if net_reward_risk_ratio is not None else None,
-            "target_hit_within_15m": bool(exit_reason == "TAKE_PROFIT" and exit_index == entry_index),
+            "target_hit": bool(exit_reason == "TAKE_PROFIT"),
+            "target_hit_within_15m": bool(target_horizon_minutes == 15 and exit_reason == "TAKE_PROFIT" and exit_index == entry_index),
             "holding_candles": exit_index - entry_index + 1,
             "exit_reason": exit_reason,
             "gross_return_pct": round(gross_pct, 5),
@@ -403,8 +410,8 @@ def run_regime_adaptive_backtest(
         "mode": "REGIME_ADAPTIVE_NEXT_BAR_BACKTEST",
         "strategy_version": "samer-multi-model-v1",
         "strategy_id_filter": strategy_id_filter,
-        "trade_objective_policy": "samer-15m-net-objective-v1",
-        "target_horizon_minutes": 15,
+        "trade_objective_policy": f"samer-{target_horizon_minutes}m-objective",
+        "target_horizon_minutes": target_horizon_minutes,
         "stop_distance_policy": "fixed_atr_multiple_parameterized_for_out_of_sample_geometry_comparison",
         "stop_atr_multiplier": stop_atr_multiplier,
         "target_move_multiplier": target_move_multiplier,
@@ -436,10 +443,12 @@ def run_regime_adaptive_backtest(
             "slippage": "adverse_entry_and_exit",
             "funding": ("complete_history_verified" if funding_coverage_verified else "observed_settlement_events_only; coverage unverified; net metrics are screening-only"),
             "position_sizing": "0.5_percent_equity_risk_budget; 3x leverage cap",
+            "target_horizon_minutes": target_horizon_minutes,
+            "max_holding_candles": max_holding_candles,
             "automatic_live_parameter_promotion": False,
             "stop_geometry_validation": "research_only; compare identical candles and costs; never auto-promote",
-            "15m_target_hit_rate_pct": round(
-                sum(1 for trade in trades if trade["target_hit_within_15m"]) / len(trades) * 100, 2
+            "target_hit_rate_pct": round(
+                sum(1 for trade in trades if trade["target_hit"]) / len(trades) * 100, 2
             ) if trades else None,
             "mean_gross_reward_risk_ratio": round(
                 sum(trade["gross_reward_risk_ratio"] for trade in trades) / len(trades), 5
@@ -543,8 +552,12 @@ def compare_exit_geometry_out_of_sample(
     funding_coverage_verified: bool = False,
     minimum_oos_trades: int = 20,
     strategy_id_filter: str | None = None,
+    target_horizon_minutes: int = 15,
+    max_holding_candles: int = 20,
 ) -> dict[str, Any]:
     """Research a joint stop/target grid on identical data and costs; never promote automatically."""
+    if target_horizon_minutes not in {15, 60, 240}:
+        raise ValueError("invalid_target_horizon_minutes")
     if strategy_id_filter is not None and strategy_id_filter not in {"TREND_FOLLOWING", "MOMENTUM", "MEAN_REVERSION", "BREAKOUT"}:
         raise ValueError("invalid_strategy_id_filter")
     if not isinstance(stop_atr_multipliers, tuple) or not stop_atr_multipliers:
@@ -582,6 +595,8 @@ def compare_exit_geometry_out_of_sample(
                 minimum_oos_trades=minimum_oos_trades,
                 stop_atr_multiplier=stop_multiplier,
                 target_move_multiplier=target_multiplier,
+                target_horizon_minutes=target_horizon_minutes,
+                max_holding_candles=max_holding_candles,
                 strategy_id_filter=strategy_id_filter,
                 _signal_cache=signal_cache,
             )
@@ -599,6 +614,7 @@ def compare_exit_geometry_out_of_sample(
                 "strategy_id_filter": strategy_id_filter,
                 "stop_atr_multiplier": stop_multiplier,
                 "target_move_multiplier": target_multiplier,
+                "target_horizon_minutes": target_horizon_minutes,
                 "status": result["status"],
                 "funding_coverage_verified": funding_verified,
                 "out_of_sample": oos,
@@ -615,6 +631,8 @@ def compare_exit_geometry_out_of_sample(
             })
     return {
         "mode": "STRATEGY_FILTERED_JOINT_STOP_TARGET_GEOMETRY" if strategy_id_filter else "JOINT_STOP_TARGET_GEOMETRY_OUT_OF_SAMPLE_COMPARISON",
+        "target_horizon_minutes": target_horizon_minutes,
+        "max_holding_candles": max_holding_candles,
         "strategy_id_filter": strategy_id_filter,
         "candles_used": len(candles),
         "same_data_and_costs_for_all_candidates": True,
@@ -672,4 +690,49 @@ def compare_strategy_exit_geometry_out_of_sample(
         "funding_coverage_verified": bool(funding_coverage_verified),
         "strategy_results": results,
         "warning": "Strategy-isolated historical screening only; require adequate OOS sample, positive net economics, verified funding, walk-forward consistency and shadow validation.",
+    }
+
+
+
+def compare_multi_horizon_exit_geometry_out_of_sample(
+    candles: list[dict[str, Any]], *,
+    stop_atr_multipliers: tuple[float, ...] = (0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0),
+    target_move_multipliers: tuple[float, ...] = (0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0),
+    fee_bps_per_side: float = 5.0,
+    slippage_bps_per_side: float = 2.0,
+    funding_events: list[dict[str, Any]] | None = None,
+    funding_coverage_verified: bool = False,
+    minimum_oos_trades: int = 20,
+    strategy_id_filter: str | None = None,
+) -> dict[str, Any]:
+    """Compare 15m/1h/4h objectives with horizon-matched ATR stops and holding windows."""
+    horizons = {15: 20, 60: 24, 240: 96}
+    results = {}
+    for horizon, max_hold in horizons.items():
+        results[str(horizon)] = compare_exit_geometry_out_of_sample(
+            candles,
+            stop_atr_multipliers=stop_atr_multipliers,
+            target_move_multipliers=target_move_multipliers,
+            fee_bps_per_side=fee_bps_per_side,
+            slippage_bps_per_side=slippage_bps_per_side,
+            funding_events=funding_events,
+            funding_coverage_verified=funding_coverage_verified,
+            minimum_oos_trades=minimum_oos_trades,
+            strategy_id_filter=strategy_id_filter,
+            target_horizon_minutes=horizon,
+            max_holding_candles=max_hold,
+        )
+    return {
+        "mode": "MULTI_HORIZON_15M_1H_4H_EXIT_GEOMETRY_OUT_OF_SAMPLE",
+        "candles_used": len(candles),
+        "horizons_minutes": [15, 60, 240],
+        "same_data_and_costs_for_all_horizons": True,
+        "strategy_id_filter": strategy_id_filter,
+        "automatic_parameter_promotion": False,
+        "live_execution_changed": False,
+        "live_stop_policy_changed": False,
+        "live_target_policy_changed": False,
+        "funding_coverage_verified": bool(funding_coverage_verified),
+        "horizon_results": results,
+        "warning": "Research only. Higher-timeframe bars are formed only from fully closed 15m candles; entry remains next 15m open; stop and target use the same horizon ATR; no automatic live promotion.",
     }

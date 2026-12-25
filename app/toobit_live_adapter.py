@@ -3498,6 +3498,81 @@ def _classify_unmatched_toobit_ledger_rows(
     return "ledger_row_other"
 
 
+def _load_persisted_attribution_trade_fills(
+    db: sqlite3.Connection,
+    history_rows: list[dict[str, Any]],
+    current_trade_fill_rows: list[dict[str, Any]],
+    end_ms: int,
+) -> list[dict[str, Any]]:
+    """Reuse previously archived exact Toobit fills for each position lifecycle."""
+    fills_by_id: dict[str, dict[str, Any]] = {}
+    for fill in current_trade_fill_rows:
+        if not isinstance(fill, dict):
+            continue
+        trade_id = str(fill.get("id") or "").strip()
+        if trade_id:
+            fills_by_id[trade_id] = dict(fill)
+
+    intervals_by_symbol: dict[str, list[tuple[int, int]]] = {}
+    for position in history_rows:
+        if not isinstance(position, dict):
+            continue
+        open_ms = _history_open_time(position, end_ms)
+        if open_ms is None:
+            continue
+        try:
+            close_ms = _history_close_time(position)
+        except HTTPException:
+            continue
+        if close_ms < open_ms:
+            continue
+        symbol = str(position.get("symbol") or "").strip().upper()
+        if symbol:
+            intervals_by_symbol.setdefault(symbol, []).append((
+                max(0, open_ms - 300_000), close_ms + 300_000,
+            ))
+
+    for symbol, intervals in intervals_by_symbol.items():
+        merged: list[list[int]] = []
+        for start_ms, finish_ms in sorted(intervals):
+            if merged and start_ms <= merged[-1][1] + 1:
+                merged[-1][1] = max(merged[-1][1], finish_ms)
+            else:
+                merged.append([start_ms, finish_ms])
+        for start_ms, finish_ms in merged:
+            rows = db.execute(
+                """SELECT trade_id,order_id,symbol,time_ms,side,source_payload_json
+                   FROM samer_user_trade_fill_history
+                   WHERE symbol=? AND time_ms BETWEEN ? AND ?
+                   ORDER BY time_ms,CAST(trade_id AS INTEGER)""",
+                (symbol, start_ms, finish_ms),
+            ).fetchall()
+            for trade_id, order_id, stored_symbol, time_ms, side, payload_json in rows:
+                try:
+                    fill = json.loads(payload_json)
+                    if not isinstance(fill, dict):
+                        continue
+                    if (
+                        str(fill.get("id") or "").strip() != str(trade_id)
+                        or str(fill.get("symbol") or "").strip().upper() != str(stored_symbol).upper()
+                        or int(str(fill.get("time"))) != int(time_ms)
+                        or str(fill.get("side") or "").strip().upper() != str(side).upper()
+                        or str(fill.get("orderId") or "") != str(order_id or "")
+                    ):
+                        continue
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    continue
+                fills_by_id.setdefault(str(trade_id), fill)
+
+    return sorted(
+        fills_by_id.values(),
+        key=lambda fill: (
+            int(str(fill.get("time") or 0)),
+            str(fill.get("id") or ""),
+        ),
+    )
+
+
 def _persist_report_history(
     history_rows: list[dict[str, Any]], funding_rows: list[dict[str, Any]],
     trade_fill_rows: list[dict[str, Any]],
@@ -3589,8 +3664,19 @@ def _persist_report_history(
             has_order_ledger = db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='samer_order_ledger'"
             ).fetchone() is not None
+            attribution_trade_fill_rows = (
+                _load_persisted_attribution_trade_fills(
+                    db, history_rows, trade_fill_rows, attribution_end_ms,
+                )
+                if has_order_ledger else list(trade_fill_rows)
+            )
+            persisted_fills_reused = max(
+                0, len(attribution_trade_fill_rows) - len(trade_fill_rows),
+            )
             attribution_diagnostics = {
                 "history_rows": len(history_rows),
+                "persisted_fills_reused": persisted_fills_reused,
+                "attribution_fill_rows": len(attribution_trade_fill_rows),
                 "ledger_available": int(has_order_ledger),
                 "missing_open_time": 0,
                 "unsupported_side": 0,
@@ -3818,7 +3904,7 @@ def _persist_report_history(
                     attribution_diagnostics["matched"] += 1
             print(
                 "TOOBIT_STRATEGY_ATTRIBUTION_DIAGNOSTICS "
-                "history_rows=%s ledger_available=%s missing_open_time=%s "
+                "history_rows=%s ledger_available=%s persisted_fills_reused=%s attribution_fill_rows=%s missing_open_time=%s "
                 "unsupported_side=%s no_entry_fill=%s no_ledger_match=%s "
                 "no_ledger_order_row=%s ledger_order_row_present_but_unmatched=%s "
                 "ledger_row_missing_protection_meta=%s ledger_row_not_strategy_entry=%s "
@@ -3838,6 +3924,8 @@ def _persist_report_history(
                 % (
                     attribution_diagnostics["history_rows"],
                     attribution_diagnostics["ledger_available"],
+                    attribution_diagnostics["persisted_fills_reused"],
+                    attribution_diagnostics["attribution_fill_rows"],
                     attribution_diagnostics["missing_open_time"],
                     attribution_diagnostics["unsupported_side"],
                     attribution_diagnostics["no_entry_fill"],

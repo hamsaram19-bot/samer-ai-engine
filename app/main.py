@@ -1459,6 +1459,12 @@ async def run_adaptive_entry_exit_shadow_market_cycle(symbol: str) -> dict[str, 
     )
     if not isinstance(candles, list) or len(candles) < 80:
         raise RuntimeError("insufficient_closed_contract_candles_for_entry_shadow")
+    quality = candle_sequence_quality(
+        candles, 900_000, int(datetime.now(timezone.utc).timestamp() * 1000)
+    )
+    if quality.get("status") != "ok":
+        raise RuntimeError("stale_or_incomplete_contract_candles_for_entry_shadow")
+    summarize_traded_volume(candles)
     futures_symbol = toobit_futures_symbol(symbol)
     if not futures_symbol:
         raise RuntimeError("unsupported_toobit_shadow_symbol")

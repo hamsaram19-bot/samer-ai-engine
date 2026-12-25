@@ -521,6 +521,7 @@ def compare_stop_geometry_out_of_sample(
         "candles_used": len(candles),
         "same_data_and_costs_for_all_candidates": True,
         "automatic_parameter_promotion": False,
+        "shadow_minimum_net_reward_risk_ratio": MIN_SHADOW_NET_REWARD_RISK_RATIO,
         "live_execution_changed": False,
         "live_stop_policy_changed": False,
         "funding_coverage_verified": bool(funding_coverage_verified),

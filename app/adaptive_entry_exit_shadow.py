@@ -34,7 +34,29 @@ DEFAULT_CANDIDATES: dict[str, tuple[dict[str, Any], ...]] = {
         "target_horizon_minutes": 15,
         "max_holding_candles": 20,
     },),
-    "SOL-SWAP-USDT": (),
+    "SOL-SWAP-USDT": (
+        {
+            "strategy_id": "TREND_FOLLOWING",
+            "stop_atr": 0.5,
+            "target_multiplier": 2.5,
+            "target_horizon_minutes": 60,
+            "max_holding_candles": 24,
+        },
+        {
+            "strategy_id": "TREND_FOLLOWING",
+            "stop_atr": 0.5,
+            "target_multiplier": 3.0,
+            "target_horizon_minutes": 60,
+            "max_holding_candles": 24,
+        },
+        {
+            "strategy_id": "TREND_FOLLOWING",
+            "stop_atr": 0.5,
+            "target_multiplier": 6.0,
+            "target_horizon_minutes": 60,
+            "max_holding_candles": 24,
+        },
+    ),
 }
 ACTIVE_ENTRY_SHADOW_SYMBOLS = frozenset(
     symbol for symbol, geometries in DEFAULT_CANDIDATES.items() if geometries

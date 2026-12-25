@@ -67,6 +67,14 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
                 context, side="LONG", entry_price=candles[-1]["open"],
                 horizon_minutes=horizon, strategy_id="TREND_FOLLOWING", setup_score=0.9,
             )
+            # This diagnostic intentionally describes the supplied context window;
+            # all signal/target fields must remain identical to full-history evaluation.
+            if "closed_horizon_bars" in full:
+                self.assertLessEqual(
+                    bounded["closed_horizon_bars"], full["closed_horizon_bars"]
+                )
+                bounded = {key: value for key, value in bounded.items() if key != "closed_horizon_bars"}
+                full = {key: value for key, value in full.items() if key != "closed_horizon_bars"}
             self.assertEqual(bounded, full)
 
     def test_backtest_caps_strategy_and_objective_context_sizes(self):

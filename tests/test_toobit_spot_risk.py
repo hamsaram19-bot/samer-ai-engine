@@ -63,13 +63,13 @@ class SpotRiskStateTests(unittest.TestCase):
             {"symbol": "BTCUSDT", "cluster": "L1", "notional_quote": "200"},
             {"symbol": "ETHUSDT", "cluster": "L1", "notional_quote": "160"},
         ])
-        result = self.risk.evaluate()
+        result = self.evaluate()
         self.assertEqual(result["sizing_multiplier"], "0.5")
         self.snap("b", t + timedelta(minutes=5), "1000", [
             {"symbol": "BTCUSDT", "cluster": "L1", "notional_quote": "300"},
             {"symbol": "ETHUSDT", "cluster": "L1", "notional_quote": "210"},
         ])
-        result = self.risk.evaluate()
+        result = self.evaluate()
         self.assertFalse(result["eligible"])
         self.assertIn("SPOT_CORRELATED_CLUSTER_HARD_LIMIT", result["reason"])
 

@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from decimal import Decimal
 from pathlib import Path
 
 from app.toobit_spot_ledger import SQLiteSpotOrderLedger
@@ -38,7 +39,6 @@ class SpotReconciliationTests(unittest.TestCase):
         self.assertEqual(result["new_fills_recorded"], 1)
         again = reconcile_exact_order(self.ledger, "k1", self.order(), [self.trade()])
         self.assertEqual(again["new_fills_recorded"], 0)
-
 
     def test_exact_buy_fills_update_managed_position_risk(self):
         risk = SQLiteSpotPositionRisk(str(Path(self.temp.name) / "risk.db"))
@@ -94,7 +94,7 @@ class SpotReconciliationTests(unittest.TestCase):
         result = reconcile_exact_order(
             self.ledger, "sell-k1",
             dict(clientOrderId="samer-spot-sell-1", orderId="ex-sell-1",
-                 symbol="BTCUSDT", side="SELL", status="PARTIALLY_FILLED",
+                 symbol="BTCUSDT", side="SELL", status="FILLED",
                  executedQty="0.0005"),
             [dict(id="trade-sell-1", orderId="ex-sell-1", symbol="BTCUSDT",
                   isBuyer=False, qty="0.0005", price="51000",

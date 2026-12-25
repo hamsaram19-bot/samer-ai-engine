@@ -1,4 +1,5 @@
 import unittest
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
 from app.main import fetch_closed_candles
@@ -7,7 +8,8 @@ from app.main import fetch_closed_candles
 class ToobitPublicQuoteKlineTests(unittest.IsolatedAsyncioTestCase):
     async def test_canonical_futures_symbol_is_normalized_to_quote_symbol(self):
         interval = 900_000
-        now_aligned = (1_800_000_000_000 // interval) * interval
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        now_aligned = (now_ms // interval) * interval
         rows = []
         start = now_aligned - 200 * interval
         for index in range(102):

@@ -355,6 +355,9 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
         self.assertAlmostEqual(wider_distance / base_distance, 1.5, places=5)
         self.assertEqual(wider["target_move_multiplier"], 1.5)
         self.assertFalse(wider["assumptions"]["automatic_live_parameter_promotion"])
+        extended = run_regime_adaptive_backtest(candles, minimum_oos_trades=1, target_move_multiplier=6.0)
+        self.assertEqual(extended["target_move_multiplier"], 6.0)
+        self.assertFalse(extended["assumptions"]["automatic_live_parameter_promotion"])
 
     def test_joint_exit_geometry_grid_keeps_live_policies_unchanged(self):
         result = compare_exit_geometry_out_of_sample(
@@ -398,7 +401,7 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
         result = compare_exit_geometry_out_of_sample(
             rising_candles(),
             stop_atr_multipliers=(2.5, 3.0),
-            target_move_multipliers=(2.5, 3.0),
+            target_move_multipliers=(2.5, 3.0, 4.0, 6.0),
             minimum_oos_trades=1,
             funding_coverage_verified=False,
         )
@@ -406,6 +409,8 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
         self.assertIn(3.0, result["stop_multipliers_tested"])
         self.assertIn(2.5, result["target_move_multipliers_tested"])
         self.assertIn(3.0, result["target_move_multipliers_tested"])
+        self.assertIn(4.0, result["target_move_multipliers_tested"])
+        self.assertIn(6.0, result["target_move_multipliers_tested"])
         self.assertFalse(result["live_execution_changed"])
         self.assertFalse(result["live_stop_policy_changed"])
         self.assertFalse(result["live_target_policy_changed"])

@@ -275,10 +275,23 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
             "side": "LONG", "strategy_id": "BREAKOUT",
             "setup_score": 0.9, "atr": 0.5,
         }
-        with patch.object(shadow, "select_regime_aware_strategy", return_value=decision):
+        simulated = {
+            "status": "OPEN", "strategy_id": "BREAKOUT", "side": "LONG",
+            "entry_time_ms": bars[101]["time"], "entry_price": 100.0,
+            "stop_price": 99.5, "target_price": 103.0,
+            "gross_return_pct": 0.0, "fees_pct": 0.1,
+            "slippage_pct": 0.04, "funding_return_pct": 0.0,
+            "net_return_pct": 0.1, "max_favorable_excursion_pct": 0.0,
+            "max_adverse_excursion_pct": 0.0, "candles_held": 0,
+            "pretrade_economics": {"net_reward_risk_ratio": 2.3037},
+        }
+        with patch.object(shadow, "select_regime_aware_strategy", return_value=decision), \
+             patch.object(shadow, "_simulate", return_value=simulated) as simulate:
             result = shadow.process_forward_closed_candles(
                 symbol, bars,
                 funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
+                fee_bps_per_side=5.0,
+                slippage_bps_per_side=2.0,
                 funding_coverage_verified=True,
                 db_path=self.db_path,
             )
@@ -286,6 +299,17 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         self.assertEqual(result["signals_created"], 1)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["strategy_id"], "BREAKOUT")
+        self.assertEqual(__import__("json").loads(rows[0]["geometry_json"]), {
+            "strategy_id": "BREAKOUT", "stop_atr": 0.5,
+            "target_multiplier": 6.0, "target_horizon_minutes": 60,
+            "max_holding_candles": 24,
+        })
+        simulate.assert_called_once()
+        self.assertEqual(simulate.call_args.kwargs["stop_atr"], 0.5)
+        self.assertEqual(simulate.call_args.kwargs["target_multiplier"], 6.0)
+        self.assertEqual(simulate.call_args.kwargs["target_horizon_minutes"], 60)
+        self.assertEqual(simulate.call_args.kwargs["max_holding_candles"], 24)
+        self.assertTrue(simulate.call_args.kwargs["enforce_pretrade_net_rr"])
         metadata = __import__("json").loads(rows[0]["metadata_json"])
         self.assertTrue(metadata["funding_coverage_verified"])
         self.assertGreaterEqual(

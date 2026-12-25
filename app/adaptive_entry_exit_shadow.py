@@ -312,9 +312,13 @@ def process_closed_candles(
                         raise ValueError("invalid_shadow_strategy_filter")
                     stop_atr = float(geometry["stop_atr"])
                     target_multiplier = float(geometry["target_multiplier"])
+                    target_horizon = int(geometry.get("target_horizon_minutes", 15))
+                    geometry_max_hold = int(geometry.get("max_holding_candles", max_holding_candles))
                     if not (0.1 <= stop_atr <= 5 and 0.1 <= target_multiplier <= 5):
                         raise ValueError("invalid_shadow_geometry")
-                    geometry_key = f"{selected_strategy or '*'}|{stop_atr:g}|{target_multiplier:g}"
+                    if target_horizon not in {15, 60, 240} or not 1 <= geometry_max_hold <= 200:
+                        raise ValueError("invalid_shadow_horizon_or_holding_limit")
+                    geometry_key = f"{selected_strategy or '*'}|{target_horizon}|{geometry_max_hold}|{stop_atr:g}|{target_multiplier:g}"
                     if signal_time <= blocked_until_by_geometry.get(geometry_key, -1):
                         continue
                     key = f"{canonical}|15m|{signal_time}|{strategy}|{side}|{stop_atr:g}|{target_multiplier:g}|v2"
@@ -329,7 +333,9 @@ def process_closed_candles(
                     result = _simulate(
                         candles, index, stop_atr=stop_atr, target_multiplier=target_multiplier,
                         fee_bps_per_side=fee_bps_per_side, slippage_bps_per_side=slippage_bps_per_side,
-                        funding_events=events, max_holding_candles=max_holding_candles,
+                        funding_events=events, max_holding_candles=geometry_max_hold,
+                        target_horizon_minutes=target_horizon,
+                        enforce_pretrade_net_rr=True,
                     )
                     if result.get("status") == "REJECTED":
                         continue
@@ -342,6 +348,9 @@ def process_closed_candles(
                         "exchange_mutations": 0,
                         "live_order_submission": False, "funding_events_observed": len(events),
                         "funding_coverage_verified": bool(funding_coverage_verified),
+                        "target_horizon_minutes": target_horizon,
+                        "max_holding_candles": geometry_max_hold,
+                        "pretrade_economics": result.get("pretrade_economics"),
                         "cost_assumptions": {"fee_bps_per_side": fee_bps_per_side, "slippage_bps_per_side": slippage_bps_per_side},
                         "limitations": ["Hypothetical next-bar-open fills; no live fill claim.", "Funding is included only for supplied timestamped events.", "Intrabar stop/target ambiguity resolves to stop first."],
                     }
@@ -443,7 +452,9 @@ def process_forward_closed_candles(
             for trade_key, signal_time, strategy, side, geometry_json in open_rows:
                 geometry = json.loads(geometry_json)
                 selected_strategy = geometry.get("strategy_id")
-                geometry_key = f"{selected_strategy or '*'}|{float(geometry['stop_atr']):g}|{float(geometry['target_multiplier']):g}"
+                target_horizon = int(geometry.get("target_horizon_minutes", 15))
+                geometry_max_hold = int(geometry.get("max_holding_candles", max_holding_candles))
+                geometry_key = f"{selected_strategy or '*'}|{target_horizon}|{geometry_max_hold}|{float(geometry['stop_atr']):g}|{float(geometry['target_multiplier']):g}"
                 signal_index = index_by_time.get(int(signal_time))
                 if signal_index is None or signal_index >= len(candles) - 1:
                     blocked_until[geometry_key] = latest_time
@@ -455,7 +466,9 @@ def process_forward_closed_candles(
                     fee_bps_per_side=fee_bps_per_side,
                     slippage_bps_per_side=slippage_bps_per_side,
                     funding_events=events,
-                    max_holding_candles=max_holding_candles,
+                    max_holding_candles=geometry_max_hold,
+                    target_horizon_minutes=target_horizon,
+                    enforce_pretrade_net_rr=True,
                 )
                 db.execute(
                     """UPDATE adaptive_entry_exit_shadow SET
@@ -521,7 +534,7 @@ def process_forward_closed_candles(
                         continue
                     trade_key = (
                         f"{canonical}|15m|{signal_time}|{strategy}|{side}|"
-                        f"{stop_atr:g}|{target_multiplier:g}|v3"
+                        f"{stop_atr:g}|{target_multiplier:g}|{target_horizon}|{geometry_max_hold}|v3"
                     )
                     metadata = {
                         "mode": SHADOW_MODE,

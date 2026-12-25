@@ -366,37 +366,52 @@ def _risk_budget_with_exchange_minimum(
     adaptive_risk_budget_usdt: Decimal,
     equity_usdt: Decimal,
     existing_open_risk_usdt: Decimal,
+    portfolio_risk_per_unit: Decimal | None = None,
     portfolio_emergency_limit_pct: Decimal = PORTFOLIO_OPEN_RISK_EMERGENCY_LOCK_PCT,
 ) -> tuple[Decimal, bool]:
-    """Permit only the exchange minimum above the normal trade target when hard headroom allows it.
+    """Size against net trade risk and the same gross stop-risk basis as the portfolio ledger.
 
-    The exception never increases size beyond Toobit's minimum. It is bounded by
-    remaining portfolio emergency headroom after existing verified stop risk.
-    Costs (fees, slippage and adverse funding) are included in net loss per unit.
+    The live position snapshot measures existing exposure as mark-to-stop loss
+    before fees/funding. Candidate sizing must therefore reserve hard portfolio
+    headroom on at least that gross stop-loss basis, even when funding credits
+    make modeled net loss look smaller. The normal trade budget remains net-cost
+    aware. An exchange-minimum exception never permits more than the minimum.
     """
+    portfolio_unit_risk = (
+        portfolio_risk_per_unit
+        if portfolio_risk_per_unit is not None else net_loss_per_underlying
+    )
     values = (
         minimum_compliant_underlying, net_loss_per_underlying,
         adaptive_risk_budget_usdt, equity_usdt, existing_open_risk_usdt,
-        portfolio_emergency_limit_pct,
+        portfolio_unit_risk, portfolio_emergency_limit_pct,
     )
     if any(not value.is_finite() for value in values):
         raise LiveSignalPreflightError("invalid_minimum_order_risk_inputs")
     if (
         minimum_compliant_underlying <= 0 or net_loss_per_underlying <= 0
         or adaptive_risk_budget_usdt < 0 or equity_usdt <= 0
-        or existing_open_risk_usdt < 0 or portfolio_emergency_limit_pct <= 0
+        or existing_open_risk_usdt < 0 or portfolio_unit_risk <= 0
+        or portfolio_emergency_limit_pct <= 0
     ):
         raise LiveSignalPreflightError("invalid_minimum_order_risk_inputs")
     minimum_net_risk = minimum_compliant_underlying * net_loss_per_underlying
+    minimum_portfolio_risk = minimum_compliant_underlying * portfolio_unit_risk
     hard_headroom = max(
         Decimal("0"),
         equity_usdt * portfolio_emergency_limit_pct / Decimal("100") - existing_open_risk_usdt,
     )
-    if minimum_net_risk <= adaptive_risk_budget_usdt:
-        return adaptive_risk_budget_usdt, False
-    if minimum_net_risk <= hard_headroom:
-        return minimum_net_risk, True
-    raise LiveSignalPreflightError("exchange_minimum_exceeds_portfolio_risk_headroom")
+    if minimum_portfolio_risk > hard_headroom:
+        raise LiveSignalPreflightError("exchange_minimum_exceeds_portfolio_risk_headroom")
+    # Convert gross portfolio headroom back to a net-risk budget so the later
+    # quantity division cannot round into a position that breaches the 5% cap.
+    portfolio_adjusted_budget = hard_headroom * net_loss_per_underlying / portfolio_unit_risk
+    effective_budget = min(adaptive_risk_budget_usdt, portfolio_adjusted_budget)
+    if minimum_net_risk <= effective_budget:
+        return effective_budget, False
+    # If only the exact exchange minimum fits the emergency headroom, allow it
+    # once, but never let the exception scale quantity above that minimum.
+    return minimum_net_risk, True
 
 
 def _minimum_risk_to_budget_multiple(
@@ -884,6 +899,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         adaptive_risk_budget_usdt=adaptive_risk.quantity_risk_budget_usdt,
         equity_usdt=equity,
         existing_open_risk_usdt=existing_open_risk,
+        portfolio_risk_per_unit=unit_economics["gross_loss_usdt"],
     )
     if minimum_sizing_exception:
         print(

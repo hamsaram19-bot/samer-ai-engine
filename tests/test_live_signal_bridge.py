@@ -144,6 +144,33 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(budget, Decimal("0.02"))
         self.assertTrue(exception)
 
+    def test_negative_funding_credit_cannot_understate_hard_portfolio_stop_risk(self):
+        # The existing portfolio ledger uses gross mark-to-stop risk. A funding
+        # credit may lower net loss, but must not make an oversized minimum fit.
+        with self.assertRaisesRegex(
+            LiveSignalPreflightError, "exchange_minimum_exceeds_portfolio_risk_headroom"
+        ):
+            _risk_budget_with_exchange_minimum(
+                minimum_compliant_underlying=Decimal("0.01"),
+                net_loss_per_underlying=Decimal("50"),
+                portfolio_risk_per_unit=Decimal("100"),
+                adaptive_risk_budget_usdt=Decimal("0.25"),
+                equity_usdt=Decimal("1000"),
+                existing_open_risk_usdt=Decimal("49.2"),
+            )
+
+    def test_normal_budget_is_capped_by_gross_portfolio_headroom(self):
+        budget, exception = _risk_budget_with_exchange_minimum(
+            minimum_compliant_underlying=Decimal("0.01"),
+            net_loss_per_underlying=Decimal("50"),
+            portfolio_risk_per_unit=Decimal("100"),
+            adaptive_risk_budget_usdt=Decimal("2"),
+            equity_usdt=Decimal("1000"),
+            existing_open_risk_usdt=Decimal("49"),
+        )
+        self.assertEqual(budget, Decimal("0.50"))
+        self.assertFalse(exception)
+
     def test_exchange_minimum_does_not_use_more_than_hard_portfolio_headroom(self):
         with self.assertRaisesRegex(
             LiveSignalPreflightError, "exchange_minimum_exceeds_portfolio_risk_headroom"

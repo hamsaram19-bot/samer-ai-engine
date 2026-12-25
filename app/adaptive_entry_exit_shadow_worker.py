@@ -90,6 +90,10 @@ async def adaptive_entry_exit_shadow_background_worker(
                     f"sum_net_pct={outcome['sum_trade_net_return_pct']} "
                     f"sum_fees_pct={outcome['sum_trade_fees_pct']} "
                     f"sum_funding_pct={outcome['sum_trade_funding_return_pct']} "
+                    f"avg_win_pct={outcome['average_winning_trade_net_pct']} "
+                    f"avg_loss_pct={outcome['average_losing_trade_net_pct']} "
+                    f"profit_factor={outcome['profit_factor']} "
+                    f"expectancy_pct={outcome['expectancy_per_trade_net_pct']} "
                     "exchange_mutations=0 live_order_submission=False"
                 )
                 print(outcome_line, flush=True)

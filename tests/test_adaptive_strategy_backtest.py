@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import patch
 
 import app.adaptive_strategy_backtest as backtest_module
+from app.short_horizon_objective import evaluate_multi_horizon_trade_objective
 
 from app.adaptive_strategy_backtest import (
     run_regime_adaptive_backtest,
@@ -9,6 +10,7 @@ from app.adaptive_strategy_backtest import (
     compare_exit_geometry_out_of_sample,
     compare_strategy_exit_geometry_out_of_sample,
     _shadow_candidate_eligible,
+    compare_multi_horizon_exit_geometry_out_of_sample,
 )
 
 
@@ -42,6 +44,41 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
         self.assertFalse(_shadow_candidate_eligible(
             qualified, **{**common, "positive_folds": 2}
         ))
+
+    def test_multi_horizon_objective_uses_only_complete_utc_bars(self):
+        candles = rising_candles(321)
+        objective = evaluate_multi_horizon_trade_objective(
+            candles, side="LONG", entry_price=candles[-1]["close"],
+            horizon_minutes=240, strategy_id="TREND_FOLLOWING", setup_score=0.8,
+        )
+        self.assertEqual(objective["status"], "MULTI_HORIZON_EDGE_PRESENT")
+        self.assertEqual(objective["horizon_minutes"], 240)
+        self.assertEqual(objective["closed_horizon_bars"], 20)
+        self.assertEqual(objective["source_timeframe"], "15m_aggregated_only_when_horizon_bar_fully_closed")
+        self.assertGreater(objective["atr_horizon"], 0)
+        self.assertGreater(objective["target_price"], candles[-1]["close"])
+
+    def test_multi_horizon_objective_rejects_incomplete_aggregate_sample(self):
+        candles = rising_candles(319)
+        objective = evaluate_multi_horizon_trade_objective(
+            candles, side="LONG", entry_price=candles[-1]["close"],
+            horizon_minutes=240, strategy_id="TREND_FOLLOWING", setup_score=0.8,
+        )
+        self.assertEqual(objective["status"], "INSUFFICIENT_CLOSED_HORIZON_BARS")
+        self.assertEqual(objective["closed_horizon_bars"], 19)
+        self.assertIsNone(objective["target_price"])
+
+    def test_multi_horizon_backtest_validates_horizon_and_reports_basis(self):
+        result = run_regime_adaptive_backtest(
+            rising_candles(1000), fee_bps_per_side=5, slippage_bps_per_side=2,
+            minimum_oos_trades=1, target_horizon_minutes=60, max_holding_candles=24,
+        )
+        self.assertEqual(result["mode"], "REGIME_ADAPTIVE_NEXT_BAR_BACKTEST")
+        for trade in result["trades"]:
+            self.assertEqual(trade["target_horizon_minutes"], 60)
+            self.assertEqual(trade["stop_atr_basis"], "TARGET_HORIZON_ATR")
+        with self.assertRaises(ValueError):
+            run_regime_adaptive_backtest(rising_candles(1000), target_horizon_minutes=30)
 
     def test_next_bar_cost_aware_holdout_and_strategy_groups(self):
         result = run_regime_adaptive_backtest(

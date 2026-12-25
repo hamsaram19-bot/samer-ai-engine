@@ -48,14 +48,14 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
             )
         self.assertEqual(first["signals_created"], 1)
         self.assertEqual(second["signals_created"], 0)
-        rows = shadow.list_shadow_trades("BTC-SWAP-USDT", db_path=self.db_path)
+        rows = shadow.list_shadow_trades("BTC-SWAP-USDT", simulation_version=2, db_path=self.db_path)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["entry_time_ms"], bars[60]["time"])
         self.assertEqual(rows[0]["entry_price"], 101.0)
         self.assertEqual(rows[0]["status"], "CLOSED")
         self.assertEqual(rows[0]["exit_reason"], "TAKE_PROFIT")
         self.assertFalse(__import__("json").loads(rows[0]["metadata_json"])["live_order_submission"])
-        summary = shadow.summarize_shadow_trades("BTC-SWAP-USDT", db_path=self.db_path)
+        summary = shadow.summarize_shadow_trades("BTC-SWAP-USDT", simulation_version=2, db_path=self.db_path)
         self.assertEqual(summary["total_records"], 1)
         self.assertEqual(summary["closed_hypothetical_trades"], 1)
         self.assertEqual(summary["winning_hypothetical_trades"], 1)
@@ -74,7 +74,7 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
                 "BTC-SWAP-USDT", bars, candidates=({"stop_atr": 1.0, "target_multiplier": 1.0},),
                 db_path=self.db_path,
             )
-        row = shadow.list_shadow_trades("BTC-SWAP-USDT", db_path=self.db_path)[0]
+        row = shadow.list_shadow_trades("BTC-SWAP-USDT", simulation_version=2, db_path=self.db_path)[0]
         self.assertEqual(row["exit_reason"], "STOP_LOSS")
 
     def test_does_not_open_overlapping_positions_for_same_geometry(self):
@@ -97,6 +97,53 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         self.assertEqual(rows[0]["simulation_version"], 2)
         self.assertEqual(rows[0]["status"], "CLOSED")
         self.assertEqual(rows[0]["candles_held"], 21)
+
+    def test_forward_shadow_baselines_without_backfill_then_records_only_new_signals(self):
+        bars = candles()
+        with patch.object(shadow, "select_regime_aware_strategy", return_value={
+            "side": "LONG", "strategy_id": "TREND_FOLLOWING", "setup_score": 0.8, "atr": 1.0,
+        }):
+            baseline = shadow.process_forward_closed_candles(
+                "ETH-SWAP-USDT", bars, db_path=self.db_path,
+            )
+        self.assertTrue(baseline["initialized"])
+        self.assertEqual(baseline["signals_created"], 0)
+        self.assertEqual(shadow.list_shadow_trades("ETH-SWAP-USDT", db_path=self.db_path), [])
+
+        bars.extend(candles(84)[82:])
+        bars[83].update({"open": 100.0, "high": 103.0, "low": 99.5, "close": 102.5})
+        def only_latest_new_bar(history):
+            if len(history) == 83:
+                return {"side": "LONG", "strategy_id": "TREND_FOLLOWING", "setup_score": 0.8, "atr": 1.0}
+            return {"side": "NEUTRAL", "strategy_id": "NONE", "setup_score": 0.0, "atr": 1.0}
+        with patch.object(shadow, "select_regime_aware_strategy", side_effect=only_latest_new_bar), \
+             patch.object(shadow, "evaluate_15m_trade_objective", return_value={"status": "15M_EDGE_PRESENT", "target_price": 102.0}):
+            first = shadow.process_forward_closed_candles(
+                "ETH-SWAP-USDT", bars, db_path=self.db_path,
+            )
+            replay = shadow.process_forward_closed_candles(
+                "ETH-SWAP-USDT", bars, db_path=self.db_path,
+            )
+        rows = shadow.list_shadow_trades("ETH-SWAP-USDT", db_path=self.db_path)
+        self.assertEqual(first["signals_created"], 1)
+        self.assertEqual(replay["signals_created"], 0)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["simulation_version"], 3)
+        self.assertEqual(rows[0]["status"], "CLOSED")
+        self.assertEqual(shadow.summarize_shadow_trades("ETH-SWAP-USDT", db_path=self.db_path)["closed_hypothetical_trades"], 1)
+
+    def test_forward_shadow_does_not_apply_eth_geometry_to_other_strategies(self):
+        bars = candles()
+        shadow.process_forward_closed_candles("ETH-SWAP-USDT", bars, db_path=self.db_path)
+        bars.extend(candles(84)[82:])
+        with patch.object(shadow, "select_regime_aware_strategy", return_value={
+            "side": "LONG", "strategy_id": "MOMENTUM", "setup_score": 0.8, "atr": 1.0,
+        }):
+            result = shadow.process_forward_closed_candles(
+                "ETH-SWAP-USDT", bars, db_path=self.db_path,
+            )
+        self.assertEqual(result["signals_created"], 0)
+        self.assertEqual(shadow.list_shadow_trades("ETH-SWAP-USDT", db_path=self.db_path), [])
 
     def test_eth_default_candidate_is_scoped_to_trend_following(self):
         bars = candles()

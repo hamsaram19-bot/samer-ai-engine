@@ -286,6 +286,11 @@ async def run_spot_readonly_cycle() -> dict[str, Any]:
         if not risk.get("ready"):
             return {"state": "RISK_STATE_NOT_READY", "risk": risk,
                     "candidates": [], "exchange_order_submitted": False}
+        if not risk.get("eligible"):
+            return {"state": "RISK_LIMIT_BLOCKED", "risk": risk,
+                    "managed_open_position_risk_quote": str(existing_open_risk),
+                    "managed_open_position_count": len(managed_positions),
+                    "candidates": [], "exchange_order_submitted": False}
 
         async def evaluate_symbol(symbol: str) -> dict[str, Any]:
             row = pairs.get(symbol)

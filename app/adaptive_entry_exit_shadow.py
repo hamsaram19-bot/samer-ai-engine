@@ -14,7 +14,8 @@ from pathlib import Path
 from typing import Any
 
 from app.adaptive_strategy_engine import select_regime_aware_strategy
-from app.short_horizon_objective import evaluate_15m_trade_objective
+from app.short_horizon_objective import evaluate_15m_trade_objective, evaluate_multi_horizon_trade_objective
+from app.adaptive_strategy_backtest import _pretrade_net_reward_risk, _projected_funding_at_entry, MIN_SHADOW_NET_REWARD_RISK_RATIO
 
 SHADOW_MODE = "ADAPTIVE_ENTRY_EXIT_SHADOW_ONLY"
 INTERVAL_MS = 900_000
@@ -24,14 +25,19 @@ SUPPORTED_ENTRY_SHADOW_SYMBOLS = frozenset({"BTC-SWAP-USDT", "ETH-SWAP-USDT", "S
 
 
 DEFAULT_CANDIDATES: dict[str, tuple[dict[str, Any], ...]] = {
-    "BTC-SWAP-USDT": ({"stop_atr": 2.5, "target_multiplier": 3.0},),
-    "ETH-SWAP-USDT": ({
+    "BTC-SWAP-USDT": (),
+    "ETH-SWAP-USDT": (),
+    "SOL-SWAP-USDT": ({
         "strategy_id": "TREND_FOLLOWING",
-        "stop_atr": 1.5,
+        "stop_atr": 0.5,
         "target_multiplier": 3.0,
+        "target_horizon_minutes": 60,
+        "max_holding_candles": 24,
     },),
-    "SOL-SWAP-USDT": ({"stop_atr": 2.5, "target_multiplier": 0.75},),
 }
+ACTIVE_ENTRY_SHADOW_SYMBOLS = frozenset(
+    symbol for symbol, geometries in DEFAULT_CANDIDATES.items() if geometries
+)
 
 
 def _db_path(db_path: str | None = None) -> str:

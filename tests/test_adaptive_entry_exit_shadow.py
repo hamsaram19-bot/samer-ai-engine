@@ -441,7 +441,7 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
 
     def test_rejects_symbols_without_oos_candidate(self):
         with self.assertRaisesRegex(ValueError, "symbol_has_no_oos_shadow_candidate"):
-            shadow.process_closed_candles("DOGE-SWAP-USDT", candles(), db_path=self.db_path)
+            shadow.process_closed_candles("BNB-SWAP-USDT", candles(), db_path=self.db_path)
 
     def test_rejects_gapped_candle_history(self):
         bars = candles()

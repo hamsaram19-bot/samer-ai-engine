@@ -7,6 +7,7 @@ from app.adaptive_strategy_backtest import (
     run_regime_adaptive_backtest,
     compare_stop_geometry_out_of_sample,
     compare_exit_geometry_out_of_sample,
+    compare_strategy_exit_geometry_out_of_sample,
 )
 
 
@@ -148,6 +149,28 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
         self.assertFalse(result["live_execution_changed"])
         self.assertFalse(result["live_stop_policy_changed"])
         self.assertFalse(result["live_target_policy_changed"])
+
+    def test_strategy_exit_geometry_isolated_and_never_promoted_without_funding(self):
+        result = compare_strategy_exit_geometry_out_of_sample(
+            rising_candles(),
+            stop_atr_multipliers=(0.5,),
+            target_move_multipliers=(0.75,),
+            minimum_oos_trades=1,
+            funding_coverage_verified=False,
+        )
+        self.assertEqual(result["mode"], "PER_STRATEGY_JOINT_STOP_TARGET_GEOMETRY_OUT_OF_SAMPLE")
+        self.assertEqual(set(result["strategy_results"]), {"TREND_FOLLOWING", "MOMENTUM", "MEAN_REVERSION"})
+        for strategy_id, isolated in result["strategy_results"].items():
+            self.assertEqual(isolated["strategy_id_filter"], strategy_id)
+            self.assertEqual(isolated["mode"], "STRATEGY_FILTERED_JOINT_STOP_TARGET_GEOMETRY")
+            self.assertTrue(all(not row["candidate_for_shadow_only"] for row in isolated["comparisons"]))
+            self.assertFalse(isolated["live_execution_changed"])
+
+    def test_strategy_filter_rejects_unknown_model(self):
+        with self.assertRaisesRegex(ValueError, "invalid_strategy_id_filter"):
+            run_regime_adaptive_backtest(
+                rising_candles(), strategy_id_filter="UNKNOWN"
+            )
 
     def test_stop_geometry_grid_keeps_live_policy_unchanged_and_requires_full_funding(self):
         result = compare_stop_geometry_out_of_sample(

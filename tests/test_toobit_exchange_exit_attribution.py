@@ -4,6 +4,7 @@ from app.toobit_live_adapter import (
     _verified_exchange_exit_order_types,
     _verified_close_reason_from_fills,
     _merge_verified_close_reasons,
+    _strategy_history_order_fill_windows,
 )
 
 
@@ -23,6 +24,27 @@ class ToobitExchangeExitAttributionTests(unittest.TestCase):
             "orderId": "12345", "time": "1700000030000",
             "orderType": "MARKET", "status": "FILLED",
         }]
+
+    def test_history_order_windows_include_only_verified_samer_symbols(self):
+        fills = [
+            {"symbol": "BTC-SWAP-USDT", "time": "1700000030000"},
+            {"symbol": "BTC-SWAP-USDT", "time": "1700000040000"},
+            {"symbol": "ETH-SWAP-USDT", "time": "1700000050000"},
+            {"symbol": "BTC-SWAP-USDT", "time": "invalid"},
+        ]
+        self.assertEqual(
+            _strategy_history_order_fill_windows(fills, {"BTC-SWAP-USDT"}),
+            {"BTC-SWAP-USDT": [1700000030000, 1700000040000]},
+        )
+
+    def test_no_strategy_symbols_produces_no_history_order_windows(self):
+        self.assertEqual(
+            _strategy_history_order_fill_windows(
+                [{"symbol": "ETH-SWAP-USDT", "time": "1700000030000"}],
+                set(),
+            ),
+            {},
+        )
 
     def test_exact_exchange_order_match_classifies_market_exit_without_claiming_samer(self):
         mapped = _verified_exchange_exit_order_types(

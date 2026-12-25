@@ -2714,6 +2714,36 @@ def _load_saved_tpsl_order_records_for_entries(
     except (sqlite3.Error, OSError):
         return [], "saved_tpsl_order_records_unavailable"
 
+
+def _strategy_history_order_fill_windows(
+    trade_fill_rows: list[dict[str, Any]],
+    strategy_symbols: set[str],
+) -> dict[str, list[int]]:
+    """Build history-order windows only for symbols with verified SAMER TP/SL entries."""
+    normalized_symbols = {
+        str(symbol or "").strip().upper()
+        for symbol in strategy_symbols
+        if re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", str(symbol or "").strip().upper())
+    }
+    windows: dict[str, list[int]] = {}
+    for fill in trade_fill_rows:
+        if not isinstance(fill, dict):
+            continue
+        symbol = str(fill.get("symbol") or "").strip().upper()
+        if symbol not in normalized_symbols:
+            continue
+        try:
+            fill_ms = int(str(fill.get("time")))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if fill_ms <= 0:
+            continue
+        bounds = windows.setdefault(symbol, [fill_ms, fill_ms])
+        bounds[0] = min(bounds[0], fill_ms)
+        bounds[1] = max(bounds[1], fill_ms)
+    return windows
+
+
 def _close_fill_order_ids_for_position(
     row: dict[str, Any], trade_fill_rows: list[dict[str, Any]], end_ms: int,
 ) -> set[str]:
@@ -4067,18 +4097,16 @@ async def read_live_toobit_reports(
         if not fills:
             return [], [], True
 
-        windows: dict[str, list[int]] = {}
-        for fill in fills:
-            symbol = str(fill.get("symbol") or "").strip().upper()
-            try:
-                fill_ms = int(str(fill.get("time")))
-            except (TypeError, ValueError, OverflowError):
-                continue
-            if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", symbol) or fill_ms <= 0:
-                continue
-            bounds = windows.setdefault(symbol, [fill_ms, fill_ms])
-            bounds[0] = min(bounds[0], fill_ms)
-            bounds[1] = max(bounds[1], fill_ms)
+        # The history endpoint is account-wide. Query V1 orders only for symbols
+        # where exact SAMER entry fills have saved protection metadata; manual-only
+        # symbols add latency but cannot contribute verified SAMER exit attribution.
+        strategy_symbols = {
+            str(record.get("symbol") or "").strip().upper()
+            for record in saved_records
+        }
+        if not strategy_symbols:
+            return [], [], True
+        windows = _strategy_history_order_fill_windows(fills, strategy_symbols)
         if not windows:
             return [], ["history_order_fill_windows_unavailable"], False
 

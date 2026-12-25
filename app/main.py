@@ -84,6 +84,7 @@ from app.market_candle_history import (
 )
 from app.contract_candle_history import (
     load_contract_candle_history, merge_contract_candle_history, persist_contract_candles,
+    contract_candle_history_count,
 )
 from app.adaptive_paper_management import manage_paper_position
 from app.paper_sample_quality import assess_paper_sample
@@ -544,6 +545,12 @@ async def status():
                 MARKET_HISTORY_TASK is not None and not MARKET_HISTORY_TASK.done()
             ),
             **dict(MARKET_HISTORY_HEALTH),
+        },
+        "contract_research_history": {
+            "worker_running": bool(
+                CONTRACT_HISTORY_TASK is not None and not CONTRACT_HISTORY_TASK.done()
+            ),
+            **dict(CONTRACT_HISTORY_HEALTH),
         },
         "news": (INTELLIGENCE_CACHE["news"] or {}).get("status", "INITIALIZING"),
         "whale_monitor": (INTELLIGENCE_CACHE["whales"] or {}).get("status", "INITIALIZING"),
@@ -4973,6 +4980,13 @@ async def wait_for_initial_intelligence_refresh(
 LIVE_RISK_LEARNING_TASK = None
 LIVE_15M_POSITION_MONITOR_TASK = None
 MARKET_HISTORY_TASK = None
+CONTRACT_HISTORY_TASK = None
+CONTRACT_HISTORY_HEALTH = {
+    "worker_started_at": None, "last_sync_at": None, "last_error": None,
+    "cycles_completed": 0, "symbols": [], "last_counts": {},
+    "interval": "15m", "source": "TOOBIT_USDT_M_CONTRACT_KLINE_BASE_VOLUME",
+    "read_only": True,
+}
 # Each process performs one historical backfill attempt per symbol, then only
 # refreshes the recent overlap. This avoids repeatedly paging into the exchange
 # retention boundary every 15 minutes.
@@ -5574,6 +5588,96 @@ async def paper_worker():
                 )
         await asyncio.sleep(60)
 
+async def toobit_contract_candle_history_background_worker():
+    """Continuously archive real Toobit USDT-M traded-contract OHLCV; read-only."""
+    symbols_raw = os.getenv(
+        "SAMER_TOOBIT_CONTRACT_HISTORY_SYMBOLS",
+        "BTC-SWAP-USDT,ETH-SWAP-USDT,SOL-SWAP-USDT",
+    )
+    symbols = []
+    for value in symbols_raw.split(","):
+        symbol = value.strip().upper()
+        if re.fullmatch(r"[A-Z0-9]{2,20}-SWAP-USDT", symbol) and symbol not in symbols:
+            symbols.append(symbol)
+    if not symbols:
+        symbols = ["BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT"]
+    CONTRACT_HISTORY_HEALTH.update({
+        "worker_started_at": datetime.now(timezone.utc).isoformat(),
+        "symbols": list(symbols),
+        "last_error": None,
+    })
+    print(
+        "TOOBIT_CONTRACT_CANDLE_HISTORY_WORKER_STARTED "
+        f"symbols={len(symbols)} interval=15m refresh_overlap=1000 "
+        "retention_days=90 read_only=True live_order_submission=False",
+        flush=True,
+    )
+    while True:
+        async def sync_symbol(symbol: str):
+            # Keep a rolling overlap so short outages can be repaired and rows
+            # remain durable after they roll out of Toobit's public history.
+            candles = await asyncio.wait_for(
+                fetch_closed_candles(symbol, "15m", limit=1000),
+                timeout=90.0,
+            )
+            if not isinstance(candles, list) or len(candles) < 80:
+                raise RuntimeError("insufficient_traded_contract_candles")
+            quality = candle_sequence_quality(
+                candles, 900_000, int(datetime.now(timezone.utc).timestamp() * 1000)
+            )
+            if quality.get("status") != "ok":
+                raise RuntimeError(
+                    "contract_history_candle_quality_not_ok:"
+                    f"gaps={quality.get('gap_count')} "
+                    f"misaligned={quality.get('misaligned_candle_count')} "
+                    f"stale={quality.get('stale')} "
+                    f"candles={quality.get('candles')}"
+                )
+            stored = await asyncio.to_thread(
+                contract_candle_history_count, symbol, "15m"
+            )
+            return {
+                "fetched_candles": len(candles),
+                "stored_candles": stored,
+                "last_candle_time": candles[-1].get("time"),
+                "quality": quality.get("status"),
+            }
+
+        results = await asyncio.gather(
+            *(sync_symbol(symbol) for symbol in symbols),
+            return_exceptions=True,
+        )
+        counts = {}
+        errors = []
+        for symbol, result in zip(symbols, results):
+            if isinstance(result, Exception):
+                reason = str(result).strip().replace("\n", " ")[:160]
+                errors.append(f"{symbol}:{type(result).__name__}:{reason}")
+                counts[symbol] = {"error": type(result).__name__, "reason": reason}
+            else:
+                counts[symbol] = result
+        CONTRACT_HISTORY_HEALTH["last_sync_at"] = datetime.now(timezone.utc).isoformat()
+        CONTRACT_HISTORY_HEALTH["last_counts"] = counts
+        CONTRACT_HISTORY_HEALTH["last_error"] = ";".join(errors) if errors else None
+        CONTRACT_HISTORY_HEALTH["cycles_completed"] = int(
+            CONTRACT_HISTORY_HEALTH.get("cycles_completed") or 0
+        ) + 1
+        print(
+            "TOOBIT_CONTRACT_CANDLE_HISTORY_SYNC_COMPLETE "
+            f"symbols={len(symbols)} succeeded={len(symbols) - len(errors)} "
+            f"failed={len(errors)} interval=15m read_only=True "
+            "exchange_mutations=0 live_order_submission=False",
+            flush=True,
+        )
+        if errors:
+            print(
+                "TOOBIT_CONTRACT_CANDLE_HISTORY_SYNC_PARTIAL "
+                f"errors={'|'.join(errors[:4])}",
+                flush=True,
+            )
+        await asyncio.sleep(900)
+
+
 async def market_candle_history_background_worker():
     """Read-only 15m benchmark candle collector; never touches exchange orders."""
     symbols_raw = os.getenv(
@@ -5672,7 +5776,7 @@ async def market_candle_history_background_worker():
 
 @app.on_event("startup")
 async def start_paper_worker():
-    global PAPER_TASK, LIVE_RISK_LEARNING_TASK, LIVE_15M_POSITION_MONITOR_TASK, MARKET_HISTORY_TASK
+    global PAPER_TASK, LIVE_RISK_LEARNING_TASK, LIVE_15M_POSITION_MONITOR_TASK, MARKET_HISTORY_TASK, CONTRACT_HISTORY_TASK
     adaptive_profit_protection_enabled = os.getenv(
         "SAMER_TOOBIT_ADAPTIVE_PROFIT_PROTECTION_ENABLED", "false"
     ).strip().lower() in {"1", "true", "yes", "on"}
@@ -5739,10 +5843,19 @@ async def start_paper_worker():
             f"task_running={not MARKET_HISTORY_TASK.done()}",
             flush=True,
         )
+    if CONTRACT_HISTORY_TASK is None or CONTRACT_HISTORY_TASK.done():
+        CONTRACT_HISTORY_TASK = asyncio.create_task(
+            toobit_contract_candle_history_background_worker()
+        )
+        print(
+            "TOOBIT_CONTRACT_CANDLE_HISTORY_TASK_SCHEDULED "
+            f"task_running={not CONTRACT_HISTORY_TASK.done()}",
+            flush=True,
+        )
 
 @app.on_event("shutdown")
 async def stop_paper_worker():
-    global PAPER_TASK, LIVE_RISK_LEARNING_TASK, LIVE_15M_POSITION_MONITOR_TASK, MARKET_HISTORY_TASK
+    global PAPER_TASK, LIVE_RISK_LEARNING_TASK, LIVE_15M_POSITION_MONITOR_TASK, MARKET_HISTORY_TASK, CONTRACT_HISTORY_TASK
     if PAPER_TASK:
         PAPER_TASK.cancel()
         try:await PAPER_TASK
@@ -5769,6 +5882,13 @@ async def stop_paper_worker():
         except asyncio.CancelledError:
             pass
         MARKET_HISTORY_TASK = None
+    if CONTRACT_HISTORY_TASK:
+        CONTRACT_HISTORY_TASK.cancel()
+        try:
+            await CONTRACT_HISTORY_TASK
+        except asyncio.CancelledError:
+            pass
+        CONTRACT_HISTORY_TASK = None
     # LIVE_ONLY has a separate durable OI table; never write a paper ledger
     # snapshot on shutdown or overwrite an older paper-state record.
     if not _live_strategy_execution_enabled():

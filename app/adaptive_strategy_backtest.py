@@ -114,6 +114,11 @@ def run_regime_adaptive_backtest(
     slippage_rate = slippage_bps_per_side / 10000.0
     trades = []
     strategy_signal_diagnostics: dict[str, dict[str, int]] = {}
+    if strategy_id_filter is not None:
+        strategy_signal_diagnostics[strategy_id_filter] = {
+            "directional_signals": 0, "edge_present": 0, "weak_edge": 0,
+            "objective_unavailable": 0, "accepted_entries": 0,
+        }
     i = 59
     while i < len(candles) - 1:
         cached = _signal_cache.get(i) if _signal_cache is not None else None
@@ -137,7 +142,9 @@ def run_regime_adaptive_backtest(
         else:
             decision, objective = cached
             side = decision["side"]
-        if side in {"LONG", "SHORT"}:
+        if side in {"LONG", "SHORT"} and (
+            strategy_id_filter is None or decision.get("strategy_id") == strategy_id_filter
+        ):
             strategy_key = str(decision.get("strategy_id") or "UNKNOWN")
             diagnostics = strategy_signal_diagnostics.setdefault(
                 strategy_key,

@@ -48,8 +48,10 @@ def reconcile_exact_order(
     managed = managed_position_risk is not None
     if managed and not all((managed_position_id, base_asset, quote_asset)):
         raise SpotReconciliationError("managed_spot_position_identity_and_assets_required")
-    if managed and not (stop_loss_price is not None and take_profit_price is not None):
-        raise SpotReconciliationError("managed_spot_protection_prices_required")
+    local_preview = ledger.get_order(idempotency_key)
+    if managed and local_preview is not None and local_preview.side == "BUY":
+        if stop_loss_price is None or take_profit_price is None:
+            raise SpotReconciliationError("managed_spot_protection_prices_required")
 
     local = ledger.get_order(idempotency_key)
     if local is None:

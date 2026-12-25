@@ -88,6 +88,14 @@ def _connect(db_path: str | None = None) -> sqlite3.Connection:
         """CREATE INDEX IF NOT EXISTS idx_entry_exit_shadow_symbol_status
            ON adaptive_entry_exit_shadow(symbol, status, signal_time_ms)"""
     )
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS adaptive_entry_exit_shadow_cursor (
+            symbol TEXT PRIMARY KEY,
+            timeframe TEXT NOT NULL CHECK(timeframe = '15m'),
+            last_signal_time_ms INTEGER NOT NULL,
+            updated_at TEXT NOT NULL
+        )"""
+    )
     return db
 
 
@@ -315,13 +323,214 @@ def process_closed_candles(
         db.close()
 
 
-def list_shadow_trades(symbol: str | None = None, limit: int = 100, *, db_path: str | None = None) -> list[dict[str, Any]]:
-    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
-        raise ValueError("invalid_shadow_history_limit")
+def process_forward_closed_candles(
+    symbol: str, candles: list[dict[str, Any]], *,
+    candidates: tuple[dict[str, Any], ...] | None = None,
+    funding_events: list[dict[str, Any]] | None = None,
+    fee_bps_per_side: float = 5.0, slippage_bps_per_side: float = 2.0,
+    max_holding_candles: int = 20, funding_coverage_verified: bool = False,
+    db_path: str | None = None,
+) -> dict[str, Any]:
+    """Process only candles newer than the durable activation cursor; never backfill history."""
+    canonical = str(symbol or "").strip().upper()
+    if canonical not in DEFAULT_CANDIDATES:
+        raise ValueError("symbol_has_no_oos_shadow_candidate")
+    _validate_candles(candles)
+    selected = candidates if candidates is not None else DEFAULT_CANDIDATES[canonical]
+    if not selected or len(selected) > 10:
+        raise ValueError("invalid_shadow_candidate_set")
+    if not 0 <= fee_bps_per_side <= 100 or not 0 <= slippage_bps_per_side <= 100:
+        raise ValueError("invalid_shadow_cost_assumption")
+    if not 1 <= max_holding_candles <= 200:
+        raise ValueError("invalid_shadow_holding_limit")
+
+    events = funding_events or []
+    latest_time = int(candles[-1]["time"])
     db = _connect(db_path)
     try:
-        query = "SELECT trade_key,symbol,timeframe,signal_time_ms,strategy_id,side,status,entry_time_ms,entry_price,stop_price,target_price,exit_time_ms,exit_price,exit_reason,gross_return_pct,fees_pct,slippage_pct,funding_return_pct,net_return_pct,max_favorable_excursion_pct,max_adverse_excursion_pct,candles_held,simulation_version,metadata_json FROM adaptive_entry_exit_shadow WHERE simulation_version=2"
-        args: list[Any] = []
+        with db:
+            cursor = db.execute(
+                "SELECT last_signal_time_ms FROM adaptive_entry_exit_shadow_cursor "
+                "WHERE symbol=? AND timeframe='15m'",
+                (canonical,),
+            ).fetchone()
+            if cursor is None:
+                # Activation baseline: skip all candles already closed before this worker first ran.
+                db.execute(
+                    "INSERT INTO adaptive_entry_exit_shadow_cursor "
+                    "(symbol,timeframe,last_signal_time_ms,updated_at) VALUES (?,?,?,?)",
+                    (canonical, "15m", latest_time, datetime.now(timezone.utc).isoformat()),
+                )
+                return {
+                    "mode": "FORWARD_ONLY_AFTER_ACTIVATION",
+                    "symbol": canonical, "initialized": True,
+                    "baseline_candle_time_ms": latest_time,
+                    "signals_created": 0, "open_or_updated": 0,
+                    "exchange_mutations": 0, "live_order_submission": False,
+                }
+            last_processed = int(cursor[0])
+            index_by_time = {int(item["time"]): index for index, item in enumerate(candles)}
+            blocked_until: dict[str, int] = {}
+            updated = created = 0
+
+            # Advance already-open forward Shadow positions using only candles after their entry.
+            open_rows = db.execute(
+                "SELECT trade_key,signal_time_ms,strategy_id,side,geometry_json "
+                "FROM adaptive_entry_exit_shadow WHERE symbol=? AND simulation_version=3 AND status='OPEN'",
+                (canonical,),
+            ).fetchall()
+            for trade_key, signal_time, strategy, side, geometry_json in open_rows:
+                geometry = json.loads(geometry_json)
+                selected_strategy = geometry.get("strategy_id")
+                geometry_key = f"{selected_strategy or '*'}|{float(geometry['stop_atr']):g}|{float(geometry['target_multiplier']):g}"
+                signal_index = index_by_time.get(int(signal_time))
+                if signal_index is None or signal_index >= len(candles) - 1:
+                    blocked_until[geometry_key] = latest_time
+                    continue
+                result = _simulate(
+                    candles, signal_index,
+                    stop_atr=float(geometry["stop_atr"]),
+                    target_multiplier=float(geometry["target_multiplier"]),
+                    fee_bps_per_side=fee_bps_per_side,
+                    slippage_bps_per_side=slippage_bps_per_side,
+                    funding_events=events,
+                    max_holding_candles=max_holding_candles,
+                )
+                db.execute(
+                    """UPDATE adaptive_entry_exit_shadow SET
+                       status=?,entry_time_ms=?,entry_price=?,stop_price=?,target_price=?,
+                       exit_time_ms=?,exit_price=?,exit_reason=?,gross_return_pct=?,fees_pct=?,
+                       slippage_pct=?,funding_return_pct=?,net_return_pct=?,
+                       max_favorable_excursion_pct=?,max_adverse_excursion_pct=?,candles_held=?,
+                       metadata_json=?,updated_at=? WHERE trade_key=?""",
+                    (
+                        result["status"], result.get("entry_time_ms"), result.get("entry_price"),
+                        result.get("stop_price"), result.get("target_price"), result.get("exit_time_ms"),
+                        result.get("exit_price"), result.get("exit_reason"), result.get("gross_return_pct"),
+                        result.get("fees_pct"), result.get("slippage_pct"), result.get("funding_return_pct"),
+                        result.get("net_return_pct"), result.get("max_favorable_excursion_pct"),
+                        result.get("max_adverse_excursion_pct"), result.get("candles_held"),
+                        json.dumps({
+                            "mode": SHADOW_MODE,
+                            "simulation_policy": "FORWARD_ONLY_AFTER_ACTIVATION_V3",
+                            "exchange_mutations": 0, "live_order_submission": False,
+                            "funding_coverage_verified": bool(funding_coverage_verified),
+                            "cost_assumptions": {"fee_bps_per_side": fee_bps_per_side, "slippage_bps_per_side": slippage_bps_per_side},
+                        }, sort_keys=True),
+                        datetime.now(timezone.utc).isoformat(), trade_key,
+                    ),
+                )
+                blocked_until[geometry_key] = int(result.get("exit_time_ms") or latest_time)
+                updated += 1
+
+            new_indexes = [
+                index for index in range(59, len(candles) - 1)
+                if int(candles[index]["time"]) > last_processed
+            ]
+            max_processed = last_processed
+            for index in new_indexes:
+                signal_time = int(candles[index]["time"])
+                max_processed = max(max_processed, signal_time)
+                decision = select_regime_aware_strategy(candles[:index + 1])
+                strategy = str(decision.get("strategy_id") or "NONE")
+                side = decision.get("side")
+                if side not in {"LONG", "SHORT"}:
+                    continue
+                for geometry in selected:
+                    selected_strategy = geometry.get("strategy_id")
+                    if selected_strategy is not None and selected_strategy != strategy:
+                        continue
+                    if selected_strategy is not None and selected_strategy not in {
+                        "TREND_FOLLOWING", "MOMENTUM", "MEAN_REVERSION", "BREAKOUT"
+                    }:
+                        raise ValueError("invalid_shadow_strategy_filter")
+                    stop_atr = float(geometry["stop_atr"])
+                    target_multiplier = float(geometry["target_multiplier"])
+                    if not (0.1 <= stop_atr <= 5 and 0.1 <= target_multiplier <= 5):
+                        raise ValueError("invalid_shadow_geometry")
+                    geometry_key = f"{selected_strategy or '*'}|{stop_atr:g}|{target_multiplier:g}"
+                    if signal_time <= blocked_until.get(geometry_key, -1):
+                        continue
+                    result = _simulate(
+                        candles, index, stop_atr=stop_atr, target_multiplier=target_multiplier,
+                        fee_bps_per_side=fee_bps_per_side, slippage_bps_per_side=slippage_bps_per_side,
+                        funding_events=events, max_holding_candles=max_holding_candles,
+                    )
+                    if result.get("status") == "REJECTED":
+                        continue
+                    trade_key = (
+                        f"{canonical}|15m|{signal_time}|{strategy}|{side}|"
+                        f"{stop_atr:g}|{target_multiplier:g}|v3"
+                    )
+                    metadata = {
+                        "mode": SHADOW_MODE,
+                        "simulation_policy": "FORWARD_ONLY_AFTER_ACTIVATION_V3",
+                        "exchange_mutations": 0, "live_order_submission": False,
+                        "funding_events_observed": len(events),
+                        "funding_coverage_verified": bool(funding_coverage_verified),
+                        "cost_assumptions": {"fee_bps_per_side": fee_bps_per_side, "slippage_bps_per_side": slippage_bps_per_side},
+                        "limitations": [
+                            "Only candles newer than the durable activation cursor are eligible.",
+                            "Hypothetical next-bar-open fills; no live fill claim.",
+                            "Intrabar stop/target ambiguity resolves to stop first.",
+                        ],
+                    }
+                    values = {
+                        "trade_key": trade_key, "symbol": canonical, "timeframe": "15m",
+                        "signal_time_ms": signal_time, "strategy_id": strategy, "side": side,
+                        "geometry_json": json.dumps(geometry, sort_keys=True), "status": result["status"],
+                        "entry_time_ms": result.get("entry_time_ms"), "entry_price": result.get("entry_price"),
+                        "stop_price": result.get("stop_price"), "target_price": result.get("target_price"),
+                        "exit_time_ms": result.get("exit_time_ms"), "exit_price": result.get("exit_price"),
+                        "exit_reason": result.get("exit_reason"), "gross_return_pct": result.get("gross_return_pct"),
+                        "fees_pct": result.get("fees_pct"), "slippage_pct": result.get("slippage_pct"),
+                        "funding_return_pct": result.get("funding_return_pct"), "net_return_pct": result.get("net_return_pct"),
+                        "max_favorable_excursion_pct": result.get("max_favorable_excursion_pct"),
+                        "max_adverse_excursion_pct": result.get("max_adverse_excursion_pct"),
+                        "candles_held": result.get("candles_held"), "simulation_version": 3,
+                        "metadata_json": json.dumps(metadata, sort_keys=True),
+                        "updated_at": datetime.now(timezone.utc).isoformat(),
+                    }
+                    columns = list(values)
+                    placeholders = ",".join("?" for _ in columns)
+                    assignments = ",".join(f"{name}=excluded.{name}" for name in columns if name != "trade_key")
+                    db.execute(
+                        f"INSERT INTO adaptive_entry_exit_shadow ({','.join(columns)}) VALUES ({placeholders}) "
+                        f"ON CONFLICT(trade_key) DO UPDATE SET {assignments}",
+                        [values[name] for name in columns],
+                    )
+                    blocked_until[geometry_key] = int(result.get("exit_time_ms") or latest_time)
+                    created += 1
+
+            if max_processed > last_processed:
+                db.execute(
+                    "UPDATE adaptive_entry_exit_shadow_cursor SET last_signal_time_ms=?,updated_at=? "
+                    "WHERE symbol=? AND timeframe='15m'",
+                    (max_processed, datetime.now(timezone.utc).isoformat(), canonical),
+                )
+        return {
+            "mode": "FORWARD_ONLY_AFTER_ACTIVATION",
+            "symbol": canonical, "initialized": False,
+            "signals_created": created, "open_or_updated": updated,
+            "exchange_mutations": 0, "live_order_submission": False,
+        }
+    finally:
+        db.close()
+
+
+
+def list_shadow_trades(
+    symbol: str | None = None, limit: int = 100, *,
+    simulation_version: int = 3, db_path: str | None = None,
+) -> list[dict[str, Any]]:
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
+        raise ValueError("invalid_shadow_history_limit")
+    if simulation_version not in {2, 3}:
+        raise ValueError("invalid_shadow_simulation_version")
+    db = _connect(db_path)
+    try:
+        query = "SELECT trade_key,symbol,timeframe,signal_time_ms,strategy_id,side,status,entry_time_ms,entry_price,stop_price,target_price,exit_time_ms,exit_price,exit_reason,gross_return_pct,fees_pct,slippage_pct,funding_return_pct,net_return_pct,max_favorable_excursion_pct,max_adverse_excursion_pct,candles_held,simulation_version,metadata_json FROM adaptive_entry_exit_shadow WHERE simulation_version=?"
+        args: list[Any] = [simulation_version]
         if symbol:
             query += " AND symbol=?"
             args.append(symbol.strip().upper())
@@ -334,12 +543,17 @@ def list_shadow_trades(symbol: str | None = None, limit: int = 100, *, db_path: 
         db.close()
 
 
-def summarize_shadow_trades(symbol: str | None = None, *, db_path: str | None = None) -> dict[str, Any]:
+def summarize_shadow_trades(
+    symbol: str | None = None, *, simulation_version: int = 3,
+    db_path: str | None = None,
+) -> dict[str, Any]:
     """Return aggregate hypothetical outcomes without reading or mutating exchange state."""
+    if simulation_version not in {2, 3}:
+        raise ValueError("invalid_shadow_simulation_version")
     db = _connect(db_path)
     try:
-        where = " WHERE simulation_version=2"
-        args = []
+        where = " WHERE simulation_version=?"
+        args = [simulation_version]
         if symbol:
             where += " AND symbol=?"
             args.append(symbol.strip().upper())

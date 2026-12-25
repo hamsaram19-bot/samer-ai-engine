@@ -44,8 +44,9 @@ class SpotMarketSnapshotTests(unittest.TestCase):
     def test_unclosed_last_candle_is_not_used(self):
         klines = list(self.klines)
         klines[-1] = [self.now - 100, "100", "102", "99", "101", "10"]
-        with self.assertRaisesRegex(SpotAdapterError, "insufficient_closed"):
-            self.normalize(klines=klines)
+        result = self.normalize(klines=klines)
+        self.assertEqual(result["closed_candle_count"], 60)
+        self.assertEqual(result["candles"][-1]["time"], self.now - 2 * 900_000)
 
     def test_server_clock_skew_fails_closed(self):
         with self.assertRaisesRegex(SpotAdapterError, "server_time_skew"):

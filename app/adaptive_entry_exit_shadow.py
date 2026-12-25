@@ -77,6 +77,13 @@ DEFAULT_CANDIDATES: dict[str, tuple[dict[str, Any], ...]] = {
             "target_horizon_minutes": 60,
             "max_holding_candles": 24,
         },
+        {
+            "strategy_id": "BREAKOUT",
+            "stop_atr": 0.5,
+            "target_multiplier": 6.0,
+            "target_horizon_minutes": 60,
+            "max_holding_candles": 24,
+        },
     ),
 }
 ACTIVE_ENTRY_SHADOW_SYMBOLS = frozenset(

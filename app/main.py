@@ -1929,6 +1929,7 @@ async def adaptive_strategy_backtest(
     compare_stop_geometry: bool = Query(False),
     compare_exit_geometry: bool = Query(False),
     compare_strategy_exit_geometry: bool = Query(False),
+    strategy_id_filter: str | None = Query(None),
     compare_freqtrade_reference: bool = Query(False),
 ):
     """Cost-aware adaptive strategy backtest with chronological holdout; no exchange mutations."""
@@ -2006,12 +2007,21 @@ async def adaptive_strategy_backtest(
             else "AVAILABLE_PARTIAL_POSSIBLE"
         )
     try:
+        if strategy_id_filter is not None:
+            allowed_strategy_ids = {"TREND_FOLLOWING", "MOMENTUM", "MEAN_REVERSION", "BREAKOUT"}
+            if not compare_strategy_exit_geometry or strategy_id_filter not in allowed_strategy_ids:
+                raise ValueError("invalid_strategy_id_filter")
         backtest_function = (
             compare_samer_to_freqtrade_reference if compare_freqtrade_reference
+            else compare_exit_geometry_out_of_sample if compare_strategy_exit_geometry and strategy_id_filter
             else compare_strategy_exit_geometry_out_of_sample if compare_strategy_exit_geometry
             else compare_exit_geometry_out_of_sample if compare_exit_geometry
             else compare_stop_geometry_out_of_sample if compare_stop_geometry
             else run_regime_adaptive_backtest
+        )
+        backtest_kwargs = (
+            {"strategy_id_filter": strategy_id_filter}
+            if compare_strategy_exit_geometry and strategy_id_filter else {}
         )
         result = await _run_adaptive_backtest_cpu(
             backtest_function,
@@ -2020,6 +2030,7 @@ async def adaptive_strategy_backtest(
             slippage_bps_per_side=slippage_bps_per_side,
             funding_events=funding_events,
             funding_coverage_verified=funding_coverage_verified,
+            **backtest_kwargs,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=f"adaptive_backtest_invalid:{str(exc)[:100]}") from None

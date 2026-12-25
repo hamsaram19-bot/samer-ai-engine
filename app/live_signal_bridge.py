@@ -914,7 +914,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         contract_multiplier=multiplier,
         contract_precision=precision,
     )
-    effective_risk_budget, _minimum_sizing_exception = _risk_budget_with_exchange_minimum(
+    effective_risk_budget, _ = _risk_budget_with_exchange_minimum(
         minimum_compliant_underlying=minimum_underlying_compliant,
         net_loss_per_underlying=net_loss_per_underlying,
         adaptive_risk_budget_usdt=adaptive_risk.quantity_risk_budget_usdt,
@@ -1099,7 +1099,7 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
             "max_leverage": format(policy.max_leverage, "f"),
             "max_single_position_notional_pct": None,
             "quantity_policy": "minimum_exchange_quantity_must_fit_adaptive_per_trade_risk_and_remaining_5pct_portfolio_headroom_and_margin",
-            "minimum_sizing_exception_used": minimum_sizing_exception,
+            "minimum_sizing_exception_used": False,
             "minimum_compliant_quantity_underlying": format(minimum_underlying_compliant, "f"),
             "effective_candidate_risk_budget_usdt": format(effective_risk_budget, "f"),
             "margin_headroom_reserve_multiple": format(LIVE_MARGIN_HEADROOM_MULTIPLE, "f"),

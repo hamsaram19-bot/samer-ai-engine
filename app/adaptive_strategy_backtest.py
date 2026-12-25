@@ -39,15 +39,15 @@ def _projected_funding_at_entry(
         (event for event in reversed(normalized_events) if event[0] <= signal_time_ms),
         None,
     )
-    if observed is None or observed[2] is None or observed[2] <= 0:
+    if observed is None or observed[2] is None or not 0 < observed[2] <= 168:
         return 0.0, minimum_periods, False
     stamp, rate, period_hours = observed
     period_ms = int(period_hours * 3_600_000)
     if period_ms <= 0:
         return 0.0, minimum_periods, False
     next_settlement = stamp + period_ms
-    while next_settlement <= signal_time_ms:
-        next_settlement += period_ms
+    if next_settlement <= signal_time_ms:
+        next_settlement += ((signal_time_ms - next_settlement) // period_ms + 1) * period_ms
     horizon_end = signal_time_ms + int(horizon_hours * 3_600_000)
     scheduled = (
         int((horizon_end - next_settlement) // period_ms) + 1
@@ -421,6 +421,7 @@ def run_regime_adaptive_backtest(
             "pretrade_net_target_reward_pct": round(pretrade_net_reward_pct, 5),
             "pretrade_net_stop_loss_pct": round(pretrade_net_loss_pct, 5),
             "pretrade_funding_rate": round(funding_rate_at_entry, 8),
+            "pretrade_funding_rate_source": "LAST_SETTLED_TOOBIT_RATE_PROXY" if funding_observation_available else "UNAVAILABLE",
             "pretrade_funding_periods_assumed": funding_periods_at_entry,
             "pretrade_funding_observation_available": funding_observation_available,
             "target_hit": bool(exit_reason == "TAKE_PROFIT"),

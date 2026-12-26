@@ -82,6 +82,8 @@ class FakeRecoveryClient:
             {"symbol": "BTC-SWAP-USDT", "positionSide": "LONG", "status": "ORDER_NEW", "orderId": "tp-1", "stopOrderType": "TAKE_PROFIT", "stopType": "FIXED_STOP", "stopPrice": "120", "triggerBy": "MARK_PRICE", "origQty": "2"},
         ]
         self.canceled = []
+        self.lose_resize_ack = False
+        self.resize_calls = 0
 
     async def get_close_order_v1(self, *, symbol, orig_client_order_id):
         return {"data": {
@@ -107,6 +109,7 @@ class FakeRecoveryClient:
 
     async def set_trading_stop(self, *, symbol, side, stop_loss, take_profit,
                                sl_trigger_by, tp_trigger_by, sl_size, tp_size):
+        self.resize_calls += 1
         self.active_algo = [
             {"symbol": symbol, "positionSide": side, "status": "ORDER_NEW", "orderId": "sl-new",
              "stopOrderType": "STOP_LOSS", "stopType": "FIXED_STOP", "stopPrice": stop_loss,
@@ -115,6 +118,9 @@ class FakeRecoveryClient:
              "stopOrderType": "TAKE_PROFIT", "stopType": "FIXED_STOP", "stopPrice": take_profit,
              "triggerBy": tp_trigger_by, "origQty": tp_size},
         ]
+        if self.lose_resize_ack:
+            self.lose_resize_ack = False
+            raise TimeoutError("resize_applied_ack_lost")
         return {"code": 200, "data": {"success": True}}
 
     async def cancel_algo_order_v2(self, *, order_id):
@@ -142,6 +148,10 @@ class TimeExitRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 "protection": {
                     "stop_loss_order_id": "sl-1",
                     "take_profit_order_id": "tp-1",
+                    "stop_loss_price": "90",
+                    "take_profit_price": "120",
+                    "sl_trigger_by": "CONTRACT_PRICE",
+                    "tp_trigger_by": "MARK_PRICE",
                 },
             },
         )
@@ -167,6 +177,20 @@ class TimeExitRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('"stop_loss_order_id":"sl-new"', saved)
         self.assertIn('"take_profit_order_id":"tp-new"', saved)
         self.assertEqual(result["close_order_resubmissions"], 0)
+
+
+    async def test_restart_recovers_lost_resize_ack_by_exact_saved_geometry_without_second_mutation(self):
+        client = FakeRecoveryClient(order_status="CANCELED", executed="1", position="1", available="1")
+        client.lose_resize_ack = True
+        first = await recover_pending_time_exit_intents(client=client, ledger=self.ledger)
+        self.assertEqual(first["outcomes"][0]["state"], "PARTIAL_RECOVERY_REQUIRED")
+        self.assertEqual(client.resize_calls, 1)
+        second = await recover_pending_time_exit_intents(client=client, ledger=self.ledger)
+        self.assertEqual(second["outcomes"][0]["state"], "PARTIAL_PROTECTION_VERIFIED")
+        self.assertEqual(client.resize_calls, 1)
+        saved = self.ledger.get("owned-btc-long")["recovery_metadata_json"]
+        self.assertIn('"stop_loss_order_id":"sl-new"', saved)
+        self.assertIn('"take_profit_order_id":"tp-new"', saved)
 
     async def test_flat_position_without_full_fill_keeps_protection(self):
         client = FakeRecoveryClient(order_status="CANCELED", executed="1", position="0", available="0")

@@ -25,7 +25,7 @@ EXIT_GEOMETRY_CANDIDATES: dict[str, tuple[dict[str, Any], ...]] = {
             "stop_atr": 0.5,
             "target_multiplier": 2.5,
             "target_horizon_minutes": 60,
-            "max_holding_candles": 24,
+            "max_holding_candles": None,
         },
     ),
     "CATI-SWAP-USDT": (
@@ -34,7 +34,7 @@ EXIT_GEOMETRY_CANDIDATES: dict[str, tuple[dict[str, Any], ...]] = {
             "stop_atr": 0.5,
             "target_multiplier": 4.0,
             "target_horizon_minutes": 60,
-            "max_holding_candles": 24,
+            "max_holding_candles": None,
         },
     ),
     "ADA-SWAP-USDT": (),
@@ -45,7 +45,7 @@ EXIT_GEOMETRY_CANDIDATES: dict[str, tuple[dict[str, Any], ...]] = {
             "stop_atr": 0.5,
             "target_multiplier": 4.0,
             "target_horizon_minutes": 60,
-            "max_holding_candles": 24,
+            "max_holding_candles": None,
         },
     ),
 }
@@ -69,17 +69,18 @@ def resolve_strategy_exit_geometry(symbol: str, strategy_id: str) -> dict[str, A
     horizon = int(geometry.get("target_horizon_minutes", 0))
     stop_atr = float(geometry.get("stop_atr", 0))
     target_multiplier = float(geometry.get("target_multiplier", 0))
-    max_hold = int(geometry.get("max_holding_candles", 0))
+    raw_max_hold = geometry.get("max_holding_candles")
+    max_hold = None if raw_max_hold is None else int(raw_max_hold)
     if (
         horizon not in SUPPORTED_EXIT_HORIZONS
         or not math.isfinite(stop_atr) or not 0.1 <= stop_atr <= 5.0
         or not math.isfinite(target_multiplier) or not 0.1 <= target_multiplier <= MAX_TARGET_MULTIPLIER
-        or not 1 <= max_hold <= 200
+        or (max_hold is not None and not 1 <= max_hold <= 200)
     ):
         raise ValueError("invalid_strategy_exit_geometry")
     geometry["geometry_id"] = (
         f"{canonical}|{strategy}|{horizon}|{stop_atr:g}|"
-        f"{target_multiplier:g}|{max_hold}|OOS_V1"
+        f"{target_multiplier:g}|{'NO_TIME_EXIT' if max_hold is None else max_hold}|OOS_V2"
     )
     return geometry
 
@@ -105,7 +106,7 @@ def validate_signal_exit_geometry(
 def build_strategy_exit_prices(
     *, side: str, entry_price: Any, objective: dict[str, Any],
     geometry: dict[str, Any], fallback_atr: Any | None = None,
-) -> dict[str, float]:
+) -> dict[str, Any]:
     """Build stop/target using the exact same ATR and target projection as Shadow."""
     normalized_side = str(side or "").strip().upper()
     if normalized_side not in {"LONG", "SHORT"}:
@@ -153,5 +154,5 @@ def build_strategy_exit_prices(
         "stop_distance_atr": stop_distance / objective_atr,
         "target_distance_atr": abs(target - entry) / objective_atr,
         "target_horizon_minutes": horizon,
-        "max_holding_candles": int(geometry["max_holding_candles"]),
+        "max_holding_candles": geometry.get("max_holding_candles"),
     }

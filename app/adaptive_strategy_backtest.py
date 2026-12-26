@@ -620,7 +620,7 @@ def run_regime_adaptive_backtest(
             "mean_net_reward_risk_ratio": round(
                 sum(trade["net_reward_risk_ratio"] for trade in closed_trades if trade["net_reward_risk_ratio"] is not None)
                 / max(1, sum(1 for trade in closed_trades if trade["net_reward_risk_ratio"] is not None)), 5
-            ) if trades else None,
+            ) if closed_trades else None,
             "trades_with_non_positive_net_target_reward": sum(1 for trade in closed_trades if trade["net_target_reward_pct"] <= 0),
             "mean_holding_candles": round(
                 sum(trade["holding_candles"] for trade in closed_trades) / len(closed_trades), 3

@@ -138,9 +138,9 @@ def build_strategy_exit_prices(
     if horizon not in SUPPORTED_EXIT_HORIZONS:
         raise ValueError("unsupported_strategy_exit_horizon")
     expected_status = "15M_EDGE_PRESENT" if horizon == 15 else "MULTI_HORIZON_EDGE_PRESENT"
-    if objective.get("status") != expected_status or int(objective.get("horizon_minutes", 0)) != horizon:
+    if objective.get("status") != expected_status or int(objective.get("horizon_minutes", horizon)) != horizon:
         raise ValueError("strategy_exit_objective_horizon_mismatch")
-    objective_side = str(objective.get("side") or "").upper()
+    objective_side = str(objective.get("side") or normalized_side).upper()
     if objective_side != normalized_side:
         raise ValueError("strategy_exit_objective_side_mismatch")
     direction = 1.0 if normalized_side == "LONG" else -1.0

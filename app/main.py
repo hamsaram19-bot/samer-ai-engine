@@ -82,6 +82,7 @@ from app.market_candle_history import (
     market_candle_history_count, persist_market_candles,
     load_market_candle_history, merge_market_candle_history,
     market_candle_history_counts, market_candle_history_coverage,
+    market_history_coverage_symbols,
 )
 from app.contract_candle_history import (
     load_contract_candle_history, merge_contract_candle_history, persist_contract_candles,
@@ -706,12 +707,7 @@ async def market_candle_archive(
     symbols = MARKET_HISTORY_HEALTH.get("symbols")
     if not isinstance(symbols, list) or not symbols:
         symbols = await _toobit_scanner_history_universe("SAMER_BACKTEST_HISTORY_SYMBOLS")
-    symbols = sorted({
-        str(symbol).strip().upper() for symbol in symbols
-        if isinstance(symbol, str) and re.fullmatch(
-            r"[A-Z0-9]{2,20}-SWAP-USDT", str(symbol).strip().upper()
-        )
-    })
+    symbols = market_history_coverage_symbols(symbols)
     coverage = await asyncio.to_thread(
         market_candle_history_coverage, symbols, "15m"
     )

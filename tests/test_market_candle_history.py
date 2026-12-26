@@ -8,6 +8,7 @@ from app.market_candle_history import (
     market_candle_history_count,
     market_candle_history_counts,
     market_candle_history_coverage,
+    market_history_coverage_symbols,
     merge_market_candle_history,
     persist_market_candles,
     mark_market_history_backfill_attempted,
@@ -34,6 +35,15 @@ class MarketCandleHistoryTests(unittest.TestCase):
             "close": close,
             "volume": "12.5",
         }
+
+    def test_coverage_symbol_filter_keeps_long_scanner_contract_bases(self):
+        long_symbol = "LONGBASE12345678901234567890-SWAP-USDT"
+        self.assertEqual(
+            market_history_coverage_symbols([
+                "BTC-SWAP-USDT", long_symbol, "bad symbol", "BTC-SWAP-USDT",
+            ]),
+            ["BTC-SWAP-USDT", long_symbol],
+        )
 
     def test_persists_closed_candles_and_upserts_by_symbol_interval_time(self):
         stamps = [self.last_closed - index * self.interval for index in range(3, -1, -1)]

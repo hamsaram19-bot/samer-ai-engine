@@ -89,7 +89,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
             "strategy_id": "BREAKOUT",
             "expected_horizon_minutes": 60,
             "exit_geometry": geometry,
-            "stop_loss": "49950",
+            "stop_loss": "49980",
             "take_profit": "52000",
             "trade_objective": {
                 "policy_version": "samer-60m-aggregate-objective-v1",
@@ -488,7 +488,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                 "strategy_id": "BREAKOUT",
                 "entry_price": "50000",
                 "expected_horizon_minutes": 60,
-                "stop_loss": "49950",
+                "stop_loss": "49980",
                 "take_profit": "52000",
                 "exit_geometry": geometry,
                 "trade_objective": {

@@ -1001,6 +1001,13 @@ class ToobitV2OrderClient:
             raise ValueError("invalid_futures_symbol")
         return await self.list_open_algo_orders_all(symbol=normalized, page_size=20, max_pages=20)
 
+    async def list_open_tpsl_orders(self, *, symbol: str) -> dict[str, Any]:
+        """Read normalized V1 fixed/trailing TP/SL rows including price and size."""
+        normalized = str(symbol).upper()
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
+            raise ValueError("invalid_futures_symbol")
+        return await self._list_open_tpsl_orders_v1(normalized=normalized)
+
     async def amend_fixed_tpsl_order(
         self,
         *,

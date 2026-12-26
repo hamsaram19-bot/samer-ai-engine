@@ -52,6 +52,24 @@ class ToobitContractCandleHistoryWorkerTests(unittest.TestCase):
         self.assertEqual(batch, ["NEAR-SWAP-USDT"])
         self.assertEqual(cursor, 0)
 
+    def test_history_batch_skips_temporarily_cooling_failed_symbols(self):
+        symbols = [
+            "BTC-SWAP-USDT", "CATI-SWAP-USDT", "DOGE-SWAP-USDT",
+            "NEAR-SWAP-USDT",
+        ]
+        counts = {symbol: 0 for symbol in symbols}
+        batch, cursor = toobit_contract_history_select_batch(
+            symbols, counts, 0, batch_size=2,
+            cooldown_symbols={"BTC-SWAP-USDT", "CATI-SWAP-USDT"},
+        )
+        self.assertEqual(batch, ["DOGE-SWAP-USDT", "NEAR-SWAP-USDT"])
+        self.assertEqual(cursor, 0)
+        batch, _ = toobit_contract_history_select_batch(
+            symbols, counts, cursor, batch_size=2,
+            cooldown_symbols=set(symbols),
+        )
+        self.assertEqual(batch, [])
+
     def test_history_refresh_rotates_and_empty_universe_is_safe(self):
         symbols = ["BTC-SWAP-USDT", "CATI-SWAP-USDT", "DOGE-SWAP-USDT"]
         counts = {symbol: 100 for symbol in symbols}

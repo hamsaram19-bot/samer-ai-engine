@@ -102,6 +102,9 @@ class FakeRecoveryClient:
         return {"data": list(self.active_algo)}
 
 
+    async def list_open_tpsl_orders(self, *, symbol):
+        return {"data": list(self.algos if hasattr(self, 'algos') else self.active_algo)}
+
     async def set_trading_stop(self, *, symbol, side, stop_loss, take_profit,
                                sl_trigger_by, tp_trigger_by, sl_size, tp_size):
         self.active_algo = [

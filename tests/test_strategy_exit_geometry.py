@@ -12,8 +12,9 @@ class StrategyExitGeometryTests(unittest.TestCase):
     def test_only_exact_oos_qualified_symbol_strategy_pairs_resolve(self):
         self.assertIsNone(resolve_strategy_exit_geometry("BTC-SWAP-USDT", "TREND_FOLLOWING"))
         self.assertIsNone(resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "TREND_FOLLOWING"))
+        self.assertIsNone(resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT", require_live_eligible=False))
         self.assertIsNone(resolve_strategy_exit_geometry("UNKNOWN-SWAP-USDT", "BREAKOUT"))
-        geometry = resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT")
+        geometry = resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT", require_live_eligible=False)
         self.assertEqual(geometry["target_horizon_minutes"], 60)
         self.assertEqual(geometry["stop_atr"], 0.5)
         self.assertEqual(geometry["target_multiplier"], 4.0)
@@ -21,7 +22,7 @@ class StrategyExitGeometryTests(unittest.TestCase):
         self.assertTrue(geometry["geometry_id"].endswith("|NO_TIME_EXIT|OOS_V2"))
 
     def test_long_and_short_levels_match_shadow_geometry_formula(self):
-        geometry = resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT")
+        geometry = resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT", require_live_eligible=False)
         long_objective = {
             "status": "MULTI_HORIZON_EDGE_PRESENT",
             "side": "LONG",
@@ -51,7 +52,7 @@ class StrategyExitGeometryTests(unittest.TestCase):
         self.assertEqual(short_levels["take_profit"], 96.0)
 
     def test_wrong_side_target_fails_closed(self):
-        geometry = resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT")
+        geometry = resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT", require_live_eligible=False)
         with self.assertRaisesRegex(ValueError, "target_wrong_side"):
             build_strategy_exit_prices(
                 side="LONG", entry_price=100.0,
@@ -64,14 +65,14 @@ class StrategyExitGeometryTests(unittest.TestCase):
             )
 
     def test_signal_geometry_must_match_registered_candidate_exactly(self):
-        geometry = resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT")
+        geometry = resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT", require_live_eligible=False)
         self.assertEqual(
-            validate_signal_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT", geometry),
+            validate_signal_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT", geometry, require_live_eligible=False),
             geometry,
         )
         altered = {**geometry, "target_multiplier": 3.0}
         with self.assertRaisesRegex(ValueError, "geometry_mismatch"):
-            validate_signal_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT", altered)
+            validate_signal_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT", altered, require_live_eligible=False)
 
     def test_registry_contains_only_active_oos_symbols(self):
         self.assertEqual(

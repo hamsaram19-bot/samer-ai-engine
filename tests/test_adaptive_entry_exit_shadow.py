@@ -33,6 +33,39 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_default_geometry_stays_open_until_stop_or_target_without_time_exit(self):
+        bars = candles(100)
+        for bar in bars:
+            bar.update({"high": 100.1, "low": 99.9, "open": 100.0, "close": 100.0})
+        decision = {
+            "side": "LONG", "strategy_id": "TREND_FOLLOWING",
+            "setup_score": 0.9, "atr": 1.0,
+        }
+        objective = {
+            "status": "MULTI_HORIZON_EDGE_PRESENT",
+            "side": "LONG", "horizon_minutes": 60,
+            "atr_horizon": 1.0, "expected_move_atr": 0.5,
+            "target_price": 101.0,
+        }
+        with patch.object(shadow, "select_regime_aware_strategy", return_value=decision), \\
+             patch.object(shadow, "evaluate_multi_horizon_trade_objective", return_value=objective):
+            open_result = shadow._simulate(
+                bars, 60, stop_atr=0.5, target_multiplier=4.0,
+                fee_bps_per_side=5.0, slippage_bps_per_side=10.0,
+                funding_events=[], max_holding_candles=None,
+                target_horizon_minutes=60,
+            )
+            capped_result = shadow._simulate(
+                bars, 60, stop_atr=0.5, target_multiplier=4.0,
+                fee_bps_per_side=5.0, slippage_bps_per_side=10.0,
+                funding_events=[], max_holding_candles=24,
+                target_horizon_minutes=60,
+            )
+        self.assertEqual(open_result["status"], "OPEN")
+        self.assertIsNone(open_result.get("exit_time_ms"))
+        self.assertEqual(capped_result["status"], "CLOSED")
+        self.assertEqual(capped_result["exit_reason"], "MAX_HOLD")
+
     def test_enters_on_next_bar_open_and_deduplicates_replay(self):
         bars = candles()
         bars[60].update({"open": 101.0, "high": 101.2, "low": 100.8, "close": 101.0})

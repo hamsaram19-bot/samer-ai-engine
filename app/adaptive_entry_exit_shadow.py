@@ -31,22 +31,7 @@ SUPPORTED_ENTRY_SHADOW_SYMBOLS = frozenset({
 
 DEFAULT_CANDIDATES: dict[str, tuple[dict[str, Any], ...]] = {
     "BTC-SWAP-USDT": (),
-    "ETH-SWAP-USDT": (
-        {
-            "strategy_id": "TREND_FOLLOWING",
-            "stop_atr": 0.75,
-            "target_multiplier": 3.5,
-            "target_horizon_minutes": 15,
-            "max_holding_candles": 20,
-        },
-        {
-            "strategy_id": "TREND_FOLLOWING",
-            "stop_atr": 0.75,
-            "target_multiplier": 3.0,
-            "target_horizon_minutes": 60,
-            "max_holding_candles": 24,
-        },
-    ),
+    "ETH-SWAP-USDT": (),
     # Retired after the refreshed 3,500-candle OOS screen failed the
     # minimum sample / walk-forward eligibility gates. Keep symbol support
     # for read-only history and maintenance of any pre-existing open rows.
@@ -54,10 +39,10 @@ DEFAULT_CANDIDATES: dict[str, tuple[dict[str, Any], ...]] = {
     "DOGE-SWAP-USDT": (
         {
             "strategy_id": "TREND_FOLLOWING",
-            "stop_atr": 1.0,
-            "target_multiplier": 5.0,
-            "target_horizon_minutes": 15,
-            "max_holding_candles": 20,
+            "stop_atr": 0.5,
+            "target_multiplier": 2.5,
+            "target_horizon_minutes": 60,
+            "max_holding_candles": 24,
         },
     ),
     "CATI-SWAP-USDT": (
@@ -77,23 +62,8 @@ DEFAULT_CANDIDATES: dict[str, tuple[dict[str, Any], ...]] = {
             "target_horizon_minutes": 60,
             "max_holding_candles": 24,
         },
-        {
-            "strategy_id": "BREAKOUT",
-            "stop_atr": 0.5,
-            "target_multiplier": 6.0,
-            "target_horizon_minutes": 60,
-            "max_holding_candles": 24,
-        },
     ),
-    "GWEI-SWAP-USDT": (
-        {
-            "strategy_id": "TREND_FOLLOWING",
-            "stop_atr": 0.5,
-            "target_multiplier": 2.5,
-            "target_horizon_minutes": 15,
-            "max_holding_candles": 20,
-        },
-    ),
+    "GWEI-SWAP-USDT": (),
 }
 ACTIVE_ENTRY_SHADOW_SYMBOLS = frozenset(
     symbol for symbol, geometries in DEFAULT_CANDIDATES.items() if geometries

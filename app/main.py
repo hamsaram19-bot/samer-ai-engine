@@ -5677,16 +5677,18 @@ async def live_risk_learning_background_worker():
         await asyncio.sleep(300)
 
 
-def _read_staged_profit_pending_safely(ledger):
-    """Fail closed when the staged-profit ledger cannot be read; never kill the paper worker."""
+def _read_staged_profit_pending_safely(ledger, database_path):
+    """Create/read the staged ledger defensively; storage faults must not kill the worker."""
     try:
-        return ledger.list_pending(limit=1), True
+        if ledger is None:
+            ledger = SQLiteStagedProfitLedger(database_path)
+        return ledger, ledger.list_pending(limit=1), True
     except Exception as exc:
         logger.error(
             "STAGED_PROFIT_PENDING_INTENT_READ_FAILED error=%s",
             type(exc).__name__,
         )
-        return [], False
+        return ledger, [], False
 
 
 async def paper_worker():
@@ -5695,6 +5697,8 @@ async def paper_worker():
         # attempt times out or providers are unavailable, the normal news gate
         # still rejects entries rather than treating startup as clean news.
         await wait_for_initial_intelligence_refresh(INTELLIGENCE_INITIAL_REFRESH_DONE)
+    staged_db_path = os.getenv("SAMER_SQLITE_PATH", "/data/samer.db")
+    staged_ledger = None
     while True:
         try:
             await paper_scan_once()
@@ -5743,10 +5747,8 @@ async def paper_worker():
         staged_profit_armed = os.getenv(
             "SAMER_TOOBIT_STAGED_PROFIT_TAKING_ARMED", "false"
         ).strip().lower() in {"1", "true", "yes", "on"}
-        staged_db_path = os.getenv("SAMER_SQLITE_PATH", "/data/samer.db")
-        staged_ledger = SQLiteStagedProfitLedger(staged_db_path)
-        staged_pending, staged_pending_available = _read_staged_profit_pending_safely(
-            staged_ledger
+        staged_ledger, staged_pending, staged_pending_available = (
+            _read_staged_profit_pending_safely(staged_ledger, staged_db_path)
         )
         if staged_pending_available and should_run_staged_profit_executor(
             enabled=staged_profit_enabled,

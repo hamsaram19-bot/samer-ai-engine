@@ -902,8 +902,8 @@ def compare_multi_horizon_exit_geometry_out_of_sample(
     minimum_oos_trades: int = 20,
     strategy_id_filter: str | None = None,
 ) -> dict[str, Any]:
-    """Compare 15m/1h/4h objectives with horizon-matched ATR stops and holding windows."""
-    horizons = {15: 20, 60: 24, 240: 96}
+    """Compare 15m/1h/4h objectives with horizon-matched ATR stops and no synthetic time exit."""
+    horizons = {15: None, 60: None, 240: None}
     results = {}
     for horizon, max_hold in horizons.items():
         results[str(horizon)] = compare_exit_geometry_out_of_sample(

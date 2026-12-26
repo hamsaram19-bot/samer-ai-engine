@@ -360,13 +360,16 @@ def toobit_contract_history_select_batch(
     if not normalized:
         return [], 0
     pending = [symbol for symbol in normalized if int(stored_counts.get(symbol, 0) or 0) <= 0]
-    pool = pending or normalized
     if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
         raise ValueError("invalid_contract_history_batch_size")
-    start = max(0, int(cursor)) % len(pool)
-    count = min(batch_size, len(pool))
-    batch = [pool[(start + offset) % len(pool)] for offset in range(count)]
-    return batch, (start + count) % len(pool)
+    if pending:
+        # Keep failed first-backfill symbols in rotation without starving the
+        # remaining queue; the batch is refilled with the next pending symbols.
+        return pending[:batch_size], max(0, int(cursor))
+    start = max(0, int(cursor)) % len(normalized)
+    count = min(batch_size, len(normalized))
+    batch = [normalized[(start + offset) % len(normalized)] for offset in range(count)]
+    return batch, (start + count) % len(normalized)
 
 
 def live_candidate_is_selected(symbol: str, selected_symbols: set[str] | None) -> bool:

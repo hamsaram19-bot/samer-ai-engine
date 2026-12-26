@@ -155,7 +155,7 @@ class SQLiteTimeExitLedger:
 
     def mark_ambiguous(self, *, position_key: str, detail: str) -> dict[str, Any]:
         return self._transition(
-            position_key, {"SUBMITTING", "ACKNOWLEDGED"},
+            position_key, {"SUBMITTING", "ACKNOWLEDGED", "PARTIALLY_FILLED"},
             state="AMBIGUOUS", detail=str(detail)[:180],
         )
 

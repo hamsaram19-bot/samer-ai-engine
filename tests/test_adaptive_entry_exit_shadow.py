@@ -165,7 +165,7 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         )
         self.assertEqual(
             shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS,
-            frozenset({"DOGE-SWAP-USDT", "CATI-SWAP-USDT", "ADA-SWAP-USDT", "NEAR-SWAP-USDT"}),
+            frozenset({"DOGE-SWAP-USDT", "CATI-SWAP-USDT", "NEAR-SWAP-USDT"}),
         )
         self.assertEqual(shadow.DEFAULT_CANDIDATES["BTC-SWAP-USDT"], ())
         self.assertEqual(shadow.DEFAULT_CANDIDATES["SOL-SWAP-USDT"], ())
@@ -185,13 +185,7 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
             "target_horizon_minutes": 60,
             "max_holding_candles": 24,
         },))
-        self.assertEqual(shadow.DEFAULT_CANDIDATES["ADA-SWAP-USDT"], ({
-            "strategy_id": "TREND_FOLLOWING",
-            "stop_atr": 0.75,
-            "target_multiplier": 3.5,
-            "target_horizon_minutes": 60,
-            "max_holding_candles": 24,
-        },))
+        self.assertEqual(shadow.DEFAULT_CANDIDATES["ADA-SWAP-USDT"], ())
         self.assertEqual(shadow.DEFAULT_CANDIDATES["NEAR-SWAP-USDT"], ({
             "strategy_id": "BREAKOUT",
             "stop_atr": 0.5,
@@ -201,7 +195,7 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         },))
 
     def test_oos_candidates_run_forward_only_with_verified_funding(self):
-        for symbol in ("DOGE-SWAP-USDT", "CATI-SWAP-USDT", "ADA-SWAP-USDT"):
+        for symbol in ("DOGE-SWAP-USDT", "CATI-SWAP-USDT"):
             with self.subTest(symbol=symbol):
                 bars = candles(100)
                 baseline = shadow.process_forward_closed_candles(
@@ -443,7 +437,7 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
             )
         self.assertEqual(
             shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS,
-            frozenset({"DOGE-SWAP-USDT", "CATI-SWAP-USDT", "ADA-SWAP-USDT", "NEAR-SWAP-USDT"}),
+            frozenset({"DOGE-SWAP-USDT", "CATI-SWAP-USDT", "NEAR-SWAP-USDT"}),
         )
 
     def test_forward_shadow_waits_for_verified_funding_without_advancing_cursor(self):
@@ -503,23 +497,25 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         self.assertEqual(shadow.list_shadow_trades("BTC-SWAP-USDT", db_path=self.db_path), [])
         self.assertEqual(
             shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS,
-            frozenset({"DOGE-SWAP-USDT", "CATI-SWAP-USDT", "ADA-SWAP-USDT", "NEAR-SWAP-USDT"}),
+            frozenset({"DOGE-SWAP-USDT", "CATI-SWAP-USDT", "NEAR-SWAP-USDT"}),
         )
 
-    def test_sol_has_no_default_forward_entries_after_oos_qualification_expires(self):
-        bars = candles(100)
-        shadow.process_forward_closed_candles("SOL-SWAP-USDT", bars, db_path=self.db_path)
-        bars.extend(candles(102)[100:])
-        with patch.object(shadow, "select_regime_aware_strategy", return_value={
-            "side": "LONG", "strategy_id": "TREND_FOLLOWING", "setup_score": 0.9, "atr": 0.5,
-        }):
-            result = shadow.process_forward_closed_candles(
-                "SOL-SWAP-USDT", bars, funding_coverage_verified=True, db_path=self.db_path,
-            )
-        self.assertEqual(result["signals_created"], 0)
-        self.assertEqual(shadow.list_shadow_trades("SOL-SWAP-USDT", db_path=self.db_path), [])
-        self.assertEqual(shadow.DEFAULT_CANDIDATES["SOL-SWAP-USDT"], ())
-        self.assertIn("SOL-SWAP-USDT", shadow.SUPPORTED_ENTRY_SHADOW_SYMBOLS)
+    def test_ada_and_sol_have_no_default_forward_entries_after_oos_qualification_expires(self):
+        for symbol in ("ADA-SWAP-USDT", "SOL-SWAP-USDT"):
+            with self.subTest(symbol=symbol):
+                bars = candles(100)
+                shadow.process_forward_closed_candles(symbol, bars, db_path=self.db_path)
+                bars.extend(candles(102)[100:])
+                with patch.object(shadow, "select_regime_aware_strategy", return_value={
+                    "side": "LONG", "strategy_id": "TREND_FOLLOWING", "setup_score": 0.9, "atr": 0.5,
+                }):
+                    result = shadow.process_forward_closed_candles(
+                        symbol, bars, funding_coverage_verified=True, db_path=self.db_path,
+                    )
+                self.assertEqual(result["signals_created"], 0)
+                self.assertEqual(shadow.list_shadow_trades(symbol, db_path=self.db_path), [])
+                self.assertEqual(shadow.DEFAULT_CANDIDATES[symbol], ())
+                self.assertIn(symbol, shadow.SUPPORTED_ENTRY_SHADOW_SYMBOLS)
 
     def test_rejects_symbols_without_oos_candidate(self):
         with self.assertRaisesRegex(ValueError, "symbol_has_no_oos_shadow_candidate"):

@@ -5745,16 +5745,33 @@ async def paper_worker():
                 )
         await asyncio.sleep(60)
 
-async def toobit_contract_candle_history_background_worker():
-    """Continuously archive every ticker currently eligible for SAMER's Toobit scanner."""
-    configured = os.getenv("SAMER_TOOBIT_CONTRACT_HISTORY_SYMBOLS", "")
-    configured_symbols = [
+async def _toobit_scanner_history_universe(config_env: str) -> list[str]:
+    """Use the same live ticker eligibility as the trading scanner for candle archiving."""
+    ticker_payload = await toobit_get("/quote/v1/contract/ticker/24hr")
+    ticker_rows = (
+        ticker_payload if isinstance(ticker_payload, list)
+        else ticker_payload.get("data", []) if isinstance(ticker_payload, dict) else []
+    )
+    candidates = toobit_tradeable_contract_ticker_candidates(ticker_rows)
+    discovered = {
+        toobit_futures_symbol(candidate[1])
+        for candidate in candidates
+    }
+    configured = os.getenv(config_env, "")
+    configured_symbols = {
         value.strip().upper() for value in configured.split(",")
         if re.fullmatch(r"[A-Z0-9]{2,20}-SWAP-USDT", value.strip().upper())
-    ]
+    }
+    return sorted({symbol for symbol in discovered if symbol} | configured_symbols)
+
+
+async def toobit_contract_candle_history_background_worker():
+    """Archive real traded-volume Klines wherever Toobit exposes that public feed."""
     cursor = 0
+    cycle_number = 0
+    retry_after_cycle: dict[str, int] = {}
     batch_size = 24
-    concurrency = 4
+    concurrency = 2
     semaphore = asyncio.Semaphore(concurrency)
     CONTRACT_HISTORY_HEALTH.update({
         "worker_started_at": datetime.now(timezone.utc).isoformat(),
@@ -5763,37 +5780,35 @@ async def toobit_contract_candle_history_background_worker():
         "universe_mode": "LIVE_SCANNER_TICKER_ELIGIBILITY",
         "batch_size": batch_size,
         "concurrency": concurrency,
+        "unsupported_symbols": sorted(CONTRACT_HISTORY_UNSUPPORTED_SYMBOLS),
     })
     print(
         "TOOBIT_CONTRACT_CANDLE_HISTORY_WORKER_STARTED "
         "universe=LIVE_SCANNER_TICKER_ELIGIBILITY batch_size=24 "
-        "concurrency=4 interval=15m retention_days=90 "
+        "concurrency=2 interval=15m retention_days=90 source=TRADED_VOLUME "
         "read_only=True live_order_submission=False",
         flush=True,
     )
     while True:
         try:
-            ticker_payload = await toobit_get("/quote/v1/contract/ticker/24hr")
-            ticker_rows = (
-                ticker_payload if isinstance(ticker_payload, list)
-                else ticker_payload.get("data", []) if isinstance(ticker_payload, dict) else []
+            discovered = await _toobit_scanner_history_universe(
+                "SAMER_TOOBIT_CONTRACT_HISTORY_SYMBOLS"
             )
-            candidates = toobit_tradeable_contract_ticker_candidates(ticker_rows)
-            discovered = {
-                toobit_futures_symbol(candidate[1])
-                for candidate in candidates
-            }
-            symbols = sorted(
-                {symbol for symbol in discovered if symbol}
-                | set(configured_symbols)
-            )
+            symbols = [
+                symbol for symbol in discovered
+                if symbol not in CONTRACT_HISTORY_UNSUPPORTED_SYMBOLS
+            ]
             if not symbols:
-                raise RuntimeError("no_tradeable_usdtm_contracts_discovered")
+                raise RuntimeError("no_supported_traded_volume_contracts_discovered")
             stored_counts = await asyncio.to_thread(
                 contract_candle_history_counts, symbols, "15m"
             )
+            cooldown = {
+                symbol for symbol, retry_cycle in retry_after_cycle.items()
+                if cycle_number < retry_cycle
+            }
             batch, cursor = toobit_contract_history_select_batch(
-                symbols, stored_counts, cursor, batch_size
+                symbols, stored_counts, cursor, batch_size, cooldown_symbols=cooldown
             )
             CONTRACT_HISTORY_HEALTH["symbols"] = list(symbols)
             CONTRACT_HISTORY_HEALTH["universe_count"] = len(symbols)
@@ -5803,9 +5818,15 @@ async def toobit_contract_candle_history_background_worker():
             CONTRACT_HISTORY_HEALTH["pending_backfill_symbols"] = sum(
                 1 for count in stored_counts.values() if count <= 0
             )
+            CONTRACT_HISTORY_HEALTH["unsupported_symbols"] = sorted(
+                CONTRACT_HISTORY_UNSUPPORTED_SYMBOLS
+            )
+            CONTRACT_HISTORY_HEALTH["unsupported_count"] = len(
+                CONTRACT_HISTORY_UNSUPPORTED_SYMBOLS
+            )
             CONTRACT_HISTORY_HEALTH["last_batch_symbols"] = list(batch)
         except Exception as discovery_exc:
-            reason = str(discovery_exc).strip().replace("\n", " ")[:160]
+            reason = str(discovery_exc).strip().replace("\\n", " ")[:160]
             CONTRACT_HISTORY_HEALTH["last_error"] = (
                 f"universe_discovery:{type(discovery_exc).__name__}:{reason}"
             )
@@ -5858,14 +5879,31 @@ async def toobit_contract_candle_history_background_worker():
         errors = []
         for symbol, result in zip(batch, results):
             if isinstance(result, Exception):
-                reason = str(result).strip().replace("\n", " ")[:160]
+                reason = str(result).strip().replace("\\n", " ")[:160]
                 errors.append(f"{symbol}:{type(result).__name__}:{reason}")
                 counts[symbol] = {"error": type(result).__name__, "reason": reason}
+                if (
+                    isinstance(result, HTTPException)
+                    and result.status_code == 404
+                    and result.detail == "toobit_symbol_not_supported_for_quote_klines"
+                ):
+                    CONTRACT_HISTORY_UNSUPPORTED_SYMBOLS.add(symbol)
+                    retry_after_cycle.pop(symbol, None)
+                elif stored_counts.get(symbol, 0) <= 0:
+                    retry_after_cycle[symbol] = cycle_number + 4
             else:
                 counts[symbol] = result
+                retry_after_cycle.pop(symbol, None)
+        cycle_number += 1
         CONTRACT_HISTORY_HEALTH["last_sync_at"] = datetime.now(timezone.utc).isoformat()
         CONTRACT_HISTORY_HEALTH["last_counts"] = counts
         CONTRACT_HISTORY_HEALTH["last_error"] = ";".join(errors) if errors else None
+        CONTRACT_HISTORY_HEALTH["unsupported_symbols"] = sorted(
+            CONTRACT_HISTORY_UNSUPPORTED_SYMBOLS
+        )
+        CONTRACT_HISTORY_HEALTH["unsupported_count"] = len(
+            CONTRACT_HISTORY_UNSUPPORTED_SYMBOLS
+        )
         CONTRACT_HISTORY_HEALTH["cycles_completed"] = int(
             CONTRACT_HISTORY_HEALTH.get("cycles_completed") or 0
         ) + 1
@@ -5873,6 +5911,7 @@ async def toobit_contract_candle_history_background_worker():
             "TOOBIT_CONTRACT_CANDLE_HISTORY_SYNC_COMPLETE "
             f"universe={len(symbols)} batch={len(batch)} "
             f"succeeded={len(batch) - len(errors)} failed={len(errors)} "
+            f"unsupported={len(CONTRACT_HISTORY_UNSUPPORTED_SYMBOLS)} "
             f"backfill={sum(1 for row in counts.values() if isinstance(row, dict) and row.get('backfill'))} "
             "interval=15m read_only=True exchange_mutations=0 live_order_submission=False",
             flush=True,
@@ -5887,80 +5926,119 @@ async def toobit_contract_candle_history_background_worker():
 
 
 async def market_candle_history_background_worker():
-    """Read-only 15m benchmark candle collector; never touches exchange orders."""
-    symbols_raw = os.getenv(
-        "SAMER_BACKTEST_HISTORY_SYMBOLS",
-        "BTC-SWAP-USDT,ETH-SWAP-USDT,SOL-SWAP-USDT,XRP-SWAP-USDT",
-    )
-    symbols = []
-    for value in symbols_raw.split(","):
-        symbol = value.strip().upper()
-        if re.fullmatch(r"[A-Z0-9]{2,20}-SWAP-USDT", symbol) and symbol not in symbols:
-            symbols.append(symbol)
-    if not symbols:
-        symbols = ["BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT", "XRP-SWAP-USDT"]
+    """Permanently archive the mark-price candles consumed by the trading scanner."""
+    cursor = 0
+    cycle_number = 0
+    retry_after_cycle: dict[str, int] = {}
+    batch_size = 24
+    concurrency = 2
+    semaphore = asyncio.Semaphore(concurrency)
     MARKET_HISTORY_HEALTH.update({
         "worker_started_at": datetime.now(timezone.utc).isoformat(),
-        "symbols": list(symbols),
+        "symbols": [],
         "last_error": None,
+        "universe_mode": "LIVE_SCANNER_TICKER_ELIGIBILITY",
+        "candle_source": "TOOBIT_FUTURES_MARK_PRICE",
+        "batch_size": batch_size,
+        "concurrency": concurrency,
     })
     print(
         "MARKET_CANDLE_HISTORY_WORKER_STARTED "
-        f"symbols={len(symbols)} interval=15m retention_days=90 read_only=True",
+        "universe=LIVE_SCANNER_TICKER_ELIGIBILITY batch_size=24 "
+        "concurrency=2 interval=15m retention_days=90 "
+        "source=TOOBIT_FUTURES_MARK_PRICE read_only=True",
         flush=True,
     )
     while True:
-        async def sync_symbol(symbol: str):
-            existing = await asyncio.to_thread(market_candle_history_count, symbol, "15m")
-            fetch_limit = 8640 if symbol not in MARKET_HISTORY_BACKFILL_ATTEMPTED else 80
-            candles = await asyncio.wait_for(
-                fetch_closed_futures_mark_price_candles(symbol, "15m", limit=fetch_limit),
-                timeout=45.0,
+        try:
+            symbols = await _toobit_scanner_history_universe(
+                "SAMER_BACKTEST_HISTORY_SYMBOLS"
             )
-            if not isinstance(candles, list) or len(candles) < 80:
-                raise RuntimeError("insufficient_closed_mark_price_candles")
-            quality = candle_sequence_quality(
-                candles, 900_000, int(datetime.now(timezone.utc).timestamp() * 1000)
+            if not symbols:
+                raise RuntimeError("no_scanner_eligible_contracts_discovered")
+            stored_counts = await asyncio.to_thread(
+                market_candle_history_counts, symbols, "15m"
             )
-            if quality.get("status") != "ok":
-                raise RuntimeError(
-                    "market_history_candle_quality_not_ok:"
-                    f"gaps={quality.get('gap_count')} "
-                    f"misaligned={quality.get('misaligned_candle_count')} "
-                    f"stale={quality.get('stale')} "
-                    f"candles={quality.get('candles')}"
-                )
-            persisted = await asyncio.to_thread(
-                persist_market_candles, symbol, "15m", candles
-            )
-            # The requested full 90-day window is 8,640 15-minute candles.
-            # A typo here previously prevented successful backfills from being
-            # marked complete, causing repeated full-history exchange paging.
-            mark_market_history_backfill_attempted(
-                symbol, fetch_limit, MARKET_HISTORY_BACKFILL_ATTEMPTED
-            )
-            return {
-                "upserted": persisted["upserted"],
-                "stored_candles": persisted["stored_candles"],
-                "fetch_limit": fetch_limit,
+            cooldown = {
+                symbol for symbol, retry_cycle in retry_after_cycle.items()
+                if cycle_number < retry_cycle
             }
+            batch, cursor = toobit_contract_history_select_batch(
+                symbols, stored_counts, cursor, batch_size, cooldown_symbols=cooldown
+            )
+            MARKET_HISTORY_HEALTH["symbols"] = list(symbols)
+            MARKET_HISTORY_HEALTH["universe_count"] = len(symbols)
+            MARKET_HISTORY_HEALTH["archived_symbols"] = sum(
+                1 for count in stored_counts.values() if count > 0
+            )
+            MARKET_HISTORY_HEALTH["pending_backfill_symbols"] = sum(
+                1 for count in stored_counts.values() if count <= 0
+            )
+            MARKET_HISTORY_HEALTH["last_batch_symbols"] = list(batch)
+        except Exception as discovery_exc:
+            reason = str(discovery_exc).strip().replace("\\n", " ")[:160]
+            MARKET_HISTORY_HEALTH["last_error"] = (
+                f"universe_discovery:{type(discovery_exc).__name__}:{reason}"
+            )
+            print(
+                "MARKET_CANDLE_HISTORY_UNIVERSE_UNAVAILABLE "
+                f"error={type(discovery_exc).__name__} reason={reason}",
+                flush=True,
+            )
+            await asyncio.sleep(900)
+            continue
+
+        async def sync_symbol(symbol: str):
+            async with semaphore:
+                fetch_limit = 8640 if stored_counts.get(symbol, 0) <= 0 else 80
+                candles = await asyncio.wait_for(
+                    fetch_closed_futures_mark_price_candles(
+                        symbol, "15m", limit=fetch_limit
+                    ),
+                    timeout=180.0 if fetch_limit > 1000 else 60.0,
+                )
+                if not isinstance(candles, list) or len(candles) < 80:
+                    raise RuntimeError(
+                        f"insufficient_closed_mark_price_candles:{len(candles) if isinstance(candles, list) else 0}"
+                    )
+                quality = candle_sequence_quality(
+                    candles, 900_000, int(datetime.now(timezone.utc).timestamp() * 1000)
+                )
+                if quality.get("status") != "ok":
+                    raise RuntimeError(
+                        "market_history_candle_quality_not_ok:"
+                        f"gaps={quality.get('gap_count')} "
+                        f"misaligned={quality.get('misaligned_candle_count')} "
+                        f"stale={quality.get('stale')} "
+                        f"candles={quality.get('candles')}"
+                    )
+                persisted = await asyncio.to_thread(
+                    persist_market_candles, symbol, "15m", candles
+                )
+                return {
+                    "upserted": persisted["upserted"],
+                    "stored_candles": persisted["stored_candles"],
+                    "fetch_limit": fetch_limit,
+                    "source": "TOOBIT_FUTURES_MARK_PRICE",
+                }
 
         results = await asyncio.gather(
-            *(sync_symbol(symbol) for symbol in symbols),
+            *(sync_symbol(symbol) for symbol in batch),
             return_exceptions=True,
         )
         counts = {}
         errors = []
-        for symbol, result in zip(symbols, results):
+        for symbol, result in zip(batch, results):
             if isinstance(result, Exception):
                 reason = str(result).strip().replace("\\n", " ")[:160]
                 errors.append(f"{symbol}:{type(result).__name__}:{reason}")
-                counts[symbol] = {
-                    "error": type(result).__name__,
-                    "reason": reason,
-                }
-                continue
-            counts[symbol] = result
+                counts[symbol] = {"error": type(result).__name__, "reason": reason}
+                if stored_counts.get(symbol, 0) <= 0:
+                    retry_after_cycle[symbol] = cycle_number + 4
+            else:
+                counts[symbol] = result
+                retry_after_cycle.pop(symbol, None)
+        cycle_number += 1
         MARKET_HISTORY_HEALTH["last_sync_at"] = datetime.now(timezone.utc).isoformat()
         MARKET_HISTORY_HEALTH["last_counts"] = counts
         MARKET_HISTORY_HEALTH["last_error"] = ";".join(errors) if errors else None
@@ -5969,8 +6047,10 @@ async def market_candle_history_background_worker():
         ) + 1
         print(
             "MARKET_CANDLE_HISTORY_SYNC_COMPLETE "
-            f"symbols={len(symbols)} succeeded={len(symbols) - len(errors)} "
-            f"failed={len(errors)} read_only=True",
+            f"universe={len(symbols)} batch={len(batch)} "
+            f"succeeded={len(batch) - len(errors)} failed={len(errors)} "
+            f"backfill={sum(1 for row in counts.values() if isinstance(row, dict) and row.get('fetch_limit', 0) > 1000)} "
+            "source=TOOBIT_FUTURES_MARK_PRICE read_only=True",
             flush=True,
         )
         if errors:

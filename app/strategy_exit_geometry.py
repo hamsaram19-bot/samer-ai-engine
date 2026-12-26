@@ -93,10 +93,12 @@ def resolve_strategy_exit_geometry(
 
 
 def validate_signal_exit_geometry(
-    symbol: str, strategy_id: str, supplied: Any,
+    symbol: str, strategy_id: str, supplied: Any, *, require_live_eligible: bool = True,
 ) -> dict[str, Any]:
     """Fail closed unless the signal carries the exact registered geometry."""
-    expected = resolve_strategy_exit_geometry(symbol, strategy_id)
+    expected = resolve_strategy_exit_geometry(
+        symbol, strategy_id, require_live_eligible=require_live_eligible,
+    )
     if expected is None:
         raise ValueError("strategy_exit_geometry_not_oos_qualified")
     if not isinstance(supplied, dict):

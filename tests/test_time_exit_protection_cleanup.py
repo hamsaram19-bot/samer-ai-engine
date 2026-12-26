@@ -8,14 +8,17 @@ from app.time_exit_protection_cleanup import (
 
 
 class FakeClient:
-    def __init__(self, *, position="0", available="0", rows=None, fail_cancel=False):
+    def __init__(self, *, position="0", available="0", rows=None, fail_cancel=False, empty_positions=False):
         self.position = position
         self.available = available
         self.rows = list(rows or [])
         self.fail_cancel = fail_cancel
+        self.empty_positions = empty_positions
         self.canceled = []
 
     async def get_positions(self, *, symbol, side):
+        if self.empty_positions:
+            return {"data": []}
         return {"data": [{
             "symbol": symbol, "side": side,
             "position": self.position, "available": self.available,
@@ -57,6 +60,12 @@ class TimeExitProtectionCleanupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "PROTECTION_CLEANUP_VERIFIED")
         self.assertEqual(set(client.canceled), {"101", "102"})
         self.assertEqual(result["active_protection_orders_remaining"], 0)
+
+    async def test_empty_symbol_scoped_position_snapshot_is_flat(self):
+        client = FakeClient(rows=self.rows, empty_positions=True)
+        result = await cancel_owned_protection_after_flat(client=client, candidate=self.candidate)
+        self.assertEqual(result["status"], "PROTECTION_CLEANUP_VERIFIED")
+        self.assertEqual(set(client.canceled), {"101", "102"})
 
     async def test_nonflat_position_is_never_used_to_cancel_protection(self):
         client = FakeClient(position="0.01", rows=self.rows)

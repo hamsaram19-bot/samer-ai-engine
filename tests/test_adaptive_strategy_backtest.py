@@ -71,8 +71,9 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
             "regime": "TRENDING", "setup_score": 0.9, "atr": 1.0,
         }
 
+        split_time = candles[280]["time"]
         def select_after_oos_boundary(window):
-            return long_decision if len(window) >= 281 else neutral
+            return long_decision if window[-1]["time"] >= split_time else neutral
 
         def far_target_objective(window, *, side, entry_price, horizon_minutes, **kwargs):
             return {

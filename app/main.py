@@ -4905,11 +4905,21 @@ async def paper_scan_once():
                         )
                     if live_result.get("live_order_submitted"):
                         if live_result.get("protection_status") == "VERIFIED" and live_result.get("protected") is True:
-                            logger.info(
-                                "Toobit live strategy order submitted and TP/SL verified symbol=%s side=%s client_order_id=%s stop=%s target=%s",
-                                futures_symbol, side, live_result.get("client_order_id"),
-                                live_result.get("stop_loss"), live_result.get("take_profit"),
-                            )
+                            if live_result.get("entry_quality_status") == "PASSED_AT_ACTUAL_FILL":
+                                logger.info(
+                                    "Toobit live strategy order submitted with TP/SL and actual net economics verified symbol=%s side=%s client_order_id=%s stop=%s target=%s net_rr=%s",
+                                    futures_symbol, side, live_result.get("client_order_id"),
+                                    live_result.get("stop_loss"), live_result.get("take_profit"),
+                                    live_result.get("actual_net_reward_risk_ratio"),
+                                )
+                            else:
+                                logger.error(
+                                    "LIVE_ENTRY_QUALITY_DEGRADED_AFTER_FILL symbol=%s side=%s client_order_id=%s protection_status=VERIFIED entry_quality_status=%s actual_net_rr=%s funding_cost_usdt=%s",
+                                    futures_symbol, side, live_result.get("client_order_id"),
+                                    live_result.get("entry_quality_status"),
+                                    live_result.get("actual_net_reward_risk_ratio"),
+                                    live_result.get("actual_estimated_funding_cost_usdt"),
+                                )
                         else:
                             logger.error(
                                 "LIVE POSITION PROTECTION REQUIRES ATTENTION symbol=%s side=%s client_order_id=%s protection_status=%s protection_error=%s entry_quality_status=%s",

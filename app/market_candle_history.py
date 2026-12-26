@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import sqlite3
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -19,6 +20,18 @@ _INTERVAL_MS = {
 
 class MarketCandleHistoryError(RuntimeError):
     pass
+
+
+def market_history_coverage_symbols(symbols: list[str] | tuple[str, ...]) -> list[str]:
+    """Keep the complete normalized scanner universe, including long contract bases."""
+    if not isinstance(symbols, (list, tuple)):
+        raise MarketCandleHistoryError("invalid_market_history_symbol_universe")
+    return sorted({
+        str(symbol).strip().upper()
+        for symbol in symbols
+        if isinstance(symbol, str)
+        and re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", str(symbol).strip().upper())
+    })
 
 
 def _db_path(db_path: str | None = None) -> str:

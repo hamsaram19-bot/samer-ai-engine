@@ -4194,7 +4194,10 @@ async def paper_scan_once():
     strategy_side_counts: dict[str, int] = {}
     strategy_reason_counts: dict[str, int] = {}
     strategy_directional_candidates = 0
+    strategy_directional_by_strategy: dict[str, int] = {}
     strategy_geometry_blocked = 0
+    strategy_geometry_blocked_by_strategy: dict[str, int] = {}
+    strategy_geometry_blocked_by_symbol: dict[str, int] = {}
     strategy_objective_rejections: dict[str, int] = {}
     strategy_metadata_by_symbol={}
     market_candidates=[]
@@ -4251,8 +4254,10 @@ async def paper_scan_once():
         for reason_label in strategy_decision.get("reasons") or []:
             normalized_reason = str(reason_label or "UNKNOWN")
             strategy_reason_counts[normalized_reason] = strategy_reason_counts.get(normalized_reason, 0) + 1
+        strategy_label = str(strategy_decision.get("strategy_id") or "UNKNOWN")
         if raw_side_label in {"LONG", "SHORT"}:
             strategy_directional_candidates += 1
+            strategy_directional_by_strategy[strategy_label] = strategy_directional_by_strategy.get(strategy_label, 0) + 1
         side = strategy_decision["side"] if strategy_decision["side"] != "NEUTRAL" else None
         selected_geometry = None
         objective_horizon = 15
@@ -4263,6 +4268,8 @@ async def paper_scan_once():
             )
             if selected_geometry is None:
                 strategy_geometry_blocked += 1
+                strategy_geometry_blocked_by_strategy[strategy_label] = strategy_geometry_blocked_by_strategy.get(strategy_label, 0) + 1
+                strategy_geometry_blocked_by_symbol[symbol] = strategy_geometry_blocked_by_symbol.get(symbol, 0) + 1
                 logger.info(
                     "LIVE_EXIT_GEOMETRY_UNAVAILABLE symbol=%s strategy=%s reason=NO_OOS_QUALIFIED_GEOMETRY",
                     symbol, strategy_decision.get("strategy_id", "UNKNOWN"),
@@ -5011,18 +5018,26 @@ async def paper_scan_once():
     PAPER["strategy_side_counts"] = strategy_side_counts
     PAPER["strategy_reason_counts"] = strategy_reason_counts
     PAPER["strategy_directional_candidates"] = strategy_directional_candidates
+    PAPER["strategy_directional_by_strategy"] = strategy_directional_by_strategy
     PAPER["strategy_geometry_blocked"] = strategy_geometry_blocked
+    PAPER["strategy_geometry_blocked_by_strategy"] = strategy_geometry_blocked_by_strategy
+    PAPER["strategy_geometry_blocked_by_symbol"] = strategy_geometry_blocked_by_symbol
     PAPER["strategy_objective_rejections"] = strategy_objective_rejections
     if live_execution_enabled:
         logger.warning(
             "LIVE_STRATEGY_SCAN_DIAGNOSTICS scanned=%s regimes=%s raw_sides=%s directional=%s "
-            "reasons=%s geometry_blocked=%s objective_rejections=%s pending=%s",
+            "reasons=%s directional_by_strategy=%s geometry_blocked=%s "
+            "geometry_blocked_by_strategy=%s geometry_blocked_by_symbol=%s "
+            "objective_rejections=%s pending=%s",
             successful_symbols,
             json.dumps(strategy_regime_counts, sort_keys=True, separators=(",", ":")),
             json.dumps(strategy_side_counts, sort_keys=True, separators=(",", ":")),
             strategy_directional_candidates,
             json.dumps(strategy_reason_counts, sort_keys=True, separators=(",", ":")),
+            json.dumps(strategy_directional_by_strategy, sort_keys=True, separators=(",", ":")),
             strategy_geometry_blocked,
+            json.dumps(strategy_geometry_blocked_by_strategy, sort_keys=True, separators=(",", ":")),
+            json.dumps(strategy_geometry_blocked_by_symbol, sort_keys=True, separators=(",", ":")),
             json.dumps(strategy_objective_rejections, sort_keys=True, separators=(",", ":")),
             len(pending_entries),
         )

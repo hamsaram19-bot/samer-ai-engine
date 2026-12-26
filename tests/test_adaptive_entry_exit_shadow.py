@@ -376,39 +376,50 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         }):
             self.assertEqual(
                 shadow_worker.entry_exit_shadow_symbols(),
-                ["BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT", "ADA-SWAP-USDT", "CATI-SWAP-USDT", "DOGE-SWAP-USDT", "GWEI-SWAP-USDT"],
+                ["BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT", "ADA-SWAP-USDT", "CATI-SWAP-USDT", "DOGE-SWAP-USDT"],
             )
         self.assertEqual(
             shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS,
-            frozenset({"ETH-SWAP-USDT", "DOGE-SWAP-USDT", "CATI-SWAP-USDT", "ADA-SWAP-USDT", "GWEI-SWAP-USDT"}),
+            frozenset({"DOGE-SWAP-USDT", "CATI-SWAP-USDT", "ADA-SWAP-USDT"}),
         )
 
     def test_forward_shadow_waits_for_verified_funding_without_advancing_cursor(self):
+        symbol = "DOGE-SWAP-USDT"
         bars = candles(100)
-        shadow.process_forward_closed_candles("ETH-SWAP-USDT", bars, db_path=self.db_path)
+        shadow.process_forward_closed_candles(symbol, bars, db_path=self.db_path)
         bars.extend(candles(102)[100:])
         decision = {
             "side": "LONG", "strategy_id": "TREND_FOLLOWING", "setup_score": 0.9, "atr": 0.5,
         }
+        simulated = {
+            "status": "OPEN", "strategy_id": "TREND_FOLLOWING", "side": "LONG",
+            "entry_time_ms": bars[101]["time"], "entry_price": 100.0,
+            "stop_price": 99.5, "target_price": 103.0,
+            "gross_return_pct": 0.0, "fees_pct": 0.1,
+            "slippage_pct": 0.2, "funding_return_pct": 0.0,
+            "net_return_pct": 0.1, "max_favorable_excursion_pct": 0.0,
+            "max_adverse_excursion_pct": 0.0, "candles_held": 0,
+            "pretrade_economics": {"net_reward_risk_ratio": 2.01309},
+        }
         with patch.object(shadow, "select_regime_aware_strategy", return_value=decision), \
-             patch.object(shadow, "evaluate_15m_trade_objective", return_value={
-                 "status": "15M_EDGE_PRESENT", "target_price": 102.0, "atr_15m": 0.5,
-             }):
+             patch.object(shadow, "_simulate", return_value=simulated) as simulate:
             unverified = shadow.process_forward_closed_candles(
-                "ETH-SWAP-USDT", bars,
+                symbol, bars,
                 funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
-                funding_coverage_verified=False,
-                db_path=self.db_path,
+                fee_bps_per_side=5.0, slippage_bps_per_side=10.0,
+                funding_coverage_verified=False, db_path=self.db_path,
             )
+            self.assertEqual(unverified["signals_created"], 0)
+            simulate.assert_not_called()
             verified = shadow.process_forward_closed_candles(
-                "ETH-SWAP-USDT", bars,
+                symbol, bars,
                 funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
-                funding_coverage_verified=True,
-                db_path=self.db_path,
+                fee_bps_per_side=5.0, slippage_bps_per_side=10.0,
+                funding_coverage_verified=True, db_path=self.db_path,
             )
-        self.assertEqual(unverified["signals_created"], 0)
         self.assertEqual(verified["signals_created"], 1)
-        rows = shadow.list_shadow_trades("ETH-SWAP-USDT", db_path=self.db_path)
+        simulate.assert_called_once()
+        rows = shadow.list_shadow_trades(symbol, db_path=self.db_path)
         self.assertEqual(len(rows), 1)
         metadata = __import__("json").loads(rows[0]["metadata_json"])
         self.assertTrue(metadata["funding_coverage_verified"])

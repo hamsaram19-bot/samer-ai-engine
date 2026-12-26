@@ -214,7 +214,32 @@ async def resize_owned_protection_for_remainder(
     # the original trigger prices/sources; this is a read-only recovery path.
     stop_size = _decimal(stop.get("origQty"), "stop_loss_quantity")
     target_size = _decimal(target.get("origQty"), "take_profit_quantity")
+    current_ids = set(by_id)
+    saved_geometry = (
+        protection.get("stop_loss_price"),
+        protection.get("take_profit_price"),
+        protection.get("sl_trigger_by"),
+        protection.get("tp_trigger_by"),
+    )
+    if current_ids != {stop_id, target_id} and stop_size == remaining and target_size == remaining:
+        if any(value in (None, "") for value in saved_geometry):
+            raise TimeExitProtectionCleanupError("saved_protection_geometry_missing_for_replacement")
+        if (
+            stop_price != _decimal(saved_geometry[0], "saved_stop_loss_price")
+            or target_price != _decimal(saved_geometry[1], "saved_take_profit_price")
+            or sl_trigger != str(saved_geometry[2]).upper()
+            or tp_trigger != str(saved_geometry[3]).upper()
+        ):
+            raise TimeExitProtectionCleanupError("replacement_protection_geometry_mismatch")
     if stop_size == remaining and target_size == remaining:
+        if current_ids == {stop_id, target_id} or all(value not in (None, "") for value in saved_geometry):
+            if all(value not in (None, "") for value in saved_geometry) and (
+                stop_price != _decimal(saved_geometry[0], "saved_stop_loss_price")
+                or target_price != _decimal(saved_geometry[1], "saved_take_profit_price")
+                or sl_trigger != str(saved_geometry[2]).upper()
+                or tp_trigger != str(saved_geometry[3]).upper()
+            ):
+                raise TimeExitProtectionCleanupError("protection_geometry_changed_during_recovery")
         final_position = await client.get_positions(symbol=symbol, side=side)
         final_rows = _data(final_position)
         if not isinstance(final_rows, list):

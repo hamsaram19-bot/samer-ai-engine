@@ -190,6 +190,38 @@ def market_candle_history_count(
     return int(row[0] if row else 0)
 
 
+def market_candle_history_counts(
+    symbols: list[str] | tuple[str, ...], interval: str = "15m",
+    *, db_path: str | None = None,
+) -> dict[str, int]:
+    """Read archive coverage for a symbol batch in bounded SQLite queries."""
+    if interval not in _INTERVAL_MS or not isinstance(symbols, (list, tuple)):
+        raise MarketCandleHistoryError("invalid_market_history_counts_query")
+    canonical = sorted({
+        str(symbol).strip().upper() for symbol in symbols
+        if isinstance(symbol, str) and str(symbol).strip()
+    })
+    if any(not symbol or len(symbol) > 80 for symbol in canonical):
+        raise MarketCandleHistoryError("invalid_market_history_counts_symbol")
+    counts = {symbol: 0 for symbol in canonical}
+    if not canonical:
+        return counts
+    path = _db_path(db_path)
+    with sqlite3.connect(path, timeout=10) as db:
+        _ensure_schema(db)
+        # Keep well below SQLite's variable limit even as Toobit lists grow.
+        for offset in range(0, len(canonical), 500):
+            chunk = canonical[offset:offset + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = db.execute(
+                "SELECT symbol, COUNT(*) FROM samer_market_candle_history "
+                f"WHERE interval=? AND symbol IN ({placeholders}) GROUP BY symbol",
+                (interval, *chunk),
+            ).fetchall()
+            counts.update({str(symbol): int(count) for symbol, count in rows})
+    return counts
+
+
 def load_market_candle_history(
     symbol: str,
     interval: str = "15m",

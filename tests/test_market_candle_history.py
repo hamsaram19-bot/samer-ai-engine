@@ -6,6 +6,7 @@ from app.market_candle_history import (
     MarketCandleHistoryError,
     load_market_candle_history,
     market_candle_history_count,
+    market_candle_history_counts,
     merge_market_candle_history,
     persist_market_candles,
     mark_market_history_backfill_attempted,
@@ -71,6 +72,23 @@ class MarketCandleHistoryTests(unittest.TestCase):
         self.assertEqual(result["upserted"], 1)
         self.assertEqual(result["skipped"], 4)
         self.assertEqual(result["stored_candles"], 1)
+
+    def test_batched_counts_cover_archived_and_unseen_symbols(self):
+        persist_market_candles(
+            "BTC-SWAP-USDT", "15m", [self.candle(self.last_closed)],
+            db_path=self.path, now_ms=self.now,
+        )
+        self.assertEqual(
+            market_candle_history_counts(
+                ["BTC-SWAP-USDT", "DOGE-SWAP-USDT", "BTC-SWAP-USDT"],
+                "15m", db_path=self.path,
+            ),
+            {"BTC-SWAP-USDT": 1, "DOGE-SWAP-USDT": 0},
+        )
+        self.assertEqual(
+            market_candle_history_counts([], "15m", db_path=self.path),
+            {},
+        )
 
     def test_merges_persisted_and_exchange_data_with_exchange_winning_duplicates(self):
         stamp = self.last_closed

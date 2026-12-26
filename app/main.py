@@ -357,6 +357,18 @@ def toobit_tradeable_contract_ticker_candidates(rows: Any) -> list[tuple[float, 
     return list(ranked_by_symbol.values())
 
 
+def market_history_archive_cycle_sleep_seconds(raw: str | None = None) -> int:
+    """Bound the pause between full-universe mark-price archive batches."""
+    value = raw if raw is not None else os.getenv(
+        "SAMER_TOOBIT_MARK_HISTORY_CYCLE_SECONDS", "60"
+    )
+    try:
+        seconds = int(value)
+    except (TypeError, ValueError, OverflowError):
+        seconds = 60
+    return min(900, max(30, seconds))
+
+
 def toobit_contract_history_select_batch(
     symbols: list[str], stored_counts: dict[str, int], cursor: int,
     batch_size: int = 24, cooldown_symbols: set[str] | None = None,
@@ -5901,6 +5913,15 @@ async def toobit_contract_candle_history_background_worker():
         cycle_number += 1
         CONTRACT_HISTORY_HEALTH["last_sync_at"] = datetime.now(timezone.utc).isoformat()
         CONTRACT_HISTORY_HEALTH["last_counts"] = counts
+        for symbol, row in counts.items():
+            if isinstance(row, dict) and isinstance(row.get("stored_candles"), int):
+                stored_counts[symbol] = row["stored_candles"]
+        CONTRACT_HISTORY_HEALTH["archived_symbols"] = sum(
+            1 for count in stored_counts.values() if count > 0
+        )
+        CONTRACT_HISTORY_HEALTH["pending_backfill_symbols"] = sum(
+            1 for count in stored_counts.values() if count <= 0
+        )
         CONTRACT_HISTORY_HEALTH["last_error"] = ";".join(errors) if errors else None
         CONTRACT_HISTORY_HEALTH["unsupported_symbols"] = sorted(
             CONTRACT_HISTORY_UNSUPPORTED_SYMBOLS
@@ -5936,6 +5957,7 @@ async def market_candle_history_background_worker():
     retry_after_cycle: dict[str, int] = {}
     batch_size = 24
     concurrency = 2
+    cycle_sleep_seconds = market_history_archive_cycle_sleep_seconds()
     semaphore = asyncio.Semaphore(concurrency)
     MARKET_HISTORY_HEALTH.update({
         "worker_started_at": datetime.now(timezone.utc).isoformat(),
@@ -5945,11 +5967,13 @@ async def market_candle_history_background_worker():
         "candle_source": "TOOBIT_FUTURES_MARK_PRICE",
         "batch_size": batch_size,
         "concurrency": concurrency,
+        "cycle_sleep_seconds": cycle_sleep_seconds,
     })
     print(
         "MARKET_CANDLE_HISTORY_WORKER_STARTED "
         "universe=LIVE_SCANNER_TICKER_ELIGIBILITY batch_size=24 "
-        "concurrency=2 interval=15m retention_days=90 "
+        "concurrency=2 cycle_sleep_seconds="
+        f"{cycle_sleep_seconds} interval=15m retention_days=90 "
         "source=TOOBIT_FUTURES_MARK_PRICE read_only=True",
         flush=True,
     )
@@ -6046,6 +6070,15 @@ async def market_candle_history_background_worker():
         cycle_number += 1
         MARKET_HISTORY_HEALTH["last_sync_at"] = datetime.now(timezone.utc).isoformat()
         MARKET_HISTORY_HEALTH["last_counts"] = counts
+        for symbol, row in counts.items():
+            if isinstance(row, dict) and isinstance(row.get("stored_candles"), int):
+                stored_counts[symbol] = row["stored_candles"]
+        MARKET_HISTORY_HEALTH["archived_symbols"] = sum(
+            1 for count in stored_counts.values() if count > 0
+        )
+        MARKET_HISTORY_HEALTH["pending_backfill_symbols"] = sum(
+            1 for count in stored_counts.values() if count <= 0
+        )
         MARKET_HISTORY_HEALTH["last_error"] = ";".join(errors) if errors else None
         MARKET_HISTORY_HEALTH["cycles_completed"] = int(
             MARKET_HISTORY_HEALTH.get("cycles_completed") or 0
@@ -6064,7 +6097,7 @@ async def market_candle_history_background_worker():
                 f"errors={'|'.join(errors[:4])}",
                 flush=True,
             )
-        await asyncio.sleep(900)
+        await asyncio.sleep(cycle_sleep_seconds)
 
 
 @app.on_event("startup")

@@ -291,61 +291,22 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
                 self.assertFalse(metadata["live_order_submission"])
                 self.assertEqual(metadata["simulation_policy"], "FORWARD_ONLY_AFTER_ACTIVATION_V3")
 
-    def test_near_breakout_candidate_runs_forward_only_with_live_costs_and_verified_funding(self):
+    def test_near_breakout_is_not_selected_without_oos_qualification(self):
         symbol = "NEAR-SWAP-USDT"
         bars = candles(100)
-        baseline = shadow.process_forward_closed_candles(
-            symbol, bars, db_path=self.db_path,
-        )
-        self.assertTrue(baseline["initialized"])
+        shadow.process_forward_closed_candles(symbol, bars, db_path=self.db_path)
         bars.extend(candles(102)[100:])
-        bars[101].update({"open": 100.0, "high": 104.0, "low": 99.8, "close": 103.5})
         decision = {
             "side": "LONG", "strategy_id": "BREAKOUT",
             "setup_score": 0.9, "atr": 0.5,
         }
-        simulated = {
-            "status": "OPEN", "strategy_id": "BREAKOUT", "side": "LONG",
-            "entry_time_ms": bars[101]["time"], "entry_price": 100.0,
-            "stop_price": 99.5, "target_price": 104.0,
-            "gross_return_pct": 0.0, "fees_pct": 0.1,
-            "slippage_pct": 0.2, "funding_return_pct": 0.0,
-            "net_return_pct": 0.1, "max_favorable_excursion_pct": 0.0,
-            "max_adverse_excursion_pct": 0.0, "candles_held": 0,
-            "pretrade_economics": {"net_reward_risk_ratio": 2.03341},
-        }
-        with patch.object(shadow, "select_regime_aware_strategy", return_value=decision), \
-             patch.object(shadow, "evaluate_multi_horizon_trade_objective", return_value={
-                 "status": "MULTI_HORIZON_EDGE_PRESENT", "target_price": 101.0,
-                 "atr_horizon": 1.0,
-             }), patch.object(shadow, "_simulate", return_value=simulated) as simulate:
+        with patch.object(shadow, "select_regime_aware_strategy", return_value=decision):
             result = shadow.process_forward_closed_candles(
-                symbol, bars,
-                funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
-                fee_bps_per_side=5.0,
-                slippage_bps_per_side=10.0,
-                funding_coverage_verified=True,
-                db_path=self.db_path,
+                symbol, bars, funding_coverage_verified=True, db_path=self.db_path,
             )
-        rows = shadow.list_shadow_trades(symbol, db_path=self.db_path)
-        self.assertEqual(result["signals_created"], 1)
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["strategy_id"], "BREAKOUT")
-        simulate.assert_called_once()
-        self.assertEqual(simulate.call_args.kwargs["stop_atr"], 0.5)
-        self.assertEqual(simulate.call_args.kwargs["target_multiplier"], 4.0)
-        self.assertEqual(simulate.call_args.kwargs["target_horizon_minutes"], 60)
-        self.assertIsNone(simulate.call_args.kwargs["max_holding_candles"])
-        self.assertEqual(simulate.call_args.kwargs["slippage_bps_per_side"], 10.0)
-        self.assertTrue(simulate.call_args.kwargs["enforce_pretrade_net_rr"])
-        metadata = __import__("json").loads(rows[0]["metadata_json"])
-        self.assertEqual(metadata["target_horizon_minutes"], 60)
-        self.assertIsNone(metadata["max_holding_candles"])
-        self.assertTrue(metadata["funding_coverage_verified"])
-        self.assertEqual(metadata["cost_assumptions"]["slippage_bps_per_side"], 10.0)
-        self.assertGreaterEqual(metadata["pretrade_economics"]["net_reward_risk_ratio"], 2.0)
-        self.assertFalse(metadata["live_order_submission"])
-        self.assertEqual(metadata["simulation_policy"], "FORWARD_ONLY_AFTER_ACTIVATION_V3")
+        self.assertEqual(result["signals_created"], 0)
+        self.assertEqual(shadow.DEFAULT_CANDIDATES[symbol][0]["strategy_id"], "TREND_FOLLOWING")
+        self.assertEqual(shadow.list_shadow_trades(symbol, db_path=self.db_path), [])
 
     def test_sol_forward_candidate_uses_1h_objective_and_live_pretrade_gate(self):
         bars = candles(100)

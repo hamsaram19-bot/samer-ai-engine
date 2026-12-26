@@ -443,11 +443,11 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
             )
         self.assertEqual(
             shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS,
-            frozenset({"DOGE-SWAP-USDT", "CATI-SWAP-USDT", "NEAR-SWAP-USDT"}),
+            frozenset({"CATI-SWAP-USDT", "ETH-SWAP-USDT", "NEAR-SWAP-USDT"}),
         )
 
     def test_forward_shadow_waits_for_verified_funding_without_advancing_cursor(self):
-        symbol = "DOGE-SWAP-USDT"
+        symbol = "CATI-SWAP-USDT"
         bars = candles(100)
         shadow.process_forward_closed_candles(symbol, bars, db_path=self.db_path)
         bars.extend(candles(102)[100:])
@@ -465,7 +465,10 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
             "pretrade_economics": {"net_reward_risk_ratio": 2.01309},
         }
         with patch.object(shadow, "select_regime_aware_strategy", return_value=decision), \
-             patch.object(shadow, "_simulate", return_value=simulated) as simulate:
+             patch.object(shadow, "evaluate_15m_trade_objective", return_value={
+                 "status": "15M_EDGE_PRESENT", "side": "LONG", "horizon_minutes": 15,
+                 "expected_move_atr": 0.5, "atr_15m": 0.5, "target_price": 100.25,
+             }), patch.object(shadow, "_simulate", return_value=simulated) as simulate:
             unverified = shadow.process_forward_closed_candles(
                 symbol, bars,
                 funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
@@ -503,11 +506,11 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         self.assertEqual(shadow.list_shadow_trades("BTC-SWAP-USDT", db_path=self.db_path), [])
         self.assertEqual(
             shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS,
-            frozenset({"DOGE-SWAP-USDT", "CATI-SWAP-USDT", "NEAR-SWAP-USDT"}),
+            frozenset({"CATI-SWAP-USDT", "ETH-SWAP-USDT", "NEAR-SWAP-USDT"}),
         )
 
-    def test_ada_and_sol_have_no_default_forward_entries_after_oos_qualification_expires(self):
-        for symbol in ("ADA-SWAP-USDT", "SOL-SWAP-USDT"):
+    def test_symbols_without_current_oos_candidates_have_no_default_forward_entries(self):
+        for symbol in ("ADA-SWAP-USDT", "SOL-SWAP-USDT", "DOGE-SWAP-USDT", "GWEI-SWAP-USDT"):
             with self.subTest(symbol=symbol):
                 bars = candles(100)
                 shadow.process_forward_closed_candles(symbol, bars, db_path=self.db_path)

@@ -47,7 +47,8 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
             "atr_horizon": 1.0, "expected_move_atr": 0.5,
             "target_price": 101.0,
         }
-        with patch.object(shadow, "select_regime_aware_strategy", return_value=decision), patch.object(shadow, "evaluate_multi_horizon_trade_objective", return_value=objective):
+        with patch.object(shadow, "select_regime_aware_strategy", return_value=decision), \
+             patch.object(shadow, "evaluate_multi_horizon_trade_objective", return_value=objective):
             open_result = shadow._simulate(
                 bars, 60, stop_atr=0.5, target_multiplier=4.0,
                 fee_bps_per_side=5.0, slippage_bps_per_side=10.0,

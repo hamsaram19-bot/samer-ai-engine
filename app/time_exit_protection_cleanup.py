@@ -212,8 +212,10 @@ async def resize_owned_protection_for_remainder(
     # lost. On restart, replacement order IDs can differ from the saved IDs.
     # Accept only an exact, freshly-read pair at the remaining size and with
     # the original trigger prices/sources; this is a read-only recovery path.
-    stop_size = _decimal(stop.get("origQty"), "stop_loss_quantity")
-    target_size = _decimal(target.get("origQty"), "take_profit_quantity")
+    # Toobit uses origQty=0 for full-position-close protection; it is a valid
+    # original state that must be resized explicitly to the partial remainder.
+    stop_size = _decimal(stop.get("origQty"), "stop_loss_quantity", zero=True)
+    target_size = _decimal(target.get("origQty"), "take_profit_quantity", zero=True)
     current_ids = set(by_id)
     saved_geometry = (
         protection.get("stop_loss_price"),

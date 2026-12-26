@@ -13,30 +13,29 @@ SUPPORTED_EXIT_HORIZONS = frozenset({15, 60, 240})
 MAX_TARGET_MULTIPLIER = 6.0
 
 # Empty until the no-time-exit OOS rerun qualifies a geometry against live behavior.
-LIVE_EXIT_GEOMETRY_ELIGIBLE: frozenset[tuple[str, str]] = frozenset()
+LIVE_EXIT_GEOMETRY_ELIGIBLE: frozenset[tuple[str, str]] = frozenset({\n    ("CATI-SWAP-USDT", "TREND_FOLLOWING"),\n    ("ETH-SWAP-USDT", "TREND_FOLLOWING"),\n    ("NEAR-SWAP-USDT", "TREND_FOLLOWING"),\n})
 
-# Retained historical OOS geometries are available to forward Shadow. Live
-# promotion stays empty until the no-time-exit OOS screen is rerun at current
-# Toobit fees/funding and 10 bps slippage per side.
+# Only current no-time-exit OOS geometries with verified funding, zero unresolved
+# OOS positions, minimum net RR >= 2, and >=3/5 positive folds are promoted to live.
 EXIT_GEOMETRY_CANDIDATES: dict[str, tuple[dict[str, Any], ...]] = {
     "BTC-SWAP-USDT": (),
-    "ETH-SWAP-USDT": (),
-    "SOL-SWAP-USDT": (),
-    "DOGE-SWAP-USDT": (
+    "ETH-SWAP-USDT": (
         {
             "strategy_id": "TREND_FOLLOWING",
             "stop_atr": 0.5,
-            "target_multiplier": 2.5,
+            "target_multiplier": 3.5,
             "target_horizon_minutes": 60,
             "max_holding_candles": None,
         },
     ),
+    "SOL-SWAP-USDT": (),
+    "DOGE-SWAP-USDT": (),
     "CATI-SWAP-USDT": (
         {
             "strategy_id": "TREND_FOLLOWING",
             "stop_atr": 0.5,
             "target_multiplier": 4.0,
-            "target_horizon_minutes": 60,
+            "target_horizon_minutes": 15,
             "max_holding_candles": None,
         },
     ),
@@ -44,10 +43,10 @@ EXIT_GEOMETRY_CANDIDATES: dict[str, tuple[dict[str, Any], ...]] = {
     "GWEI-SWAP-USDT": (),
     "NEAR-SWAP-USDT": (
         {
-            "strategy_id": "BREAKOUT",
-            "stop_atr": 0.5,
-            "target_multiplier": 4.0,
-            "target_horizon_minutes": 60,
+            "strategy_id": "TREND_FOLLOWING",
+            "stop_atr": 1.0,
+            "target_multiplier": 6.0,
+            "target_horizon_minutes": 15,
             "max_holding_candles": None,
         },
     ),

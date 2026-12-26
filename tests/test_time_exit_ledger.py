@@ -32,6 +32,24 @@ class TimeExitLedgerTests(unittest.TestCase):
         self.assertFalse(second["submission_claimed"])
         self.assertEqual(second["state"], "SUBMITTING")
 
+    def test_recovery_metadata_survives_ledger_reopen(self):
+        metadata = {
+            "status": "MAPPED",
+            "trade_history_verified": True,
+            "lifecycle_verified": True,
+            "protection": {
+                "stop_loss_order_id": "123",
+                "take_profit_order_id": "456",
+            },
+        }
+        intent = dict(self.intent, recovery_metadata=metadata)
+        self.ledger.register_submission(**intent)
+        reopened = SQLiteTimeExitLedger(self.ledger.database_path)
+        saved = reopened.get(self.intent["position_key"])
+        self.assertEqual(saved["recovery_metadata_json"], '{"lifecycle_verified":true,"protection":{"stop_loss_order_id":"123","take_profit_order_id":"456"},"status":"MAPPED","trade_history_verified":true}')
+        again = reopened.register_submission(**intent)
+        self.assertFalse(again["submission_claimed"])
+
     def test_conflicting_claim_is_rejected(self):
         self.ledger.register_submission(**self.intent)
         changed = dict(self.intent, requested_quantity="0.02")

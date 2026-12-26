@@ -8,12 +8,16 @@ non-flat position remains.
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from decimal import Decimal, InvalidOperation
 from typing import Any, Mapping
 
 from app.time_exit_policy import evaluate_time_exit_eligibility
-from app.time_exit_protection_cleanup import cancel_owned_protection_after_flat
+from app.time_exit_protection_cleanup import (
+    cancel_owned_protection_after_flat,
+    resize_owned_protection_for_remainder,
+)
 from app.time_exit_ledger import SQLiteTimeExitLedger
 
 
@@ -223,15 +227,51 @@ class ToobitTimeExitExecutor:
                 await self.client.get_positions(symbol=symbol, side=side), candidate
             )
             if final_qty > 0 or final_available > 0:
-                # Deliberately retain both existing protective orders. Do not
-                # resize, cancel, or submit another close on an uncertain remainder.
-                return {
-                    "state": "PARTIAL_RECOVERY_REQUIRED",
-                    "client_order_id": client_id,
-                    "remaining_quantity": str(final_qty),
-                    "protection_orders_left_untouched": True,
-                    "protection_coverage_verified": False,
-                }
+                if final_qty <= 0 or final_available != final_qty:
+                    return {
+                        "state": "PARTIAL_RECOVERY_REQUIRED",
+                        "client_order_id": client_id,
+                        "remaining_quantity": str(final_qty),
+                        "protection_orders_left_untouched": True,
+                        "protection_coverage_verified": False,
+                        "reason": "remaining_position_not_fully_available",
+                    }
+                try:
+                    resized = await resize_owned_protection_for_remainder(
+                        client=self.client,
+                        candidate=candidate,
+                        remaining_quantity=final_qty,
+                    )
+                    metadata = json.loads(
+                        (self.ledger.get(key) or {}).get("recovery_metadata_json") or "{}"
+                    )
+                    metadata["protection"] = {
+                        **dict(metadata.get("protection") or {}),
+                        "stop_loss_order_id": resized["stop_loss_order_id"],
+                        "take_profit_order_id": resized["take_profit_order_id"],
+                    }
+                    metadata["remaining_quantity"] = resized["remaining_quantity"]
+                    metadata["remainder_protection_verified"] = True
+                    metadata["remainder_protection_verified_at_ms"] = int(now_ms)
+                    self.ledger.update_recovery_metadata(
+                        position_key=key, recovery_metadata=metadata,
+                    )
+                    return {
+                        "state": "PARTIAL_PROTECTION_VERIFIED",
+                        "client_order_id": client_id,
+                        "remaining_quantity": resized["remaining_quantity"],
+                        "protection_orders_left_untouched": False,
+                        "protection_coverage_verified": True,
+                        "protection": resized,
+                    }
+                except Exception as exc:
+                    return {
+                        "state": "PARTIAL_RECOVERY_REQUIRED",
+                        "client_order_id": client_id,
+                        "remaining_quantity": str(final_qty),
+                        "protection_coverage_verified": False,
+                        "reason": f"remainder_protection_resize_unverified:{type(exc).__name__}",
+                    }
             if status != "FILLED":
                 self.ledger.mark_ambiguous(
                     position_key=key, detail="flat_position_without_verified_full_close_order"

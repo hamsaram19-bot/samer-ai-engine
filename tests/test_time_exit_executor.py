@@ -52,6 +52,9 @@ class FakeToobit:
         return {"data": {"orderId": "9001", "status": "CANCELED", "executedQty": self.executed}}
 
 
+    async def list_open_tpsl_orders(self, *, symbol):
+        return {"data": list(self.algos if hasattr(self, 'algos') else self.active_algo)}
+
     async def set_trading_stop(self, *, symbol, side, stop_loss, take_profit, sl_trigger_by, tp_trigger_by, sl_size, tp_size):
         self.resize_calls = getattr(self, "resize_calls", [])
         self.resize_calls.append({"symbol": symbol, "side": side, "sl_size": sl_size, "tp_size": tp_size})

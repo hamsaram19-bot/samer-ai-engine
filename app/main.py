@@ -81,7 +81,7 @@ from app.strategy_learning_journal import record_strategy_signal, record_strateg
 from app.market_candle_history import (
     market_candle_history_count, persist_market_candles,
     load_market_candle_history, merge_market_candle_history,
-    market_candle_history_counts,
+    market_candle_history_counts, market_candle_history_coverage,
 )
 from app.contract_candle_history import (
     load_contract_candle_history, merge_contract_candle_history, persist_contract_candles,
@@ -693,6 +693,73 @@ async def status():
             "correlation_size_multipliers": [0.75, 0.50, 0.35],
         }),
         "message": "ارسال سفارش واقعی پس از عبور از پیش‌نیازها و دریافت سیگنال معتبر انجام می‌شود." if live_enabled else ("حالت فقط زنده فعال است اما پیش‌نیاز اجرای سفارش مسدود است؛ هیچ معامله آزمایشی اجرا نمی‌شود." if live_mode_enabled else "داده عمومی بازار از Toobit دریافت می‌شود؛ سفارش واقعی غیرفعال است."),
+    }
+
+
+@app.get("/api/market/candle-archive")
+async def market_candle_archive(
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    status_filter: str = Query("all", alias="status", pattern="^(all|archived|pending)$"),
+):
+    """Read-only per-symbol coverage for the scanner's durable 15m mark-price archive."""
+    symbols = MARKET_HISTORY_HEALTH.get("symbols")
+    if not isinstance(symbols, list) or not symbols:
+        symbols = await _toobit_scanner_history_universe("SAMER_BACKTEST_HISTORY_SYMBOLS")
+    symbols = sorted({
+        str(symbol).strip().upper() for symbol in symbols
+        if isinstance(symbol, str) and re.fullmatch(
+            r"[A-Z0-9]{2,20}-SWAP-USDT", str(symbol).strip().upper()
+        )
+    })
+    coverage = await asyncio.to_thread(
+        market_candle_history_coverage, symbols, "15m"
+    )
+    rows = []
+    for symbol in symbols:
+        item = coverage[symbol]
+        archived = int(item["stored_candles"]) > 0
+        if status_filter == "archived" and not archived:
+            continue
+        if status_filter == "pending" and archived:
+            continue
+        rows.append({
+            **item,
+            "status": "ARCHIVED" if archived else "PENDING_BACKFILL",
+            "oldest_open_time": (
+                datetime.fromtimestamp(item["oldest_open_time_ms"] / 1000, timezone.utc).isoformat()
+                if item["oldest_open_time_ms"] is not None else None
+            ),
+            "latest_open_time": (
+                datetime.fromtimestamp(item["latest_open_time_ms"] / 1000, timezone.utc).isoformat()
+                if item["latest_open_time_ms"] is not None else None
+            ),
+        })
+    archived_total = sum(1 for item in coverage.values() if item["stored_candles"] > 0)
+    pending_total = len(symbols) - archived_total
+    return {
+        "status": "ok",
+        "mode": "READ_ONLY_ARCHIVE_COVERAGE",
+        "source": "TOOBIT_FUTURES_MARK_PRICE",
+        "interval": "15m",
+        "universe_mode": MARKET_HISTORY_HEALTH.get("universe_mode"),
+        "worker_running": bool(
+            MARKET_HISTORY_TASK is not None and not MARKET_HISTORY_TASK.done()
+        ),
+        "universe_count": len(symbols),
+        "archived_symbols": archived_total,
+        "pending_backfill_symbols": pending_total,
+        "coverage_pct": round(archived_total * 100 / len(symbols), 2) if symbols else 0.0,
+        "cycles_completed": int(MARKET_HISTORY_HEALTH.get("cycles_completed") or 0),
+        "last_sync_at": MARKET_HISTORY_HEALTH.get("last_sync_at"),
+        "last_error": MARKET_HISTORY_HEALTH.get("last_error"),
+        "status_filter": status_filter,
+        "total": len(rows),
+        "limit": limit,
+        "offset": offset,
+        "symbols": rows[offset:offset + limit],
+        "exchange_mutations": 0,
+        "live_order_submission": False,
     }
 
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
+import unittest
 
 from app.time_exit_executor import ToobitTimeExitExecutor
 from app.time_exit_ledger import SQLiteTimeExitLedger
@@ -64,14 +64,22 @@ class FakeToobit:
         return {"data": {"orderId": order_id, "status": "CANCELED"}}
 
 
-def make_ledger(tmp_path: Path):
-    return SQLiteTimeExitLedger(str(tmp_path / "time-exit.sqlite3"))
+class TimeExitExecutorTests(unittest.IsolatedAsyncioTestCase):
+    def make_ledger(self):
+        return SQLiteTimeExitLedger(str(self.tmp_path / "time-exit.sqlite3"))
+    async def asyncSetUp(self):
+        import tempfile
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self.temp_dir.name)
+
+    async def asyncTearDown(self):
+        self.temp_dir.cleanup()
 
 
 @pytest.mark.asyncio
-async def test_full_close_is_verified_only_after_flat_and_tpsl_cleanup(tmp_path):
+async def test_full_close_is_verified_only_after_flat_and_tpsl_cleanup(self):
     client = FakeToobit()
-    ledger = make_ledger(tmp_path)
+    ledger = self.make_ledger()
     result = await ToobitTimeExitExecutor(client=client, ledger=ledger).execute(
         CANDIDATE, now_ms=NOW
     )
@@ -82,9 +90,9 @@ async def test_full_close_is_verified_only_after_flat_and_tpsl_cleanup(tmp_path)
 
 
 @pytest.mark.asyncio
-async def test_partial_close_cancels_remainder_and_preserves_protection(tmp_path):
+async def test_partial_close_cancels_remainder_and_preserves_protection(self):
     client = FakeToobit(final_position="1", submitted_status="PARTIALLY_FILLED", executed="1")
-    ledger = make_ledger(tmp_path)
+    ledger = make_ledger(self.tmp_path)
     result = await ToobitTimeExitExecutor(client=client, ledger=ledger).execute(
         CANDIDATE, now_ms=NOW
     )
@@ -97,7 +105,7 @@ async def test_partial_close_cancels_remainder_and_preserves_protection(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_unverified_ownership_never_submits(tmp_path):
+async def test_unverified_ownership_never_submits(self):
     client = FakeToobit()
     candidate = {**CANDIDATE, "trade_history_verified": False}
     result = await ToobitTimeExitExecutor(client=client, ledger=make_ledger(tmp_path)).execute(
@@ -108,12 +116,12 @@ async def test_unverified_ownership_never_submits(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_position_not_fully_available_never_submits(tmp_path):
+async def test_position_not_fully_available_never_submits(self):
     class LockedPosition(FakeToobit):
         async def get_positions(self, *, symbol, side):
             return {"data": [{"symbol": symbol, "side": side, "position": "2", "available": "1"}]}
     client = LockedPosition()
-    with pytest.raises(RuntimeError, match="quantity_mismatch_or_not_fully_available"):
+    with self.assertRaisesRegex(RuntimeError, "quantity_mismatch_or_not_fully_available"):
         await ToobitTimeExitExecutor(client=client, ledger=make_ledger(tmp_path)).execute(
             CANDIDATE, now_ms=NOW
         )
@@ -121,13 +129,13 @@ async def test_position_not_fully_available_never_submits(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_unknown_protection_order_blocks_close(tmp_path):
+async def test_unknown_protection_order_blocks_close(self):
     client = FakeToobit()
     client.algos.append({
         "symbol": "BTC-SWAP-USDT", "positionSide": "LONG",
         "status": "ORDER_NEW", "orderId": "999",
     })
-    with pytest.raises(RuntimeError, match="protection_set_not_exactly_verified"):
+    with self.assertRaisesRegex(RuntimeError, "protection_set_not_exactly_verified"):
         await ToobitTimeExitExecutor(client=client, ledger=make_ledger(tmp_path)).execute(
             CANDIDATE, now_ms=NOW
         )
@@ -135,7 +143,7 @@ async def test_unknown_protection_order_blocks_close(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_existing_intent_is_never_resubmitted(tmp_path):
+async def test_existing_intent_is_never_resubmitted(self):
     client = FakeToobit()
     ledger = make_ledger(tmp_path)
     ledger.register_submission(

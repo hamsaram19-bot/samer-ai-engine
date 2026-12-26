@@ -176,14 +176,14 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
             "stop_atr": 0.5,
             "target_multiplier": 2.5,
             "target_horizon_minutes": 60,
-            "max_holding_candles": 24,
+            "max_holding_candles": None,
         },))
         self.assertEqual(shadow.DEFAULT_CANDIDATES["CATI-SWAP-USDT"], ({
             "strategy_id": "TREND_FOLLOWING",
             "stop_atr": 0.5,
             "target_multiplier": 4.0,
             "target_horizon_minutes": 60,
-            "max_holding_candles": 24,
+            "max_holding_candles": None,
         },))
         self.assertEqual(shadow.DEFAULT_CANDIDATES["ADA-SWAP-USDT"], ())
         self.assertEqual(shadow.DEFAULT_CANDIDATES["NEAR-SWAP-USDT"], ({
@@ -191,7 +191,7 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
             "stop_atr": 0.5,
             "target_multiplier": 4.0,
             "target_horizon_minutes": 60,
-            "max_holding_candles": 24,
+            "max_holding_candles": None,
         },))
 
     def test_oos_candidates_run_forward_only_with_verified_funding(self):
@@ -290,12 +290,12 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         self.assertEqual(simulate.call_args.kwargs["stop_atr"], 0.5)
         self.assertEqual(simulate.call_args.kwargs["target_multiplier"], 4.0)
         self.assertEqual(simulate.call_args.kwargs["target_horizon_minutes"], 60)
-        self.assertEqual(simulate.call_args.kwargs["max_holding_candles"], 24)
+        self.assertIsNone(simulate.call_args.kwargs["max_holding_candles"])
         self.assertEqual(simulate.call_args.kwargs["slippage_bps_per_side"], 10.0)
         self.assertTrue(simulate.call_args.kwargs["enforce_pretrade_net_rr"])
         metadata = __import__("json").loads(rows[0]["metadata_json"])
         self.assertEqual(metadata["target_horizon_minutes"], 60)
-        self.assertEqual(metadata["max_holding_candles"], 24)
+        self.assertIsNone(metadata["max_holding_candles"])
         self.assertTrue(metadata["funding_coverage_verified"])
         self.assertEqual(metadata["cost_assumptions"]["slippage_bps_per_side"], 10.0)
         self.assertGreaterEqual(metadata["pretrade_economics"]["net_reward_risk_ratio"], 2.0)

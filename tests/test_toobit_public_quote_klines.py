@@ -11,6 +11,9 @@ from app.main import fetch_closed_candles, toobit_get
 class ToobitPublicQuoteKlineTests(unittest.IsolatedAsyncioTestCase):
     async def test_invalid_quote_kline_symbol_is_classified_as_unsupported(self):
         class FakeClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
             async def __aenter__(self):
                 return self
 

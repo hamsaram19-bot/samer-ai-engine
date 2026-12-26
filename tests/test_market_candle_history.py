@@ -7,6 +7,7 @@ from app.market_candle_history import (
     load_market_candle_history,
     market_candle_history_count,
     market_candle_history_counts,
+    market_candle_history_coverage,
     merge_market_candle_history,
     persist_market_candles,
     mark_market_history_backfill_attempted,
@@ -88,6 +89,31 @@ class MarketCandleHistoryTests(unittest.TestCase):
         self.assertEqual(
             market_candle_history_counts([], "15m", db_path=self.path),
             {},
+        )
+
+    def test_per_symbol_coverage_includes_count_and_time_boundaries(self):
+        stamps = [self.last_closed - self.interval, self.last_closed]
+        persist_market_candles(
+            "BTC-SWAP-USDT", "15m",
+            [self.candle(stamp) for stamp in stamps],
+            db_path=self.path, now_ms=self.now,
+        )
+        coverage = market_candle_history_coverage(
+            ["BTC-SWAP-USDT", "DOGE-SWAP-USDT"], "15m", db_path=self.path
+        )
+        self.assertEqual(coverage["BTC-SWAP-USDT"]["stored_candles"], 2)
+        self.assertEqual(
+            coverage["BTC-SWAP-USDT"]["oldest_open_time_ms"], stamps[0]
+        )
+        self.assertEqual(
+            coverage["BTC-SWAP-USDT"]["latest_open_time_ms"], stamps[1]
+        )
+        self.assertEqual(
+            coverage["BTC-SWAP-USDT"]["source"], "TOOBIT_MARK_PRICE"
+        )
+        self.assertEqual(coverage["DOGE-SWAP-USDT"]["stored_candles"], 0)
+        self.assertIsNone(
+            coverage["DOGE-SWAP-USDT"]["oldest_open_time_ms"]
         )
 
     def test_merges_persisted_and_exchange_data_with_exchange_winning_duplicates(self):

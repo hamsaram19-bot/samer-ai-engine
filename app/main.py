@@ -81,7 +81,7 @@ from app.strategy_learning_journal import record_strategy_signal, record_strateg
 from app.market_candle_history import (
     market_candle_history_count, persist_market_candles,
     load_market_candle_history, merge_market_candle_history,
-    mark_market_history_backfill_attempted,
+    mark_market_history_backfill_attempted, market_candle_history_counts,
 )
 from app.contract_candle_history import (
     load_contract_candle_history, merge_contract_candle_history, persist_contract_candles,
@@ -226,6 +226,11 @@ async def toobit_get(path: str) -> Any:
                     raise HTTPException(
                         status_code=404, detail="toobit_symbol_not_supported"
                     ) from exc
+                if isinstance(error_payload, dict) and str(error_payload.get("code")) == "-100010":
+                    raise HTTPException(
+                        status_code=404,
+                        detail="toobit_symbol_not_supported_for_quote_klines",
+                    ) from exc
                 retryable = status == 429 or status in (500, 502, 503, 504)
                 excerpt = (exc.response.text or "")[:300].replace("\\n", " ")
                 logger.warning(
@@ -350,21 +355,23 @@ def toobit_tradeable_contract_ticker_candidates(rows: Any) -> list[tuple[float, 
 
 def toobit_contract_history_select_batch(
     symbols: list[str], stored_counts: dict[str, int], cursor: int,
-    batch_size: int = 24,
+    batch_size: int = 24, cooldown_symbols: set[str] | None = None,
 ) -> tuple[list[str], int]:
-    """Prioritize symbols with no durable history, then rotate refreshes fairly."""
+    """Prioritize unarchived symbols, skip temporarily failing backfills, then rotate."""
     normalized = sorted({
         str(symbol).strip().upper() for symbol in symbols
         if isinstance(symbol, str) and re.fullmatch(r"[A-Z0-9]{2,20}-SWAP-USDT", str(symbol).strip().upper())
     })
     if not normalized:
         return [], 0
-    pending = [symbol for symbol in normalized if int(stored_counts.get(symbol, 0) or 0) <= 0]
     if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
         raise ValueError("invalid_contract_history_batch_size")
+    cooldown = cooldown_symbols if isinstance(cooldown_symbols, set) else set()
+    pending = [
+        symbol for symbol in normalized
+        if int(stored_counts.get(symbol, 0) or 0) <= 0 and symbol not in cooldown
+    ]
     if pending:
-        # Keep failed first-backfill symbols in rotation without starving the
-        # remaining queue; the batch is refilled with the next pending symbols.
         return pending[:batch_size], max(0, int(cursor))
     start = max(0, int(cursor)) % len(normalized)
     count = min(batch_size, len(normalized))

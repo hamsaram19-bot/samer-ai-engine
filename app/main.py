@@ -5699,19 +5699,35 @@ async def paper_worker():
                 )
         await asyncio.sleep(60)
 
-async def toobit_contract_candle_history_background_worker():
-    """Continuously archive real Toobit USDT-M traded-contract OHLCV; read-only."""
-    symbols_raw = os.getenv(
+def toobit_contract_history_symbols(raw: str | None = None) -> list[str]:
+    """Return the deduplicated traded-contract history universe."""
+    symbols_raw = raw if raw is not None else os.getenv(
         "SAMER_TOOBIT_CONTRACT_HISTORY_SYMBOLS",
-        "BTC-SWAP-USDT,ETH-SWAP-USDT,SOL-SWAP-USDT",
+        "BTC-SWAP-USDT,ETH-SWAP-USDT,SOL-SWAP-USDT,CATI-SWAP-USDT,DOGE-SWAP-USDT,NEAR-SWAP-USDT",
     )
     symbols = []
     for value in symbols_raw.split(","):
         symbol = value.strip().upper()
         if re.fullmatch(r"[A-Z0-9]{2,20}-SWAP-USDT", symbol) and symbol not in symbols:
             symbols.append(symbol)
-    if not symbols:
-        symbols = ["BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT"]
+    return symbols or [
+        "BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT",
+        "CATI-SWAP-USDT", "DOGE-SWAP-USDT", "NEAR-SWAP-USDT",
+    ]
+
+
+def toobit_contract_history_fetch_limit(stored_candle_count: int) -> int:
+    """Backfill up to 90 days once, then use a bounded rolling refresh window."""
+    try:
+        stored = max(0, int(stored_candle_count))
+    except (TypeError, ValueError, OverflowError):
+        stored = 0
+    return 8640 if stored == 0 else 1000
+
+
+async def toobit_contract_candle_history_background_worker():
+    """Continuously archive real Toobit USDT-M traded-contract OHLCV; read-only."""
+    symbols = toobit_contract_history_symbols()
     CONTRACT_HISTORY_HEALTH.update({
         "worker_started_at": datetime.now(timezone.utc).isoformat(),
         "symbols": list(symbols),
@@ -5727,9 +5743,13 @@ async def toobit_contract_candle_history_background_worker():
         async def sync_symbol(symbol: str):
             # Keep a rolling overlap so short outages can be repaired and rows
             # remain durable after they roll out of Toobit's public history.
+            stored_before_sync = await asyncio.to_thread(
+                contract_candle_history_count, symbol, "15m"
+            )
+            fetch_limit = toobit_contract_history_fetch_limit(stored_before_sync)
             candles = await asyncio.wait_for(
-                fetch_closed_candles(symbol, "15m", limit=1000),
-                timeout=90.0,
+                fetch_closed_candles(symbol, "15m", limit=fetch_limit),
+                timeout=180.0 if fetch_limit > 1000 else 90.0,
             )
             if not isinstance(candles, list) or len(candles) < 80:
                 raise RuntimeError("insufficient_traded_contract_candles")

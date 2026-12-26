@@ -145,7 +145,11 @@ class TimeExitProtectionResizeRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.candidate = {
             "status": "MAPPED", "trade_history_verified": True, "lifecycle_verified": True,
             "symbol": "BTC-SWAP-USDT", "position_side": "LONG",
-            "protection": {"stop_loss_order_id": "101", "take_profit_order_id": "102"},
+            "protection": {
+                "stop_loss_order_id": "101", "take_profit_order_id": "102",
+                "stop_loss_price": "90", "take_profit_price": "110",
+                "sl_trigger_by": "MARK_PRICE", "tp_trigger_by": "CONTRACT_PRICE",
+            },
         }
 
     async def test_lost_resize_ack_is_recovered_by_exact_replacement_readback_without_resubmit(self):

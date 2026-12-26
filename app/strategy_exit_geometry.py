@@ -12,9 +12,12 @@ from typing import Any
 SUPPORTED_EXIT_HORIZONS = frozenset({15, 60, 240})
 MAX_TARGET_MULTIPLIER = 6.0
 
-# Only strategies/symbols that passed the current strict Toobit OOS screen at
-# 5 bps fees and 10 bps slippage per side are listed. Shadow remains the
-# forward-validation layer; this registry is not a blanket permission to trade.
+# Empty until the no-time-exit OOS rerun qualifies a geometry against live behavior.
+LIVE_EXIT_GEOMETRY_ELIGIBLE: frozenset[tuple[str, str]] = frozenset()
+
+# Retained historical OOS geometries are available to forward Shadow. Live
+# promotion stays empty until the no-time-exit OOS screen is rerun at current
+# Toobit fees/funding and 10 bps slippage per side.
 EXIT_GEOMETRY_CANDIDATES: dict[str, tuple[dict[str, Any], ...]] = {
     "BTC-SWAP-USDT": (),
     "ETH-SWAP-USDT": (),
@@ -25,7 +28,7 @@ EXIT_GEOMETRY_CANDIDATES: dict[str, tuple[dict[str, Any], ...]] = {
             "stop_atr": 0.5,
             "target_multiplier": 2.5,
             "target_horizon_minutes": 60,
-            "max_holding_candles": 24,
+            "max_holding_candles": None,
         },
     ),
     "CATI-SWAP-USDT": (
@@ -34,7 +37,7 @@ EXIT_GEOMETRY_CANDIDATES: dict[str, tuple[dict[str, Any], ...]] = {
             "stop_atr": 0.5,
             "target_multiplier": 4.0,
             "target_horizon_minutes": 60,
-            "max_holding_candles": 24,
+            "max_holding_candles": None,
         },
     ),
     "ADA-SWAP-USDT": (),
@@ -45,17 +48,21 @@ EXIT_GEOMETRY_CANDIDATES: dict[str, tuple[dict[str, Any], ...]] = {
             "stop_atr": 0.5,
             "target_multiplier": 4.0,
             "target_horizon_minutes": 60,
-            "max_holding_candles": 24,
+            "max_holding_candles": None,
         },
     ),
 }
 
 
-def resolve_strategy_exit_geometry(symbol: str, strategy_id: str) -> dict[str, Any] | None:
-    """Return the single OOS-qualified geometry for an exact symbol/model pair."""
+def resolve_strategy_exit_geometry(
+    symbol: str, strategy_id: str, *, require_live_eligible: bool = True,
+) -> dict[str, Any] | None:
+    """Return the exact geometry; live callers require explicit current OOS promotion."""
     canonical = str(symbol or "").strip().upper()
     strategy = str(strategy_id or "").strip().upper()
     if canonical not in EXIT_GEOMETRY_CANDIDATES:
+        return None
+    if require_live_eligible and (canonical, strategy) not in LIVE_EXIT_GEOMETRY_ELIGIBLE:
         return None
     matches = [
         item for item in EXIT_GEOMETRY_CANDIDATES[canonical]
@@ -69,26 +76,29 @@ def resolve_strategy_exit_geometry(symbol: str, strategy_id: str) -> dict[str, A
     horizon = int(geometry.get("target_horizon_minutes", 0))
     stop_atr = float(geometry.get("stop_atr", 0))
     target_multiplier = float(geometry.get("target_multiplier", 0))
-    max_hold = int(geometry.get("max_holding_candles", 0))
+    raw_max_hold = geometry.get("max_holding_candles")
+    max_hold = None if raw_max_hold is None else int(raw_max_hold)
     if (
         horizon not in SUPPORTED_EXIT_HORIZONS
         or not math.isfinite(stop_atr) or not 0.1 <= stop_atr <= 5.0
         or not math.isfinite(target_multiplier) or not 0.1 <= target_multiplier <= MAX_TARGET_MULTIPLIER
-        or not 1 <= max_hold <= 200
+        or (max_hold is not None and not 1 <= max_hold <= 200)
     ):
         raise ValueError("invalid_strategy_exit_geometry")
     geometry["geometry_id"] = (
         f"{canonical}|{strategy}|{horizon}|{stop_atr:g}|"
-        f"{target_multiplier:g}|{max_hold}|OOS_V1"
+        f"{target_multiplier:g}|{'NO_TIME_EXIT' if max_hold is None else max_hold}|OOS_V2"
     )
     return geometry
 
 
 def validate_signal_exit_geometry(
-    symbol: str, strategy_id: str, supplied: Any,
+    symbol: str, strategy_id: str, supplied: Any, *, require_live_eligible: bool = True,
 ) -> dict[str, Any]:
     """Fail closed unless the signal carries the exact registered geometry."""
-    expected = resolve_strategy_exit_geometry(symbol, strategy_id)
+    expected = resolve_strategy_exit_geometry(
+        symbol, strategy_id, require_live_eligible=require_live_eligible,
+    )
     if expected is None:
         raise ValueError("strategy_exit_geometry_not_oos_qualified")
     if not isinstance(supplied, dict):
@@ -105,7 +115,7 @@ def validate_signal_exit_geometry(
 def build_strategy_exit_prices(
     *, side: str, entry_price: Any, objective: dict[str, Any],
     geometry: dict[str, Any], fallback_atr: Any | None = None,
-) -> dict[str, float]:
+) -> dict[str, Any]:
     """Build stop/target using the exact same ATR and target projection as Shadow."""
     normalized_side = str(side or "").strip().upper()
     if normalized_side not in {"LONG", "SHORT"}:
@@ -153,5 +163,5 @@ def build_strategy_exit_prices(
         "stop_distance_atr": stop_distance / objective_atr,
         "target_distance_atr": abs(target - entry) / objective_atr,
         "target_horizon_minutes": horizon,
-        "max_holding_candles": int(geometry["max_holding_candles"]),
+        "max_holding_candles": geometry.get("max_holding_candles"),
     }

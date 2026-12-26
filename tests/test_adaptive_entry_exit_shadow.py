@@ -33,6 +33,39 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_default_geometry_stays_open_until_stop_or_target_without_time_exit(self):
+        bars = candles(100)
+        for bar in bars:
+            bar.update({"high": 100.1, "low": 99.9, "open": 100.0, "close": 100.0})
+        decision = {
+            "side": "LONG", "strategy_id": "TREND_FOLLOWING",
+            "setup_score": 0.9, "atr": 1.0,
+        }
+        objective = {
+            "status": "MULTI_HORIZON_EDGE_PRESENT",
+            "side": "LONG", "horizon_minutes": 60,
+            "atr_horizon": 1.0, "expected_move_atr": 0.5,
+            "target_price": 101.0,
+        }
+        with patch.object(shadow, "select_regime_aware_strategy", return_value=decision), \
+             patch.object(shadow, "evaluate_multi_horizon_trade_objective", return_value=objective):
+            open_result = shadow._simulate(
+                bars, 60, stop_atr=0.5, target_multiplier=4.0,
+                fee_bps_per_side=5.0, slippage_bps_per_side=10.0,
+                funding_events=[], max_holding_candles=None,
+                target_horizon_minutes=60,
+            )
+            capped_result = shadow._simulate(
+                bars, 60, stop_atr=0.5, target_multiplier=4.0,
+                fee_bps_per_side=5.0, slippage_bps_per_side=10.0,
+                funding_events=[], max_holding_candles=24,
+                target_horizon_minutes=60,
+            )
+        self.assertEqual(open_result["status"], "OPEN")
+        self.assertIsNone(open_result.get("exit_time_ms"))
+        self.assertEqual(capped_result["status"], "CLOSED")
+        self.assertEqual(capped_result["exit_reason"], "MAX_HOLD")
+
     def test_enters_on_next_bar_open_and_deduplicates_replay(self):
         bars = candles()
         bars[60].update({"open": 101.0, "high": 101.2, "low": 100.8, "close": 101.0})
@@ -176,14 +209,14 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
             "stop_atr": 0.5,
             "target_multiplier": 2.5,
             "target_horizon_minutes": 60,
-            "max_holding_candles": 24,
+            "max_holding_candles": None,
         },))
         self.assertEqual(shadow.DEFAULT_CANDIDATES["CATI-SWAP-USDT"], ({
             "strategy_id": "TREND_FOLLOWING",
             "stop_atr": 0.5,
             "target_multiplier": 4.0,
             "target_horizon_minutes": 60,
-            "max_holding_candles": 24,
+            "max_holding_candles": None,
         },))
         self.assertEqual(shadow.DEFAULT_CANDIDATES["ADA-SWAP-USDT"], ())
         self.assertEqual(shadow.DEFAULT_CANDIDATES["NEAR-SWAP-USDT"], ({
@@ -191,7 +224,7 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
             "stop_atr": 0.5,
             "target_multiplier": 4.0,
             "target_horizon_minutes": 60,
-            "max_holding_candles": 24,
+            "max_holding_candles": None,
         },))
 
     def test_oos_candidates_run_forward_only_with_verified_funding(self):
@@ -290,12 +323,12 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         self.assertEqual(simulate.call_args.kwargs["stop_atr"], 0.5)
         self.assertEqual(simulate.call_args.kwargs["target_multiplier"], 4.0)
         self.assertEqual(simulate.call_args.kwargs["target_horizon_minutes"], 60)
-        self.assertEqual(simulate.call_args.kwargs["max_holding_candles"], 24)
+        self.assertIsNone(simulate.call_args.kwargs["max_holding_candles"])
         self.assertEqual(simulate.call_args.kwargs["slippage_bps_per_side"], 10.0)
         self.assertTrue(simulate.call_args.kwargs["enforce_pretrade_net_rr"])
         metadata = __import__("json").loads(rows[0]["metadata_json"])
         self.assertEqual(metadata["target_horizon_minutes"], 60)
-        self.assertEqual(metadata["max_holding_candles"], 24)
+        self.assertIsNone(metadata["max_holding_candles"])
         self.assertTrue(metadata["funding_coverage_verified"])
         self.assertEqual(metadata["cost_assumptions"]["slippage_bps_per_side"], 10.0)
         self.assertGreaterEqual(metadata["pretrade_economics"]["net_reward_risk_ratio"], 2.0)

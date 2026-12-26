@@ -40,6 +40,7 @@ def _shadow_candidate_eligible(
         and isinstance(net_rr, (int, float)) and math.isfinite(net_rr)
         and net_rr >= MIN_SHADOW_NET_REWARD_RISK_RATIO
         and oos.get("pretrade_funding_observations_complete") is True
+        and oos.get("open_at_data_end_count", 0) == 0
         and (oos.get("net_return_pct") or 0) > 0
         and (oos.get("profit_factor") or 0) > 1
         and active_folds >= 3 and positive_folds >= 3
@@ -183,7 +184,7 @@ def run_regime_adaptive_backtest(
     fee_bps_per_side: float = 5.0,
     slippage_bps_per_side: float = 2.0,
     funding_events: list[dict[str, Any]] | None = None,
-    max_holding_candles: int = 20,
+    max_holding_candles: int | None = None,
     risk_fraction_pct: float = 0.5,
     leverage_cap: float = 3.0,
     oos_split_fraction: float = 0.7,
@@ -214,7 +215,7 @@ def run_regime_adaptive_backtest(
         raise ValueError("invalid_target_horizon_minutes")
     if strategy_id_filter is not None and strategy_id_filter not in {'TREND_FOLLOWING', 'MOMENTUM', 'MEAN_REVERSION', 'BREAKOUT'}:
         raise ValueError('invalid_strategy_id_filter')
-    if isinstance(max_holding_candles, bool) or not isinstance(max_holding_candles, int) or not 1 <= max_holding_candles <= 200:
+    if max_holding_candles is not None and (isinstance(max_holding_candles, bool) or not isinstance(max_holding_candles, int) or not 1 <= max_holding_candles <= 200):
         raise ValueError("invalid_max_holding_candles")
     if isinstance(minimum_oos_trades, bool) or not isinstance(minimum_oos_trades, int) or minimum_oos_trades < 1:
         raise ValueError("invalid_minimum_oos_trades")
@@ -399,9 +400,12 @@ def run_regime_adaptive_backtest(
             i += 1
             continue
         signal_diagnostics["accepted_entries"] += 1
-        exit_index = min(entry_index + max_holding_candles, len(candles) - 1)
+        exit_index = (
+            len(candles) - 1 if max_holding_candles is None
+            else min(entry_index + max_holding_candles, len(candles) - 1)
+        )
         exit_reference = float(candles[exit_index]["close"])
-        exit_reason = "MAX_HOLD"
+        exit_reason = "OPEN_AT_DATA_END" if max_holding_candles is None else "MAX_HOLD"
         for j in range(entry_index, exit_index + 1):
             bar = candles[j]
             hit_stop = bar["low"] <= stop if side == "LONG" else bar["high"] >= stop
@@ -469,6 +473,7 @@ def run_regime_adaptive_backtest(
             "target_hit_within_15m": bool(target_horizon_minutes == 15 and exit_reason == "TAKE_PROFIT" and exit_index == entry_index),
             "holding_candles": exit_index - entry_index + 1,
             "exit_reason": exit_reason,
+            "is_closed": exit_reason in {"STOP_LOSS", "TAKE_PROFIT", "MAX_HOLD"},
             "gross_return_pct": round(gross_pct, 5),
             "fees_pct": round(fees_pct, 5),
             "slippage_pct": round(2 * slippage_rate * 100, 5),
@@ -480,12 +485,15 @@ def run_regime_adaptive_backtest(
 
     split_index = max(1, min(len(candles) - 1, int(len(candles) * oos_split_fraction)))
     split_time = int(candles[split_index]["time"])
-    in_sample = [t for t in trades if t["exit_time"] < split_time]
-    out_of_sample = [t for t in trades if t["entry_time"] >= split_time]
-    crossing = [t for t in trades if t not in in_sample and t not in out_of_sample]
+    closed_trades = [trade for trade in trades if trade.get("is_closed") is True]
+    open_at_data_end = [trade for trade in trades if trade.get("exit_reason") == "OPEN_AT_DATA_END"]
+    in_sample = [t for t in closed_trades if t["exit_time"] < split_time]
+    out_of_sample = [t for t in closed_trades if t["entry_time"] >= split_time]
+    oos_open_at_data_end = [t for t in open_at_data_end if t["entry_time"] >= split_time]
+    crossing = [t for t in closed_trades if t not in in_sample and t not in out_of_sample]
 
     grouped: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
-    for trade in trades:
+    for trade in closed_trades:
         grouped[(trade["strategy_id"], trade["regime"])].append(trade)
     strategy_groups = []
     for (strategy_id, regime), items in sorted(grouped.items()):
@@ -494,6 +502,10 @@ def run_regime_adaptive_backtest(
 
     oos_metrics = _metrics(out_of_sample, risk_fraction_pct=risk_fraction_pct, leverage_cap=leverage_cap)
     oos_metrics.update(_exit_reason_summary(out_of_sample))
+    oos_attempts = len(out_of_sample) + len(open_at_data_end)
+    oos_metrics["open_at_data_end_count"] = len(open_at_data_end)
+    oos_metrics["open_at_data_end_oos_entry_count"] = len(oos_open_at_data_end)
+    oos_metrics["open_at_data_end_pct"] = round(len(open_at_data_end) * 100 / oos_attempts, 2) if oos_attempts else None
 
     # Attribute only chronological holdout trades to strategy/regime groups.
     # Full-history strategy aggregates remain available separately above.
@@ -529,7 +541,7 @@ def run_regime_adaptive_backtest(
             else int(candles[-1]["time"]) + 1
         )
         fold_trades = [
-            trade for trade in trades
+            trade for trade in closed_trades
             if trade["entry_time"] >= start_time and trade["exit_time"] < end_time
         ]
         fold_by_strategy: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -576,6 +588,7 @@ def run_regime_adaptive_backtest(
             "minimum_oos_trades": minimum_oos_trades,
             "sample_status": "SCREENING_ONLY" if oos_metrics["trades"] < minimum_oos_trades else "REQUIRES_WALK_FORWARD_AND_SHADOW_CONFIRMATION",
             "excluded_boundary_trades": len(crossing),
+            "open_at_data_end_trades": len(open_at_data_end),
             "walk_forward": {
                 "method": "five_non_overlapping_chronological_oos_windows_no_parameter_fitting",
                 "folds": walk_forward_folds,
@@ -601,19 +614,19 @@ def run_regime_adaptive_backtest(
             "automatic_live_parameter_promotion": False,
             "stop_geometry_validation": "research_only; compare identical candles and costs; never auto-promote",
             "target_hit_rate_pct": round(
-                sum(1 for trade in trades if trade["target_hit"]) / len(trades) * 100, 2
-            ) if trades else None,
+                sum(1 for trade in closed_trades if trade["target_hit"]) / len(closed_trades) * 100, 2
+            ) if closed_trades else None,
             "mean_gross_reward_risk_ratio": round(
-                sum(trade["gross_reward_risk_ratio"] for trade in trades) / len(trades), 5
-            ) if trades else None,
+                sum(trade["gross_reward_risk_ratio"] for trade in closed_trades) / len(closed_trades), 5
+            ) if closed_trades else None,
             "mean_net_reward_risk_ratio": round(
-                sum(trade["net_reward_risk_ratio"] for trade in trades if trade["net_reward_risk_ratio"] is not None)
-                / max(1, sum(1 for trade in trades if trade["net_reward_risk_ratio"] is not None)), 5
-            ) if trades else None,
-            "trades_with_non_positive_net_target_reward": sum(1 for trade in trades if trade["net_target_reward_pct"] <= 0),
+                sum(trade["net_reward_risk_ratio"] for trade in closed_trades if trade["net_reward_risk_ratio"] is not None)
+                / max(1, sum(1 for trade in closed_trades if trade["net_reward_risk_ratio"] is not None)), 5
+            ) if closed_trades else None,
+            "trades_with_non_positive_net_target_reward": sum(1 for trade in closed_trades if trade["net_target_reward_pct"] <= 0),
             "mean_holding_candles": round(
-                sum(trade["holding_candles"] for trade in trades) / len(trades), 3
-            ) if trades else None,
+                sum(trade["holding_candles"] for trade in closed_trades) / len(closed_trades), 3
+            ) if closed_trades else None,
         },
         "warning": "Historical simulation is not proof of future profitability. Validate with walk-forward, out-of-sample, and shadow results before promoting strategy changes.",
     }
@@ -707,7 +720,7 @@ def compare_exit_geometry_out_of_sample(
     minimum_oos_trades: int = 20,
     strategy_id_filter: str | None = None,
     target_horizon_minutes: int = 15,
-    max_holding_candles: int = 20,
+    max_holding_candles: int | None = None,
 ) -> dict[str, Any]:
     """Research a joint stop/target grid on identical data and costs; never promote automatically."""
     if target_horizon_minutes not in {15, 60, 240}:
@@ -891,8 +904,8 @@ def compare_multi_horizon_exit_geometry_out_of_sample(
     minimum_oos_trades: int = 20,
     strategy_id_filter: str | None = None,
 ) -> dict[str, Any]:
-    """Compare 15m/1h/4h objectives with horizon-matched ATR stops and holding windows."""
-    horizons = {15: 20, 60: 24, 240: 96}
+    """Compare 15m/1h/4h objectives with horizon-matched ATR stops and no synthetic time exit."""
+    horizons = {15: None, 60: None, 240: None}
     results = {}
     for horizon, max_hold in horizons.items():
         results[str(horizon)] = compare_exit_geometry_out_of_sample(

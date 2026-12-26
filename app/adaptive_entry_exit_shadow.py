@@ -131,7 +131,7 @@ def _simulate(
     candles: list[dict[str, Any]], signal_index: int, *,
     stop_atr: float, target_multiplier: float,
     fee_bps_per_side: float, slippage_bps_per_side: float,
-    funding_events: list[dict[str, Any]], max_holding_candles: int,
+    funding_events: list[dict[str, Any]], max_holding_candles: int | None,
     target_horizon_minutes: int = 15, enforce_pretrade_net_rr: bool = False,
 ) -> dict[str, Any]:
     decision = select_regime_aware_strategy(candles[:signal_index + 1])
@@ -215,10 +215,13 @@ def _simulate(
     fee = fee_bps_per_side / 10000.0
     entry_fill = entry_reference * (1 + slip if side == "LONG" else 1 - slip)
     max_fav = max_adv = 0.0
-    last_index = min(len(candles) - 1, entry_index + max_holding_candles)
+    last_index = (
+        len(candles) - 1 if max_holding_candles is None
+        else min(len(candles) - 1, entry_index + max_holding_candles)
+    )
     exit_index = None
     exit_reference = None
-    reason = "MAX_HOLD"
+    reason = "OPEN_AT_DATA_END" if max_holding_candles is None else "MAX_HOLD"
     for j in range(entry_index, last_index + 1):
         bar = candles[j]
         favorable_price = float(bar["high"] if side == "LONG" else bar["low"])
@@ -237,7 +240,7 @@ def _simulate(
             exit_index, exit_reference, reason = j, target, "TAKE_PROFIT"
             break
     if exit_index is None:
-        if last_index < entry_index + max_holding_candles:
+        if max_holding_candles is None or last_index < entry_index + max_holding_candles:
             return {
                 "status": "OPEN", "strategy_id": strategy, "side": side,
                 "entry_time_ms": int(candles[entry_index]["time"]), "entry_price": entry_reference,
@@ -281,7 +284,7 @@ def process_closed_candles(
     candidates: tuple[dict[str, float], ...] | None = None,
     funding_events: list[dict[str, Any]] | None = None,
     fee_bps_per_side: float = 5.0, slippage_bps_per_side: float = 2.0,
-    max_holding_candles: int = 20, funding_coverage_verified: bool = False,
+    max_holding_candles: int | None = None, funding_coverage_verified: bool = False,
     db_path: str | None = None,
 ) -> dict[str, Any]:
     """Idempotently evaluate every new closed signal candle; never submits orders."""
@@ -294,7 +297,7 @@ def process_closed_candles(
         raise ValueError("invalid_shadow_candidate_set")
     if not 0 <= fee_bps_per_side <= 100 or not 0 <= slippage_bps_per_side <= 100:
         raise ValueError("invalid_shadow_cost_assumption")
-    if not 1 <= max_holding_candles <= 200:
+    if max_holding_candles is not None and not 1 <= max_holding_candles <= 200:
         raise ValueError("invalid_shadow_holding_limit")
     events = funding_events or []
     created = updated = 0
@@ -320,10 +323,10 @@ def process_closed_candles(
                     stop_atr = float(geometry["stop_atr"])
                     target_multiplier = float(geometry["target_multiplier"])
                     target_horizon = int(geometry.get("target_horizon_minutes", 15))
-                    geometry_max_hold = int(geometry.get("max_holding_candles", max_holding_candles))
+                    geometry_max_hold = geometry.get("max_holding_candles", max_holding_candles)
                     if not (0.1 <= stop_atr <= 5 and 0.1 <= target_multiplier <= MAX_SHADOW_TARGET_MULTIPLIER):
                         raise ValueError("invalid_shadow_geometry")
-                    if target_horizon not in {15, 60, 240} or not 1 <= geometry_max_hold <= 200:
+                    if target_horizon not in {15, 60, 240} or (geometry_max_hold is not None and not 1 <= geometry_max_hold <= 200):
                         raise ValueError("invalid_shadow_horizon_or_holding_limit")
                     geometry_key = f"{selected_strategy or '*'}|{target_horizon}|{geometry_max_hold}|{stop_atr:g}|{target_multiplier:g}"
                     if signal_time <= blocked_until_by_geometry.get(geometry_key, -1):
@@ -404,7 +407,7 @@ def process_forward_closed_candles(
     candidates: tuple[dict[str, Any], ...] | None = None,
     funding_events: list[dict[str, Any]] | None = None,
     fee_bps_per_side: float = 5.0, slippage_bps_per_side: float = 10.0,
-    max_holding_candles: int = 20, funding_coverage_verified: bool = False,
+    max_holding_candles: int | None = None, funding_coverage_verified: bool = False,
     db_path: str | None = None,
 ) -> dict[str, Any]:
     """Process only candles newer than the durable activation cursor; never backfill history."""
@@ -417,7 +420,7 @@ def process_forward_closed_candles(
         raise ValueError("invalid_shadow_candidate_set")
     if not 0 <= fee_bps_per_side <= 100 or not 0 <= slippage_bps_per_side <= 100:
         raise ValueError("invalid_shadow_cost_assumption")
-    if not 1 <= max_holding_candles <= 200:
+    if max_holding_candles is not None and not 1 <= max_holding_candles <= 200:
         raise ValueError("invalid_shadow_holding_limit")
 
     events = funding_events or []
@@ -463,7 +466,7 @@ def process_forward_closed_candles(
                     previous_metadata = {}
                 selected_strategy = geometry.get("strategy_id")
                 target_horizon = int(geometry.get("target_horizon_minutes", 15))
-                geometry_max_hold = int(geometry.get("max_holding_candles", max_holding_candles))
+                geometry_max_hold = geometry.get("max_holding_candles", max_holding_candles)
                 geometry_key = f"{selected_strategy or '*'}|{target_horizon}|{geometry_max_hold}|{float(geometry['stop_atr']):g}|{float(geometry['target_multiplier']):g}"
                 signal_index = index_by_time.get(int(signal_time))
                 if signal_index is None or signal_index >= len(candles) - 1:
@@ -539,10 +542,10 @@ def process_forward_closed_candles(
                     stop_atr = float(geometry["stop_atr"])
                     target_multiplier = float(geometry["target_multiplier"])
                     target_horizon = int(geometry.get("target_horizon_minutes", 15))
-                    geometry_max_hold = int(geometry.get("max_holding_candles", max_holding_candles))
+                    geometry_max_hold = geometry.get("max_holding_candles", max_holding_candles)
                     if not (0.1 <= stop_atr <= 5 and 0.1 <= target_multiplier <= MAX_SHADOW_TARGET_MULTIPLIER):
                         raise ValueError("invalid_shadow_geometry")
-                    if target_horizon not in {15, 60, 240} or not 1 <= geometry_max_hold <= 200:
+                    if target_horizon not in {15, 60, 240} or (geometry_max_hold is not None and not 1 <= geometry_max_hold <= 200):
                         raise ValueError("invalid_shadow_horizon_or_holding_limit")
                     geometry_key = f"{selected_strategy or '*'}|{target_horizon}|{geometry_max_hold}|{stop_atr:g}|{target_multiplier:g}"
                     if signal_time <= blocked_until.get(geometry_key, -1):

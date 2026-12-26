@@ -206,6 +206,7 @@ def _commission_rates(payload: Any) -> tuple[Decimal, Decimal]:
 
 def _signal_exit_levels(
     signal: dict[str, Any], *, side: str, entry: Decimal,
+    require_live_eligible: bool = True,
 ) -> tuple[Decimal, Decimal, dict[str, Any]]:
     """Rebuild the exact OOS-registered stop/target; never trust caller prices."""
     symbol = str(signal.get("symbol") or "").strip().upper()
@@ -213,8 +214,11 @@ def _signal_exit_levels(
     try:
         geometry = validate_signal_exit_geometry(
             symbol, strategy_id, signal.get("exit_geometry"),
+            require_live_eligible=require_live_eligible,
         )
-    except (TypeError, ValueError):
+    except ValueError as geometry_error:
+        raise LiveSignalPreflightError(str(geometry_error)) from None
+    except TypeError:
         raise LiveSignalPreflightError("strategy_exit_geometry_not_oos_qualified") from None
     horizon = int(geometry["target_horizon_minutes"])
     if signal.get("expected_horizon_minutes") != horizon:

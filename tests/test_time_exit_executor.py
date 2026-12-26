@@ -21,7 +21,8 @@ CANDIDATE = {
 
 class FakeToobit:
     def __init__(self, *, final_position="0", submitted_status="FILLED", executed="2"):
-        self.position = final_position
+        self.position = "2"
+        self.final_position = final_position
         self.submitted_status = submitted_status
         self.executed = executed
         self.cancelled = []
@@ -42,6 +43,7 @@ class FakeToobit:
 
     async def create_close_order_v1(self, **kwargs):
         self.closed.append(kwargs)
+        self.position = self.final_position
         return {"data": {
             "orderId": "9001", "status": self.submitted_status,
             "executedQty": self.executed,

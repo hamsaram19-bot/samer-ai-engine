@@ -1,12 +1,20 @@
 import unittest
 
 from app.main import (
+    market_history_archive_cycle_sleep_seconds,
     toobit_contract_history_select_batch,
     toobit_tradeable_contract_ticker_candidates,
 )
 
 
 class ToobitContractCandleHistoryWorkerTests(unittest.TestCase):
+    def test_mark_history_cycle_interval_is_bounded_and_defaults_to_one_minute(self):
+        self.assertEqual(market_history_archive_cycle_sleep_seconds(None), 60)
+        self.assertEqual(market_history_archive_cycle_sleep_seconds("120"), 120)
+        self.assertEqual(market_history_archive_cycle_sleep_seconds("1"), 30)
+        self.assertEqual(market_history_archive_cycle_sleep_seconds("3600"), 900)
+        self.assertEqual(market_history_archive_cycle_sleep_seconds("invalid"), 60)
+
     def test_archive_universe_matches_scanner_usdtm_eligibility_and_deduplicates_aliases(self):
         rows = [
             {"s": "TBV_BTC-SWAP-USDT", "qv": "120", "c": "50001"},

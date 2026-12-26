@@ -214,8 +214,8 @@ async def resize_owned_protection_for_remainder(
     # the original trigger prices/sources; this is a read-only recovery path.
     # Toobit uses origQty=0 for full-position-close protection; it is a valid
     # original state that must be resized explicitly to the partial remainder.
-    stop_size = _decimal(stop.get("origQty"), "stop_loss_quantity", zero=True)
-    target_size = _decimal(target.get("origQty"), "take_profit_quantity", zero=True)
+    stop_size = _decimal(stop.get("origQty"), "stop_loss_quantity")
+    target_size = _decimal(target.get("origQty"), "take_profit_quantity")
     current_ids = set(by_id)
     saved_geometry = (
         protection.get("stop_loss_price"),

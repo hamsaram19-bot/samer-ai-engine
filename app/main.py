@@ -6001,7 +6001,8 @@ async def market_candle_history_background_worker():
                     ),
                     timeout=180.0 if fetch_limit > 1000 else 60.0,
                 )
-                if not isinstance(candles, list) or len(candles) < 80:
+                # Match the live scanner's minimum usable 15m candle count.
+                if not isinstance(candles, list) or len(candles) < 60:
                     raise RuntimeError(
                         f"insufficient_closed_mark_price_candles:{len(candles) if isinstance(candles, list) else 0}"
                     )

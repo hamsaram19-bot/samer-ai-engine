@@ -12,6 +12,9 @@ from typing import Any
 SUPPORTED_EXIT_HORIZONS = frozenset({15, 60, 240})
 MAX_TARGET_MULTIPLIER = 6.0
 
+# Empty until the no-time-exit OOS rerun qualifies a geometry against live behavior.
+LIVE_EXIT_GEOMETRY_ELIGIBLE: frozenset[tuple[str, str]] = frozenset()
+
 # Only strategies/symbols that passed the current strict Toobit OOS screen at
 # 5 bps fees and 10 bps slippage per side are listed. Shadow remains the
 # forward-validation layer; this registry is not a blanket permission to trade.
@@ -51,11 +54,15 @@ EXIT_GEOMETRY_CANDIDATES: dict[str, tuple[dict[str, Any], ...]] = {
 }
 
 
-def resolve_strategy_exit_geometry(symbol: str, strategy_id: str) -> dict[str, Any] | None:
-    """Return the single OOS-qualified geometry for an exact symbol/model pair."""
+def resolve_strategy_exit_geometry(
+    symbol: str, strategy_id: str, *, require_live_eligible: bool = True,
+) -> dict[str, Any] | None:
+    """Return the exact geometry; live callers require explicit current OOS promotion."""
     canonical = str(symbol or "").strip().upper()
     strategy = str(strategy_id or "").strip().upper()
     if canonical not in EXIT_GEOMETRY_CANDIDATES:
+        return None
+    if require_live_eligible and (canonical, strategy) not in LIVE_EXIT_GEOMETRY_ELIGIBLE:
         return None
     matches = [
         item for item in EXIT_GEOMETRY_CANDIDATES[canonical]

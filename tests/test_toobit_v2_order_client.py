@@ -465,6 +465,71 @@ class ToobitV2OrderClientTests(unittest.IsolatedAsyncioTestCase):
             result = await client.get_algo_order(order_id="12345")
         self.assertEqual(result["data"]["status"], "ORDER_NEW")
 
+    async def test_v2_algo_cancel_requires_mutation_opt_in(self):
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, json={
+                "code": 200, "data": {"orderId": "12345", "status": "ORDER_CANCELED"}
+            })
+        )
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient("key", "secret", http_client=http)
+            with self.assertRaises(LiveMutationDisabled):
+                await client.cancel_algo_order_v2(order_id="12345")
+
+    async def test_v2_algo_cancel_uses_exact_signed_delete_and_verifies_identity(self):
+        def handler(request):
+            self.assertEqual(request.method, "DELETE")
+            self.assertEqual(request.url.path, "/api/v2/futures/algo-order")
+            query = parse_qs(request.url.query.decode("ascii"))
+            self.assertEqual(query["orderId"], ["12345"])
+            self.assertEqual(query["category"], ["USDT"])
+            self.assertIn("timestamp", query)
+            self.assertIn("signature", query)
+            return httpx.Response(200, json={
+                "code": 200, "data": {
+                    "orderId": "12345", "status": "ORDER_CANCELED",
+                    "type": "STOP_PROFIT_LOSS",
+                }
+            })
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient(
+                "key", "secret", http_client=http, mutations_enabled=True
+            )
+            result = await client.cancel_algo_order_v2(order_id="12345")
+        self.assertEqual(result["data"]["status"], "ORDER_CANCELED")
+
+    async def test_v2_algo_cancel_rejects_mismatched_or_nonterminal_response(self):
+        for response_data, expected_error in (
+            ({"orderId": "99999", "status": "ORDER_CANCELED"}, "identity_mismatch"),
+            ({"orderId": "12345", "status": "ORDER_NEW"}, "not_confirmed"),
+        ):
+            transport = httpx.MockTransport(
+                lambda request, data=response_data: httpx.Response(
+                    200, json={"code": 200, "data": data}
+                )
+            )
+            async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+                client = ToobitV2OrderClient(
+                    "key", "secret", http_client=http, mutations_enabled=True
+                )
+                with self.assertRaisesRegex(ToobitV2OrderError, expected_error):
+                    await client.cancel_algo_order_v2(order_id="12345")
+
+    async def test_v2_algo_cancel_does_not_retry_ambiguous_transport(self):
+        calls = []
+        def handler(request):
+            calls.append(request)
+            raise httpx.ReadTimeout("timeout")
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.toobit.com") as http:
+            client = ToobitV2OrderClient(
+                "key", "secret", http_client=http, mutations_enabled=True
+            )
+            with self.assertRaisesRegex(ToobitV2OrderError, "state_unknown"):
+                await client.cancel_algo_order_v2(order_id="12345")
+        self.assertEqual(len(calls), 1)
+
     async def test_open_algo_orders_paginates_v2_and_filters_symbol_locally(self):
         calls = []
         def row(order_id, symbol):

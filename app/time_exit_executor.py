@@ -214,7 +214,8 @@ class ToobitTimeExitExecutor:
                     "state": "PARTIAL_RECOVERY_REQUIRED",
                     "client_order_id": client_id,
                     "remaining_quantity": str(final_qty),
-                    "protection_preserved": True,
+                    "protection_orders_left_untouched": True,
+                    "protection_coverage_verified": False,
                 }
             if status != "FILLED":
                 self.ledger.mark_ambiguous(

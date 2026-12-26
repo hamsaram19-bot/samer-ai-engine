@@ -226,7 +226,11 @@ async def toobit_get(path: str) -> Any:
                     raise HTTPException(
                         status_code=404, detail="toobit_symbol_not_supported"
                     ) from exc
-                if isinstance(error_payload, dict) and str(error_payload.get("code")) == "-100010":
+                if (
+                    path.split("?", 1)[0] == "/quote/v1/klines"
+                    and isinstance(error_payload, dict)
+                    and str(error_payload.get("code")) == "-100010"
+                ):
                     raise HTTPException(
                         status_code=404,
                         detail="toobit_symbol_not_supported_for_quote_klines",

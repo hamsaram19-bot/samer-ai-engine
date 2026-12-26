@@ -133,8 +133,7 @@ class ToobitTimeExitExecutor:
             if active_ids != {stop_id, target_id}:
                 raise TimeExitExecutionError("protection_set_not_exactly_verified")
 
-            client_id = "SAMER6H" + uuid.uuid4().hex[:24]
-            intent = self.ledger.register_submission(
+            # A position key is single-use. Inspect the durable ledger before\n            # minting a new client ID; a prior/ambiguous intent must never be\n            # turned into a conflicting second submission attempt.\n            existing_intent = self.ledger.get(key)\n            if existing_intent is not None:\n                return {"state": existing_intent.get("state"), "reason": "existing_intent_no_resubmit"}\n\n            client_id = "SAMER6H" + uuid.uuid4().hex[:24]\n            intent = self.ledger.register_submission(
                 position_key=key, symbol=symbol, position_side=side,
                 entry_exchange_order_id=decision["entry_exchange_order_id"],
                 policy_version=decision["policy_version"],

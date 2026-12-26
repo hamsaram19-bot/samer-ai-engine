@@ -40,6 +40,7 @@ def _shadow_candidate_eligible(
         and isinstance(net_rr, (int, float)) and math.isfinite(net_rr)
         and net_rr >= MIN_SHADOW_NET_REWARD_RISK_RATIO
         and oos.get("pretrade_funding_observations_complete") is True
+        and oos.get("open_at_data_end_count", 0) == 0
         and (oos.get("net_return_pct") or 0) > 0
         and (oos.get("profit_factor") or 0) > 1
         and active_folds >= 3 and positive_folds >= 3
@@ -501,9 +502,10 @@ def run_regime_adaptive_backtest(
 
     oos_metrics = _metrics(out_of_sample, risk_fraction_pct=risk_fraction_pct, leverage_cap=leverage_cap)
     oos_metrics.update(_exit_reason_summary(out_of_sample))
-    oos_attempts = len(out_of_sample) + len(oos_open_at_data_end)
-    oos_metrics["open_at_data_end_count"] = len(oos_open_at_data_end)
-    oos_metrics["open_at_data_end_pct"] = round(len(oos_open_at_data_end) * 100 / oos_attempts, 2) if oos_attempts else None
+    oos_attempts = len(out_of_sample) + len(open_at_data_end)
+    oos_metrics["open_at_data_end_count"] = len(open_at_data_end)
+    oos_metrics["open_at_data_end_oos_entry_count"] = len(oos_open_at_data_end)
+    oos_metrics["open_at_data_end_pct"] = round(len(open_at_data_end) * 100 / oos_attempts, 2) if oos_attempts else None
 
     # Attribute only chronological holdout trades to strategy/regime groups.
     # Full-history strategy aggregates remain available separately above.

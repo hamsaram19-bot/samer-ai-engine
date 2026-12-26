@@ -12,7 +12,10 @@ from decimal import Decimal, InvalidOperation
 import json
 from typing import Any, Awaitable, Callable, Mapping
 
-from app.time_exit_protection_cleanup import cancel_owned_protection_after_flat
+from app.time_exit_protection_cleanup import (
+    cancel_owned_protection_after_flat,
+    resize_owned_protection_for_remainder,
+)
 
 logger = logging.getLogger("samer.toobit.time_exit")
 
@@ -163,6 +166,31 @@ async def recover_pending_time_exit_intents(
                     "ORDER_CANCELLED": "CANCELLED",
                     "ORDER_REJECTED": "REJECTED",
                 }.get(raw_status, raw_status)
+                if status in {"NEW", "PARTIALLY_FILLED"}:
+                    await client.cancel_close_order_v1(
+                        symbol=symbol, orig_client_order_id=client_id,
+                    )
+                    payload = await client.get_close_order_v1(
+                        symbol=symbol, orig_client_order_id=client_id,
+                    )
+                    data = payload.get("data") if isinstance(payload, Mapping) else None
+                    if isinstance(data, list):
+                        if len(data) != 1 or not isinstance(data[0], Mapping):
+                            raise TimeExitWorkerError("close_order_cancel_readback_ambiguous")
+                        order_row = data[0]
+                    elif isinstance(data, Mapping):
+                        order_row = data
+                    else:
+                        raise TimeExitWorkerError("close_order_cancel_readback_invalid")
+                    raw_status = str(order_row.get("status") or order_row.get("orderStatus") or "").upper()
+                    status = {
+                        "ORDER_FILLED": "FILLED",
+                        "ORDER_PARTIALLY_FILLED": "PARTIALLY_FILLED",
+                        "ORDER_NEW": "NEW",
+                        "ORDER_CANCELED": "CANCELED",
+                        "ORDER_CANCELLED": "CANCELLED",
+                        "ORDER_REJECTED": "REJECTED",
+                    }.get(raw_status, raw_status)
                 executed_value = next(
                     (order_row.get(name) for name in ("executedQty", "executedQuantity", "dealQuantity", "cumQty")
                      if order_row.get(name) not in (None, "")),
@@ -209,6 +237,40 @@ async def recover_pending_time_exit_intents(
             if not position_qty.is_finite() or not available_qty.is_finite() or position_qty < 0 or available_qty < 0:
                 raise TimeExitWorkerError("position_quantity_invalid")
             if position_qty != 0 or available_qty != 0:
+                if executed > 0 and position_qty > 0 and available_qty == position_qty:
+                    try:
+                        resized = await resize_owned_protection_for_remainder(
+                            client=client, candidate=candidate,
+                            remaining_quantity=position_qty,
+                        )
+                        metadata["protection"] = {
+                            **dict(protection),
+                            "stop_loss_order_id": resized["stop_loss_order_id"],
+                            "take_profit_order_id": resized["take_profit_order_id"],
+                        }
+                        metadata["remaining_quantity"] = resized["remaining_quantity"]
+                        metadata["remainder_protection_verified"] = True
+                        metadata["remainder_protection_verified_at_ms"] = int(datetime.now(timezone.utc).timestamp() * 1000)
+                        ledger.update_recovery_metadata(
+                            position_key=key, recovery_metadata=metadata,
+                        )
+                        outcomes.append({
+                            "position_key": key,
+                            "state": "PARTIAL_PROTECTION_VERIFIED",
+                            "remaining_quantity": resized["remaining_quantity"],
+                            "protection_coverage_verified": True,
+                            "protection": resized,
+                        })
+                        continue
+                    except Exception as exc:
+                        outcomes.append({
+                            "position_key": key,
+                            "state": "PARTIAL_RECOVERY_REQUIRED",
+                            "remaining_quantity": str(position_qty),
+                            "protection_coverage_verified": False,
+                            "reason": f"remainder_protection_resize_unverified:{type(exc).__name__}",
+                        })
+                        continue
                 outcomes.append({
                     "position_key": key,
                     "state": "PARTIAL_RECOVERY_REQUIRED" if executed > 0 else "PENDING_POSITION_OPEN",

@@ -60,6 +60,53 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
         self.assertEqual(summary["max_hold_trade_count"], 2)
         self.assertEqual(summary["max_hold_trade_pct"], 50.0)
 
+    def test_default_oos_simulation_censors_open_positions_instead_of_time_closing(self):
+        candles = rising_candles(400)
+        neutral = {
+            "side": "NEUTRAL", "strategy_id": "NONE", "strategy_version": "test",
+            "regime": "RANGING", "setup_score": 0.0, "atr": 1.0,
+        }
+        long_decision = {
+            "side": "LONG", "strategy_id": "TREND_FOLLOWING", "strategy_version": "test",
+            "regime": "TRENDING", "setup_score": 0.9, "atr": 1.0,
+        }
+
+        def select_after_oos_boundary(window):
+            return long_decision if len(window) >= 281 else neutral
+
+        def far_target_objective(window, *, side, entry_price, horizon_minutes, **kwargs):
+            return {
+                "policy_version": f"samer-{horizon_minutes}m-aggregate-objective-v1",
+                "status": "MULTI_HORIZON_EDGE_PRESENT",
+                "side": side,
+                "horizon_minutes": horizon_minutes,
+                "expected_move_atr": 0.5,
+                "atr_horizon": 1.0,
+                "target_price": float(entry_price) + 1000.0,
+            }
+
+        with patch(
+            "app.adaptive_strategy_backtest.select_regime_aware_strategy",
+            side_effect=select_after_oos_boundary,
+        ), patch(
+            "app.adaptive_strategy_backtest.evaluate_multi_horizon_trade_objective",
+            side_effect=far_target_objective,
+        ):
+            result = run_regime_adaptive_backtest(
+                candles,
+                target_horizon_minutes=60,
+                minimum_oos_trades=1,
+                funding_events=[{"time": 1, "rate": 0.0001, "period": "8H"}],
+                funding_coverage_verified=True,
+            )
+
+        self.assertEqual(len(result["trades_detail"]), 1)
+        self.assertEqual(result["trades_detail"][0]["exit_reason"], "OPEN_AT_DATA_END")
+        self.assertFalse(result["trades_detail"][0]["is_closed"])
+        self.assertEqual(result["validation"]["out_of_sample"]["trades"], 0)
+        self.assertEqual(result["validation"]["out_of_sample"]["open_at_data_end_count"], 1)
+        self.assertEqual(result["validation"]["open_at_data_end_trades"], 1)
+
     def test_rolling_strategy_window_matches_full_history_decisions(self):
         candles = rising_candles(400)
         for index in (59, 100, 219, 399):

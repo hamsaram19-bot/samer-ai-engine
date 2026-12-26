@@ -48,6 +48,12 @@ def _position_snapshot(payload: Any, candidate: Mapping[str, Any]) -> tuple[Deci
         if str(row.get("symbol") or "").upper() == symbol
         and str(row.get("side") or "").upper() == side
     ]
+    # Toobit may return an empty array for a symbol/side with no open
+    # position. Because this request is already scoped to the exact symbol
+    # and side, an empty valid array is a flat readback; unrelated rows are
+    # still rejected below.
+    if not rows:
+        return Decimal("0"), Decimal("0")
     if len(matches) != 1:
         raise TimeExitExecutionError("fresh_position_missing_or_ambiguous")
     return (

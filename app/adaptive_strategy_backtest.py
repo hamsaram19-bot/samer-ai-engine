@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 from statistics import mean
 from typing import Any
 
@@ -12,6 +12,21 @@ from app.short_horizon_objective import evaluate_15m_trade_objective, evaluate_m
 
 MIN_SHADOW_NET_REWARD_RISK_RATIO = 2.0
 MAX_RESEARCH_TARGET_MOVE_MULTIPLIER = 6.0
+
+
+def _exit_reason_summary(trades: list[dict[str, Any]]) -> dict[str, Any]:
+    """Expose exit-path composition so OOS results can be checked against live execution."""
+    counts = Counter(
+        str(trade.get("exit_reason") or "UNKNOWN").upper()
+        for trade in trades
+    )
+    total = sum(counts.values())
+    max_hold = counts.get("MAX_HOLD", 0)
+    return {
+        "exit_reason_counts": dict(sorted(counts.items())),
+        "max_hold_trade_count": max_hold,
+        "max_hold_trade_pct": round(max_hold * 100 / total, 2) if total else None,
+    }
 
 
 def _shadow_candidate_eligible(
@@ -478,6 +493,7 @@ def run_regime_adaptive_backtest(
         strategy_groups.append({"strategy_id": strategy_id, "regime": regime, **stats})
 
     oos_metrics = _metrics(out_of_sample, risk_fraction_pct=risk_fraction_pct, leverage_cap=leverage_cap)
+    oos_metrics.update(_exit_reason_summary(out_of_sample))
 
     # Attribute only chronological holdout trades to strategy/regime groups.
     # Full-history strategy aggregates remain available separately above.
@@ -528,6 +544,7 @@ def run_regime_adaptive_backtest(
             "test_start_time_ms": start_time,
             "test_end_time_ms": end_time,
             **_metrics(fold_trades, risk_fraction_pct=risk_fraction_pct, leverage_cap=leverage_cap),
+            **_exit_reason_summary(fold_trades),
             "strategy_performance": fold_strategy_metrics,
         })
     sample_status = "ok" if oos_metrics["trades"] >= minimum_oos_trades else "insufficient_oos_sample"

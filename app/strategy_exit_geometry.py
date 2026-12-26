@@ -37,15 +37,7 @@ EXIT_GEOMETRY_CANDIDATES: dict[str, tuple[dict[str, Any], ...]] = {
             "max_holding_candles": 24,
         },
     ),
-    "ADA-SWAP-USDT": (
-        {
-            "strategy_id": "TREND_FOLLOWING",
-            "stop_atr": 0.75,
-            "target_multiplier": 3.5,
-            "target_horizon_minutes": 60,
-            "max_holding_candles": 24,
-        },
-    ),
+    "ADA-SWAP-USDT": (),
     "GWEI-SWAP-USDT": (),
     "NEAR-SWAP-USDT": (
         {

@@ -15,9 +15,9 @@ MAX_TARGET_MULTIPLIER = 6.0
 # Empty until the no-time-exit OOS rerun qualifies a geometry against live behavior.
 LIVE_EXIT_GEOMETRY_ELIGIBLE: frozenset[tuple[str, str]] = frozenset()
 
-# Only strategies/symbols that passed the current strict Toobit OOS screen at
-# 5 bps fees and 10 bps slippage per side are listed. Shadow remains the
-# forward-validation layer; this registry is not a blanket permission to trade.
+# Retained historical OOS geometries are available to forward Shadow. Live
+# promotion stays empty until the no-time-exit OOS screen is rerun at current
+# Toobit fees/funding and 10 bps slippage per side.
 EXIT_GEOMETRY_CANDIDATES: dict[str, tuple[dict[str, Any], ...]] = {
     "BTC-SWAP-USDT": (),
     "ETH-SWAP-USDT": (),

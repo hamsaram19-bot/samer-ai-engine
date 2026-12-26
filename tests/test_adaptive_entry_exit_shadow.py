@@ -439,7 +439,7 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         }):
             self.assertEqual(
                 shadow_worker.entry_exit_shadow_symbols(),
-                ["BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT", "CATI-SWAP-USDT", "DOGE-SWAP-USDT", "NEAR-SWAP-USDT"],
+                ["BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT", "CATI-SWAP-USDT", "NEAR-SWAP-USDT"],
             )
         self.assertEqual(
             shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS,

@@ -10,6 +10,7 @@ from app.adaptive_strategy_backtest import (
     compare_exit_geometry_out_of_sample,
     compare_strategy_exit_geometry_out_of_sample,
     _shadow_candidate_eligible,
+    _exit_reason_summary,
     _projected_funding_at_entry,
     _pretrade_net_reward_risk,
     compare_multi_horizon_exit_geometry_out_of_sample,
@@ -45,6 +46,20 @@ def strong_multi_horizon_objective(candles, *, side, entry_price, horizon_minute
 
 
 class AdaptiveStrategyBacktestTests(unittest.TestCase):
+    def test_oos_exit_reason_summary_exposes_max_hold_share(self):
+        summary = _exit_reason_summary([
+            {"exit_reason": "TAKE_PROFIT"},
+            {"exit_reason": "STOP_LOSS"},
+            {"exit_reason": "MAX_HOLD"},
+            {"exit_reason": "MAX_HOLD"},
+        ])
+        self.assertEqual(
+            summary["exit_reason_counts"],
+            {"MAX_HOLD": 2, "STOP_LOSS": 1, "TAKE_PROFIT": 1},
+        )
+        self.assertEqual(summary["max_hold_trade_count"], 2)
+        self.assertEqual(summary["max_hold_trade_pct"], 50.0)
+
     def test_rolling_strategy_window_matches_full_history_decisions(self):
         candles = rising_candles(400)
         for index in (59, 100, 219, 399):

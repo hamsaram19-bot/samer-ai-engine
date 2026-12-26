@@ -550,3 +550,106 @@ def inspect_paper_state_storage() -> dict[str, Any]:
         return result
     finally:
         conn.close()
+
+
+
+def inspect_storage_footprint() -> dict[str, Any]:
+    """Return a read-only inventory of SQLite storage and known auxiliary files.
+
+    Does not create directories, run migrations, checkpoint WAL, vacuum, or delete files.
+    """
+    path = database_path()
+    if path is None:
+        return {"configured": False, "database": None, "sidecars": [], "auxiliary": [],
+                "sqlite": {"readable": False, "error": "storage_not_configured"}}
+
+    def file_entry(candidate: Path, label: str) -> dict[str, Any] | None:
+        try:
+            stat = candidate.stat()
+        except FileNotFoundError:
+            return None
+        except OSError:
+            return {"name": label, "readable": False, "size_bytes": None}
+        if not candidate.is_file():
+            return None
+        return {"name": label, "readable": True, "size_bytes": stat.st_size}
+
+    database = file_entry(path, path.name)
+    sidecars = [
+        item for suffix in ("-wal", "-shm", "-journal")
+        if (item := file_entry(Path(str(path) + suffix), path.name + suffix)) is not None
+    ]
+    auxiliary: list[dict[str, Any]] = []
+    for name in ("vapid_private.pem", ".samer-volume-restart-marker.json"):
+        item = file_entry(path.parent / name, name)
+        if item is not None:
+            auxiliary.append(item)
+    # Probe files are diagnostic leftovers only; inventory them but never auto-delete.
+    try:
+        probes = sorted(path.parent.glob(".samer-volume-check-*"))
+    except OSError:
+        probes = []
+    for probe in probes[:100]:
+        item = file_entry(probe, probe.name)
+        if item is not None:
+            auxiliary.append(item)
+
+    sqlite_info: dict[str, Any] = {
+        "readable": False, "page_size_bytes": None, "page_count": None,
+        "freelist_pages": None, "database_pages_bytes": None,
+        "freelist_bytes": None, "tables": [], "dbstat_available": False,
+    }
+    if path.is_file():
+        conn = None
+        try:
+            conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
+            conn.execute("PRAGMA query_only=ON")
+            page_size = int(conn.execute("PRAGMA page_size").fetchone()[0])
+            page_count = int(conn.execute("PRAGMA page_count").fetchone()[0])
+            freelist_pages = int(conn.execute("PRAGMA freelist_count").fetchone()[0])
+            sqlite_info.update({
+                "readable": True, "page_size_bytes": page_size,
+                "page_count": page_count, "freelist_pages": freelist_pages,
+                "database_pages_bytes": page_size * page_count,
+                "freelist_bytes": page_size * freelist_pages,
+            })
+            try:
+                rows = conn.execute(
+                    "SELECT name, SUM(pgsize) AS bytes FROM dbstat "
+                    "GROUP BY name ORDER BY bytes DESC LIMIT 25"
+                ).fetchall()
+                sqlite_info["dbstat_available"] = True
+                sqlite_info["tables"] = [
+                    {"name": str(name), "size_bytes": int(size or 0)}
+                    for name, size in rows if isinstance(name, str)
+                ]
+            except sqlite3.Error:
+                # dbstat is optional; the page and file totals remain useful.
+                pass
+        except (sqlite3.Error, OSError) as exc:
+            sqlite_info["error"] = type(exc).__name__
+        finally:
+            if conn is not None:
+                conn.close()
+
+    return {
+        "configured": True,
+        "database": database,
+        "sidecars": sidecars,
+        "auxiliary": auxiliary,
+        "totals": {
+            "database_and_sidecars_bytes": sum(
+                item["size_bytes"] for item in [database, *sidecars]
+                if item is not None and isinstance(item.get("size_bytes"), int)
+            ),
+            "auxiliary_bytes": sum(
+                item["size_bytes"] for item in auxiliary
+                if isinstance(item.get("size_bytes"), int)
+            ),
+            "diagnostic_probe_files": sum(
+                1 for item in auxiliary if item["name"].startswith(".samer-volume-check-")
+            ),
+        },
+        "sqlite": sqlite_info,
+        "cleanup_performed": False,
+    }

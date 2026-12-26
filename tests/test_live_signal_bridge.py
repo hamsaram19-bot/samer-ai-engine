@@ -84,22 +84,27 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
 
         from app.strategy_exit_geometry import resolve_strategy_exit_geometry
         geometry = resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT")
+        objective = {
+            "policy_version": "samer-60m-aggregate-objective-v1",
+            "status": "MULTI_HORIZON_EDGE_PRESENT",
+            "side": "LONG",
+            "horizon_minutes": 60,
+            "expected_move_atr": 0.5,
+            "atr_horizon": 40,
+            "target_price": 50500,
+        }
+        from app.strategy_exit_geometry import build_strategy_exit_prices
+        levels = build_strategy_exit_prices(
+            side="LONG", entry_price=50000, objective=objective, geometry=geometry,
+        )
         signal = {
             "symbol": "NEAR-SWAP-USDT",
             "strategy_id": "BREAKOUT",
             "expected_horizon_minutes": 60,
             "exit_geometry": geometry,
-            "stop_loss": "49950",
-            "take_profit": "52000",
-            "trade_objective": {
-                "policy_version": "samer-60m-aggregate-objective-v1",
-                "status": "MULTI_HORIZON_EDGE_PRESENT",
-                "side": "LONG",
-                "horizon_minutes": 60,
-                "expected_move_atr": 0.5,
-                "atr_horizon": 40,
-                "target_price": 50500,
-            },
+            "stop_loss": str(levels["stop_loss"]),
+            "take_profit": str(levels["take_profit"]),
+            "trade_objective": objective,
             "atr": "40",
         }
         stop, target, resolved = bridge._signal_exit_levels(
@@ -480,8 +485,20 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
             patch.object(bridge.httpx, "AsyncClient", FakeAsyncClient),
             patch.object(bridge, "DurableLiveKillSwitch", FakeKillSwitch),
         ):
-            from app.strategy_exit_geometry import resolve_strategy_exit_geometry
+            from app.strategy_exit_geometry import resolve_strategy_exit_geometry, build_strategy_exit_prices
             geometry = resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT")
+            objective = {
+                "policy_version": "samer-60m-aggregate-objective-v1",
+                "status": "MULTI_HORIZON_EDGE_PRESENT",
+                "side": "LONG",
+                "horizon_minutes": 60,
+                "expected_move_atr": 0.5,
+                "atr_horizon": 40,
+                "target_price": 50500,
+            }
+            levels = build_strategy_exit_prices(
+                side="LONG", entry_price=50000, objective=objective, geometry=geometry,
+            )
             result = await prepare_live_signal({
                 "symbol": "NEAR-SWAP-USDT",
                 "side": "LONG",

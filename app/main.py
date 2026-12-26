@@ -5677,6 +5677,18 @@ async def live_risk_learning_background_worker():
         await asyncio.sleep(300)
 
 
+async def _read_staged_profit_pending_safely(ledger):
+    """Fail closed when the staged-profit ledger cannot be read; never kill the paper worker."""
+    try:
+        return ledger.list_pending(limit=1), True
+    except Exception as exc:
+        logger.error(
+            "STAGED_PROFIT_PENDING_INTENT_READ_FAILED error=%s",
+            type(exc).__name__,
+        )
+        return [], False
+
+
 async def paper_worker():
     if _live_strategy_execution_enabled():
         # The first live scan waits for a complete news-source attempt. If that
@@ -5733,8 +5745,10 @@ async def paper_worker():
         ).strip().lower() in {"1", "true", "yes", "on"}
         staged_db_path = os.getenv("SAMER_SQLITE_PATH", "/data/samer.db")
         staged_ledger = SQLiteStagedProfitLedger(staged_db_path)
-        staged_pending = staged_ledger.list_pending(limit=1)
-        if should_run_staged_profit_executor(
+        staged_pending, staged_pending_available = _read_staged_profit_pending_safely(
+            staged_ledger
+        )
+        if staged_pending_available and should_run_staged_profit_executor(
             enabled=staged_profit_enabled,
             armed=staged_profit_armed,
             pending_intent=bool(staged_pending),
@@ -5779,6 +5793,14 @@ async def paper_worker():
                     f"STAGED_NET_PROFIT_TAKING_FAILED error={type(exc).__name__}",
                     flush=True,
                 )
+        elif not staged_pending_available:
+            # The executor must not run when pending intents cannot be read.
+            # Keep the outer worker alive and retry on the next cycle.
+            print(
+                "STAGED_PROFIT_CYCLE_SKIPPED reason=ledger_unavailable "
+                "live_order_submission=False",
+                flush=True,
+            )
         else:
             # Keep lifecycle discovery running even while live staged execution
             # is disabled. This path is strictly read-only and never creates,

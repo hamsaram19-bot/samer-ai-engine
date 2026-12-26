@@ -5,6 +5,7 @@ from pathlib import Path
 from app.contract_candle_history import (
     ContractCandleHistoryError,
     contract_candle_history_count,
+    contract_candle_history_counts,
     load_contract_candle_history,
     merge_contract_candle_history,
     persist_contract_candles,
@@ -67,6 +68,24 @@ class ContractCandleHistoryTests(unittest.TestCase):
         )
         self.assertEqual(result["upserted"], 1)
         self.assertEqual(result["skipped"], 4)
+
+    def test_batched_counts_cover_empty_and_persisted_symbols(self):
+        stamp = self.last_closed
+        persist_contract_candles(
+            "BTC-SWAP-USDT", "15m", [self.candle(stamp)],
+            db_path=self.path, now_ms=self.now,
+        )
+        self.assertEqual(
+            contract_candle_history_counts(
+                ["BTC-SWAP-USDT", "DOGE-SWAP-USDT", "BTC-SWAP-USDT"],
+                "15m", db_path=self.path,
+            ),
+            {"BTC-SWAP-USDT": 1, "DOGE-SWAP-USDT": 0},
+        )
+        self.assertEqual(
+            contract_candle_history_counts([], "15m", db_path=self.path),
+            {},
+        )
 
     def test_merge_prefers_exchange_and_discards_gapped_older_prefix(self):
         old = self.last_closed - 4 * self.interval

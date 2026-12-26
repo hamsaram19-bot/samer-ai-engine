@@ -85,7 +85,7 @@ from app.market_candle_history import (
 )
 from app.contract_candle_history import (
     load_contract_candle_history, merge_contract_candle_history, persist_contract_candles,
-    contract_candle_history_count,
+    contract_candle_history_count, contract_candle_history_counts,
 )
 from app.adaptive_paper_management import manage_paper_position
 from app.paper_sample_quality import assess_paper_sample
@@ -319,6 +319,58 @@ def toobit_futures_symbol(symbol: str) -> str | None:
     if re.fullmatch(r"[A-Z0-9]+USDT", normalized):
         normalized = f"{normalized[:-4]}-SWAP-USDT"
     return normalized if re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized) else None
+
+def toobit_tradeable_contract_ticker_candidates(rows: Any) -> list[tuple[float, str, float]]:
+    """Mirror the scanner's executable USDT-M ticker filters and alias de-duplication."""
+    ranked_by_symbol: dict[str, tuple[float, str, float]] = {}
+    if not isinstance(rows, (list, tuple)):
+        return []
+    for row in rows:
+        try:
+            if (
+                not isinstance(row, dict) or not row.get("s")
+                or float(row.get("qv") or 0) <= 0
+                or float(row.get("c") or 0) <= 0
+            ):
+                continue
+            symbol = str(row["s"]).strip().upper()
+            if not toobit_futures_symbol(symbol):
+                continue
+            canonical = symbol.removeprefix("TBV_")
+            candidate = (float(row["qv"]), symbol, float(row["c"]))
+            previous = ranked_by_symbol.get(canonical)
+            if previous is None or (
+                not symbol.startswith("TBV_") and previous[1].startswith("TBV_")
+            ):
+                ranked_by_symbol[canonical] = candidate
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return list(ranked_by_symbol.values())
+
+
+def toobit_contract_history_select_batch(
+    symbols: list[str], stored_counts: dict[str, int], cursor: int,
+    batch_size: int = 24,
+) -> tuple[list[str], int]:
+    """Prioritize symbols with no durable history, then rotate refreshes fairly."""
+    normalized = sorted({
+        str(symbol).strip().upper() for symbol in symbols
+        if isinstance(symbol, str) and re.fullmatch(r"[A-Z0-9]{2,20}-SWAP-USDT", str(symbol).strip().upper())
+    })
+    if not normalized:
+        return [], 0
+    pending = [symbol for symbol in normalized if int(stored_counts.get(symbol, 0) or 0) <= 0]
+    if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
+        raise ValueError("invalid_contract_history_batch_size")
+    if pending:
+        # Keep failed first-backfill symbols in rotation without starving the
+        # remaining queue; the batch is refilled with the next pending symbols.
+        return pending[:batch_size], max(0, int(cursor))
+    start = max(0, int(cursor)) % len(normalized)
+    count = min(batch_size, len(normalized))
+    batch = [normalized[(start + offset) % len(normalized)] for offset in range(count)]
+    return batch, (start + count) % len(normalized)
+
 
 def live_candidate_is_selected(symbol: str, selected_symbols: set[str] | None) -> bool:
     """Only exact, preflight-approved USDT-M candidates may reach live execution."""
@@ -4107,25 +4159,9 @@ async def paper_scan_once():
         return
     data=await toobit_get("/quote/v1/contract/ticker/24hr")
     rows=data if isinstance(data,list) else data.get("data",[]) if isinstance(data,dict) else []
-    # Deduplicate exchange aliases such as TBV_ETH... and ETH... to avoid
-    # opening two paper positions on the same underlying contract.
-    ranked_by_symbol = {}
-    for r in rows:
-        try:
-            if isinstance(r, dict) and r.get("s") and float(r.get("qv") or 0) > 0 and float(r.get("c") or 0) > 0:
-                symbol = str(r["s"])
-                # This engine executes USDT-M futures only. Exclude USDC-M
-                # contracts before liquidity ranking and candle/market scans.
-                if not toobit_futures_symbol(symbol):
-                    continue
-                canonical = symbol.replace("TBV_", "")
-                candidate = (float(r["qv"]), symbol, float(r["c"]))
-                previous = ranked_by_symbol.get(canonical)
-                if previous is None or (not symbol.startswith("TBV_") and previous[1].startswith("TBV_")):
-                    ranked_by_symbol[canonical] = candidate
-        except (TypeError, ValueError):
-            pass
-    ranked = paper_rank_candidates(ranked_by_symbol.values())
+    # The archive worker uses this exact eligibility filter too, so its
+    # symbol universe cannot drift from the scanner's executable universe.
+    ranked = paper_rank_candidates(toobit_tradeable_contract_ticker_candidates(rows))
     if not ranked:
         raise RuntimeError("NO_VALID_TICKERS")
     PAPER["universe_count"] = len(ranked)
@@ -5700,67 +5736,117 @@ async def paper_worker():
         await asyncio.sleep(60)
 
 async def toobit_contract_candle_history_background_worker():
-    """Continuously archive real Toobit USDT-M traded-contract OHLCV; read-only."""
-    symbols_raw = os.getenv(
-        "SAMER_TOOBIT_CONTRACT_HISTORY_SYMBOLS",
-        "BTC-SWAP-USDT,ETH-SWAP-USDT,SOL-SWAP-USDT",
-    )
-    symbols = []
-    for value in symbols_raw.split(","):
-        symbol = value.strip().upper()
-        if re.fullmatch(r"[A-Z0-9]{2,20}-SWAP-USDT", symbol) and symbol not in symbols:
-            symbols.append(symbol)
-    if not symbols:
-        symbols = ["BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT"]
+    """Continuously archive every ticker currently eligible for SAMER's Toobit scanner."""
+    configured = os.getenv("SAMER_TOOBIT_CONTRACT_HISTORY_SYMBOLS", "")
+    configured_symbols = [
+        value.strip().upper() for value in configured.split(",")
+        if re.fullmatch(r"[A-Z0-9]{2,20}-SWAP-USDT", value.strip().upper())
+    ]
+    cursor = 0
+    batch_size = 24
+    concurrency = 4
+    semaphore = asyncio.Semaphore(concurrency)
     CONTRACT_HISTORY_HEALTH.update({
         "worker_started_at": datetime.now(timezone.utc).isoformat(),
-        "symbols": list(symbols),
+        "symbols": [],
         "last_error": None,
+        "universe_mode": "LIVE_SCANNER_TICKER_ELIGIBILITY",
+        "batch_size": batch_size,
+        "concurrency": concurrency,
     })
     print(
         "TOOBIT_CONTRACT_CANDLE_HISTORY_WORKER_STARTED "
-        f"symbols={len(symbols)} interval=15m refresh_overlap=1000 "
-        "retention_days=90 read_only=True live_order_submission=False",
+        "universe=LIVE_SCANNER_TICKER_ELIGIBILITY batch_size=24 "
+        "concurrency=4 interval=15m retention_days=90 "
+        "read_only=True live_order_submission=False",
         flush=True,
     )
     while True:
-        async def sync_symbol(symbol: str):
-            # Keep a rolling overlap so short outages can be repaired and rows
-            # remain durable after they roll out of Toobit's public history.
-            candles = await asyncio.wait_for(
-                fetch_closed_candles(symbol, "15m", limit=1000),
-                timeout=90.0,
+        try:
+            ticker_payload = await toobit_get("/quote/v1/contract/ticker/24hr")
+            ticker_rows = (
+                ticker_payload if isinstance(ticker_payload, list)
+                else ticker_payload.get("data", []) if isinstance(ticker_payload, dict) else []
             )
-            if not isinstance(candles, list) or len(candles) < 80:
-                raise RuntimeError("insufficient_traded_contract_candles")
-            quality = candle_sequence_quality(
-                candles, 900_000, int(datetime.now(timezone.utc).timestamp() * 1000)
-            )
-            if quality.get("status") != "ok":
-                raise RuntimeError(
-                    "contract_history_candle_quality_not_ok:"
-                    f"gaps={quality.get('gap_count')} "
-                    f"misaligned={quality.get('misaligned_candle_count')} "
-                    f"stale={quality.get('stale')} "
-                    f"candles={quality.get('candles')}"
-                )
-            stored = await asyncio.to_thread(
-                contract_candle_history_count, symbol, "15m"
-            )
-            return {
-                "fetched_candles": len(candles),
-                "stored_candles": stored,
-                "last_candle_time": candles[-1].get("time"),
-                "quality": quality.get("status"),
+            candidates = toobit_tradeable_contract_ticker_candidates(ticker_rows)
+            discovered = {
+                toobit_futures_symbol(candidate[1])
+                for candidate in candidates
             }
+            symbols = sorted(
+                {symbol for symbol in discovered if symbol}
+                | set(configured_symbols)
+            )
+            if not symbols:
+                raise RuntimeError("no_tradeable_usdtm_contracts_discovered")
+            stored_counts = await asyncio.to_thread(
+                contract_candle_history_counts, symbols, "15m"
+            )
+            batch, cursor = toobit_contract_history_select_batch(
+                symbols, stored_counts, cursor, batch_size
+            )
+            CONTRACT_HISTORY_HEALTH["symbols"] = list(symbols)
+            CONTRACT_HISTORY_HEALTH["universe_count"] = len(symbols)
+            CONTRACT_HISTORY_HEALTH["archived_symbols"] = sum(
+                1 for count in stored_counts.values() if count > 0
+            )
+            CONTRACT_HISTORY_HEALTH["pending_backfill_symbols"] = sum(
+                1 for count in stored_counts.values() if count <= 0
+            )
+            CONTRACT_HISTORY_HEALTH["last_batch_symbols"] = list(batch)
+        except Exception as discovery_exc:
+            reason = str(discovery_exc).strip().replace("\n", " ")[:160]
+            CONTRACT_HISTORY_HEALTH["last_error"] = (
+                f"universe_discovery:{type(discovery_exc).__name__}:{reason}"
+            )
+            print(
+                "TOOBIT_CONTRACT_CANDLE_HISTORY_UNIVERSE_UNAVAILABLE "
+                f"error={type(discovery_exc).__name__} reason={reason}",
+                flush=True,
+            )
+            await asyncio.sleep(900)
+            continue
+
+        async def sync_symbol(symbol: str):
+            async with semaphore:
+                fetch_limit = 8640 if stored_counts.get(symbol, 0) <= 0 else 1000
+                candles = await asyncio.wait_for(
+                    fetch_closed_candles(symbol, "15m", limit=fetch_limit),
+                    timeout=240.0 if fetch_limit > 1000 else 90.0,
+                )
+                if not isinstance(candles, list) or len(candles) < 80:
+                    raise RuntimeError(
+                        f"insufficient_traded_contract_candles:{len(candles) if isinstance(candles, list) else 0}"
+                    )
+                quality = candle_sequence_quality(
+                    candles, 900_000, int(datetime.now(timezone.utc).timestamp() * 1000)
+                )
+                if quality.get("status") != "ok":
+                    raise RuntimeError(
+                        "contract_history_candle_quality_not_ok:"
+                        f"gaps={quality.get('gap_count')} "
+                        f"misaligned={quality.get('misaligned_candle_count')} "
+                        f"stale={quality.get('stale')} "
+                        f"candles={quality.get('candles')}"
+                    )
+                stored = await asyncio.to_thread(
+                    contract_candle_history_count, symbol, "15m"
+                )
+                return {
+                    "fetched_candles": len(candles),
+                    "stored_candles": stored,
+                    "backfill": fetch_limit > 1000,
+                    "last_candle_time": candles[-1].get("time"),
+                    "quality": quality.get("status"),
+                }
 
         results = await asyncio.gather(
-            *(sync_symbol(symbol) for symbol in symbols),
+            *(sync_symbol(symbol) for symbol in batch),
             return_exceptions=True,
         )
         counts = {}
         errors = []
-        for symbol, result in zip(symbols, results):
+        for symbol, result in zip(batch, results):
             if isinstance(result, Exception):
                 reason = str(result).strip().replace("\n", " ")[:160]
                 errors.append(f"{symbol}:{type(result).__name__}:{reason}")
@@ -5775,9 +5861,10 @@ async def toobit_contract_candle_history_background_worker():
         ) + 1
         print(
             "TOOBIT_CONTRACT_CANDLE_HISTORY_SYNC_COMPLETE "
-            f"symbols={len(symbols)} succeeded={len(symbols) - len(errors)} "
-            f"failed={len(errors)} interval=15m read_only=True "
-            "exchange_mutations=0 live_order_submission=False",
+            f"universe={len(symbols)} batch={len(batch)} "
+            f"succeeded={len(batch) - len(errors)} failed={len(errors)} "
+            f"backfill={sum(1 for row in counts.values() if isinstance(row, dict) and row.get('backfill'))} "
+            "interval=15m read_only=True exchange_mutations=0 live_order_submission=False",
             flush=True,
         )
         if errors:

@@ -32,6 +32,7 @@ from app.toobit_live_adapter import (
     get_live_open_positions_readonly,
     reconcile_live_protection_growth_once,
     read_staged_profit_lifecycle_audit,
+    _build_staged_profit_lifecycle_audit,
     persist_staged_protection_metadata,
     _SUBMIT_LOCK,
     _contract_filters,
@@ -62,6 +63,13 @@ from app.staged_profit_ledger import SQLiteStagedProfitLedger
 from app.staged_profit_flags import should_run_staged_profit_executor
 from app.staged_profit_executor import run_staged_profit_taking_cycle
 from app.toobit_v2_order_client import ToobitV2OrderClient
+from app.time_exit_ledger import SQLiteTimeExitLedger
+from app.time_exit_executor import ToobitTimeExitExecutor
+from app.time_exit_worker import (
+    owned_time_exit_recovery_background_worker,
+    owned_time_exit_background_worker,
+    run_owned_time_exit_cycle,
+)
 from app.adaptive_shadow_evaluator import record_adaptive_shadow_audit_result
 from app.adaptive_audit_worker import adaptive_readonly_audit_background_worker
 from app.adaptive_shadow_worker import adaptive_shadow_background_worker
@@ -2555,6 +2563,9 @@ INTELLIGENCE_INITIAL_REFRESH_DONE = asyncio.Event()
 # the 90-minute high-impact-news veto supplied with reasonably fresh data.
 INTELLIGENCE_REFRESH_SECONDS = 300
 INTELLIGENCE_TASK = None
+TOOBIT_SIX_HOUR_EXIT_RECOVERY_TASK = None
+TOOBIT_SIX_HOUR_EXIT_EXECUTION_TASK = None
+TOOBIT_SIX_HOUR_EXIT_EXECUTION_CLIENT = None
 TOOBIT_PROTECTION_REPAIR_TASK = None
 TOOBIT_PROTECTION_AUDIT_TASK = None
 TOOBIT_ADAPTIVE_AUDIT_TASK = None
@@ -3004,7 +3015,79 @@ async def intelligence_background_worker():
 
 @app.on_event("startup")
 async def start_intelligence_worker():
-    global INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK, TOOBIT_PROTECTION_AUDIT_TASK, TOOBIT_ADAPTIVE_AUDIT_TASK, TOOBIT_ADAPTIVE_SHADOW_TASK, TOOBIT_ENTRY_EXIT_SHADOW_TASK
+    global INTELLIGENCE_TASK, TOOBIT_SIX_HOUR_EXIT_RECOVERY_TASK, TOOBIT_SIX_HOUR_EXIT_EXECUTION_TASK, TOOBIT_SIX_HOUR_EXIT_EXECUTION_CLIENT, TOOBIT_PROTECTION_REPAIR_TASK, TOOBIT_PROTECTION_AUDIT_TASK, TOOBIT_ADAPTIVE_AUDIT_TASK, TOOBIT_ADAPTIVE_SHADOW_TASK, TOOBIT_ENTRY_EXIT_SHADOW_TASK
+    time_exit_recovery_enabled = os.getenv(
+        "SAMER_TOOBIT_SIX_HOUR_EXIT_RECOVERY_ENABLED", "false"
+    ).strip().lower() in {"1", "true", "yes", "on"}
+
+    def time_exit_execution_enabled() -> bool:
+        execution_flag = os.getenv(
+            "SAMER_TOOBIT_SIX_HOUR_EXIT_EXECUTION_ENABLED", "false"
+        ).strip().lower() in {"1", "true", "yes", "on"}
+        oos_qualified = os.getenv(
+            "SAMER_TOOBIT_SIX_HOUR_EXIT_OOS_QUALIFIED", "false"
+        ).strip().lower() in {"1", "true", "yes", "on"}
+        return (
+            execution_flag and oos_qualified
+            and live_trading_environment_enabled()
+            and live_release_gates_satisfied()
+        )
+
+    if time_exit_execution_enabled() and (
+        TOOBIT_SIX_HOUR_EXIT_EXECUTION_TASK is None
+        or TOOBIT_SIX_HOUR_EXIT_EXECUTION_TASK.done()
+    ):
+        api_key = os.getenv("TOOBIT_LIVE_API_KEY", "")
+        api_secret = os.getenv("TOOBIT_LIVE_API_SECRET", "")
+        if api_key and api_secret:
+            TOOBIT_SIX_HOUR_EXIT_EXECUTION_CLIENT = ToobitV2OrderClient(
+                api_key, api_secret, mutations_enabled=True
+            )
+            time_exit_ledger = SQLiteTimeExitLedger(
+                os.getenv("SAMER_SQLITE_PATH", "/data/samer.db")
+            )
+            time_exit_executor = ToobitTimeExitExecutor(
+                client=TOOBIT_SIX_HOUR_EXIT_EXECUTION_CLIENT,
+                ledger=time_exit_ledger,
+            )
+
+            async def run_six_hour_exit_cycle():
+                return await run_owned_time_exit_cycle(
+                    audit_provider=lambda: _build_staged_profit_lifecycle_audit(Response()),
+                    executor=time_exit_executor,
+                )
+
+            TOOBIT_SIX_HOUR_EXIT_EXECUTION_TASK = asyncio.create_task(
+                owned_time_exit_background_worker(
+                    cycle=run_six_hour_exit_cycle,
+                    enabled=time_exit_execution_enabled,
+                    interval_seconds=60,
+                )
+            )
+        else:
+            logger.warning("OWNED_TIME_EXIT_EXECUTION_NOT_STARTED credentials_unavailable")
+    if time_exit_recovery_enabled and (
+        TOOBIT_SIX_HOUR_EXIT_RECOVERY_TASK is None
+        or TOOBIT_SIX_HOUR_EXIT_RECOVERY_TASK.done()
+    ):
+        api_key = os.getenv("TOOBIT_LIVE_API_KEY", "")
+        api_secret = os.getenv("TOOBIT_LIVE_API_SECRET", "")
+        if api_key and api_secret:
+            time_exit_ledger = SQLiteTimeExitLedger(
+                os.getenv("SAMER_SQLITE_PATH", "/data/samer.db")
+            )
+            TOOBIT_SIX_HOUR_EXIT_RECOVERY_TASK = asyncio.create_task(
+                owned_time_exit_recovery_background_worker(
+                    client_factory=lambda: ToobitV2OrderClient(
+                        api_key, api_secret, mutations_enabled=True
+                    ),
+                    ledger=time_exit_ledger,
+                    enabled=lambda: time_exit_recovery_enabled,
+                    interval_seconds=60,
+                )
+            )
+        else:
+            logger.warning("OWNED_TIME_EXIT_RECOVERY_NOT_STARTED credentials_unavailable")
     if INTELLIGENCE_TASK is None or INTELLIGENCE_TASK.done():
         INTELLIGENCE_TASK = asyncio.create_task(intelligence_background_worker())
     if TOOBIT_PROTECTION_REPAIR_TASK is None or TOOBIT_PROTECTION_REPAIR_TASK.done():
@@ -3031,8 +3114,8 @@ async def start_intelligence_worker():
 
 @app.on_event("shutdown")
 async def stop_intelligence_worker():
-    global INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK, TOOBIT_PROTECTION_AUDIT_TASK, TOOBIT_ADAPTIVE_AUDIT_TASK, TOOBIT_ADAPTIVE_SHADOW_TASK, TOOBIT_ENTRY_EXIT_SHADOW_TASK
-    for task in (INTELLIGENCE_TASK, TOOBIT_PROTECTION_REPAIR_TASK, TOOBIT_PROTECTION_AUDIT_TASK, TOOBIT_ADAPTIVE_AUDIT_TASK, TOOBIT_ADAPTIVE_SHADOW_TASK, TOOBIT_ENTRY_EXIT_SHADOW_TASK):
+    global INTELLIGENCE_TASK, TOOBIT_SIX_HOUR_EXIT_RECOVERY_TASK, TOOBIT_SIX_HOUR_EXIT_EXECUTION_TASK, TOOBIT_SIX_HOUR_EXIT_EXECUTION_CLIENT, TOOBIT_PROTECTION_REPAIR_TASK, TOOBIT_PROTECTION_AUDIT_TASK, TOOBIT_ADAPTIVE_AUDIT_TASK, TOOBIT_ADAPTIVE_SHADOW_TASK, TOOBIT_ENTRY_EXIT_SHADOW_TASK
+    for task in (INTELLIGENCE_TASK, TOOBIT_SIX_HOUR_EXIT_RECOVERY_TASK, TOOBIT_SIX_HOUR_EXIT_EXECUTION_TASK, TOOBIT_PROTECTION_REPAIR_TASK, TOOBIT_PROTECTION_AUDIT_TASK, TOOBIT_ADAPTIVE_AUDIT_TASK, TOOBIT_ADAPTIVE_SHADOW_TASK, TOOBIT_ENTRY_EXIT_SHADOW_TASK):
         if task is not None:
             task.cancel()
             try:
@@ -3040,6 +3123,11 @@ async def stop_intelligence_worker():
             except asyncio.CancelledError:
                 pass
     INTELLIGENCE_TASK = None
+    TOOBIT_SIX_HOUR_EXIT_RECOVERY_TASK = None
+    TOOBIT_SIX_HOUR_EXIT_EXECUTION_TASK = None
+    if TOOBIT_SIX_HOUR_EXIT_EXECUTION_CLIENT is not None:
+        await TOOBIT_SIX_HOUR_EXIT_EXECUTION_CLIENT.aclose()
+    TOOBIT_SIX_HOUR_EXIT_EXECUTION_CLIENT = None
     TOOBIT_PROTECTION_REPAIR_TASK = None
     TOOBIT_PROTECTION_AUDIT_TASK = None
     TOOBIT_ADAPTIVE_AUDIT_TASK = None

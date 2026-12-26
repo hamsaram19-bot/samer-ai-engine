@@ -773,6 +773,32 @@ class ToobitV2OrderClient:
             raise ToobitV2OrderError("toobit_v2_algo_order_read_identity_mismatch")
         return payload
 
+    async def cancel_algo_order_v2(self, *, order_id: str) -> dict[str, Any]:
+        """Cancel one exact V2 plan/TP-SL order by exchange order ID; never retry."""
+        if not self._mutations_enabled:
+            raise LiveMutationDisabled("live_algo_order_cancellation_disabled")
+        normalized_id = str(order_id or "").strip()
+        if not re.fullmatch(r"[0-9]{1,32}", normalized_id):
+            raise ValueError("invalid_tpsl_order_id")
+        query = self._signed_query({"orderId": normalized_id, "category": "USDT"})
+        try:
+            # No retry: a transport timeout may still have canceled the order.
+            response = await self._http.delete(
+                f"/api/v2/futures/algo-order?{query}", headers=self._headers()
+            )
+        except httpx.RequestError as exc:
+            raise ToobitV2OrderError(
+                f"toobit_v2_algo_cancel_state_unknown:{type(exc).__name__}"
+            ) from None
+        payload = self._decode(response)
+        data = payload.get("data")
+        if not isinstance(data, dict) or str(data.get("orderId") or "").strip() != normalized_id:
+            raise ToobitV2OrderError("toobit_v2_algo_cancel_identity_mismatch")
+        status = str(data.get("status") or "").strip().upper()
+        if status not in {"ORDER_CANCELED", "CANCELED", "CANCELLED"}:
+            raise ToobitV2OrderError("toobit_v2_algo_cancel_not_confirmed")
+        return payload
+
     async def list_open_algo_orders_all(
         self, *, symbol: str | None = None, page_size: int = 20, max_pages: int = 20
     ) -> dict[str, Any]:
@@ -974,6 +1000,13 @@ class ToobitV2OrderClient:
         if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
             raise ValueError("invalid_futures_symbol")
         return await self.list_open_algo_orders_all(symbol=normalized, page_size=20, max_pages=20)
+
+    async def list_open_tpsl_orders(self, *, symbol: str) -> dict[str, Any]:
+        """Read normalized V1 fixed/trailing TP/SL rows including price and size."""
+        normalized = str(symbol).upper()
+        if not re.fullmatch(r"[A-Z0-9]+-SWAP-USDT", normalized):
+            raise ValueError("invalid_futures_symbol")
+        return await self._list_open_tpsl_orders_v1(normalized=normalized)
 
     async def amend_fixed_tpsl_order(
         self,

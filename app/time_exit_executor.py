@@ -155,6 +155,21 @@ class ToobitTimeExitExecutor:
                 entry_exchange_order_id=decision["entry_exchange_order_id"],
                 policy_version=decision["policy_version"],
                 client_order_id=client_id, requested_quantity=quantity,
+                recovery_metadata={
+                    "status": "MAPPED",
+                    "trade_history_verified": True,
+                    "lifecycle_verified": True,
+                    "available_quantity_matches": True,
+                    "first_open_time_ms": int(candidate["first_open_time_ms"]),
+                    "exchange_contracts": str(quantity),
+                    "available_contracts": str(available),
+                    "protection": {
+                        "stop_loss_order_id": stop_id,
+                        "take_profit_order_id": target_id,
+                        "stop_loss_client_order_id": str(protection.get("stop_loss_client_order_id") or ""),
+                        "take_profit_client_order_id": str(protection.get("take_profit_client_order_id") or ""),
+                    },
+                },
             )
             if intent.get("submission_claimed") is not True:
                 return {"state": intent.get("state"), "reason": "existing_intent_no_resubmit"}

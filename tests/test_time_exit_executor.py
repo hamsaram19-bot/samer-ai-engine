@@ -27,8 +27,10 @@ class FakeToobit:
         self.cancelled = []
         self.closed = []
         self.algos = [
-            {"symbol": "BTC-SWAP-USDT", "positionSide": "LONG", "status": "ORDER_NEW", "orderId": "501"},
-            {"symbol": "BTC-SWAP-USDT", "positionSide": "LONG", "status": "ORDER_NEW", "orderId": "502"},
+            {"symbol": "BTC-SWAP-USDT", "positionSide": "LONG", "status": "ORDER_NEW", "orderId": "501",
+             "stopOrderType": "STOP_LOSS", "stopType": "FIXED_STOP", "stopPrice": "90", "triggerBy": "CONTRACT_PRICE", "origQty": "2"},
+            {"symbol": "BTC-SWAP-USDT", "positionSide": "LONG", "status": "ORDER_NEW", "orderId": "502",
+             "stopOrderType": "TAKE_PROFIT", "stopType": "FIXED_STOP", "stopPrice": "120", "triggerBy": "MARK_PRICE", "origQty": "2"},
         ]
 
     async def get_positions(self, *, symbol, side):
@@ -48,6 +50,17 @@ class FakeToobit:
 
     async def get_close_order_v1(self, **kwargs):
         return {"data": {"orderId": "9001", "status": "CANCELED", "executedQty": self.executed}}
+
+
+    async def set_trading_stop(self, *, symbol, side, stop_loss, take_profit, sl_trigger_by, tp_trigger_by, sl_size, tp_size):
+        self.resize_calls = getattr(self, "resize_calls", [])
+        self.resize_calls.append({"symbol": symbol, "side": side, "sl_size": sl_size, "tp_size": tp_size})
+        bad = getattr(self, "bad_resize_readback", False)
+        self.algos = [
+            {"symbol": symbol, "positionSide": side, "status": "ORDER_NEW", "orderId": "601", "stopOrderType": "STOP_LOSS", "stopType": "FIXED_STOP", "stopPrice": stop_loss, "triggerBy": sl_trigger_by, "origQty": "9" if bad else sl_size},
+            {"symbol": symbol, "positionSide": side, "status": "ORDER_NEW", "orderId": "602", "stopOrderType": "TAKE_PROFIT", "stopType": "FIXED_STOP", "stopPrice": take_profit, "triggerBy": tp_trigger_by, "origQty": tp_size},
+        ]
+        return {"code": 200, "data": {"success": True}}
 
     async def cancel_algo_order_v2(self, *, order_id):
         self.algos = [row for row in self.algos if row["orderId"] != order_id]
@@ -73,17 +86,27 @@ class TimeExitExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({row["orderId"] for row in client.algos}, set())
         self.assertEqual(ledger.get("entry-123")["state"], "VERIFIED")
 
-    async def test_partial_close_cancels_remainder_and_preserves_protection(self):
+    async def test_partial_close_resizes_both_protection_legs_and_verifies_readback(self):
         client = FakeToobit(final_position="1", submitted_status="PARTIALLY_FILLED", executed="1")
         ledger = self.make_ledger()
         result = await ToobitTimeExitExecutor(client=client, ledger=ledger).execute(CANDIDATE, now_ms=NOW)
-        self.assertEqual(result["state"], "PARTIAL_RECOVERY_REQUIRED")
+        self.assertEqual(result["state"], "PARTIAL_PROTECTION_VERIFIED")
         self.assertEqual(result["remaining_quantity"], "1")
-        self.assertTrue(result["protection_orders_left_untouched"])
+        self.assertTrue(result["protection_coverage_verified"])
+        self.assertEqual(client.resize_calls[0]["sl_size"], "1")
+        self.assertEqual(client.resize_calls[0]["tp_size"], "1")
+        saved = ledger.get("entry-123")
+        self.assertEqual(saved["state"], "PARTIALLY_FILLED")
+        self.assertIn('"stop_loss_order_id":"601"', saved["recovery_metadata_json"])
+        self.assertIn('"take_profit_order_id":"602"', saved["recovery_metadata_json"])
+
+    async def test_partial_close_with_bad_protection_readback_stays_recovery_required(self):
+        client = FakeToobit(final_position="1", submitted_status="PARTIALLY_FILLED", executed="1")
+        client.bad_resize_readback = True
+        result = await ToobitTimeExitExecutor(client=client, ledger=self.make_ledger()).execute(CANDIDATE, now_ms=NOW)
+        self.assertEqual(result["state"], "PARTIAL_RECOVERY_REQUIRED")
         self.assertFalse(result["protection_coverage_verified"])
-        self.assertEqual(len(client.cancelled), 1)
-        self.assertEqual(len(client.algos), 2)
-        self.assertEqual(ledger.get("entry-123")["state"], "PARTIALLY_FILLED")
+        self.assertIn("remainder_protection_resize_unverified", result["reason"])
 
     async def test_unverified_ownership_never_submits(self):
         client = FakeToobit()

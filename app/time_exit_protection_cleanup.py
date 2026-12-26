@@ -125,3 +125,150 @@ async def cancel_owned_protection_after_flat(
         "canceled_order_ids": canceled,
         "active_protection_orders_remaining": 0,
     }
+
+
+async def resize_owned_protection_for_remainder(
+    *, client: Any, candidate: Mapping[str, Any], remaining_quantity: Any,
+) -> dict[str, Any]:
+    """Resize both exact SAMER fixed TP/SL legs and prove the effective result.
+
+    No price is inferred: both trigger prices and trigger sources are copied
+    from the freshly-read, exact saved exchange orders. If Toobit does not
+    return exactly one verified SL and TP at the remaining size, the caller
+    must keep the position in recovery-required state.
+    """
+    if not isinstance(candidate, Mapping):
+        raise TimeExitProtectionCleanupError("candidate_invalid")
+    if (
+        candidate.get("status") != "MAPPED"
+        or candidate.get("trade_history_verified") is not True
+        or candidate.get("lifecycle_verified") is not True
+    ):
+        raise TimeExitProtectionCleanupError("position_ownership_unverified")
+    symbol = str(candidate.get("symbol") or "").strip().upper()
+    side = str(candidate.get("position_side") or "").strip().upper()
+    protection = candidate.get("protection")
+    if not symbol or side not in {"LONG", "SHORT"} or not isinstance(protection, Mapping):
+        raise TimeExitProtectionCleanupError("position_or_protection_identity_missing")
+    stop_id = str(protection.get("stop_loss_order_id") or "").strip()
+    target_id = str(protection.get("take_profit_order_id") or "").strip()
+    if not stop_id or not target_id or stop_id == target_id:
+        raise TimeExitProtectionCleanupError("saved_protection_order_ids_invalid")
+    remaining = _decimal(remaining_quantity, "remaining_position_quantity")
+    if remaining <= 0:
+        raise TimeExitProtectionCleanupError("remaining_position_must_be_positive")
+
+    position_payload = await client.get_positions(symbol=symbol, side=side)
+    rows = _data(position_payload)
+    if not isinstance(rows, list):
+        raise TimeExitProtectionCleanupError("position_snapshot_invalid")
+    matches = [
+        row for row in rows
+        if isinstance(row, Mapping)
+        and str(row.get("symbol") or "").upper() == symbol
+        and str(row.get("side") or "").upper() == side
+    ]
+    if len(matches) != 1:
+        raise TimeExitProtectionCleanupError("remaining_position_missing_or_ambiguous")
+    if (
+        _decimal(matches[0].get("position"), "position_quantity") != remaining
+        or _decimal(matches[0].get("available"), "available_quantity") != remaining
+    ):
+        raise TimeExitProtectionCleanupError("remaining_position_quantity_changed")
+
+    snapshot = await client.list_open_algo_orders(symbol=symbol)
+    algo_rows = _data(snapshot)
+    if not isinstance(algo_rows, list) or any(not isinstance(row, Mapping) for row in algo_rows):
+        raise TimeExitProtectionCleanupError("tpsl_snapshot_invalid")
+    active = [
+        row for row in algo_rows
+        if str(row.get("symbol") or "").upper() == symbol
+        and str(row.get("positionSide") or "").upper() == side
+        and str(row.get("status") or "").upper() == "ORDER_NEW"
+    ]
+    if len(active) != 2:
+        raise TimeExitProtectionCleanupError("active_protection_set_not_exactly_two")
+    by_id = {str(row.get("orderId") or "").strip(): row for row in active}
+    if set(by_id) != {stop_id, target_id}:
+        raise TimeExitProtectionCleanupError("saved_protection_identity_mismatch")
+    stop = by_id[stop_id]
+    target = by_id[target_id]
+    for row, expected_leg in ((stop, "STOP_LOSS"), (target, "TAKE_PROFIT")):
+        if (
+            str(row.get("stopOrderType") or "").upper() != expected_leg
+            or str(row.get("stopType") or "").upper() != "FIXED_STOP"
+        ):
+            raise TimeExitProtectionCleanupError("protection_leg_not_fixed_or_mismatched")
+    stop_price = _decimal(stop.get("stopPrice"), "stop_loss_price")
+    target_price = _decimal(target.get("stopPrice"), "take_profit_price")
+    if stop_price <= 0 or target_price <= 0:
+        raise TimeExitProtectionCleanupError("protection_trigger_price_invalid")
+    sl_trigger = str(stop.get("triggerBy") or "CONTRACT_PRICE").upper()
+    tp_trigger = str(target.get("triggerBy") or "CONTRACT_PRICE").upper()
+    if sl_trigger not in {"CONTRACT_PRICE", "MARK_PRICE"} or tp_trigger not in {"CONTRACT_PRICE", "MARK_PRICE"}:
+        raise TimeExitProtectionCleanupError("protection_trigger_source_invalid")
+
+    await client.set_trading_stop(
+        symbol=symbol,
+        side=side,
+        stop_loss=format(stop_price, "f"),
+        take_profit=format(target_price, "f"),
+        sl_trigger_by=sl_trigger,
+        tp_trigger_by=tp_trigger,
+        sl_size=format(remaining, "f"),
+        tp_size=format(remaining, "f"),
+    )
+
+    verified_payload = await client.list_open_algo_orders(symbol=symbol)
+    verified_rows = _data(verified_payload)
+    if not isinstance(verified_rows, list) or any(not isinstance(row, Mapping) for row in verified_rows):
+        raise TimeExitProtectionCleanupError("resized_tpsl_readback_invalid")
+    verified = [
+        row for row in verified_rows
+        if str(row.get("symbol") or "").upper() == symbol
+        and str(row.get("positionSide") or "").upper() == side
+        and str(row.get("status") or "").upper() == "ORDER_NEW"
+    ]
+    if len(verified) != 2:
+        raise TimeExitProtectionCleanupError("resized_tpsl_set_not_exactly_two")
+    by_leg = {str(row.get("stopOrderType") or "").upper(): row for row in verified}
+    if set(by_leg) != {"STOP_LOSS", "TAKE_PROFIT"}:
+        raise TimeExitProtectionCleanupError("resized_tpsl_legs_missing_or_duplicate")
+    for leg, expected_price, expected_trigger in (
+        ("STOP_LOSS", stop_price, sl_trigger),
+        ("TAKE_PROFIT", target_price, tp_trigger),
+    ):
+        row = by_leg[leg]
+        if (
+            str(row.get("stopType") or "").upper() != "FIXED_STOP"
+            or str(row.get("triggerBy") or "CONTRACT_PRICE").upper() != expected_trigger
+            or _decimal(row.get("stopPrice"), f"{leg.lower()}_readback_price") != expected_price
+            or _decimal(row.get("origQty"), f"{leg.lower()}_readback_quantity") != remaining
+            or not str(row.get("orderId") or "").strip()
+        ):
+            raise TimeExitProtectionCleanupError(f"resized_{leg.lower()}_readback_mismatch")
+    final_position = await client.get_positions(symbol=symbol, side=side)
+    final_rows = _data(final_position)
+    if not isinstance(final_rows, list):
+        raise TimeExitProtectionCleanupError("final_position_snapshot_invalid")
+    final_matches = [
+        row for row in final_rows
+        if isinstance(row, Mapping)
+        and str(row.get("symbol") or "").upper() == symbol
+        and str(row.get("side") or "").upper() == side
+    ]
+    if len(final_matches) != 1 or (
+        _decimal(final_matches[0].get("position"), "final_position_quantity") != remaining
+        or _decimal(final_matches[0].get("available"), "final_available_quantity") != remaining
+    ):
+        raise TimeExitProtectionCleanupError("position_changed_during_protection_resize")
+    return {
+        "status": "REMAINDER_PROTECTION_VERIFIED",
+        "remaining_quantity": format(remaining, "f"),
+        "stop_loss_order_id": str(by_leg["STOP_LOSS"]["orderId"]),
+        "take_profit_order_id": str(by_leg["TAKE_PROFIT"]["orderId"]),
+        "stop_loss_price": format(stop_price, "f"),
+        "take_profit_price": format(target_price, "f"),
+        "sl_trigger_by": sl_trigger,
+        "tp_trigger_by": tp_trigger,
+    }

@@ -5716,13 +5716,11 @@ def toobit_contract_history_symbols(raw: str | None = None) -> list[str]:
     ]
 
 
-def toobit_contract_history_fetch_limit(stored_candle_count: int) -> int:
-    """Backfill up to 90 days once, then use a bounded rolling refresh window."""
-    try:
-        stored = max(0, int(stored_candle_count))
-    except (TypeError, ValueError, OverflowError):
-        stored = 0
-    return 8640 if stored == 0 else 1000
+def toobit_contract_history_fetch_limit(symbol: str, initial_sync: bool) -> int:
+    """Backfill OOS candidate contracts on worker startup, then refresh a bounded tail."""
+    candidates = {"CATI-SWAP-USDT", "DOGE-SWAP-USDT", "NEAR-SWAP-USDT"}
+    normalized = str(symbol or "").strip().upper()
+    return 8640 if initial_sync and normalized in candidates else 1000
 
 
 async def toobit_contract_candle_history_background_worker():
@@ -5739,14 +5737,13 @@ async def toobit_contract_candle_history_background_worker():
         "retention_days=90 read_only=True live_order_submission=False",
         flush=True,
     )
+    initial_sync = True
     while True:
         async def sync_symbol(symbol: str):
-            # Keep a rolling overlap so short outages can be repaired and rows
-            # remain durable after they roll out of Toobit's public history.
-            stored_before_sync = await asyncio.to_thread(
-                contract_candle_history_count, symbol, "15m"
-            )
-            fetch_limit = toobit_contract_history_fetch_limit(stored_before_sync)
+            # Backfill candidate symbols once per worker startup, including
+            # symbols that already have a short tail from shadow evaluation.
+            # Later cycles keep a bounded overlap for efficient refreshes.
+            fetch_limit = toobit_contract_history_fetch_limit(symbol, initial_sync)
             candles = await asyncio.wait_for(
                 fetch_closed_candles(symbol, "15m", limit=fetch_limit),
                 timeout=180.0 if fetch_limit > 1000 else 90.0,
@@ -5778,6 +5775,7 @@ async def toobit_contract_candle_history_background_worker():
             *(sync_symbol(symbol) for symbol in symbols),
             return_exceptions=True,
         )
+        initial_sync = False
         counts = {}
         errors = []
         for symbol, result in zip(symbols, results):

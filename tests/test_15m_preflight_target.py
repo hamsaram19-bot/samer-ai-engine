@@ -7,7 +7,7 @@ from app.strategy_exit_geometry import resolve_strategy_exit_geometry
 
 class FifteenMinutePreflightTargetTests(unittest.TestCase):
     def signal(self, *, horizon=60, side="LONG", target_price="50500", take_profit="52000"):
-        geometry = resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT")
+        geometry = resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT", require_live_eligible=False)
         return {
             "symbol": "NEAR-SWAP-USDT",
             "strategy_id": "BREAKOUT",
@@ -49,24 +49,24 @@ class FifteenMinutePreflightTargetTests(unittest.TestCase):
     def test_rejects_mismatched_horizon_and_direction(self):
         with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_trade_objective_horizon"):
             _signal_exit_levels(
-                self.signal(horizon=20), side="LONG", entry=Decimal("50000")
+                self.signal(horizon=20), side="LONG", entry=Decimal("50000"), require_live_eligible=False
             )
         wrong_side = self.signal(side="LONG", target_price="49900")
         with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_strategy_exit_geometry"):
-            _signal_exit_levels(wrong_side, side="LONG", entry=Decimal("50000"))
+            _signal_exit_levels(wrong_side, side="LONG", entry=Decimal("50000"), require_live_eligible=False)
 
     def test_rejects_take_profit_that_differs_from_registered_geometry(self):
         with self.assertRaisesRegex(LiveSignalPreflightError, "strategy_exit_prices_do_not_match_registered_geometry"):
             _signal_exit_levels(
                 self.signal(take_profit="51000"),
-                side="LONG", entry=Decimal("50000"),
+                side="LONG", entry=Decimal("50000"), require_live_eligible=False,
             )
 
     def test_rejects_missing_or_weak_objective(self):
         signal = self.signal()
         signal["trade_objective"] = {"status": "WEAK_15M_DIRECTIONAL_EDGE"}
         with self.assertRaisesRegex(LiveSignalPreflightError, "strategy_exit_objective_mismatch"):
-            _signal_exit_levels(signal, side="LONG", entry=Decimal("50000"))
+            _signal_exit_levels(signal, side="LONG", entry=Decimal("50000"), require_live_eligible=False)
 
     def test_legacy_callers_without_registered_geometry_are_rejected(self):
         with self.assertRaisesRegex(LiveSignalPreflightError, "strategy_exit_geometry_not_oos_qualified"):

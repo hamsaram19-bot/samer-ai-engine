@@ -81,7 +81,7 @@ from app.strategy_learning_journal import record_strategy_signal, record_strateg
 from app.market_candle_history import (
     market_candle_history_count, persist_market_candles,
     load_market_candle_history, merge_market_candle_history,
-    mark_market_history_backfill_attempted, market_candle_history_counts,
+    market_candle_history_counts,
 )
 from app.contract_candle_history import (
     load_contract_candle_history, merge_contract_candle_history, persist_contract_candles,
@@ -373,6 +373,8 @@ def toobit_contract_history_select_batch(
     ]
     if pending:
         return pending[:batch_size], max(0, int(cursor))
+    if any(int(stored_counts.get(symbol, 0) or 0) <= 0 for symbol in normalized):
+        return [], max(0, int(cursor))
     start = max(0, int(cursor)) % len(normalized)
     count = min(batch_size, len(normalized))
     batch = [normalized[(start + offset) % len(normalized)] for offset in range(count)]
@@ -5145,6 +5147,7 @@ CONTRACT_HISTORY_HEALTH = {
 # refreshes the recent overlap. This avoids repeatedly paging into the exchange
 # retention boundary every 15 minutes.
 MARKET_HISTORY_BACKFILL_ATTEMPTED: set[str] = set()
+CONTRACT_HISTORY_UNSUPPORTED_SYMBOLS: set[str] = set()
 MARKET_HISTORY_HEALTH = {
     "worker_started_at": None,
     "last_sync_at": None,

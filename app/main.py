@@ -5677,12 +5677,28 @@ async def live_risk_learning_background_worker():
         await asyncio.sleep(300)
 
 
+def _read_staged_profit_pending_safely(ledger, database_path):
+    """Create/read the staged ledger defensively; storage faults must not kill the worker."""
+    try:
+        if ledger is None:
+            ledger = SQLiteStagedProfitLedger(database_path)
+        return ledger, ledger.list_pending(limit=1), True
+    except Exception as exc:
+        logger.error(
+            "STAGED_PROFIT_PENDING_INTENT_READ_FAILED error=%s",
+            type(exc).__name__,
+        )
+        return ledger, [], False
+
+
 async def paper_worker():
     if _live_strategy_execution_enabled():
         # The first live scan waits for a complete news-source attempt. If that
         # attempt times out or providers are unavailable, the normal news gate
         # still rejects entries rather than treating startup as clean news.
         await wait_for_initial_intelligence_refresh(INTELLIGENCE_INITIAL_REFRESH_DONE)
+    staged_db_path = os.getenv("SAMER_SQLITE_PATH", "/data/samer.db")
+    staged_ledger = None
     while True:
         try:
             await paper_scan_once()
@@ -5731,10 +5747,10 @@ async def paper_worker():
         staged_profit_armed = os.getenv(
             "SAMER_TOOBIT_STAGED_PROFIT_TAKING_ARMED", "false"
         ).strip().lower() in {"1", "true", "yes", "on"}
-        staged_db_path = os.getenv("SAMER_SQLITE_PATH", "/data/samer.db")
-        staged_ledger = SQLiteStagedProfitLedger(staged_db_path)
-        staged_pending = staged_ledger.list_pending(limit=1)
-        if should_run_staged_profit_executor(
+        staged_ledger, staged_pending, staged_pending_available = (
+            _read_staged_profit_pending_safely(staged_ledger, staged_db_path)
+        )
+        if staged_pending_available and should_run_staged_profit_executor(
             enabled=staged_profit_enabled,
             armed=staged_profit_armed,
             pending_intent=bool(staged_pending),
@@ -5779,6 +5795,14 @@ async def paper_worker():
                     f"STAGED_NET_PROFIT_TAKING_FAILED error={type(exc).__name__}",
                     flush=True,
                 )
+        elif not staged_pending_available:
+            # The executor must not run when pending intents cannot be read.
+            # Keep the outer worker alive and retry on the next cycle.
+            print(
+                "STAGED_PROFIT_CYCLE_SKIPPED reason=ledger_unavailable "
+                "live_order_submission=False",
+                flush=True,
+            )
         else:
             # Keep lifecycle discovery running even while live staged execution
             # is disabled. This path is strictly read-only and never creates,
@@ -6311,6 +6335,13 @@ async def private_paper_state_storage_check(authorization: str | None = Header(d
         "runtime_snapshot_restored": False if live_mode else bool(PAPER.get("state_restored", False)),
         "sqlite": persisted,
     }
+
+
+@app.get("/api/private/storage/footprint")
+async def private_storage_footprint(authorization: str | None = Header(default=None)):
+    """Read-only file and SQLite page inventory; never mutates or deletes storage."""
+    _require_internal_admin(authorization)
+    return persistence.inspect_storage_footprint()
 
 
 @app.post("/api/private/storage/volume-check")

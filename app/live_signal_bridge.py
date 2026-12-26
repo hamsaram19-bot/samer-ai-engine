@@ -716,6 +716,11 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     atr = _d(signal.get("atr"), "atr")
     if entry <= 0 or atr <= 0:
         raise LiveSignalPreflightError("non_positive_signal_price_or_atr")
+    # Reject missing/stale funding before geometry evaluation or authenticated reads.
+    _validated_funding_observation_age(
+        signal.get("funding_observed_at_ms"),
+        int(datetime.now(timezone.utc).timestamp() * 1000),
+    )
     # Rebuild strategy-specific protection from the registered OOS geometry.
     # The signal's prices are only consistency checks, never execution authority.
     stop, target, exit_geometry = _signal_exit_levels(
@@ -723,11 +728,6 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     )
     if stop <= 0 or target <= 0:
         raise LiveSignalPreflightError("invalid_signal_protection_prices")
-    # Reject missing/stale funding before authenticated account reads.
-    _validated_funding_observation_age(
-        signal.get("funding_observed_at_ms"),
-        int(datetime.now(timezone.utc).timestamp() * 1000),
-    )
 
     key, secret = _credentials()
     headers = {"X-BB-APIKEY": key}

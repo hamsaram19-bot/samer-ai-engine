@@ -76,7 +76,7 @@ class StrategyExitGeometryTests(unittest.TestCase):
     def test_registry_contains_only_active_oos_symbols(self):
         self.assertEqual(
             {symbol for symbol, candidates in EXIT_GEOMETRY_CANDIDATES.items() if candidates},
-            {"DOGE-SWAP-USDT", "CATI-SWAP-USDT", "ADA-SWAP-USDT", "NEAR-SWAP-USDT"},
+            {"DOGE-SWAP-USDT", "CATI-SWAP-USDT", "NEAR-SWAP-USDT"},
         )
 
 

@@ -228,8 +228,9 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         },))
 
     def test_oos_candidates_run_forward_only_with_verified_funding(self):
-        for symbol in ("DOGE-SWAP-USDT", "CATI-SWAP-USDT"):
+        for symbol in ("CATI-SWAP-USDT", "ETH-SWAP-USDT", "NEAR-SWAP-USDT"):
             with self.subTest(symbol=symbol):
+                expected = shadow.DEFAULT_CANDIDATES[symbol][0]
                 bars = candles(100)
                 baseline = shadow.process_forward_closed_candles(
                     symbol, bars, db_path=self.db_path,
@@ -242,10 +243,20 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
                     "side": "LONG", "strategy_id": "TREND_FOLLOWING",
                     "setup_score": 0.9, "atr": 0.5,
                 }
+                objective_15m = {
+                    "status": "15M_EDGE_PRESENT", "side": "LONG",
+                    "horizon_minutes": 15, "expected_move_atr": 0.5,
+                    "atr_15m": 0.5, "target_price": 100.25,
+                }
+                objective_60m = {
+                    "status": "MULTI_HORIZON_EDGE_PRESENT", "side": "LONG",
+                    "horizon_minutes": 60, "expected_move_atr": 0.5,
+                    "atr_horizon": 0.5, "target_price": 100.25,
+                }
                 simulated = {
                     "status": "OPEN", "strategy_id": "TREND_FOLLOWING", "side": "LONG",
                     "entry_time_ms": bars[101]["time"], "entry_price": 100.0,
-                    "stop_price": 99.5, "target_price": 103.0,
+                    "stop_price": 99.5, "target_price": 104.0,
                     "gross_return_pct": 0.0, "fees_pct": 0.1,
                     "slippage_pct": 0.2, "funding_return_pct": 0.0,
                     "net_return_pct": 0.1, "max_favorable_excursion_pct": 0.0,
@@ -253,6 +264,8 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
                     "pretrade_economics": {"net_reward_risk_ratio": 2.2},
                 }
                 with patch.object(shadow, "select_regime_aware_strategy", return_value=decision), \
+                     patch.object(shadow, "evaluate_15m_trade_objective", return_value=objective_15m), \
+                     patch.object(shadow, "evaluate_multi_horizon_trade_objective", return_value=objective_60m), \
                      patch.object(shadow, "_simulate", return_value=simulated) as simulate:
                     result = shadow.process_forward_closed_candles(
                         symbol, bars,
@@ -262,11 +275,10 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
                         funding_coverage_verified=True,
                         db_path=self.db_path,
                     )
-                expected = shadow.DEFAULT_CANDIDATES[symbol][0]
                 self.assertEqual(simulate.call_args.kwargs["stop_atr"], expected["stop_atr"])
                 self.assertEqual(simulate.call_args.kwargs["target_multiplier"], expected["target_multiplier"])
                 self.assertEqual(simulate.call_args.kwargs["target_horizon_minutes"], expected["target_horizon_minutes"])
-                self.assertEqual(simulate.call_args.kwargs["max_holding_candles"], expected["max_holding_candles"])
+                self.assertIsNone(simulate.call_args.kwargs["max_holding_candles"])
                 self.assertTrue(simulate.call_args.kwargs["enforce_pretrade_net_rr"])
                 rows = shadow.list_shadow_trades(symbol, db_path=self.db_path)
                 self.assertEqual(result["signals_created"], 1)

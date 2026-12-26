@@ -10,6 +10,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import sqlite3
+import json
 from typing import Any
 
 
@@ -58,9 +59,13 @@ class SQLiteTimeExitLedger:
                     state TEXT NOT NULL,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
-                    detail TEXT
+                    detail TEXT,
+                    recovery_metadata_json TEXT NOT NULL DEFAULT '{}'
                 )
             """)
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(samer_time_exit_intents)").fetchall()}
+            if "recovery_metadata_json" not in columns:
+                db.execute("ALTER TABLE samer_time_exit_intents ADD COLUMN recovery_metadata_json TEXT NOT NULL DEFAULT '{}' ")
             db.execute("""
                 CREATE INDEX IF NOT EXISTS samer_time_exit_state_idx
                 ON samer_time_exit_intents(state, updated_at)
@@ -100,6 +105,7 @@ class SQLiteTimeExitLedger:
         self, *, position_key: str, symbol: str, position_side: str,
         entry_exchange_order_id: str, policy_version: str,
         client_order_id: str, requested_quantity: Any,
+        recovery_metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         values = [str(v or "").strip() for v in (
             position_key, symbol, position_side, entry_exchange_order_id,
@@ -112,6 +118,11 @@ class SQLiteTimeExitLedger:
         if side not in {"LONG", "SHORT"}:
             raise ValueError("invalid_position_side")
         quantity = _decimal(requested_quantity, "requested_quantity")
+        if recovery_metadata is None:
+            recovery_metadata = {}
+        if not isinstance(recovery_metadata, dict):
+            raise ValueError("invalid_time_exit_recovery_metadata")
+        metadata_json = json.dumps(recovery_metadata, sort_keys=True, separators=(",", ":"))
         now = self._now()
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
@@ -122,7 +133,7 @@ class SQLiteTimeExitLedger:
                 ).fetchone()
                 expected = (
                     normalized_symbol, side, entry_id, version, client_id,
-                    format(quantity, "f"),
+                    format(quantity, "f"), metadata_json,
                 )
                 if existing is not None:
                     record = dict(existing)
@@ -130,6 +141,7 @@ class SQLiteTimeExitLedger:
                         record["symbol"], record["position_side"],
                         record["entry_exchange_order_id"], record["policy_version"],
                         record["client_order_id"], record["requested_quantity"],
+                        record.get("recovery_metadata_json") or "{}",
                     )
                     if actual != expected:
                         raise TimeExitLedgerError("time_exit_intent_conflict")
@@ -140,10 +152,10 @@ class SQLiteTimeExitLedger:
                     """INSERT INTO samer_time_exit_intents
                     (position_key,symbol,position_side,entry_exchange_order_id,
                      policy_version,client_order_id,requested_quantity,
-                     executed_quantity,state,created_at,updated_at)
-                    VALUES (?,?,?,?,?,?,?,'0','SUBMITTING',?,?)""",
+                     executed_quantity,state,created_at,updated_at,recovery_metadata_json)
+                    VALUES (?,?,?,?,?,?,?,'0','SUBMITTING',?,?,?)""",
                     (key, normalized_symbol, side, entry_id, version, client_id,
-                     format(quantity, "f"), now, now),
+                     format(quantity, "f"), now, now, metadata_json),
                 )
                 db.commit()
             except Exception:

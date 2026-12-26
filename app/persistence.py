@@ -561,7 +561,10 @@ def inspect_storage_footprint() -> dict[str, Any]:
     path = database_path()
     if path is None:
         return {"configured": False, "database": None, "sidecars": [], "auxiliary": [],
-                "sqlite": {"readable": False, "error": "storage_not_configured"}}
+                "sqlite": {"readable": False, "error": "storage_not_configured"},
+                "totals": {"database_and_sidecars_bytes": 0, "auxiliary_bytes": 0,
+                           "diagnostic_probe_files": 0},
+                "cleanup_performed": False}
 
     def file_entry(candidate: Path, label: str) -> dict[str, Any] | None:
         try:

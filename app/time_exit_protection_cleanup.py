@@ -35,6 +35,10 @@ def _flat_position(payload: Any, *, symbol: str, side: str) -> None:
     rows = _data(payload)
     if not isinstance(rows, list):
         raise TimeExitProtectionCleanupError("position_snapshot_invalid")
+    # The endpoint is queried for one exact symbol/side; a valid empty
+    # response means there is no remaining position to protect.
+    if not rows:
+        return
     matches = [
         row for row in rows
         if isinstance(row, Mapping)

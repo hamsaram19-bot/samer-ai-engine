@@ -198,32 +198,32 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         )
         self.assertEqual(
             shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS,
-            frozenset({"DOGE-SWAP-USDT", "CATI-SWAP-USDT", "NEAR-SWAP-USDT"}),
+            frozenset({"CATI-SWAP-USDT", "ETH-SWAP-USDT", "NEAR-SWAP-USDT"}),
         )
         self.assertEqual(shadow.DEFAULT_CANDIDATES["BTC-SWAP-USDT"], ())
         self.assertEqual(shadow.DEFAULT_CANDIDATES["SOL-SWAP-USDT"], ())
-        self.assertEqual(shadow.DEFAULT_CANDIDATES["ETH-SWAP-USDT"], ())
         self.assertEqual(shadow.DEFAULT_CANDIDATES["GWEI-SWAP-USDT"], ())
-        self.assertEqual(shadow.DEFAULT_CANDIDATES["DOGE-SWAP-USDT"], ({
-            "strategy_id": "TREND_FOLLOWING",
-            "stop_atr": 0.5,
-            "target_multiplier": 2.5,
-            "target_horizon_minutes": 60,
-            "max_holding_candles": None,
-        },))
+        self.assertEqual(shadow.DEFAULT_CANDIDATES["DOGE-SWAP-USDT"], ())
+        self.assertEqual(shadow.DEFAULT_CANDIDATES["ADA-SWAP-USDT"], ())
         self.assertEqual(shadow.DEFAULT_CANDIDATES["CATI-SWAP-USDT"], ({
             "strategy_id": "TREND_FOLLOWING",
             "stop_atr": 0.5,
             "target_multiplier": 4.0,
+            "target_horizon_minutes": 15,
+            "max_holding_candles": None,
+        },))
+        self.assertEqual(shadow.DEFAULT_CANDIDATES["ETH-SWAP-USDT"], ({
+            "strategy_id": "TREND_FOLLOWING",
+            "stop_atr": 0.5,
+            "target_multiplier": 3.5,
             "target_horizon_minutes": 60,
             "max_holding_candles": None,
         },))
-        self.assertEqual(shadow.DEFAULT_CANDIDATES["ADA-SWAP-USDT"], ())
         self.assertEqual(shadow.DEFAULT_CANDIDATES["NEAR-SWAP-USDT"], ({
-            "strategy_id": "BREAKOUT",
-            "stop_atr": 0.5,
-            "target_multiplier": 4.0,
-            "target_horizon_minutes": 60,
+            "strategy_id": "TREND_FOLLOWING",
+            "stop_atr": 1.0,
+            "target_multiplier": 6.0,
+            "target_horizon_minutes": 15,
             "max_holding_candles": None,
         },))
 

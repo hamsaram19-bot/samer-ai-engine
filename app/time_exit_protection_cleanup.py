@@ -176,7 +176,7 @@ async def resize_owned_protection_for_remainder(
     ):
         raise TimeExitProtectionCleanupError("remaining_position_quantity_changed")
 
-    snapshot = await client.list_open_algo_orders(symbol=symbol)
+    snapshot = await client.list_open_tpsl_orders(symbol=symbol)
     algo_rows = _data(snapshot)
     if not isinstance(algo_rows, list) or any(not isinstance(row, Mapping) for row in algo_rows):
         raise TimeExitProtectionCleanupError("tpsl_snapshot_invalid")
@@ -219,7 +219,7 @@ async def resize_owned_protection_for_remainder(
         tp_size=format(remaining, "f"),
     )
 
-    verified_payload = await client.list_open_algo_orders(symbol=symbol)
+    verified_payload = await client.list_open_tpsl_orders(symbol=symbol)
     verified_rows = _data(verified_payload)
     if not isinstance(verified_rows, list) or any(not isinstance(row, Mapping) for row in verified_rows):
         raise TimeExitProtectionCleanupError("resized_tpsl_readback_invalid")

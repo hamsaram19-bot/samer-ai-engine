@@ -12,7 +12,7 @@ class StrategyExitGeometryTests(unittest.TestCase):
     def test_only_exact_oos_qualified_symbol_strategy_pairs_resolve(self):
         self.assertIsNone(resolve_strategy_exit_geometry("BTC-SWAP-USDT", "TREND_FOLLOWING"))
         self.assertIsNone(resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "TREND_FOLLOWING"))
-        self.assertIsNone(resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT", require_live_eligible=False))
+        self.assertIsNone(resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT"))
         self.assertIsNone(resolve_strategy_exit_geometry("UNKNOWN-SWAP-USDT", "BREAKOUT"))
         geometry = resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT", require_live_eligible=False)
         self.assertEqual(geometry["target_horizon_minutes"], 60)

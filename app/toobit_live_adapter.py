@@ -26,7 +26,7 @@ from app.live_execution import (
     ContractFilters, PreparedOrder,
     prepare_order_intent, live_release_gates_satisfied,
 )
-from app.live_signal_bridge import prepare_live_signal, LiveSignalPreflightError
+from app.live_signal_bridge import prepare_live_signal, LiveSignalPreflightError, MIN_NET_REWARD_RISK_RATIO
 from app.order_ledger import SQLiteOrderLedger
 from app.staged_profit_ledger import SQLiteStagedProfitLedger
 from app.staged_profit_position_lifecycle import (
@@ -195,6 +195,69 @@ def _meta_db(path: str, *, busy_timeout_seconds: float = 10) -> None:
         """)
         db.execute("CREATE INDEX IF NOT EXISTS samer_user_trade_fill_symbol_time_idx ON samer_user_trade_fill_history(symbol, time_ms)")
         db.commit()
+
+
+def _actual_fill_net_economics(
+    *,
+    position_side: str,
+    fill_price: Decimal,
+    stop_price: Decimal,
+    target_price: Decimal,
+    underlying_quantity: Decimal,
+    open_fee_rate: Decimal,
+    close_fee_rate: Decimal,
+    slippage_rate_each_side: Decimal,
+    funding_rate: Decimal,
+    funding_periods: int,
+) -> dict[str, Decimal]:
+    """Revalue stop/target economics at the confirmed fill using the same cost model as preflight."""
+    if (
+        position_side not in {"LONG", "SHORT"}
+        or min(fill_price, stop_price, target_price, underlying_quantity) <= 0
+        or min(open_fee_rate, close_fee_rate, slippage_rate_each_side) < 0
+        or slippage_rate_each_side >= 1
+        or not funding_rate.is_finite()
+        or isinstance(funding_periods, bool)
+        or funding_periods < 0
+    ):
+        raise ValueError("invalid_actual_fill_economics_inputs")
+    direction = Decimal("1") if position_side == "LONG" else Decimal("-1")
+    effective_stop = stop_price * (Decimal("1") - direction * slippage_rate_each_side)
+    effective_target = target_price * (Decimal("1") - direction * slippage_rate_each_side)
+    if (
+        effective_stop <= 0 or effective_target <= 0
+        or direction * (fill_price - effective_stop) <= 0
+        or direction * (effective_target - fill_price) <= 0
+    ):
+        raise ValueError("actual_fill_exit_geometry_degraded")
+    entry_fee = underlying_quantity * fill_price * open_fee_rate
+    stop_fee = underlying_quantity * effective_stop * close_fee_rate
+    target_fee = underlying_quantity * effective_target * close_fee_rate
+    adverse_funding_rate = max(funding_rate * direction, Decimal("0"))
+    funding_cost = (
+        underlying_quantity * fill_price * adverse_funding_rate
+        * Decimal(funding_periods)
+    )
+    net_loss = (
+        underlying_quantity * abs(fill_price - effective_stop)
+        + entry_fee + stop_fee + funding_cost
+    )
+    net_reward = (
+        underlying_quantity * abs(effective_target - fill_price)
+        - entry_fee - target_fee - funding_cost
+    )
+    net_rr = net_reward / net_loss if net_loss > 0 else Decimal("0")
+    return {
+        "effective_stop_price": effective_stop,
+        "effective_target_price": effective_target,
+        "entry_fee_usdt": entry_fee,
+        "stop_exit_fee_usdt": stop_fee,
+        "target_exit_fee_usdt": target_fee,
+        "funding_cost_usdt": funding_cost,
+        "net_loss_usdt": net_loss,
+        "net_reward_usdt": net_reward,
+        "net_reward_risk_ratio": net_rr,
+    }
 
 
 def _save_meta(path: str, cid: str, position_side: str, stop_price: str, trigger_by: str,
@@ -5285,16 +5348,43 @@ async def submit_toobit_live_order(
                                 geometry_ok = Decimal(stop_loss) < fill_price < Decimal(take_profit)
                             else:
                                 geometry_ok = Decimal(take_profit) < fill_price < Decimal(stop_loss)
-                            actual_entry_fee = underlying_filled * fill_price * Decimal(str(sized["open_taker_fee_rate"]))
-                            actual_stop_fee = underlying_filled * Decimal(stop_loss) * Decimal(str(sized["close_taker_fee_rate"]))
-                            actual_target_fee = underlying_filled * Decimal(take_profit) * Decimal(str(sized["close_taker_fee_rate"]))
-                            actual_net_loss = underlying_filled * abs(fill_price - Decimal(stop_loss)) + actual_entry_fee + actual_stop_fee
-                            actual_net_reward = underlying_filled * abs(Decimal(take_profit) - fill_price) - actual_entry_fee - actual_target_fee
-                            actual_net_rr = actual_net_reward / actual_net_loss if actual_net_loss > 0 else Decimal("0")
+                            try:
+                                actual_economics = _actual_fill_net_economics(
+                                    position_side=position_side,
+                                    fill_price=fill_price,
+                                    stop_price=Decimal(stop_loss),
+                                    target_price=Decimal(take_profit),
+                                    underlying_quantity=underlying_filled,
+                                    open_fee_rate=Decimal(str(sized["open_taker_fee_rate"])),
+                                    close_fee_rate=Decimal(str(sized["close_taker_fee_rate"])),
+                                    slippage_rate_each_side=Decimal(str(sized["estimated_slippage_rate_each_side"])),
+                                    funding_rate=Decimal(str(sized["funding_rate"])),
+                                    funding_periods=int(sized["funding_periods_assumed"]),
+                                )
+                            except (KeyError, TypeError, ValueError, ArithmeticError):
+                                actual_economics = None
+                            actual_net_rr = (
+                                actual_economics["net_reward_risk_ratio"]
+                                if actual_economics is not None else Decimal("0")
+                            )
                             result["actual_fill_price"] = str(fill_price)
                             result["actual_net_reward_risk_ratio"] = format(actual_net_rr, "f")
-                            if not geometry_ok or actual_net_reward <= 0 or actual_net_rr < Decimal("1.5"):
-                                result["entry_quality_status"] = "DEGRADED_AFTER_SLIPPAGE"
+                            if actual_economics is not None:
+                                result["actual_estimated_funding_cost_usdt"] = format(
+                                    actual_economics["funding_cost_usdt"], "f"
+                                )
+                                result["actual_estimated_net_reward_usdt"] = format(
+                                    actual_economics["net_reward_usdt"], "f"
+                                )
+                                result["actual_estimated_net_loss_usdt"] = format(
+                                    actual_economics["net_loss_usdt"], "f"
+                                )
+                            if (
+                                not geometry_ok or actual_economics is None
+                                or actual_economics["net_reward_usdt"] <= 0
+                                or actual_net_rr < MIN_NET_REWARD_RISK_RATIO
+                            ):
+                                result["entry_quality_status"] = "DEGRADED_AFTER_ACTUAL_FILL_COSTS"
                                 response.status_code = 202
                             else:
                                 result["entry_quality_status"] = "PASSED_AT_ACTUAL_FILL"

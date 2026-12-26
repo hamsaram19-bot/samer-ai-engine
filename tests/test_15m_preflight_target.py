@@ -1,59 +1,77 @@
 import unittest
 from decimal import Decimal
 
-from app.live_signal_bridge import LiveSignalPreflightError, _signal_take_profit
+from app.live_signal_bridge import LiveSignalPreflightError, _signal_exit_levels
+from app.strategy_exit_geometry import resolve_strategy_exit_geometry
 
 
 class FifteenMinutePreflightTargetTests(unittest.TestCase):
-    def objective(self, side="LONG", move_atr="0.5", target_price="101.5"):
+    def signal(self, *, horizon=60, side="LONG", target_price="50500", take_profit="52000"):
+        geometry = resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT")
         return {
-            "policy_version": "samer-15m-net-objective-v1",
-            "status": "15M_EDGE_PRESENT",
-            "side": side,
-            "horizon_minutes": 15,
-            "expected_move_atr": move_atr,
-            "target_price": target_price,
+            "symbol": "NEAR-SWAP-USDT",
+            "strategy_id": "BREAKOUT",
+            "expected_horizon_minutes": horizon,
+            "exit_geometry": geometry,
+            "stop_loss": "49950",
+            "take_profit": take_profit,
+            "atr": "40",
+            "trade_objective": {
+                "policy_version": "samer-60m-aggregate-objective-v1",
+                "status": "MULTI_HORIZON_EDGE_PRESENT",
+                "side": side,
+                "horizon_minutes": 60,
+                "expected_move_atr": 0.5,
+                "atr_horizon": 40,
+                "target_price": target_price,
+            },
         }
 
-    def test_uses_validated_15m_target(self):
-        target = _signal_take_profit({
-            "take_profit": "101.5",
-            "expected_horizon_minutes": 15,
-            "trade_objective": self.objective(),
-        }, side="LONG", entry=Decimal("100"), distance=Decimal("2"))
-        self.assertEqual(target, Decimal("101.5"))
+    def test_unregistered_15m_target_cannot_enter_live_preflight(self):
+        with self.assertRaisesRegex(LiveSignalPreflightError, "strategy_exit_geometry_not_oos_qualified"):
+            _signal_exit_levels(
+                {
+                    "symbol": "BTC-SWAP-USDT",
+                    "strategy_id": "TREND_FOLLOWING",
+                    "expected_horizon_minutes": 15,
+                    "trade_objective": {
+                        "policy_version": "samer-15m-net-objective-v1",
+                        "status": "15M_EDGE_PRESENT",
+                        "side": "LONG",
+                        "horizon_minutes": 15,
+                        "expected_move_atr": 0.5,
+                        "target_price": 101.5,
+                    },
+                },
+                side="LONG", entry=Decimal("100"),
+            )
 
     def test_rejects_mismatched_horizon_and_direction(self):
         with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_trade_objective_horizon"):
-            _signal_take_profit({
-                "take_profit": "101", "expected_horizon_minutes": 20,
-                "trade_objective": self.objective(),
-            }, side="LONG", entry=Decimal("100"), distance=Decimal("2"))
-        with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_15m_take_profit_direction"):
-            _signal_take_profit({
-                "take_profit": "99", "expected_horizon_minutes": 15,
-                "trade_objective": self.objective(target_price="99"),
-            }, side="LONG", entry=Decimal("100"), distance=Decimal("2"))
+            _signal_exit_levels(
+                self.signal(horizon=20), side="LONG", entry=Decimal("50000")
+            )
+        wrong_side = self.signal(side="LONG", target_price="49900")
+        with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_strategy_exit_geometry"):
+            _signal_exit_levels(wrong_side, side="LONG", entry=Decimal("50000"))
 
-    def test_rejects_take_profit_that_differs_from_objective_target(self):
-        with self.assertRaisesRegex(LiveSignalPreflightError, "15m_take_profit_objective_target_mismatch"):
-            _signal_take_profit({
-                "take_profit": "102",
-                "expected_horizon_minutes": 15,
-                "trade_objective": self.objective(),
-            }, side="LONG", entry=Decimal("100"), distance=Decimal("2"))
+    def test_rejects_take_profit_that_differs_from_registered_geometry(self):
+        with self.assertRaisesRegex(LiveSignalPreflightError, "strategy_exit_prices_do_not_match_registered_geometry"):
+            _signal_exit_levels(
+                self.signal(take_profit="51000"),
+                side="LONG", entry=Decimal("50000"),
+            )
 
     def test_rejects_missing_or_weak_objective(self):
-        with self.assertRaisesRegex(LiveSignalPreflightError, "15m_trade_objective_not_favorable"):
-            _signal_take_profit({
-                "take_profit": "101", "expected_horizon_minutes": 15,
-                "trade_objective": {"status": "WEAK_15M_DIRECTIONAL_EDGE"},
-            }, side="LONG", entry=Decimal("100"), distance=Decimal("2"))
+        signal = self.signal()
+        signal["trade_objective"] = {"status": "WEAK_15M_DIRECTIONAL_EDGE"}
+        with self.assertRaisesRegex(LiveSignalPreflightError, "strategy_exit_objective_mismatch"):
+            _signal_exit_levels(signal, side="LONG", entry=Decimal("50000"))
 
-    def test_legacy_callers_without_15m_objective_are_rejected(self):
-        with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_trade_objective_horizon"):
-            _signal_take_profit(
-                {}, side="LONG", entry=Decimal("100"), distance=Decimal("2")
+    def test_legacy_callers_without_registered_geometry_are_rejected(self):
+        with self.assertRaisesRegex(LiveSignalPreflightError, "strategy_exit_geometry_not_oos_qualified"):
+            _signal_exit_levels(
+                {}, side="LONG", entry=Decimal("100")
             )
 
 

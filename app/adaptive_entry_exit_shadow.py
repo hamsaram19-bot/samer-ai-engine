@@ -16,6 +16,7 @@ from typing import Any
 from app.adaptive_strategy_engine import select_regime_aware_strategy
 from app.short_horizon_objective import evaluate_15m_trade_objective, evaluate_multi_horizon_trade_objective
 from app.adaptive_strategy_backtest import _pretrade_net_reward_risk, _projected_funding_at_entry, MIN_SHADOW_NET_REWARD_RISK_RATIO
+from app.strategy_exit_geometry import EXIT_GEOMETRY_CANDIDATES, build_strategy_exit_prices
 
 SHADOW_MODE = "ADAPTIVE_ENTRY_EXIT_SHADOW_ONLY"
 INTERVAL_MS = 900_000
@@ -29,51 +30,7 @@ SUPPORTED_ENTRY_SHADOW_SYMBOLS = frozenset({
 })
 
 
-DEFAULT_CANDIDATES: dict[str, tuple[dict[str, Any], ...]] = {
-    "BTC-SWAP-USDT": (),
-    "ETH-SWAP-USDT": (),
-    # Retired after the refreshed 3,500-candle OOS screen failed the
-    # minimum sample / walk-forward eligibility gates. Keep symbol support
-    # for read-only history and maintenance of any pre-existing open rows.
-    "SOL-SWAP-USDT": (),
-    "DOGE-SWAP-USDT": (
-        {
-            "strategy_id": "TREND_FOLLOWING",
-            "stop_atr": 0.5,
-            "target_multiplier": 2.5,
-            "target_horizon_minutes": 60,
-            "max_holding_candles": 24,
-        },
-    ),
-    "CATI-SWAP-USDT": (
-        {
-            "strategy_id": "TREND_FOLLOWING",
-            "stop_atr": 0.5,
-            "target_multiplier": 4.0,
-            "target_horizon_minutes": 60,
-            "max_holding_candles": 24,
-        },
-    ),
-    "ADA-SWAP-USDT": (
-        {
-            "strategy_id": "TREND_FOLLOWING",
-            "stop_atr": 0.75,
-            "target_multiplier": 3.5,
-            "target_horizon_minutes": 60,
-            "max_holding_candles": 24,
-        },
-    ),
-    "GWEI-SWAP-USDT": (),
-    "NEAR-SWAP-USDT": (
-        {
-            "strategy_id": "BREAKOUT",
-            "stop_atr": 0.5,
-            "target_multiplier": 4.0,
-            "target_horizon_minutes": 60,
-            "max_holding_candles": 24,
-        },
-    ),
-}
+DEFAULT_CANDIDATES = EXIT_GEOMETRY_CANDIDATES
 ACTIVE_ENTRY_SHADOW_SYMBOLS = frozenset(
     symbol for symbol, geometries in DEFAULT_CANDIDATES.items() if geometries
 )
@@ -199,16 +156,24 @@ def _simulate(
         accepted_objective_statuses = {"MULTI_HORIZON_EDGE_PRESENT"}
     if objective.get("status") not in accepted_objective_statuses:
         return {"status": "REJECTED", "reason": str(objective.get("status", "OBJECTIVE_UNAVAILABLE")), "strategy_id": strategy}
-    objective_atr = float(objective.get("atr_horizon") or objective.get("atr_15m") or decision["atr"])
-    distance = max(objective_atr * stop_atr, entry_reference * 0.001)
-    stop = entry_reference - distance if side == "LONG" else entry_reference + distance
-    target = entry_reference + (float(objective["target_price"]) - entry_reference) * target_multiplier
-    if not math.isfinite(target) or target <= 0:
-        return {"status": "REJECTED", "reason": "INVALID_TARGET", "strategy_id": strategy}
-    direction = 1.0 if side == "LONG" else -1.0
-    # Protective geometry must point in the profitable/adverse direction for this side.
-    if direction * (target - entry_reference) <= 0 or direction * (entry_reference - stop) <= 0:
+    try:
+        exit_prices = build_strategy_exit_prices(
+            side=side,
+            entry_price=entry_reference,
+            objective=objective,
+            geometry={
+                "stop_atr": stop_atr,
+                "target_multiplier": target_multiplier,
+                "target_horizon_minutes": target_horizon_minutes,
+                "max_holding_candles": max_holding_candles,
+            },
+            fallback_atr=decision["atr"],
+        )
+    except (TypeError, ValueError, OverflowError):
         return {"status": "REJECTED", "reason": "INVALID_PROTECTIVE_GEOMETRY", "strategy_id": strategy}
+    stop = exit_prices["stop_loss"]
+    target = exit_prices["take_profit"]
+    direction = 1.0 if side == "LONG" else -1.0
     pretrade_economics = None
     if enforce_pretrade_net_rr:
         normalized_funding = []

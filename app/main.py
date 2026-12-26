@@ -70,7 +70,8 @@ from app.adaptive_entry_exit_shadow import (
     SUPPORTED_ENTRY_SHADOW_SYMBOLS, list_shadow_trades, summarize_shadow_trades,
 )
 from app.adaptive_strategy_engine import select_regime_aware_strategy
-from app.short_horizon_objective import evaluate_15m_trade_objective, evaluate_open_position_15m_monitor
+from app.short_horizon_objective import evaluate_15m_trade_objective, evaluate_multi_horizon_trade_objective, evaluate_open_position_15m_monitor
+from app.strategy_exit_geometry import resolve_strategy_exit_geometry, build_strategy_exit_prices
 from app.adaptive_strategy_backtest import run_regime_adaptive_backtest, compare_stop_geometry_out_of_sample, compare_exit_geometry_out_of_sample, compare_strategy_exit_geometry_out_of_sample, compare_multi_horizon_exit_geometry_out_of_sample
 from app.freqtrade_reference_backtest import compare_samer_to_freqtrade_reference
 from app.correlation_risk import close_returns, assess_candidate_correlation
@@ -4238,30 +4239,72 @@ async def paper_scan_once():
             scan_errors.append({"symbol": symbol, "error": "STRATEGY_INPUT_" + type(strategy_exc).__name__})
             continue
         side = strategy_decision["side"] if strategy_decision["side"] != "NEUTRAL" else None
+        selected_geometry = None
+        objective_horizon = 15
+        if side and live_execution_enabled:
+            selected_geometry = resolve_strategy_exit_geometry(
+                toobit_futures_symbol(symbol) or symbol,
+                strategy_decision.get("strategy_id", "UNKNOWN"),
+            )
+            if selected_geometry is None:
+                logger.info(
+                    "LIVE_EXIT_GEOMETRY_UNAVAILABLE symbol=%s strategy=%s reason=NO_OOS_QUALIFIED_GEOMETRY",
+                    symbol, strategy_decision.get("strategy_id", "UNKNOWN"),
+                )
+                side = None
+            else:
+                objective_horizon = int(selected_geometry["target_horizon_minutes"])
         if side:
             try:
-                objective = evaluate_15m_trade_objective(
-                    candles, side=side, entry_price=price,
-                    strategy_id=strategy_decision.get("strategy_id", "UNKNOWN"),
-                    setup_score=strategy_decision.get("setup_score", 0.0),
-                )
+                if objective_horizon == 15:
+                    objective = evaluate_15m_trade_objective(
+                        candles, side=side, entry_price=price,
+                        strategy_id=strategy_decision.get("strategy_id", "UNKNOWN"),
+                        setup_score=strategy_decision.get("setup_score", 0.0),
+                    )
+                else:
+                    objective = evaluate_multi_horizon_trade_objective(
+                        candles, side=side, entry_price=price,
+                        horizon_minutes=objective_horizon,
+                        strategy_id=strategy_decision.get("strategy_id", "UNKNOWN"),
+                        setup_score=strategy_decision.get("setup_score", 0.0),
+                    )
             except (ValueError, TypeError, OverflowError) as objective_exc:
-                scan_errors.append({"symbol": symbol, "error": "15M_OBJECTIVE_" + type(objective_exc).__name__})
+                scan_errors.append({"symbol": symbol, "error": "EXIT_OBJECTIVE_" + type(objective_exc).__name__})
                 side = None
             else:
                 strategy_decision["trade_objective"] = objective
-                if objective.get("status") != "15M_EDGE_PRESENT":
+                expected_status = "15M_EDGE_PRESENT" if objective_horizon == 15 else "MULTI_HORIZON_EDGE_PRESENT"
+                if objective.get("status") != expected_status:
                     logger.info(
-                        "15M_OBJECTIVE_REJECT symbol=%s side=%s reason=%s score=%s",
-                        symbol, side, objective.get("status"), objective.get("directional_score"),
+                        "STRATEGY_EXIT_OBJECTIVE_REJECT symbol=%s side=%s horizon=%s reason=%s score=%s",
+                        symbol, side, objective_horizon, objective.get("status"), objective.get("directional_score"),
                     )
                     side = None
-                else:
+                elif selected_geometry is None:
+                    # Paper-only path retains the existing 15m objective.
                     strategy_decision["take_profit"] = objective["target_price"]
+                else:
+                    try:
+                        levels = build_strategy_exit_prices(
+                            side=side, entry_price=price, objective=objective,
+                            geometry=selected_geometry, fallback_atr=strategy_decision.get("atr"),
+                        )
+                    except (ValueError, TypeError, OverflowError):
+                        logger.warning(
+                            "LIVE_EXIT_GEOMETRY_REJECT symbol=%s strategy=%s reason=INVALID_GEOMETRY",
+                            symbol, strategy_decision.get("strategy_id"),
+                        )
+                        side = None
+                    else:
+                        strategy_decision["exit_geometry"] = selected_geometry
+                        strategy_decision["stop_loss"] = levels["stop_loss"]
+                        strategy_decision["take_profit"] = levels["take_profit"]
+                        strategy_decision["exit_levels"] = levels
         if side:
             strategy_metadata_by_symbol[symbol] = {
                 **strategy_decision,
-                "expected_horizon_minutes": 15,
+                "expected_horizon_minutes": objective_horizon,
                 "event_id": uuid.uuid4().hex,
                 "journal_persisted": False,
             }
@@ -4525,8 +4568,10 @@ async def paper_scan_once():
                     "market_regime": (strategy_metadata_by_symbol.get(candidate_symbol) or {}).get("regime"),
                     "setup_score": (strategy_metadata_by_symbol.get(candidate_symbol) or {}).get("setup_score"),
                     "take_profit": (strategy_metadata_by_symbol.get(candidate_symbol) or {}).get("take_profit"),
-                    "expected_horizon_minutes": 15,
+                    "stop_loss": (strategy_metadata_by_symbol.get(candidate_symbol) or {}).get("stop_loss"),
+                    "expected_horizon_minutes": (strategy_metadata_by_symbol.get(candidate_symbol) or {}).get("expected_horizon_minutes", 15),
                     "trade_objective": (strategy_metadata_by_symbol.get(candidate_symbol) or {}).get("trade_objective"),
+                    "exit_geometry": (strategy_metadata_by_symbol.get(candidate_symbol) or {}).get("exit_geometry"),
                 },
                 "gate": candidate_gate,
                 "market_context": market_context,
@@ -4838,8 +4883,10 @@ async def paper_scan_once():
                         "market_regime": (strategy_metadata_by_symbol.get(symbol) or {}).get("regime"),
                         "setup_score": (strategy_metadata_by_symbol.get(symbol) or {}).get("setup_score"),
                         "take_profit": (strategy_metadata_by_symbol.get(symbol) or {}).get("take_profit"),
-                        "expected_horizon_minutes": 15,
+                        "stop_loss": (strategy_metadata_by_symbol.get(symbol) or {}).get("stop_loss"),
+                        "expected_horizon_minutes": (strategy_metadata_by_symbol.get(symbol) or {}).get("expected_horizon_minutes", 15),
                         "trade_objective": (strategy_metadata_by_symbol.get(symbol) or {}).get("trade_objective"),
+                        "exit_geometry": (strategy_metadata_by_symbol.get(symbol) or {}).get("exit_geometry"),
                         "correlation_risk_multiplier": (market_context.get("correlation_risk") or {}).get("multiplier", 1.0),
                         "correlation_risk": market_context.get("correlation_risk"),
                     },
@@ -4858,11 +4905,21 @@ async def paper_scan_once():
                         )
                     if live_result.get("live_order_submitted"):
                         if live_result.get("protection_status") == "VERIFIED" and live_result.get("protected") is True:
-                            logger.info(
-                                "Toobit live strategy order submitted and TP/SL verified symbol=%s side=%s client_order_id=%s stop=%s target=%s",
-                                futures_symbol, side, live_result.get("client_order_id"),
-                                live_result.get("stop_loss"), live_result.get("take_profit"),
-                            )
+                            if live_result.get("entry_quality_status") == "PASSED_AT_ACTUAL_FILL":
+                                logger.info(
+                                    "Toobit live strategy order submitted with TP/SL and actual net economics verified symbol=%s side=%s client_order_id=%s stop=%s target=%s net_rr=%s",
+                                    futures_symbol, side, live_result.get("client_order_id"),
+                                    live_result.get("stop_loss"), live_result.get("take_profit"),
+                                    live_result.get("actual_net_reward_risk_ratio"),
+                                )
+                            else:
+                                logger.error(
+                                    "LIVE_ENTRY_QUALITY_DEGRADED_AFTER_FILL symbol=%s side=%s client_order_id=%s protection_status=VERIFIED entry_quality_status=%s actual_net_rr=%s funding_cost_usdt=%s",
+                                    futures_symbol, side, live_result.get("client_order_id"),
+                                    live_result.get("entry_quality_status"),
+                                    live_result.get("actual_net_reward_risk_ratio"),
+                                    live_result.get("actual_estimated_funding_cost_usdt"),
+                                )
                         else:
                             logger.error(
                                 "LIVE POSITION PROTECTION REQUIRES ATTENTION symbol=%s side=%s client_order_id=%s protection_status=%s protection_error=%s entry_quality_status=%s",
@@ -4897,8 +4954,10 @@ async def paper_scan_once():
                     "funding_observed_at_ms": market_context.get("funding_observed_at_ms"),
                     "signal_time": datetime.now(timezone.utc).isoformat(),
                     "take_profit": (strategy_meta or {}).get("take_profit"),
-                    "expected_horizon_minutes": 15,
+                    "stop_loss": (strategy_meta or {}).get("stop_loss"),
+                    "expected_horizon_minutes": (strategy_meta or {}).get("expected_horizon_minutes", 15),
                     "trade_objective": (strategy_meta or {}).get("trade_objective"),
+                    "exit_geometry": (strategy_meta or {}).get("exit_geometry"),
                 })
                 logger.info(
                     "Toobit live signal preflight prepared symbol=%s side=%s qty_contracts=%s notional_usdt=%s risk_usdt=%s",

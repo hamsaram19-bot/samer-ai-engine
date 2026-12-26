@@ -29,6 +29,7 @@ from app.live_risk_snapshot import (
 from app.risk_guard import RiskPolicy, RiskSnapshot, RiskRejected, require_risk_approval
 from app.live_kill_switch import DurableLiveKillSwitch, KillSwitchUnavailable
 from app.financial_advisor import build_financial_advice
+from app.strategy_exit_geometry import validate_signal_exit_geometry, build_strategy_exit_prices
 from app.adaptive_risk_policy import (
     evaluate_and_record_adaptive_risk, risk_policy_report, AdaptiveRiskError,
     PER_TRADE_RISK_PCT, PORTFOLIO_OPEN_RISK_SOFT_TARGET_PCT,
@@ -203,62 +204,54 @@ def _commission_rates(payload: Any) -> tuple[Decimal, Decimal]:
     return open_rate, close_rate
 
 
-def _signal_take_profit(signal: dict[str, Any], *, side: str, entry: Decimal, distance: Decimal) -> Decimal:
-    """Require the central 15m objective; no legacy multi-hour target fallback."""
-    if signal.get("expected_horizon_minutes") != 15:
+def _signal_exit_levels(
+    signal: dict[str, Any], *, side: str, entry: Decimal,
+) -> tuple[Decimal, Decimal, dict[str, Any]]:
+    """Rebuild the exact OOS-registered stop/target; never trust caller prices."""
+    symbol = str(signal.get("symbol") or "").strip().upper()
+    strategy_id = str(signal.get("strategy_id") or "").strip().upper()
+    try:
+        geometry = validate_signal_exit_geometry(
+            symbol, strategy_id, signal.get("exit_geometry"),
+        )
+    except (TypeError, ValueError):
+        raise LiveSignalPreflightError("strategy_exit_geometry_not_oos_qualified") from None
+    horizon = int(geometry["target_horizon_minutes"])
+    if signal.get("expected_horizon_minutes") != horizon:
         raise LiveSignalPreflightError("invalid_trade_objective_horizon")
     objective = signal.get("trade_objective")
-    if not isinstance(objective, dict) or objective.get("status") != "15M_EDGE_PRESENT":
-        raise LiveSignalPreflightError("15m_trade_objective_not_favorable")
+    if not isinstance(objective, dict):
+        raise LiveSignalPreflightError("strategy_exit_objective_required")
+    expected_policy = (
+        "samer-15m-net-objective-v1"
+        if horizon == 15 else f"samer-{horizon}m-aggregate-objective-v1"
+    )
+    expected_status = "15M_EDGE_PRESENT" if horizon == 15 else "MULTI_HORIZON_EDGE_PRESENT"
     if (
-        objective.get("policy_version") != "samer-15m-net-objective-v1"
+        objective.get("policy_version") != expected_policy
+        or objective.get("status") != expected_status
         or objective.get("side") != side
-        or objective.get("horizon_minutes") != 15
+        or objective.get("horizon_minutes") != horizon
     ):
-        raise LiveSignalPreflightError("15m_trade_objective_mismatch")
-    raw_target = signal.get("take_profit")
-    if raw_target is None:
-        raise LiveSignalPreflightError("15m_take_profit_target_required")
-    target = _d(raw_target, "take_profit")
-    objective_target = _d(objective.get("target_price"), "objective_target_price")
-    if target != objective_target:
-        raise LiveSignalPreflightError("15m_take_profit_objective_target_mismatch")
-    if (side == "LONG" and target <= entry) or (side == "SHORT" and target >= entry):
-        raise LiveSignalPreflightError("invalid_15m_take_profit_direction")
+        raise LiveSignalPreflightError("strategy_exit_objective_mismatch")
     move_atr = _d(objective.get("expected_move_atr"), "expected_move_atr")
     if move_atr < Decimal("0.30") or move_atr > Decimal("0.75"):
-        raise LiveSignalPreflightError("invalid_15m_expected_move")
-    return target
+        raise LiveSignalPreflightError("invalid_strategy_exit_expected_move")
+    try:
+        levels = build_strategy_exit_prices(
+            side=side, entry_price=entry, objective=objective,
+            geometry=geometry, fallback_atr=signal.get("atr"),
+        )
+    except (TypeError, ValueError, OverflowError):
+        raise LiveSignalPreflightError("invalid_strategy_exit_geometry") from None
+    stop = _d(levels["stop_loss"], "strategy_stop_loss")
+    target = _d(levels["take_profit"], "strategy_take_profit")
+    supplied_stop = _d(signal.get("stop_loss"), "signal_stop_loss")
+    supplied_target = _d(signal.get("take_profit"), "signal_take_profit")
+    if supplied_stop != stop or supplied_target != target:
+        raise LiveSignalPreflightError("strategy_exit_prices_do_not_match_registered_geometry")
+    return stop, target, geometry
 
-
-
-
-def _research_15m_stop_geometry(
-    signal: dict[str, Any], *, side: str, entry: Decimal,
-    atr: Decimal, tick_size: Decimal,
-) -> tuple[Decimal, Decimal]:
-    """Return a diagnostic-only 15m stop sized at one third of the target move.
-
-    This is deliberately not the execution stop. It lets production preflight
-    compare the current 1.5-ATR stop with a reward-aligned candidate using the
-    same live fee, funding and slippage observations, without changing orders.
-    """
-    if side not in {"LONG", "SHORT"} or entry <= 0 or atr <= 0 or tick_size <= 0:
-        raise LiveSignalPreflightError("invalid_research_15m_stop_inputs")
-    objective = signal.get("trade_objective")
-    if not isinstance(objective, dict) or objective.get("status") != "15M_EDGE_PRESENT":
-        raise LiveSignalPreflightError("research_15m_objective_unavailable")
-    if objective.get("policy_version") != "samer-15m-net-objective-v1":
-        raise LiveSignalPreflightError("research_15m_objective_mismatch")
-    move_atr = _d(objective.get("expected_move_atr"), "research_expected_move_atr")
-    if move_atr < Decimal("0.30") or move_atr > Decimal("0.75"):
-        raise LiveSignalPreflightError("invalid_research_15m_expected_move")
-    distance = max(atr * move_atr / Decimal("3"), entry * Decimal("0.001"))
-    raw_stop = entry - distance if side == "LONG" else entry + distance
-    stop = _ceil_step(raw_stop, tick_size) if side == "LONG" else _floor_step(raw_stop, tick_size)
-    if stop <= 0 or (side == "LONG" and stop >= entry) or (side == "SHORT" and stop <= entry):
-        raise LiveSignalPreflightError("invalid_research_15m_stop_after_tick_alignment")
-    return stop, abs(entry - stop) / atr
 
 def _net_trade_cost_estimates(
     *,
@@ -723,17 +716,16 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
     atr = _d(signal.get("atr"), "atr")
     if entry <= 0 or atr <= 0:
         raise LiveSignalPreflightError("non_positive_signal_price_or_atr")
-    distance = max(atr * Decimal("1.5"), entry * Decimal("0.001"))
-    stop = entry - distance if side == "LONG" else entry + distance
-    # Reject missing/stale funding before objective evaluation and before any
-    # authenticated account reads. Revalidate later because the account snapshot
-    # itself may take time.
+    # Reject missing/stale funding before geometry evaluation or authenticated reads.
     _validated_funding_observation_age(
         signal.get("funding_observed_at_ms"),
         int(datetime.now(timezone.utc).timestamp() * 1000),
     )
-
-    target = _signal_take_profit(signal, side=side, entry=entry, distance=distance)
+    # Rebuild strategy-specific protection from the registered OOS geometry.
+    # The signal's prices are only consistency checks, never execution authority.
+    stop, target, exit_geometry = _signal_exit_levels(
+        signal, side=side, entry=entry,
+    )
     if stop <= 0 or target <= 0:
         raise LiveSignalPreflightError("invalid_signal_protection_prices")
 
@@ -969,46 +961,15 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         funding_rate=funding_rate, funding_periods=funding_periods,
         slippage_rate=slippage_rate,
     )
-    # Read-only diagnostic: compare a reward-aligned 15m stop with the
-    # current execution stop using identical live fees, funding and slippage.
-    # The candidate is never used for sizing or order submission.
-    try:
-        research_stop, research_stop_atr = _research_15m_stop_geometry(
-            signal, side=side, entry=entry, atr=atr,
-            tick_size=tick_size,
-        )
-        research_economics = _net_trade_cost_estimates(
-            side=side, entry=entry, stop=research_stop, target=target,
-            quantity=Decimal("1"), open_fee_rate=open_taker_fee_rate,
-            close_fee_rate=close_taker_fee_rate, funding_rate=funding_rate,
-            funding_periods=funding_periods, slippage_rate=slippage_rate,
-        )
-        research_net_reward = research_economics["net_reward_usdt"]
-        research_net_loss = research_economics["net_loss_usdt"]
-        research_net_rr = (
-            research_net_reward / research_net_loss if research_net_loss > 0 else Decimal("0")
-        )
-        logger.warning(
-            "LIVE_STOP_GEOMETRY_RESEARCH symbol=%s side=%s mode=DIAGNOSTIC_ONLY "
-            "current_stop_distance_atr=%s candidate_stop_distance_atr=%s "
-            "target_move_atr=%s current_net_rr=%s candidate_net_reward=%s "
-            "candidate_net_loss=%s candidate_net_rr=%s candidate_clears_min_net_rr=%s "
-            "execution_stop_unchanged=true",
-            symbol, side, format(distance / atr, "f"),
-            format(research_stop_atr, "f"),
-            format(_d(signal["trade_objective"].get("expected_move_atr"), "research_expected_move_atr"), "f"),
-            format(unit_economics["net_reward_usdt"] / unit_economics["net_loss_usdt"], "f")
-            if unit_economics["net_loss_usdt"] > 0 else "0",
-            format(research_net_reward, "f"), format(research_net_loss, "f"),
-            format(research_net_rr, "f"),
-            str(research_net_reward > 0 and research_net_rr >= MIN_NET_REWARD_RISK_RATIO).lower(),
-        )
-    except (LiveSignalPreflightError, ArithmeticError, KeyError, TypeError, ValueError) as research_exc:
-        logger.warning(
-            "LIVE_STOP_GEOMETRY_RESEARCH symbol=%s side=%s mode=DIAGNOSTIC_ONLY "
-            "status=UNAVAILABLE reason=%s execution_stop_unchanged=true",
-            symbol, side, str(research_exc)[:100],
-        )
+    logger.info(
+        "LIVE_EXIT_GEOMETRY_SELECTED symbol=%s strategy=%s geometry_id=%s "
+        "horizon_minutes=%s stop_distance=%s target_distance=%s "
+        "stop_atr=%s target_multiplier=%s",
+        symbol, signal.get("strategy_id"), exit_geometry["geometry_id"],
+        exit_geometry["target_horizon_minutes"],
+        format(abs(entry - stop), "f"), format(abs(target - entry), "f"),
+        exit_geometry["stop_atr"], exit_geometry["target_multiplier"],
+    )
     # Economics are quantity-invariant in this linear fee/funding/slippage model.
     # Log derived per-unit components on rejection without exposing account data.
     try:
@@ -1188,8 +1149,10 @@ async def prepare_live_signal(signal: dict[str, Any]) -> dict[str, Any]:
         "entry_reference": format(entry, "f"),
         "stop_loss": format(stop, "f"),
         "take_profit": format(target, "f"),
-        "expected_horizon_minutes": signal.get("expected_horizon_minutes", 15),
+        "expected_horizon_minutes": signal.get("expected_horizon_minutes"),
         "trade_objective": signal.get("trade_objective"),
+        "exit_geometry": exit_geometry,
+        "max_holding_candles": exit_geometry["max_holding_candles"],
         "net_profit_validation": "POSITIVE_AFTER_AUTHENTICATED_TOOBIT_FEES_FUNDING_AND_SLIPPAGE",
         "quantity_contracts": intent.quantity,
         "contract_multiplier": format(multiplier, "f"),

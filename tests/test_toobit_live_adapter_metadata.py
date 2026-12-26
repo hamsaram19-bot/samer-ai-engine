@@ -12,6 +12,7 @@ from app.staged_profit_ledger import SQLiteStagedProfitLedger
 from app.toobit_live_adapter import (
     _get_meta,
     _save_meta,
+    _actual_fill_net_economics,
     _set_protection_amendment_state,
     _save_verified_protection_ids,
     _replace_verified_protection_ids,
@@ -22,6 +23,69 @@ from app.toobit_live_adapter import (
     reconcile_live_protection_growth_once,
 )
 from app.toobit_tpsl_lifecycle import ProtectionVerificationError
+
+
+class ActualFillNetEconomicsTests(unittest.TestCase):
+    def test_long_fill_reprices_stop_target_slippage_fees_and_adverse_funding(self):
+        result = _actual_fill_net_economics(
+            position_side="LONG",
+            fill_price=Decimal("100"),
+            stop_price=Decimal("95"),
+            target_price=Decimal("120"),
+            underlying_quantity=Decimal("1"),
+            open_fee_rate=Decimal("0.001"),
+            close_fee_rate=Decimal("0.001"),
+            slippage_rate_each_side=Decimal("0.001"),
+            funding_rate=Decimal("0.0001"),
+            funding_periods=2,
+        )
+        self.assertEqual(result["effective_stop_price"], Decimal("94.905"))
+        self.assertEqual(result["effective_target_price"], Decimal("119.880"))
+        self.assertEqual(result["funding_cost_usdt"], Decimal("0.0200"))
+        self.assertGreater(result["net_reward_risk_ratio"], Decimal("2.0"))
+
+    def test_short_fill_charges_adverse_negative_funding_not_favorable_credit(self):
+        result = _actual_fill_net_economics(
+            position_side="SHORT",
+            fill_price=Decimal("100"),
+            stop_price=Decimal("105"),
+            target_price=Decimal("80"),
+            underlying_quantity=Decimal("1"),
+            open_fee_rate=Decimal("0.001"),
+            close_fee_rate=Decimal("0.001"),
+            slippage_rate_each_side=Decimal("0.001"),
+            funding_rate=Decimal("-0.0001"),
+            funding_periods=2,
+        )
+        self.assertEqual(result["funding_cost_usdt"], Decimal("0.0200"))
+        favorable = _actual_fill_net_economics(
+            position_side="SHORT",
+            fill_price=Decimal("100"),
+            stop_price=Decimal("105"),
+            target_price=Decimal("80"),
+            underlying_quantity=Decimal("1"),
+            open_fee_rate=Decimal("0.001"),
+            close_fee_rate=Decimal("0.001"),
+            slippage_rate_each_side=Decimal("0.001"),
+            funding_rate=Decimal("0.0001"),
+            funding_periods=2,
+        )
+        self.assertEqual(favorable["funding_cost_usdt"], Decimal("0"))
+
+    def test_actual_fill_economics_reject_wrong_side_geometry(self):
+        with self.assertRaisesRegex(ValueError, "actual_fill_exit_geometry_degraded"):
+            _actual_fill_net_economics(
+                position_side="LONG",
+                fill_price=Decimal("100"),
+                stop_price=Decimal("101"),
+                target_price=Decimal("120"),
+                underlying_quantity=Decimal("1"),
+                open_fee_rate=Decimal("0.001"),
+                close_fee_rate=Decimal("0.001"),
+                slippage_rate_each_side=Decimal("0.001"),
+                funding_rate=Decimal("0"),
+                funding_periods=0,
+            )
 
 
 class VerifiedProtectionMetadataTests(unittest.IsolatedAsyncioTestCase):

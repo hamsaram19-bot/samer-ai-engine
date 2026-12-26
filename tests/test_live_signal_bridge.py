@@ -75,50 +75,65 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                 "net_loss_usdt": Decimal("1"),
             })
 
-    def test_live_take_profit_requires_central_15m_objective(self):
-        with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_trade_objective_horizon"):
-            bridge._signal_take_profit(
-                {"take_profit": "50500"}, side="LONG",
-                entry=Decimal("50000"), distance=Decimal("1000"),
-            )
-        with self.assertRaisesRegex(LiveSignalPreflightError, "15m_take_profit_target_required"):
-            bridge._signal_take_profit(
-                {
-                    "expected_horizon_minutes": 15,
-                    "trade_objective": {
-                        "policy_version": "samer-15m-net-objective-v1",
-                        "status": "15M_EDGE_PRESENT", "side": "LONG",
-                        "horizon_minutes": 15, "expected_move_atr": 0.5,
-                        "target_price": 50500,
-                    },
-                },
-                side="LONG", entry=Decimal("50000"), distance=Decimal("1000"),
+    def test_live_exit_levels_require_registered_strategy_geometry(self):
+        with self.assertRaisesRegex(LiveSignalPreflightError, "strategy_exit_geometry_not_oos_qualified"):
+            bridge._signal_exit_levels(
+                {"symbol": "NEAR-SWAP-USDT", "strategy_id": "TREND_FOLLOWING"},
+                side="LONG", entry=Decimal("50000"),
             )
 
-    def test_research_15m_stop_geometry_is_reward_aligned_and_read_only(self):
-        signal = {"trade_objective": {
-            "policy_version": "samer-15m-net-objective-v1",
-            "status": "15M_EDGE_PRESENT", "expected_move_atr": 0.5,
-        }}
-        long_stop, long_atr = bridge._research_15m_stop_geometry(
-            signal, side="LONG", entry=Decimal("100"),
-            atr=Decimal("2"), tick_size=Decimal("0.01"),
+        from app.strategy_exit_geometry import resolve_strategy_exit_geometry
+        geometry = resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT")
+        objective = {
+            "policy_version": "samer-60m-aggregate-objective-v1",
+            "status": "MULTI_HORIZON_EDGE_PRESENT",
+            "side": "LONG",
+            "horizon_minutes": 60,
+            "expected_move_atr": 0.5,
+            "atr_horizon": 40,
+            "target_price": 50500,
+        }
+        from app.strategy_exit_geometry import build_strategy_exit_prices
+        levels = build_strategy_exit_prices(
+            side="LONG", entry_price=50000, objective=objective, geometry=geometry,
         )
-        short_stop, short_atr = bridge._research_15m_stop_geometry(
-            signal, side="SHORT", entry=Decimal("100"),
-            atr=Decimal("2"), tick_size=Decimal("0.01"),
+        signal = {
+            "symbol": "NEAR-SWAP-USDT",
+            "strategy_id": "BREAKOUT",
+            "expected_horizon_minutes": 60,
+            "exit_geometry": geometry,
+            "stop_loss": str(levels["stop_loss"]),
+            "take_profit": str(levels["take_profit"]),
+            "trade_objective": objective,
+            "atr": "40",
+        }
+        stop, target, resolved = bridge._signal_exit_levels(
+            signal, side="LONG", entry=Decimal("50000"),
         )
-        self.assertEqual(long_stop, Decimal("99.67"))
-        self.assertEqual(short_stop, Decimal("100.33"))
-        self.assertLessEqual(long_atr, Decimal("0.17"))
-        self.assertLessEqual(short_atr, Decimal("0.17"))
+        self.assertEqual(stop, Decimal("49950.0"))
+        self.assertEqual(target, Decimal("52000.0"))
+        self.assertEqual(resolved["geometry_id"], geometry["geometry_id"])
 
-    def test_research_15m_stop_geometry_fails_closed_for_invalid_objective(self):
-        with self.assertRaisesRegex(LiveSignalPreflightError, "research_15m_objective_unavailable"):
-            bridge._research_15m_stop_geometry(
-                {}, side="LONG", entry=Decimal("100"),
-                atr=Decimal("2"), tick_size=Decimal("0.01"),
-            )
+    def test_live_exit_levels_reject_caller_price_or_geometry_mismatch(self):
+        from app.strategy_exit_geometry import resolve_strategy_exit_geometry
+        geometry = resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT")
+        signal = {
+            "symbol": "NEAR-SWAP-USDT", "strategy_id": "BREAKOUT",
+            "expected_horizon_minutes": 60, "exit_geometry": geometry,
+            "stop_loss": "49900", "take_profit": "52000", "atr": "40",
+            "trade_objective": {
+                "policy_version": "samer-60m-aggregate-objective-v1",
+                "status": "MULTI_HORIZON_EDGE_PRESENT", "side": "LONG",
+                "horizon_minutes": 60, "expected_move_atr": 0.5,
+                "atr_horizon": 40, "target_price": 50500,
+            },
+        }
+        with self.assertRaisesRegex(LiveSignalPreflightError, "strategy_exit_prices_do_not_match_registered_geometry"):
+            bridge._signal_exit_levels(signal, side="LONG", entry=Decimal("50000"))
+        signal["stop_loss"] = "49980"
+        signal["exit_geometry"] = {**geometry, "target_multiplier": 3.0}
+        with self.assertRaisesRegex(LiveSignalPreflightError, "strategy_exit_geometry_not_oos_qualified"):
+            bridge._signal_exit_levels(signal, side="LONG", entry=Decimal("50000"))
 
     def test_equity_includes_isolated_unrealized_pnl(self):
         equity = _verified_account_equity(
@@ -397,8 +412,8 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
     async def test_live_preflight_sizes_from_margin_without_static_local_caps(self):
         exchange_info = {
             "contracts": [{
-                "symbol": "BTC-SWAP-USDT", "status": "TRADING",
-                "underlying": "BTC", "quoteAsset": "USDT",
+                "symbol": "NEAR-SWAP-USDT", "status": "TRADING",
+                "underlying": "NEAR", "quoteAsset": "USDT",
                 "contractMultiplier": "0.001", "minTradePrecision": "0.1",
                 "inverse": False, "categories": ["Crypto"],
                 "filters": [
@@ -438,7 +453,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                         "availableBalance": "10000", "crossUnRealizedPnl": "0",
                     }]},
                     "/api/v1/futures/accountLeverage": {"code": 200, "data": [{
-                        "symbolId": "BTC-SWAP-USDT", "leverage": "2",
+                        "symbolId": "NEAR-SWAP-USDT", "leverage": "2",
                     }]},
                     "/api/v1/exchangeInfo": exchange_info,
                     "/api/v1/futures/commissionRate": {
@@ -447,7 +462,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
                     "/api/v1/futures/positions": [],
                     "/api/v1/futures/historyPositions": {"code": 200, "data": []},
                     "/api/v1/futures/fundingRate": [{
-                        "symbol": "BTC-SWAP-USDT", "rate": "0.0001",
+                        "symbol": "NEAR-SWAP-USDT", "rate": "0.0001",
                         "period": "8H",
                         "nextFundingTime": int(__import__("time").time() * 1000) + 60 * 60 * 1000,
                     }],
@@ -470,18 +485,36 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
             patch.object(bridge.httpx, "AsyncClient", FakeAsyncClient),
             patch.object(bridge, "DurableLiveKillSwitch", FakeKillSwitch),
         ):
-            result = await prepare_live_signal({
-                "symbol": "BTC-SWAP-USDT",
+            from app.strategy_exit_geometry import resolve_strategy_exit_geometry, build_strategy_exit_prices
+            geometry = resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT")
+            objective = {
+                "policy_version": "samer-60m-aggregate-objective-v1",
+                "status": "MULTI_HORIZON_EDGE_PRESENT",
                 "side": "LONG",
+                "horizon_minutes": 60,
+                "expected_move_atr": 0.5,
+                "atr_horizon": 40,
+                "target_price": 50500,
+            }
+            levels = build_strategy_exit_prices(
+                side="LONG", entry_price=50000, objective=objective, geometry=geometry,
+            )
+            result = await prepare_live_signal({
+                "symbol": "NEAR-SWAP-USDT",
+                "side": "LONG",
+                "strategy_id": "BREAKOUT",
                 "entry_price": "50000",
-                "expected_horizon_minutes": 15,
-                "take_profit": "50500",
+                "expected_horizon_minutes": 60,
+                "stop_loss": "49950",
+                "take_profit": "52000",
+                "exit_geometry": geometry,
                 "trade_objective": {
-                    "policy_version": "samer-15m-net-objective-v1",
-                    "status": "15M_EDGE_PRESENT",
+                    "policy_version": "samer-60m-aggregate-objective-v1",
+                    "status": "MULTI_HORIZON_EDGE_PRESENT",
                     "side": "LONG",
-                    "horizon_minutes": 15,
+                    "horizon_minutes": 60,
                     "expected_move_atr": 0.5,
+                    "atr_horizon": 40,
                     "target_price": 50500,
                 },
                 "atr": "40",
@@ -597,8 +630,8 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
     def test_symbol_leverage_accepts_toobit_setting_at_three_x(self):
         self.assertEqual(
             _validate_symbol_leverage(
-                [{"symbolId": "BTC-SWAP-USDT", "leverage": "3"}],
-                "BTC-SWAP-USDT",
+                [{"symbolId": "NEAR-SWAP-USDT", "leverage": "3"}],
+                "NEAR-SWAP-USDT",
             ),
             Decimal("3"),
         )
@@ -606,22 +639,22 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
     def test_symbol_leverage_rejects_zero_setting(self):
         with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_configured_symbol_leverage"):
             _validate_symbol_leverage(
-                [{"symbolId": "BTC-SWAP-USDT", "leverage": "0"}],
-                "BTC-SWAP-USDT",
+                [{"symbolId": "NEAR-SWAP-USDT", "leverage": "0"}],
+                "NEAR-SWAP-USDT",
             )
 
     def test_symbol_leverage_accepts_account_owner_setting_above_three_x(self):
         self.assertEqual(
             _validate_symbol_leverage(
-                [{"symbolId": "BTC-SWAP-USDT", "leverage": "10"}],
-                "BTC-SWAP-USDT",
+                [{"symbolId": "NEAR-SWAP-USDT", "leverage": "10"}],
+                "NEAR-SWAP-USDT",
             ),
             Decimal("10"),
         )
 
     def test_symbol_leverage_rejects_missing_or_ambiguous_setting(self):
         with self.assertRaisesRegex(LiveSignalPreflightError, "symbol_leverage_setting_missing_or_ambiguous"):
-            _validate_symbol_leverage([], "BTC-SWAP-USDT")
+            _validate_symbol_leverage([], "NEAR-SWAP-USDT")
 
     def test_funding_period_count_uses_live_toobit_interval_and_next_settlement(self):
         now_ms = 1_800_000_000_000
@@ -672,7 +705,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(bridge.httpx, "AsyncClient", side_effect=AssertionError("network must not be called")):
             with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_funding_observed_at_ms"):
                 await prepare_live_signal({
-                    "symbol": "BTC-SWAP-USDT", "side": "LONG",
+                    "symbol": "NEAR-SWAP-USDT", "side": "LONG",
                     "entry_price": "50000", "atr": "500",
                     "funding_rate": "0.0001",
                 })
@@ -682,7 +715,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(bridge.httpx, "AsyncClient", side_effect=AssertionError("network must not be called")):
             with self.assertRaisesRegex(LiveSignalPreflightError, "stale_funding_observation"):
                 await prepare_live_signal({
-                    "symbol": "BTC-SWAP-USDT", "side": "LONG",
+                    "symbol": "NEAR-SWAP-USDT", "side": "LONG",
                     "entry_price": "50000", "atr": "500",
                     "funding_rate": "0.0001",
                     "funding_observed_at_ms": stale_ms,
@@ -693,7 +726,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(bridge.httpx, "AsyncClient", side_effect=AssertionError("network must not be called")):
             with self.assertRaisesRegex(LiveSignalPreflightError, "invalid_funding_observation_timestamp"):
                 await prepare_live_signal({
-                    "symbol": "BTC-SWAP-USDT", "side": "LONG",
+                    "symbol": "NEAR-SWAP-USDT", "side": "LONG",
                     "entry_price": "50000", "atr": "500",
                     "funding_rate": "0.0001",
                     "funding_observed_at_ms": future_ms,
@@ -701,7 +734,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
 
     def test_exchange_minimum_advice_is_hypothetical_and_non_executable(self):
         result = _build_exchange_minimum_advice(
-            symbol="BTC-SWAP-USDT",
+            symbol="NEAR-SWAP-USDT",
             side="LONG",
             minimum_underlying=Decimal("6"),
             entry=Decimal("100"),

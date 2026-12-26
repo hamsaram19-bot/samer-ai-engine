@@ -440,7 +440,7 @@ class AdaptiveEntryExitShadowTests(unittest.TestCase):
         self.assertEqual(shadow.list_shadow_trades("BTC-SWAP-USDT", db_path=self.db_path), [])
         self.assertEqual(
             shadow.ACTIVE_ENTRY_SHADOW_SYMBOLS,
-            frozenset({"ETH-SWAP-USDT", "DOGE-SWAP-USDT", "CATI-SWAP-USDT", "ADA-SWAP-USDT", "GWEI-SWAP-USDT"}),
+            frozenset({"DOGE-SWAP-USDT", "CATI-SWAP-USDT", "ADA-SWAP-USDT"}),
         )
 
     def test_sol_has_no_default_forward_entries_after_oos_qualification_expires(self):

@@ -196,6 +196,9 @@ class AdaptiveStrategyBacktestTests(unittest.TestCase):
         self.assertFalse(_shadow_candidate_eligible(
             {**qualified, "pretrade_funding_observations_complete": False}, **common
         ))
+        self.assertFalse(_shadow_candidate_eligible(
+            {**qualified, "open_at_data_end_count": 1}, **common
+        ))
 
     def test_pretrade_net_rr_rejects_target_on_wrong_side(self):
         long_wrong = _pretrade_net_reward_risk(

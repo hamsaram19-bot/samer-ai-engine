@@ -132,8 +132,8 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
             bridge._signal_exit_levels(signal, side="LONG", entry=Decimal("50000"), require_live_eligible=False)
         signal["stop_loss"] = "49980"
         signal["exit_geometry"] = {**geometry, "target_multiplier": 3.0}
-        with self.assertRaisesRegex(LiveSignalPreflightError, "strategy_exit_geometry_not_oos_qualified"):
-            bridge._signal_exit_levels(signal, side="LONG", entry=Decimal("50000"))
+        with self.assertRaisesRegex(LiveSignalPreflightError, "strategy_exit_geometry_mismatch"):
+            bridge._signal_exit_levels(signal, side="LONG", entry=Decimal("50000"), require_live_eligible=False)
 
     def test_equity_includes_isolated_unrealized_pnl(self):
         equity = _verified_account_equity(

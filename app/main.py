@@ -4190,6 +4190,12 @@ async def paper_scan_once():
     scan_skipped=0
     successful_symbols=0
     pending_entries=[]
+    strategy_regime_counts: dict[str, int] = {}
+    strategy_side_counts: dict[str, int] = {}
+    strategy_reason_counts: dict[str, int] = {}
+    strategy_directional_candidates = 0
+    strategy_geometry_blocked = 0
+    strategy_objective_rejections: dict[str, int] = {}
     strategy_metadata_by_symbol={}
     market_candidates=[]
     candidate_candles_by_symbol: dict[str, list[dict[str, Any]]] = {}
@@ -4238,6 +4244,15 @@ async def paper_scan_once():
         except (ValueError, TypeError, OverflowError) as strategy_exc:
             scan_errors.append({"symbol": symbol, "error": "STRATEGY_INPUT_" + type(strategy_exc).__name__})
             continue
+        regime_label = str(strategy_decision.get("regime") or "UNKNOWN")
+        raw_side_label = str(strategy_decision.get("side") or "NEUTRAL")
+        strategy_regime_counts[regime_label] = strategy_regime_counts.get(regime_label, 0) + 1
+        strategy_side_counts[raw_side_label] = strategy_side_counts.get(raw_side_label, 0) + 1
+        for reason_label in strategy_decision.get("reasons") or []:
+            normalized_reason = str(reason_label or "UNKNOWN")
+            strategy_reason_counts[normalized_reason] = strategy_reason_counts.get(normalized_reason, 0) + 1
+        if raw_side_label in {"LONG", "SHORT"}:
+            strategy_directional_candidates += 1
         side = strategy_decision["side"] if strategy_decision["side"] != "NEUTRAL" else None
         selected_geometry = None
         objective_horizon = 15
@@ -4247,6 +4262,7 @@ async def paper_scan_once():
                 strategy_decision.get("strategy_id", "UNKNOWN"),
             )
             if selected_geometry is None:
+                strategy_geometry_blocked += 1
                 logger.info(
                     "LIVE_EXIT_GEOMETRY_UNAVAILABLE symbol=%s strategy=%s reason=NO_OOS_QUALIFIED_GEOMETRY",
                     symbol, strategy_decision.get("strategy_id", "UNKNOWN"),
@@ -4276,6 +4292,8 @@ async def paper_scan_once():
                 strategy_decision["trade_objective"] = objective
                 expected_status = "15M_EDGE_PRESENT" if objective_horizon == 15 else "MULTI_HORIZON_EDGE_PRESENT"
                 if objective.get("status") != expected_status:
+                    objective_status = str(objective.get("status") or "UNKNOWN")
+                    strategy_objective_rejections[objective_status] = strategy_objective_rejections.get(objective_status, 0) + 1
                     logger.info(
                         "STRATEGY_EXIT_OBJECTIVE_REJECT symbol=%s side=%s horizon=%s reason=%s score=%s",
                         symbol, side, objective_horizon, objective.get("status"), objective.get("directional_score"),
@@ -4989,6 +5007,25 @@ async def paper_scan_once():
                 except Exception as journal_exc:
                     logger.warning("STRATEGY_SIGNAL_JOURNAL_UNAVAILABLE symbol=%s error=%s", symbol, type(journal_exc).__name__)
     PAPER["signals_considered"] = len(pending_entries)
+    PAPER["strategy_regime_counts"] = strategy_regime_counts
+    PAPER["strategy_side_counts"] = strategy_side_counts
+    PAPER["strategy_reason_counts"] = strategy_reason_counts
+    PAPER["strategy_directional_candidates"] = strategy_directional_candidates
+    PAPER["strategy_geometry_blocked"] = strategy_geometry_blocked
+    PAPER["strategy_objective_rejections"] = strategy_objective_rejections
+    if live_execution_enabled:
+        logger.warning(
+            "LIVE_STRATEGY_SCAN_DIAGNOSTICS scanned=%s regimes=%s raw_sides=%s directional=%s "
+            "reasons=%s geometry_blocked=%s objective_rejections=%s pending=%s",
+            successful_symbols,
+            json.dumps(strategy_regime_counts, sort_keys=True, separators=(",", ":")),
+            json.dumps(strategy_side_counts, sort_keys=True, separators=(",", ":")),
+            strategy_directional_candidates,
+            json.dumps(strategy_reason_counts, sort_keys=True, separators=(",", ":")),
+            strategy_geometry_blocked,
+            json.dumps(strategy_objective_rejections, sort_keys=True, separators=(",", ":")),
+            len(pending_entries),
+        )
     PAPER["signals_rejected"] = rejected_signals
     PAPER["confirmation_errors"] = confirmation_errors
     PAPER["news_blocked"] = sum(1 for symbol,side,price,atr in pending_entries if contexts.get(symbol,{}).get("news_risk",{}).get("blocked"))

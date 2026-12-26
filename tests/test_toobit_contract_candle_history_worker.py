@@ -21,7 +21,7 @@ class ToobitContractCandleHistoryWorkerTests(unittest.TestCase):
         candidates = toobit_tradeable_contract_ticker_candidates(rows)
         self.assertEqual(
             {row[1] for row in candidates},
-            {"BTC-SWAP-USDT", "CATI-SWAP-USDT"},
+            {"BTC-SWAP-USDT", "CATI-SWAP-USDT", "ADAUSDT"},
         )
         self.assertEqual(
             next(row for row in candidates if row[1] == "BTC-SWAP-USDT"),

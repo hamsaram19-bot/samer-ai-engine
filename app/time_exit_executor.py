@@ -142,6 +142,25 @@ class ToobitTimeExitExecutor:
             active_ids = {str(row.get("orderId") or "").strip() for row in active}
             if active_ids != {stop_id, target_id}:
                 raise TimeExitExecutionError("protection_set_not_exactly_verified")
+            active_by_id = {str(row.get("orderId") or "").strip(): row for row in active}
+            stop_row = active_by_id[stop_id]
+            target_row = active_by_id[target_id]
+            if (
+                str(stop_row.get("stopOrderType") or "").upper() != "STOP_LOSS"
+                or str(target_row.get("stopOrderType") or "").upper() != "TAKE_PROFIT"
+                or str(stop_row.get("stopType") or "").upper() != "FIXED_STOP"
+                or str(target_row.get("stopType") or "").upper() != "FIXED_STOP"
+            ):
+                raise TimeExitExecutionError("protection_legs_not_exact_fixed_tpsl")
+            stop_price = _decimal(stop_row.get("stopPrice"), "stop_loss_price")
+            target_price = _decimal(target_row.get("stopPrice"), "take_profit_price")
+            stop_trigger = str(stop_row.get("triggerBy") or "CONTRACT_PRICE").upper()
+            target_trigger = str(target_row.get("triggerBy") or "CONTRACT_PRICE").upper()
+            if (
+                stop_trigger not in {"CONTRACT_PRICE", "MARK_PRICE"}
+                or target_trigger not in {"CONTRACT_PRICE", "MARK_PRICE"}
+            ):
+                raise TimeExitExecutionError("protection_trigger_source_invalid")
 
             # A position key is single-use. Inspect the durable ledger before
             # minting a new client ID; a prior/ambiguous intent must never be
@@ -172,6 +191,10 @@ class ToobitTimeExitExecutor:
                         "take_profit_order_id": target_id,
                         "stop_loss_client_order_id": str(protection.get("stop_loss_client_order_id") or ""),
                         "take_profit_client_order_id": str(protection.get("take_profit_client_order_id") or ""),
+                        "stop_loss_price": format(stop_price, "f"),
+                        "take_profit_price": format(target_price, "f"),
+                        "sl_trigger_by": stop_trigger,
+                        "tp_trigger_by": target_trigger,
                     },
                 },
             )

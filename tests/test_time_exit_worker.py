@@ -78,8 +78,8 @@ class FakeRecoveryClient:
         self.position = position
         self.available = available
         self.active_algo = [
-            {"symbol": "BTCUSDT", "positionSide": "LONG", "status": "ORDER_NEW", "orderId": "sl-1"},
-            {"symbol": "BTCUSDT", "positionSide": "LONG", "status": "ORDER_NEW", "orderId": "tp-1"},
+            {"symbol": "BTC-SWAP-USDT", "positionSide": "LONG", "status": "ORDER_NEW", "orderId": "sl-1", "stopOrderType": "STOP_LOSS", "stopType": "FIXED_STOP", "stopPrice": "90", "triggerBy": "CONTRACT_PRICE", "origQty": "2"},
+            {"symbol": "BTC-SWAP-USDT", "positionSide": "LONG", "status": "ORDER_NEW", "orderId": "tp-1", "stopOrderType": "TAKE_PROFIT", "stopType": "FIXED_STOP", "stopPrice": "120", "triggerBy": "MARK_PRICE", "origQty": "2"},
         ]
         self.canceled = []
 
@@ -101,6 +101,19 @@ class FakeRecoveryClient:
     async def list_open_algo_orders(self, *, symbol):
         return {"data": list(self.active_algo)}
 
+
+    async def set_trading_stop(self, *, symbol, side, stop_loss, take_profit,
+                               sl_trigger_by, tp_trigger_by, sl_size, tp_size):
+        self.active_algo = [
+            {"symbol": symbol, "positionSide": side, "status": "ORDER_NEW", "orderId": "sl-new",
+             "stopOrderType": "STOP_LOSS", "stopType": "FIXED_STOP", "stopPrice": stop_loss,
+             "triggerBy": sl_trigger_by, "origQty": sl_size},
+            {"symbol": symbol, "positionSide": side, "status": "ORDER_NEW", "orderId": "tp-new",
+             "stopOrderType": "TAKE_PROFIT", "stopType": "FIXED_STOP", "stopPrice": take_profit,
+             "triggerBy": tp_trigger_by, "origQty": tp_size},
+        ]
+        return {"code": 200, "data": {"success": True}}
+
     async def cancel_algo_order_v2(self, *, order_id):
         self.canceled.append(order_id)
         self.active_algo = [row for row in self.active_algo if row["orderId"] != order_id]
@@ -113,7 +126,7 @@ class TimeExitRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.ledger = SQLiteTimeExitLedger(str(Path(self.temp.name) / "samer.db"))
         self.intent = self.ledger.register_submission(
             position_key="owned-btc-long",
-            symbol="BTCUSDT",
+            symbol="BTC-SWAP-USDT",
             position_side="LONG",
             entry_exchange_order_id="entry-1",
             policy_version="SAMER_6H_V1",
@@ -141,12 +154,15 @@ class TimeExitRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(client.canceled), {"sl-1", "tp-1"})
         self.assertEqual(result["close_order_resubmissions"], 0)
 
-    async def test_partial_fill_keeps_protection_and_never_resubmits(self):
+    async def test_partial_fill_after_restart_resizes_and_verifies_both_protection_legs(self):
         client = FakeRecoveryClient(order_status="CANCELED", executed="1", position="1", available="1")
         result = await recover_pending_time_exit_intents(client=client, ledger=self.ledger)
-        self.assertEqual(result["outcomes"][0]["state"], "PARTIAL_RECOVERY_REQUIRED")
-        self.assertEqual(client.canceled, [])
+        self.assertEqual(result["outcomes"][0]["state"], "PARTIAL_PROTECTION_VERIFIED")
+        self.assertTrue(result["outcomes"][0]["protection_coverage_verified"])
         self.assertEqual(self.ledger.get("owned-btc-long")["state"], "PARTIALLY_FILLED")
+        saved = self.ledger.get("owned-btc-long")["recovery_metadata_json"]
+        self.assertIn('"stop_loss_order_id":"sl-new"', saved)
+        self.assertIn('"take_profit_order_id":"tp-new"', saved)
         self.assertEqual(result["close_order_resubmissions"], 0)
 
     async def test_flat_position_without_full_fill_keeps_protection(self):

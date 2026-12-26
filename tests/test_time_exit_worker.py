@@ -1,8 +1,13 @@
 from __future__ import annotations
 
 import unittest
+import tempfile
+from pathlib import Path
 
-from app.time_exit_worker import TimeExitWorkerError, run_owned_time_exit_cycle
+from app.time_exit_ledger import SQLiteTimeExitLedger
+from app.time_exit_worker import (
+    TimeExitWorkerError, run_owned_time_exit_cycle, recover_pending_time_exit_intents,
+)
 
 
 class FakeExecutor:
@@ -64,3 +69,89 @@ class TimeExitWorkerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(TimeExitWorkerError, "results_invalid"):
             await run_owned_time_exit_cycle(audit_provider=audit, executor=executor, now_ms=1)
         self.assertEqual(executor.calls, [])
+
+
+class FakeRecoveryClient:
+    def __init__(self, *, order_status="FILLED", executed="2", position="0", available="0"):
+        self.order_status = order_status
+        self.executed = executed
+        self.position = position
+        self.available = available
+        self.active_algo = [
+            {"symbol": "BTCUSDT", "positionSide": "LONG", "status": "ORDER_NEW", "orderId": "sl-1"},
+            {"symbol": "BTCUSDT", "positionSide": "LONG", "status": "ORDER_NEW", "orderId": "tp-1"},
+        ]
+        self.canceled = []
+
+    async def get_close_order_v1(self, *, symbol, orig_client_order_id):
+        return {"data": {
+            "symbol": symbol, "clientOrderId": orig_client_order_id,
+            "status": self.order_status, "executedQty": self.executed,
+            "orderId": "close-1",
+        }}
+
+    async def get_positions(self, *, symbol, side):
+        if self.position == "0":
+            return {"data": []}
+        return {"data": [{
+            "symbol": symbol, "side": side,
+            "position": self.position, "available": self.available,
+        }]}
+
+    async def list_open_algo_orders(self, *, symbol):
+        return {"data": list(self.active_algo)}
+
+    async def cancel_algo_order_v2(self, *, order_id):
+        self.canceled.append(order_id)
+        self.active_algo = [row for row in self.active_algo if row["orderId"] != order_id]
+        return {"data": {"orderId": order_id, "status": "ORDER_CANCELED"}}
+
+
+class TimeExitRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.ledger = SQLiteTimeExitLedger(str(Path(self.temp.name) / "samer.db"))
+        self.intent = self.ledger.register_submission(
+            position_key="owned-btc-long",
+            symbol="BTCUSDT",
+            position_side="LONG",
+            entry_exchange_order_id="entry-1",
+            policy_version="SAMER_6H_V1",
+            client_order_id="SAMER6Hrestart001",
+            requested_quantity="2",
+            recovery_metadata={
+                "status": "MAPPED",
+                "trade_history_verified": True,
+                "lifecycle_verified": True,
+                "protection": {
+                    "stop_loss_order_id": "sl-1",
+                    "take_profit_order_id": "tp-1",
+                },
+            },
+        )
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    async def test_restart_recovery_verifies_filled_flat_and_cleans_only_saved_protection(self):
+        client = FakeRecoveryClient()
+        result = await recover_pending_time_exit_intents(client=client, ledger=self.ledger)
+        self.assertEqual(result["verified"], 1)
+        self.assertEqual(self.ledger.get("owned-btc-long")["state"], "VERIFIED")
+        self.assertEqual(set(client.canceled), {"sl-1", "tp-1"})
+        self.assertEqual(result["close_order_resubmissions"], 0)
+
+    async def test_partial_fill_keeps_protection_and_never_resubmits(self):
+        client = FakeRecoveryClient(order_status="CANCELED", executed="1", position="1", available="1")
+        result = await recover_pending_time_exit_intents(client=client, ledger=self.ledger)
+        self.assertEqual(result["outcomes"][0]["state"], "PARTIAL_RECOVERY_REQUIRED")
+        self.assertEqual(client.canceled, [])
+        self.assertEqual(self.ledger.get("owned-btc-long")["state"], "PARTIALLY_FILLED")
+        self.assertEqual(result["close_order_resubmissions"], 0)
+
+    async def test_flat_position_without_full_fill_keeps_protection(self):
+        client = FakeRecoveryClient(order_status="CANCELED", executed="1", position="0", available="0")
+        result = await recover_pending_time_exit_intents(client=client, ledger=self.ledger)
+        self.assertEqual(result["outcomes"][0]["state"], "FLAT_BUT_CLOSE_FILL_UNPROVEN")
+        self.assertEqual(client.canceled, [])
+        self.assertNotEqual(self.ledger.get("owned-btc-long")["state"], "VERIFIED")

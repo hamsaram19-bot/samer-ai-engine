@@ -17,8 +17,8 @@ class StrategyExitGeometryTests(unittest.TestCase):
         self.assertEqual(geometry["target_horizon_minutes"], 60)
         self.assertEqual(geometry["stop_atr"], 0.5)
         self.assertEqual(geometry["target_multiplier"], 4.0)
-        self.assertEqual(geometry["max_holding_candles"], 24)
-        self.assertTrue(geometry["geometry_id"].endswith("|OOS_V1"))
+        self.assertIsNone(geometry["max_holding_candles"])
+        self.assertTrue(geometry["geometry_id"].endswith("|NO_TIME_EXIT|OOS_V2"))
 
     def test_long_and_short_levels_match_shadow_geometry_formula(self):
         geometry = resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT")

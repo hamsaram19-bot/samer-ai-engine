@@ -113,10 +113,10 @@ class FakeResizeClient:
         self.rows = [
             {"orderId": "101", "symbol": "BTC-SWAP-USDT", "positionSide": "LONG",
              "status": "ORDER_NEW", "stopOrderType": "STOP_LOSS", "stopType": "FIXED_STOP",
-             "stopPrice": "90", "triggerBy": "MARK_PRICE", "origQty": "2"},
+             "stopPrice": "90", "triggerBy": "MARK_PRICE", "origQty": "0"},
             {"orderId": "102", "symbol": "BTC-SWAP-USDT", "positionSide": "LONG",
              "status": "ORDER_NEW", "stopOrderType": "TAKE_PROFIT", "stopType": "FIXED_STOP",
-             "stopPrice": "110", "triggerBy": "CONTRACT_PRICE", "origQty": "2"},
+             "stopPrice": "110", "triggerBy": "CONTRACT_PRICE", "origQty": "0"},
         ]
 
     async def get_positions(self, *, symbol, side):

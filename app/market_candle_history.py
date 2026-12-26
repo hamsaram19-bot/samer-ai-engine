@@ -222,6 +222,53 @@ def market_candle_history_counts(
     return counts
 
 
+
+def market_candle_history_coverage(
+    symbols: list[str] | tuple[str, ...], interval: str = "15m",
+    *, db_path: str | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Return durable per-symbol candle counts and actual time boundaries."""
+    if interval not in _INTERVAL_MS or not isinstance(symbols, (list, tuple)):
+        raise MarketCandleHistoryError("invalid_market_history_coverage_query")
+    canonical = sorted({
+        str(symbol).strip().upper() for symbol in symbols
+        if isinstance(symbol, str) and str(symbol).strip()
+    })
+    if any(not symbol or len(symbol) > 80 for symbol in canonical):
+        raise MarketCandleHistoryError("invalid_market_history_coverage_symbol")
+    result: dict[str, dict[str, Any]] = {
+        symbol: {
+            "symbol": symbol, "interval": interval, "stored_candles": 0,
+            "oldest_open_time_ms": None, "latest_open_time_ms": None,
+            "source": "TOOBIT_FUTURES_MARK_PRICE",
+        }
+        for symbol in canonical
+    }
+    if not canonical:
+        return result
+    path = _db_path(db_path)
+    with sqlite3.connect(path, timeout=10) as db:
+        _ensure_schema(db)
+        for offset in range(0, len(canonical), 500):
+            chunk = canonical[offset:offset + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = db.execute(
+                "SELECT symbol, COUNT(*), MIN(open_time_ms), MAX(open_time_ms), "
+                "MAX(source) FROM samer_market_candle_history "
+                f"WHERE interval=? AND symbol IN ({placeholders}) GROUP BY symbol",
+                (interval, *chunk),
+            ).fetchall()
+            for symbol, count, oldest, latest, source in rows:
+                result[str(symbol)] = {
+                    "symbol": str(symbol), "interval": interval,
+                    "stored_candles": int(count),
+                    "oldest_open_time_ms": int(oldest) if oldest is not None else None,
+                    "latest_open_time_ms": int(latest) if latest is not None else None,
+                    "source": str(source or "TOOBIT_FUTURES_MARK_PRICE"),
+                }
+    return result
+
+
 def load_market_candle_history(
     symbol: str,
     interval: str = "15m",

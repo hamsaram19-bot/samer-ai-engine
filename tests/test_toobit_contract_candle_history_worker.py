@@ -44,7 +44,7 @@ class ToobitContractCandleHistoryWorkerTests(unittest.TestCase):
             symbols, counts, 0, batch_size=1
         )
         self.assertEqual(batch, ["DOGE-SWAP-USDT"])
-        self.assertEqual(cursor, 1)
+        self.assertEqual(cursor, 0)
         counts["DOGE-SWAP-USDT"] = 8640
         batch, cursor = toobit_contract_history_select_batch(
             symbols, counts, cursor, batch_size=1

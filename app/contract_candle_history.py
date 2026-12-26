@@ -195,29 +195,31 @@ def contract_candle_history_counts(
     symbols: list[str] | tuple[str, ...], interval: str = "15m",
     *, db_path: str | None = None,
 ) -> dict[str, int]:
-    """Read candle counts for a symbol batch in one durable SQLite query."""
+    """Read archive coverage for a symbol batch in bounded SQLite queries."""
     if interval not in _INTERVAL_MS or not isinstance(symbols, (list, tuple)):
         raise ContractCandleHistoryError("invalid_contract_candle_counts_query")
     canonical = sorted({
-        str(symbol or "").strip().upper()
-        for symbol in symbols
+        str(symbol).strip().upper() for symbol in symbols
         if isinstance(symbol, str) and str(symbol).strip()
     })
     if any(not symbol or len(symbol) > 80 for symbol in canonical):
         raise ContractCandleHistoryError("invalid_contract_candle_counts_symbol")
+    counts = {symbol: 0 for symbol in canonical}
     if not canonical:
-        return {}
+        return counts
     path = _db_path(db_path)
-    placeholders = ",".join("?" for _ in canonical)
     with sqlite3.connect(path, timeout=10) as db:
         _ensure_schema(db)
-        rows = db.execute(
-            f"SELECT symbol, COUNT(*) FROM {_TABLE} "
-            f"WHERE interval=? AND symbol IN ({placeholders}) GROUP BY symbol",
-            (interval, *canonical),
-        ).fetchall()
-    counts = {symbol: 0 for symbol in canonical}
-    counts.update({str(symbol): int(count) for symbol, count in rows})
+        # Keep well below SQLite's variable limit even as Toobit lists grow.
+        for offset in range(0, len(canonical), 500):
+            chunk = canonical[offset:offset + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = db.execute(
+                "SELECT symbol, COUNT(*) FROM samer_toobit_contract_candle_history "
+                f"WHERE interval=? AND symbol IN ({placeholders}) GROUP BY symbol",
+                (interval, *chunk),
+            ).fetchall()
+            counts.update({str(symbol): int(count) for symbol, count in rows})
     return counts
 
 

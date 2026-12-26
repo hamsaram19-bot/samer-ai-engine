@@ -232,7 +232,7 @@ async def toobit_get(path: str) -> Any:
                         detail="toobit_symbol_not_supported_for_quote_klines",
                     ) from exc
                 retryable = status == 429 or status in (500, 502, 503, 504)
-                excerpt = (exc.response.text or "")[:300].replace("\\n", " ")
+                excerpt = (exc.response.text or "")[:300].replace("\n", " ")
                 logger.warning(
                     "Toobit HTTP failure status=%s attempt=%s path=%s body_excerpt=%r",
                     status, attempt + 1, path.split("?", 1)[0], excerpt
@@ -5826,7 +5826,7 @@ async def toobit_contract_candle_history_background_worker():
             )
             CONTRACT_HISTORY_HEALTH["last_batch_symbols"] = list(batch)
         except Exception as discovery_exc:
-            reason = str(discovery_exc).strip().replace("\\n", " ")[:160]
+            reason = str(discovery_exc).strip().replace("\n", " ")[:160]
             CONTRACT_HISTORY_HEALTH["last_error"] = (
                 f"universe_discovery:{type(discovery_exc).__name__}:{reason}"
             )
@@ -5879,7 +5879,7 @@ async def toobit_contract_candle_history_background_worker():
         errors = []
         for symbol, result in zip(batch, results):
             if isinstance(result, Exception):
-                reason = str(result).strip().replace("\\n", " ")[:160]
+                reason = str(result).strip().replace("\n", " ")[:160]
                 errors.append(f"{symbol}:{type(result).__name__}:{reason}")
                 counts[symbol] = {"error": type(result).__name__, "reason": reason}
                 if (
@@ -5976,7 +5976,7 @@ async def market_candle_history_background_worker():
             )
             MARKET_HISTORY_HEALTH["last_batch_symbols"] = list(batch)
         except Exception as discovery_exc:
-            reason = str(discovery_exc).strip().replace("\\n", " ")[:160]
+            reason = str(discovery_exc).strip().replace("\n", " ")[:160]
             MARKET_HISTORY_HEALTH["last_error"] = (
                 f"universe_discovery:{type(discovery_exc).__name__}:{reason}"
             )
@@ -6030,7 +6030,7 @@ async def market_candle_history_background_worker():
         errors = []
         for symbol, result in zip(batch, results):
             if isinstance(result, Exception):
-                reason = str(result).strip().replace("\\n", " ")[:160]
+                reason = str(result).strip().replace("\n", " ")[:160]
                 errors.append(f"{symbol}:{type(result).__name__}:{reason}")
                 counts[symbol] = {"error": type(result).__name__, "reason": reason}
                 if stored_counts.get(symbol, 0) <= 0:

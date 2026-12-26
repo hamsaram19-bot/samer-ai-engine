@@ -34,13 +34,14 @@ class ToobitContractCandleHistoryWorkerTests(unittest.TestCase):
         self.assertEqual(len(toobit_contract_history_symbols("")), 6)
         self.assertEqual(len(toobit_contract_history_symbols("bad")), 6)
 
-    def test_empty_history_gets_one_time_90_day_backfill(self):
-        self.assertEqual(toobit_contract_history_fetch_limit(0), 8640)
-        self.assertEqual(toobit_contract_history_fetch_limit(None), 8640)
+    def test_candidate_symbols_get_one_startup_90_day_backfill_even_with_short_existing_tail(self):
+        for symbol in ("CATI-SWAP-USDT", "DOGE-SWAP-USDT", "NEAR-SWAP-USDT"):
+            self.assertEqual(toobit_contract_history_fetch_limit(symbol, True), 8640)
 
-    def test_existing_history_uses_bounded_rolling_refresh(self):
-        self.assertEqual(toobit_contract_history_fetch_limit(1), 1000)
-        self.assertEqual(toobit_contract_history_fetch_limit(8640), 1000)
+    def test_core_symbols_and_subsequent_cycles_use_bounded_rolling_refresh(self):
+        self.assertEqual(toobit_contract_history_fetch_limit("BTC-SWAP-USDT", True), 1000)
+        self.assertEqual(toobit_contract_history_fetch_limit("CATI-SWAP-USDT", False), 1000)
+        self.assertEqual(toobit_contract_history_fetch_limit("NEAR-SWAP-USDT", False), 1000)
 
 
 if __name__ == "__main__":

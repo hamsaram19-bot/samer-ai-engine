@@ -420,7 +420,7 @@ def process_forward_closed_candles(
         raise ValueError("invalid_shadow_candidate_set")
     if not 0 <= fee_bps_per_side <= 100 or not 0 <= slippage_bps_per_side <= 100:
         raise ValueError("invalid_shadow_cost_assumption")
-    if not 1 <= max_holding_candles <= 200:
+    if max_holding_candles is not None and not 1 <= max_holding_candles <= 200:
         raise ValueError("invalid_shadow_holding_limit")
 
     events = funding_events or []

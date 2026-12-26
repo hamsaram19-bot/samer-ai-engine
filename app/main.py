@@ -5677,7 +5677,7 @@ async def live_risk_learning_background_worker():
         await asyncio.sleep(300)
 
 
-async def _read_staged_profit_pending_safely(ledger):
+def _read_staged_profit_pending_safely(ledger):
     """Fail closed when the staged-profit ledger cannot be read; never kill the paper worker."""
     try:
         return ledger.list_pending(limit=1), True

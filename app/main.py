@@ -32,6 +32,7 @@ from app.toobit_live_adapter import (
     get_live_open_positions_readonly,
     reconcile_live_protection_growth_once,
     read_staged_profit_lifecycle_audit,
+    _build_staged_profit_lifecycle_audit,
     persist_staged_protection_metadata,
     _SUBMIT_LOCK,
     _contract_filters,

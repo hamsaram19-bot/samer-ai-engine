@@ -526,6 +526,11 @@ def process_forward_closed_candles(
                     continue
                 signal_time = int(candles[index]["time"])
                 max_processed = max(max_processed, signal_time)
+                # One open hypothetical position per symbol, matching the live selector.
+                # If an older geometry closes during this cycle, wait until the next
+                # cycle before considering another geometry for the same symbol.
+                if open_rows:
+                    continue
                 decision = select_regime_aware_strategy(candles[:index + 1])
                 strategy = str(decision.get("strategy_id") or "NONE")
                 side = decision.get("side")

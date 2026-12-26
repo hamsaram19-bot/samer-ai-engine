@@ -83,7 +83,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
             )
 
         from app.strategy_exit_geometry import resolve_strategy_exit_geometry
-        geometry = resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT")
+        geometry = resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT", require_live_eligible=False)
         objective = {
             "policy_version": "samer-60m-aggregate-objective-v1",
             "status": "MULTI_HORIZON_EDGE_PRESENT",
@@ -108,7 +108,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
             "atr": "40",
         }
         stop, target, resolved = bridge._signal_exit_levels(
-            signal, side="LONG", entry=Decimal("50000"),
+            signal, side="LONG", entry=Decimal("50000"), require_live_eligible=False,
         )
         self.assertEqual(stop, Decimal("49950.0"))
         self.assertEqual(target, Decimal("52000.0"))
@@ -116,7 +116,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
 
     def test_live_exit_levels_reject_caller_price_or_geometry_mismatch(self):
         from app.strategy_exit_geometry import resolve_strategy_exit_geometry
-        geometry = resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT")
+        geometry = resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT", require_live_eligible=False)
         signal = {
             "symbol": "NEAR-SWAP-USDT", "strategy_id": "BREAKOUT",
             "expected_horizon_minutes": 60, "exit_geometry": geometry,
@@ -129,7 +129,7 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
             },
         }
         with self.assertRaisesRegex(LiveSignalPreflightError, "strategy_exit_prices_do_not_match_registered_geometry"):
-            bridge._signal_exit_levels(signal, side="LONG", entry=Decimal("50000"))
+            bridge._signal_exit_levels(signal, side="LONG", entry=Decimal("50000"), require_live_eligible=False)
         signal["stop_loss"] = "49980"
         signal["exit_geometry"] = {**geometry, "target_multiplier": 3.0}
         with self.assertRaisesRegex(LiveSignalPreflightError, "strategy_exit_geometry_not_oos_qualified"):
@@ -484,9 +484,10 @@ class LiveSignalBridgeTests(unittest.IsolatedAsyncioTestCase):
             }),
             patch.object(bridge.httpx, "AsyncClient", FakeAsyncClient),
             patch.object(bridge, "DurableLiveKillSwitch", FakeKillSwitch),
+            patch("app.strategy_exit_geometry.LIVE_EXIT_GEOMETRY_ELIGIBLE", frozenset({("NEAR-SWAP-USDT", "BREAKOUT")})),
         ):
             from app.strategy_exit_geometry import resolve_strategy_exit_geometry, build_strategy_exit_prices
-            geometry = resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT")
+            geometry = resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "BREAKOUT", require_live_eligible=False)
             objective = {
                 "policy_version": "samer-60m-aggregate-objective-v1",
                 "status": "MULTI_HORIZON_EDGE_PRESENT",

@@ -79,6 +79,19 @@ class TimeExitLedgerTests(unittest.TestCase):
                 active_protection_order_count=0,
             )
 
+    def test_partial_fill_can_be_marked_ambiguous_after_uncertain_flat_readback(self):
+        self.ledger.register_submission(**self.intent)
+        self.ledger.reconcile(
+            position_key=self.intent["position_key"],
+            exchange_status="PARTIALLY_FILLED", executed_quantity="0.004",
+        )
+        result = self.ledger.mark_ambiguous(
+            position_key=self.intent["position_key"],
+            detail="flat_readback_does_not_match_terminal_order",
+        )
+        self.assertEqual(result["state"], "AMBIGUOUS")
+        self.assertEqual(result["executed_quantity"], "0.004")
+
     def test_overfill_and_fill_regression_are_rejected(self):
         self.ledger.register_submission(**self.intent)
         with self.assertRaises(TimeExitLedgerError):

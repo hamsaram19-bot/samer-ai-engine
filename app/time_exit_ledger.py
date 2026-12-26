@@ -241,6 +241,33 @@ class SQLiteTimeExitLedger:
             exchange_status="FILLED", detail=None,
         )
 
+    def update_recovery_metadata(
+        self, *, position_key: str, recovery_metadata: dict[str, Any],
+    ) -> dict[str, Any]:
+        if not isinstance(recovery_metadata, dict):
+            raise ValueError("invalid_time_exit_recovery_metadata")
+        encoded = json.dumps(recovery_metadata, sort_keys=True, separators=(",", ":"))
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                row = db.execute(
+                    "SELECT state FROM samer_time_exit_intents WHERE position_key=?",
+                    (str(position_key),),
+                ).fetchone()
+                if row is None:
+                    raise TimeExitLedgerError("unknown_time_exit_intent")
+                if row["state"] not in {"PARTIALLY_FILLED", "AMBIGUOUS", "ACKNOWLEDGED"}:
+                    raise TimeExitLedgerError("recovery_metadata_update_state_blocked")
+                db.execute(
+                    "UPDATE samer_time_exit_intents SET recovery_metadata_json=?,updated_at=? WHERE position_key=?",
+                    (encoded, self._now(), str(position_key)),
+                )
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+        return self.get(position_key) or {}
+
     def _transition(self, position_key: str, allowed: set[str], **fields: Any) -> dict[str, Any]:
         if fields.get("state") not in self._STATES:
             raise ValueError("invalid_time_exit_state")

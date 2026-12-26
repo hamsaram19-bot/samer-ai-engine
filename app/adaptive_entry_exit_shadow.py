@@ -25,7 +25,7 @@ MAX_SHADOW_TARGET_MULTIPLIER = 6.0
 # sample, funding, per-trade net-RR and walk-forward eligibility requirements.
 SUPPORTED_ENTRY_SHADOW_SYMBOLS = frozenset({
     "BTC-SWAP-USDT", "ETH-SWAP-USDT", "SOL-SWAP-USDT",
-    "DOGE-SWAP-USDT", "CATI-SWAP-USDT", "ADA-SWAP-USDT", "GWEI-SWAP-USDT",
+    "DOGE-SWAP-USDT", "CATI-SWAP-USDT", "ADA-SWAP-USDT", "GWEI-SWAP-USDT", "NEAR-SWAP-USDT",
 })
 
 
@@ -64,6 +64,15 @@ DEFAULT_CANDIDATES: dict[str, tuple[dict[str, Any], ...]] = {
         },
     ),
     "GWEI-SWAP-USDT": (),
+    "NEAR-SWAP-USDT": (
+        {
+            "strategy_id": "BREAKOUT",
+            "stop_atr": 0.5,
+            "target_multiplier": 4.0,
+            "target_horizon_minutes": 60,
+            "max_holding_candles": 24,
+        },
+    ),
 }
 ACTIVE_ENTRY_SHADOW_SYMBOLS = frozenset(
     symbol for symbol, geometries in DEFAULT_CANDIDATES.items() if geometries

@@ -23,6 +23,19 @@ class StrategyExitGeometryTests(unittest.TestCase):
         self.assertIsNotNone(resolve_strategy_exit_geometry("ETH-SWAP-USDT", "TREND_FOLLOWING"))
         self.assertIsNotNone(resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "TREND_FOLLOWING"))
 
+    def test_eth_and_near_geometry_match_current_no_time_exit_oos_candidates(self):
+        eth = resolve_strategy_exit_geometry("ETH-SWAP-USDT", "TREND_FOLLOWING")
+        self.assertEqual(eth["target_horizon_minutes"], 60)
+        self.assertEqual(eth["stop_atr"], 0.5)
+        self.assertEqual(eth["target_multiplier"], 3.5)
+        self.assertIsNone(eth["max_holding_candles"])
+
+        near = resolve_strategy_exit_geometry("NEAR-SWAP-USDT", "TREND_FOLLOWING")
+        self.assertEqual(near["target_horizon_minutes"], 15)
+        self.assertEqual(near["stop_atr"], 1.0)
+        self.assertEqual(near["target_multiplier"], 6.0)
+        self.assertIsNone(near["max_holding_candles"])
+
     def test_long_and_short_levels_match_shadow_geometry_formula(self):
         geometry = resolve_strategy_exit_geometry("CATI-SWAP-USDT", "TREND_FOLLOWING")
         long_objective = {
@@ -68,7 +81,7 @@ class StrategyExitGeometryTests(unittest.TestCase):
     def test_registry_contains_only_active_oos_symbols(self):
         self.assertEqual(
             {symbol for symbol, candidates in EXIT_GEOMETRY_CANDIDATES.items() if candidates},
-            {"DOGE-SWAP-USDT", "CATI-SWAP-USDT", "NEAR-SWAP-USDT"},
+            {"ETH-SWAP-USDT", "CATI-SWAP-USDT", "NEAR-SWAP-USDT"},
         )
 
 

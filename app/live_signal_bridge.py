@@ -216,7 +216,9 @@ def _signal_exit_levels(
             symbol, strategy_id, signal.get("exit_geometry"),
             require_live_eligible=require_live_eligible,
         )
-    except (TypeError, ValueError):
+    except ValueError as geometry_error:
+        raise LiveSignalPreflightError(str(geometry_error)) from None
+    except TypeError:
         raise LiveSignalPreflightError("strategy_exit_geometry_not_oos_qualified") from None
     horizon = int(geometry["target_horizon_minutes"])
     if signal.get("expected_horizon_minutes") != horizon:

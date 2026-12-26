@@ -6313,6 +6313,13 @@ async def private_paper_state_storage_check(authorization: str | None = Header(d
     }
 
 
+@app.get("/api/private/storage/footprint")
+async def private_storage_footprint(authorization: str | None = Header(default=None)):
+    """Read-only file and SQLite page inventory; never mutates or deletes storage."""
+    _require_internal_admin(authorization)
+    return persistence.inspect_storage_footprint()
+
+
 @app.post("/api/private/storage/volume-check")
 async def private_storage_volume_check(authorization: str | None = Header(default=None)):
     """Run an isolated SQLite write/read/delete probe beside the configured database."""
